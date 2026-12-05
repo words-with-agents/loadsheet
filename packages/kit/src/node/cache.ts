@@ -641,8 +641,11 @@ export const openCache = async (
       const sum = new Accumulator(window, usageWindow);
       for (const entry of files) {
         const cached = held.get(entry);
-        if (cached) addTally(sum, checkTally(tallyOf(bytes, cached), decoder), decoder.strings);
-        else sum.tally(entry.tally);
+        // `get` checked these bytes, so the sum builds the tally without checking them again.
+        if (cached) {
+          const raw = tallyOf(bytes, cached) as unknown[];
+          addTally(sum, openTally(raw, decoder.strings), decoder.strings);
+        } else sum.tally(entry.tally);
       }
       return sum.result();
     },
