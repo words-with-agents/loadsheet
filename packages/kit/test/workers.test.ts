@@ -12,6 +12,7 @@ import {
   type ScanProgress,
 } from "../src/node/index.ts";
 import { countingFormat } from "./workers/format.ts";
+import { driverStore, jsonDriver, storedHarness } from "./workers/stored.ts";
 
 const worker = new URL("./workers/worker.ts", import.meta.url);
 const NOW = new Date("2026-11-24T15:00:00.000Z");
@@ -108,6 +109,40 @@ describe("scanMachine on worker threads", () => {
     await expect(scan({ worker, cacheDir: false, id: "unknown" })).rejects.toThrow(
       "No transcript format for unknown",
     );
+  });
+});
+
+describe("scanMachine's stores on a worker thread", () => {
+  it("gives the usage this thread gives, from a harness's store, an unowned one and a driver", async () => {
+    for (const [root, id, day] of [
+      [".fold", "a", "2026-11-20"],
+      [".fold", "b", "2026-11-21"],
+      [".driver", "c", "2026-11-22"],
+    ] as const) {
+      await NodeFSP.mkdir(`${home}/${root}/${id}`, { recursive: true });
+      await NodeFSP.writeFile(`${home}/${root}/${id}/meta.json`, JSON.stringify({ day }));
+    }
+    await NodeFSP.mkdir(`${home}/.drive/x`, { recursive: true });
+    await NodeFSP.writeFile(
+      `${home}/.drive/x/d.json`,
+      JSON.stringify({ id: "d", day: "2026-11-23" }),
+    );
+    const stores = (url?: URL) =>
+      scanMachine({
+        harnesses: [storedHarness],
+        stores: [driverStore],
+        drivers: [jsonDriver],
+        days: 7,
+        tool: "loadsheet@0.0.0-test",
+        machine: "test-machine",
+        now: NOW,
+        place: { home, env: {} },
+        cacheDir: false,
+        ...(url ? { worker: url } : {}),
+      });
+    const inline = await stores();
+    expect(inline.usage?.sessions.reduce((sum, cell) => sum + cell.sessions, 0)).toBe(4);
+    expect(await stores(worker)).toEqual(inline);
   });
 });
 

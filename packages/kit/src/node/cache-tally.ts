@@ -90,7 +90,7 @@ const encodeCells = (tally: Tally, ref: (text: string) => number) => {
   return cells;
 };
 
-export const encodeTally = (tally: Tally, table: StringTable): unknown => {
+export const encodeTally = (tally: Tally, table: StringTable): unknown[] => {
   const refOf = (text: string) => table.ref(text);
   return [
     sessions.encode(tally, refOf),
@@ -142,6 +142,28 @@ export const checkTally = (raw: unknown, decoder: Decoder): EncodedTally => {
     later: LATER.map((section, index) =>
       checkPart(section, index < rest.length ? rest[index] : [], decoder),
     ),
+  };
+};
+
+/**
+ * An encoded tally this process encoded itself, as a worker sends it, with the table its indices
+ * refer to. Nothing is checked: only `checkTally` opens what a cache file holds.
+ */
+export const openTally = (raw: readonly unknown[], strings: readonly string[]): EncodedTally => {
+  const [first, cells, ...rest] = raw as [number[], (number | number[])[], ...number[][]];
+  const groups: CellGroup[] = [];
+  for (let index = 0; index < cells.length; index += GROUP_STRIDE) {
+    groups.push({
+      day: strings[cells[index] as number]!,
+      harness: strings[cells[index + 1] as number]!,
+      via: strings[cells[index + 2] as number]!,
+      items: cells[index + 3] as number[],
+    });
+  }
+  return {
+    sessions: { section: sessions, flat: first },
+    cells: groups,
+    later: LATER.map((section, index) => ({ section, flat: rest[index]! })),
   };
 };
 

@@ -83,7 +83,7 @@ const plainEnd = (bytes: Uint8Array, at: number) => {
   return -1;
 };
 /** Whether the plain string token from `at` to `close` is `name`. */
-const isToken = (bytes: Uint8Array, at: number, close: number, name: string) =>
+export const isToken = (bytes: Uint8Array, at: number, close: number, name: string) =>
   close - at - 1 === name.length && holdsAt(bytes, at + 1, name);
 /** A string token that is none of the names it was compared with. */
 const OTHER = "";
@@ -256,7 +256,7 @@ const tailType = (bytes: Uint8Array) => {
   return undefined;
 };
 
-const isEmpty = (record: Record<string, unknown>) => Object.keys(record).length === 0;
+export const isEmpty = (record: Record<string, unknown>) => Object.keys(record).length === 0;
 
 /**
  * True only when `parse` would return no Facts and leave `state` as it is. Reads the line's head and

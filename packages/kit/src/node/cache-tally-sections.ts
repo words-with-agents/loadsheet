@@ -259,12 +259,13 @@ const usageTurns: Section = {
     if (tuple.at(13)) cell.shouted = (cell.shouted ?? 0) + tuple.at(13);
     if (tuple.at(14)) cell.swore = (cell.swore ?? 0) + tuple.at(14);
     if (tuple.at(15)) cell.thanked = (cell.thanked ?? 0) + tuple.at(15);
-    // Entries never rise, so a first entry of 0 is a turn cell with no lengths.
-    if (tuple.at(USAGE_TURN_LONGER)) {
-      const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
-      longer.forEach((count, entry) => {
-        longer[entry] = count + tuple.at(USAGE_TURN_LONGER + entry);
-      });
+    // The lengths a read of part of a turn passes need not start at the first.
+    for (let entry = 0; entry < TURN_LENGTH_SECONDS.length; entry += 1) {
+      const count = tuple.at(USAGE_TURN_LONGER + entry);
+      if (count) {
+        const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
+        longer[entry] = longer[entry]! + count;
+      }
     }
   },
 };

@@ -1,11 +1,31 @@
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
-import { foldFacts, type Fact, type Place, type Tally, type TranscriptFormat } from "../index.ts";
 import {
+  foldFacts,
+  type Fact,
+  type Harness,
+  type Place,
+  type SessionDriver,
+  type TranscriptFormat,
+} from "../index.ts";
+import { StringTable } from "./cache-table.ts";
+import { encodeTally } from "./cache-tally.ts";
+import {
+  collectParent,
   readTranscript,
   type ParentContext,
+  type ParentFile,
   type ReadOptions,
   type ReadPosition,
 } from "./reader.ts";
+import type { MachineStore } from "./scan.ts";
+import {
+  readDrivers,
+  readStores,
+  type DriversRead,
+  type DriversRequest,
+  type StoresRead,
+  type StoresRequest,
+} from "./scan-stores.ts";
 
 /** One transcript file to read, from `position` when its guard still matches. */
 export interface TranscriptJob {
@@ -15,18 +35,31 @@ export interface TranscriptJob {
   /** The machine the file is on, passed to every `parse`. */
   readonly place?: Place;
   readonly parentContext?: ParentContext;
+  /** The file is a parent: collect the names it gives its subagents (`ReadOptions.asParent`). */
+  readonly asParent?: boolean;
 }
 
-/** The counters of one transcript file read from disk. */
+/** A parent transcript that is not read for its own counters, read for its names alone. */
+export interface ParentJob {
+  readonly harness: string;
+  readonly found: ParentFile;
+}
+
+/**
+ * The counters of one transcript file read from disk, in the cache's encoding (`encodeTally`):
+ * flat arrays whose strings are indices into `strings`, which a worker sends in place of the
+ * object graphs a Tally is.
+ */
 export interface TranscriptRead {
   /** The counters of the complete lines read, from `position` when `resumed`, else from the start. */
-  readonly fresh: Tally;
-  /** Uncommitted counters, recomputed on the next read. */
-  readonly tail: Tally;
-  /** Whether the reader returned any uncommitted Facts. */
-  readonly tailFacts: boolean;
+  readonly fresh: unknown[];
+  /** Uncommitted counters, recomputed on the next read; absent when the reader returned no uncommitted Facts. */
+  readonly tail?: unknown[];
+  readonly strings: string[];
   readonly position: ReadPosition;
   readonly resumed: boolean;
+  /** For a job `asParent`: the names it gives its subagents, its unterminated last line's included. */
+  readonly names?: string[];
 }
 
 /**
@@ -42,46 +75,118 @@ export const readTranscriptTally = async (
     ...options,
     ...(job.place && !options?.place ? { place: job.place } : {}),
     ...(job.parentContext ? { parentContext: job.parentContext } : {}),
+    ...(job.asParent ? { asParent: true } : {}),
   };
   let read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed);
   if (read === null && job.position) {
     read = await readTranscript<unknown, Fact>(job.path, format, undefined, placed);
   }
   if (read === null) return null;
+  const table = new StringTable();
   return {
-    fresh: foldFacts(job.harness, read.records),
-    tail: foldFacts(job.harness, read.tail),
-    tailFacts: read.tail.length > 0,
+    fresh: encodeTally(foldFacts(job.harness, read.records), table),
+    ...(read.tail.length > 0
+      ? { tail: encodeTally(foldFacts(job.harness, read.tail), table) }
+      : {}),
+    strings: table.strings,
     position: read.position,
     resumed: read.resumed,
+    ...(read.names ? { names: read.names } : {}),
   };
 };
 
-type Request = { readonly id: number; readonly job: TranscriptJob };
+/** Reads a parent transcript's names, for a job `readParentNames` or a pool's `parent` was given. */
+export const readParentNames = (
+  format: TranscriptFormat<unknown>,
+  { found }: ParentJob,
+  options?: ReadOptions,
+): Promise<ParentContext> => {
+  if (!format.parent) throw new Error("This transcript format names no parent");
+  return collectParent(found, format.parent, options);
+};
+
+type Request =
+  | { readonly id: number; readonly job: TranscriptJob }
+  | { readonly id: number; readonly parent: ParentJob };
 type Response =
-  | { readonly id: number; readonly read: TranscriptRead | null }
+  | { readonly id: number; readonly read: TranscriptRead | ParentContext | null }
   | { readonly id: number; readonly error: string };
+
+/** What a worker needs to read the stores and drivers a request names: they hold functions, so they are looked up. */
+export interface StoreLookup {
+  readonly harness: (id: string) => Harness | undefined;
+  /** The stores no harness owns, which `scanMachine`'s `stores` option may name. */
+  readonly stores: readonly MachineStore[];
+  /** The drivers `scanMachine`'s `drivers` option may name. */
+  readonly drivers: readonly SessionDriver[];
+}
+
+/** A read of the drivers' records, or of the session stores, that a worker thread does. */
+export type StoreRequest =
+  | { readonly drivers: DriversRequest }
+  | { readonly stores: StoresRequest };
+type StoreResponse = { readonly id: number; readonly read: DriversRead | StoresRead } | Response;
+
+const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
+  if ("drivers" in request) {
+    const { names, place, sinceMs } = request.drivers;
+    // In the order the scan names them: the Facts of a harness do not depend on the listing.
+    const drivers = names.map((name) => {
+      const driver = lookup.drivers.find((each) => each.name === name);
+      if (!driver) throw new Error(`the store reader has no driver ${name}`);
+      return driver;
+    });
+    return readDrivers(drivers, place, sinceMs);
+  }
+  const { machines, extra, place, usage, listed, withSessions, driven } = request.stores;
+  const owned = machines.flatMap((id) => {
+    const harness = lookup.harness(id);
+    if (!harness) throw new Error(`the store reader has no harness ${id}`);
+    return harness.machine ? [{ harness, machine: harness.machine }] : [];
+  });
+  const named = extra.map(({ harness, name }) => {
+    const store = lookup.stores.find((each) => each.harness === harness && each.name === name);
+    if (!store) throw new Error(`the store reader has no store ${harness}/${name}`);
+    return store;
+  });
+  return readStores(owned, named, place, usage, listed, withSessions, driven);
+};
 
 /**
  * Serves `scanMachine`'s reads in a worker thread. The module passed as its `worker` option calls
- * it with the formats of the harnesses it may be asked to read, by harness id:
+ * it with the formats of the harnesses it may be asked to read, by harness id, and with where to
+ * find the harnesses, stores and drivers whose records it may be asked to read:
  *
- *   serveTranscripts((id) => findHarness(id)?.machine?.transcripts);
+ *   serveTranscripts((id) => findHarness(id)?.machine?.transcripts, { harness: findHarness, stores, drivers });
  */
 export const serveTranscripts = (
   formatOf: (harness: string) => TranscriptFormat<unknown> | undefined,
+  lookup?: StoreLookup,
 ): void => {
   if (isMainThread || !parentPort) throw new Error("serveTranscripts runs in a worker thread");
   const port = parentPort;
-  port.on("message", async ({ id, job }: Request) => {
-    let response: Response;
+  port.on("message", async (message: Request | { id: number; store: StoreRequest }) => {
+    let response: StoreResponse;
     try {
-      const format = formatOf(job.harness);
-      if (!format) throw new Error(`No transcript format for ${job.harness}`);
-      // A worker does nothing but read, so blocking reads cost it no other work.
-      response = { id, read: await readTranscriptTally(format, job, { sync: true }) };
+      if ("store" in message) {
+        if (!lookup) throw new Error("This worker reads no stores");
+        response = { id: message.id, read: await serveStores(message.store, lookup) };
+      } else {
+        const { harness } = "job" in message ? message.job : message.parent;
+        const format = formatOf(harness);
+        if (!format) throw new Error(`No transcript format for ${harness}`);
+        // A worker does nothing but read, so blocking reads cost it no other work.
+        const read =
+          "job" in message
+            ? await readTranscriptTally(format, message.job, { sync: true })
+            : await readParentNames(format, message.parent, { sync: true });
+        response = { id: message.id, read };
+      }
     } catch (error) {
-      response = { id, error: error instanceof Error ? error.message : String(error) };
+      response = {
+        id: message.id,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
     port.postMessage(response);
   });
@@ -99,6 +204,8 @@ export interface TranscriptPool {
   grow(size: number): void;
   /** Reads `job`, which reads `bytes` from disk. */
   read(job: TranscriptJob, bytes: number): Promise<TranscriptRead | null>;
+  /** Reads a parent transcript's names; `bytes` is its size. */
+  parent(job: ParentJob, bytes: number): Promise<ParentContext>;
   close(): Promise<void>;
 }
 
@@ -111,10 +218,9 @@ const READS_PER_WORKER = 2;
 
 export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool => {
   type Queued = {
-    readonly id: number;
-    readonly job: TranscriptJob;
+    readonly request: Request;
     readonly bytes: number;
-    readonly resolve: (read: TranscriptRead | null) => void;
+    readonly resolve: (read: never) => void;
     readonly reject: (error: Error) => void;
   };
   type Slot = { readonly worker: Worker; readonly pending: Map<number, Queued> };
@@ -125,7 +231,7 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
   let failure: Error | undefined;
 
   const comesFirst = (left: Queued, right: Queued) =>
-    left.bytes > right.bytes || (left.bytes === right.bytes && left.id < right.id);
+    left.bytes > right.bytes || (left.bytes === right.bytes && left.request.id < right.request.id);
 
   const enqueue = (read: Queued) => {
     let index = queue.length;
@@ -168,9 +274,8 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
       }
       if (!slot) return;
       const largest = dequeue();
-      const { id, job } = largest;
-      slot.pending.set(id, largest);
-      slot.worker.postMessage({ id, job } satisfies Request);
+      slot.pending.set(largest.request.id, largest);
+      slot.worker.postMessage(largest.request);
     }
   };
 
@@ -196,7 +301,7 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
       if (!waiting) return;
       slot.pending.delete(response.id);
       if ("error" in response) waiting.reject(new Error(response.error));
-      else waiting.resolve(response.read);
+      else waiting.resolve(response.read as never);
       dispatch();
     });
     slot.worker.on("error", fail);
@@ -205,6 +310,19 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
     );
     return slot;
   };
+
+  const ask = <Read>(
+    request: { job: TranscriptJob } | { parent: ParentJob },
+    bytes: number,
+  ): Promise<Read> =>
+    new Promise((resolve, reject) => {
+      if (failure || closed) {
+        reject(failure ?? new Error("The transcript readers are closed"));
+        return;
+      }
+      enqueue({ request: { id: next++, ...request }, bytes, resolve, reject });
+      dispatch();
+    });
 
   const pool: TranscriptPool = {
     get size() {
@@ -215,15 +333,8 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
       while (slots.length < size) slots.push(start());
       dispatch();
     },
-    read: (job, bytes) =>
-      new Promise((resolve, reject) => {
-        if (failure || closed) {
-          reject(failure ?? new Error("The transcript readers are closed"));
-          return;
-        }
-        enqueue({ id: next++, job, bytes, resolve, reject });
-        dispatch();
-      }),
+    read: (job, bytes) => ask({ job }, bytes),
+    parent: (job, bytes) => ask({ parent: job }, bytes),
     close: async () => {
       if (closed) return;
       closed = true;
@@ -233,4 +344,52 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
   };
   pool.grow(size);
   return pool;
+};
+
+/** One worker thread that reads the drivers' records and the session stores, as `serveTranscripts` serves them. */
+export interface StoreReader {
+  drivers(request: DriversRequest): Promise<DriversRead>;
+  stores(request: StoresRequest): Promise<StoresRead>;
+  close(): Promise<void>;
+}
+
+/** The place as a worker can be given it: `process.env` itself cannot be cloned. */
+const cloneable = (place: Place): Place => ({ ...place, env: { ...place.env } });
+
+export const openStoreReader = (url: URL | string): StoreReader => {
+  const worker = new Worker(url);
+  const pending = new Map<
+    number,
+    { resolve: (read: never) => void; reject: (error: Error) => void }
+  >();
+  let next = 0;
+  let failure: Error | undefined;
+  const fail = (error: Error) => {
+    failure ??= error;
+    for (const { reject } of pending.values()) reject(failure);
+    pending.clear();
+  };
+  worker.on("message", (response: StoreResponse) => {
+    const waiting = pending.get(response.id);
+    if (!waiting) return;
+    pending.delete(response.id);
+    if ("error" in response) waiting.reject(new Error(response.error));
+    else waiting.resolve(response.read as never);
+  });
+  worker.on("error", fail);
+  worker.on("exit", (code) => fail(new Error(`A store reader exited with code ${code}`)));
+  const ask = <Read>(store: StoreRequest): Promise<Read> =>
+    new Promise((resolve, reject) => {
+      if (failure) return reject(failure);
+      const id = next++;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, store });
+    });
+  return {
+    drivers: (request) => ask({ drivers: { ...request, place: cloneable(request.place) } }),
+    stores: (request) => ask({ stores: { ...request, place: cloneable(request.place) } }),
+    close: async () => {
+      await worker.terminate();
+    },
+  };
 };

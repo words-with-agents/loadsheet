@@ -1,16 +1,18 @@
 // The scan cache: the only thing loadsheet writes. Per transcript file it keeps where reading
 // stopped and the counters the committed lines gave, so a warm run reads only new bytes. Of the
 // transcript's text it holds only thread titles and subagent types; no session id but hashed, no
-// file name or path:
-// files are keyed by a salted hash.
+// file name or path: files are keyed by a salted hash.
 //
 // On disk every string is an index into one table per cache file, and counters are flat tuples
 // grouped by day, harness and entrypoint, because thousands of transcripts repeat the same names.
+// The file is append-only text, one record per line and tab-separated (JSON escapes both tab and
+// newline, so no field holds one): a save appends the entries that changed, and rewrites the file
+// only when dead lines pass half of it.
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Day } from "@loadsheet/schema";
-import type { Tally, TranscriptFormat } from "../index.ts";
+import type { Tally, TranscriptFormat, UsageAgentFact } from "../index.ts";
 import { isRecord } from "../helpers.ts";
 import { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, StringTable } from "./cache-table.ts";
@@ -19,13 +21,14 @@ import {
   checkTally,
   decodeTally,
   encodeTally,
+  openTally,
   retableTally,
   type EncodedTally,
 } from "./cache-tally.ts";
 import type { ParentContext, ReadPosition } from "./reader.ts";
 
 /** The layout of a cache file; a change here starts every cache cold. */
-const CACHE_LAYOUT = 24;
+const CACHE_LAYOUT = 25;
 
 /** What the cache keeps for one transcript file. */
 export interface CachedFile {
@@ -35,10 +38,18 @@ export interface CachedFile {
   readonly ctimeMs: number;
   /** Whether it has an unterminated line or provisional facts to recompute. */
   readonly hasTail: boolean;
+  /** Whether the tally has sessions, known without decoding it. */
+  readonly hasSessions: boolean;
   /** Where reading stopped, after the last complete line. */
   readonly position: ReadPosition;
   /** The counters of the lines before `position`. */
   readonly tally: Tally;
+}
+
+/** A transcript's sidecar file as last read: its stat stamp and the Fact it gave, if any. */
+export interface SidecarEntry {
+  readonly stamp: string;
+  readonly fact?: UsageAgentFact;
 }
 
 /** One harness's cache: its files by key, valid for one tool version and transcript format. */
@@ -47,6 +58,16 @@ export interface HarnessCache {
   key(path: string): string;
   get(key: string): CachedFile | undefined;
   getParent(key: string): ParentContext | undefined;
+  getSidecar(key: string): SidecarEntry | undefined;
+  /**
+   * The entry for a file just read, whose counters are encoded as a worker sends them (`openTally`):
+   * `save` writes them as they are, and no Tally is built unless its `tally` is read.
+   */
+  keep(
+    file: Omit<CachedFile, "tally" | "hasSessions">,
+    tally: EncodedTally,
+    strings: readonly string[],
+  ): CachedFile;
   /**
    * The sum of `files`' tallies, as `sumTallies(tallies, window, usageWindow)` gives it. Those
    * `get` returned are summed as the cache file holds them, without building their Tally.
@@ -57,12 +78,13 @@ export interface HarnessCache {
     usageWindow?: readonly [Day, Day],
   ): Tally;
   /**
-   * Writes `files` as the whole cache, atomically; files it leaves out are forgotten. Writes
-   * nothing when the file tallies and parent contexts are unchanged.
+   * Makes `files` the whole cache; files it leaves out are forgotten. Appends the entries that
+   * changed, and writes nothing when none did.
    */
   save(
     files: ReadonlyMap<string, CachedFile>,
     parents?: ReadonlyMap<string, ParentContext>,
+    sidecars?: ReadonlyMap<string, SidecarEntry>,
   ): Promise<void>;
 }
 
@@ -74,34 +96,32 @@ export const defaultCacheDir = (place: {
 
 const sha256 = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
 
-// A cache file is `{"layout":9,"sum":"<sha256 of the document's text>","doc":<document>}`, so one
-// cut short or changed by anything else opens empty, and checking it hashes the bytes as read.
-const HEAD = `{"layout":${CACHE_LAYOUT},"sum":"`;
-const DOC = '","doc":';
-const HEAD_BYTES = Buffer.from(HEAD);
-const DOC_BYTES = Buffer.from(DOC);
-const SUM_LENGTH = 64;
-const DOC_AT = HEAD.length + SUM_LENGTH + DOC.length;
+// A cache file is lines of tab-separated fields, the last one a sha256: the header's
+// (`loadsheet-cache`, layout, {tool, format, salt, generation}) hashes its own text, every other
+// line (`S` strings from an index, `F` file entry, `P` parent, `C` sidecar, `D` delete of a kind
+// and key) the generation and its text. A file cut short, changed by anything else, or appended to
+// by a process that compacted it meanwhile therefore stops reading at the first line that fails.
+const MAGIC = "loadsheet-cache";
+/** A line's tab and sum. */
+const SUM_BYTES = 65;
+const CHUNK_BYTES = 1 << 20;
+const HEX64 = /^[\da-f]{64}$/u;
+const HEX32 = /^[\da-f]{32}$/u;
 
-const storedText = (document: string) => `${HEAD}${sha256(document)}${DOC}${document}}`;
-
-/** The document a cache file holds, or undefined when its layout or sum is not this one's. */
-const storedDocument = (bytes: Buffer): unknown => {
-  if (
-    bytes.length <= DOC_AT ||
-    !bytes.subarray(0, HEAD.length).equals(HEAD_BYTES) ||
-    !bytes.subarray(DOC_AT - DOC.length, DOC_AT).equals(DOC_BYTES) ||
-    bytes[bytes.length - 1] !== 0x7d
-  ) {
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
     return undefined;
   }
-  const document = bytes.subarray(DOC_AT, -1);
-  if (sha256(document) !== bytes.toString("latin1", HEAD.length, HEAD.length + SUM_LENGTH)) {
-    return undefined;
-  }
-  const parsed: unknown = JSON.parse(document.toString("utf8"));
-  return parsed;
 };
+
+const lineOf = (generation: string, body: string) =>
+  `${body}\t${sha256(`${generation}\t${body}`)}\n`;
+
+type Kind = "F" | "P" | "C";
+/** Where a line's text starts and ends in the file, its newline excluded. */
+type Range = readonly [start: number, end: number];
 
 /** Changes with the transcript format, so a new format starts cold. */
 const formatFingerprint = (format: TranscriptFormat<unknown>) => {
@@ -115,6 +135,7 @@ const formatFingerprint = (format: TranscriptFormat<unknown>) => {
       format.parent?.path.toString(),
       format.parent?.collect.toString(),
       ...(format.provisional ? [format.provisional.toString()] : []),
+      ...(format.quick ? [format.quick.toString()] : []),
     ]),
   );
 };
@@ -192,11 +213,13 @@ const retable = (raw: unknown, from: readonly string[], to: StringTable): unknow
   return raw;
 };
 
-// A CachedFile encodes as
-// [size, mtimeMs, ctimeMs, hasTail (0 or 1), offset, guardLength, guardHash, state, tally, parent hash?].
+// A CachedFile's line is `F`, its key, then JSON: [size, mtimeMs, ctimeMs, hasTail (0 or 1),
+// offset, guardLength, guardHash, parent hash?], the state and the tally. A parent's meta has its
+// parent hash or null and then its names, as indices.
 
-const encodeFile = (file: CachedFile, state: unknown, tally: unknown): unknown[] => {
+const encodeMeta = (file: CachedFile, table: StringTable): unknown[] => {
   const { position } = file;
+  const { parentNamesHash, names } = position;
   return [
     file.size,
     file.mtimeMs,
@@ -205,99 +228,257 @@ const encodeFile = (file: CachedFile, state: unknown, tally: unknown): unknown[]
     position.offset,
     position.guardLength,
     position.guardHash,
-    state,
-    tally,
-    ...(position.parentNamesHash === undefined ? [] : [position.parentNamesHash]),
+    ...(names !== undefined
+      ? [parentNamesHash ?? null, names.map((name) => table.ref(name))]
+      : parentNamesHash === undefined
+        ? []
+        : [parentNamesHash]),
   ];
 };
 
-/** An entry as the cache file holds it, its state and tally decoded only when they are read. */
-interface OpenedFile {
-  readonly file: CachedFile;
+/** What the cache file holds for an entry `get` returned: its state, and where its tally is. */
+interface Held {
   readonly state: unknown;
-  readonly tally: EncodedTally;
+  readonly tallyStart: number;
+  readonly tallyEnd: number;
 }
 
-const decodeFile = (raw: unknown, decoder: Decoder): OpenedFile => {
-  if (!Array.isArray(raw) || (raw.length !== 9 && raw.length !== 10)) throw new Malformed();
-  const [
-    size,
-    mtimeMs,
-    ctimeMs,
-    hasTail,
-    offset,
-    guardLength,
-    guardHash,
-    state,
-    tally,
-    parentNamesHash,
-  ] = raw;
+const decodeFile = (
+  bytes: Buffer,
+  [start, end]: Range,
+  decoder: Decoder,
+): { file: CachedFile; held: Held } => {
+  const sumAt = end - SUM_BYTES;
+  const second = bytes.indexOf(9, start + 2);
+  const third = bytes.indexOf(9, second + 1);
+  const fourth = bytes.indexOf(9, third + 1);
+  if (second < 0 || third < 0 || fourth < 0 || fourth >= sumAt) throw new Malformed();
+  if (bytes.indexOf(9, fourth + 1) !== sumAt) throw new Malformed();
+  const text = (from: number, to: number): unknown => JSON.parse(bytes.toString("utf8", from, to));
+  const meta = text(second + 1, third);
+  const state = text(third + 1, fourth);
+  if (!Array.isArray(meta) || meta.length < 7 || meta.length > 9) throw new Malformed();
+  const [size, mtimeMs, ctimeMs, hasTail, offset, guardLength, guardHash, hash = null, rawNames] =
+    meta;
   if (
-    parentNamesHash !== undefined &&
-    (typeof parentNamesHash !== "string" || !/^[\da-f]{64}$/u.test(parentNamesHash))
+    (hash === null && meta.length === 8) ||
+    (hash !== null && (typeof hash !== "string" || !HEX64.test(hash)))
   ) {
     throw new Malformed();
   }
+  if (rawNames !== undefined && !Array.isArray(rawNames)) throw new Malformed();
+  const parentNamesHash: string | undefined = hash ?? undefined;
+  const names: string[] | undefined = rawNames?.map((name: unknown) => decoder.text(name));
   if (typeof mtimeMs !== "number" || typeof ctimeMs !== "number") throw new Malformed();
   if (hasTail !== 0 && hasTail !== 1) throw new Malformed();
   checkValue(state, decoder);
-  const encoded = checkTally(tally, decoder);
+  const held: Held = { state, tallyStart: fourth + 1, tallyEnd: sumAt };
+  const hasSessions = checkTally(tallyOf(bytes, held), decoder).sessions.flat.length > 0;
   let decoded: { value: unknown } | undefined;
   let decodedTally: Tally | undefined;
-  const strings = decoder.strings;
+  const { strings } = decoder;
   const file: CachedFile = {
     size: decoder.count(size),
     mtimeMs,
     ctimeMs,
     hasTail: hasTail === 1,
+    hasSessions,
     position: {
       offset: decoder.count(offset),
       guardLength: decoder.count(guardLength),
       guardHash: decoder.count(guardHash),
       ...(parentNamesHash === undefined ? {} : { parentNamesHash }),
+      ...(names === undefined ? {} : { names }),
       get state() {
         decoded ??= { value: decodeValue(state, strings) };
         return decoded.value;
       },
     },
     get tally() {
-      decodedTally ??= decodeTally(encoded, strings);
+      decodedTally ??= decodeTally(checkTally(tallyOf(bytes, held), decoder), strings);
       return decodedTally;
     },
   };
-  return { file, state, tally: encoded };
+  return { file, held };
 };
 
-/** The cache file's document, when it is one this tool saved for this format. */
-interface Document {
-  readonly salt: string;
+/** The raw tally an entry's line holds, which `get` already checked. */
+const tallyOf = (bytes: Buffer, { tallyStart, tallyEnd }: Held): unknown =>
+  JSON.parse(bytes.toString("utf8", tallyStart, tallyEnd));
+
+const parseParent = (raw: unknown): ParentContext | undefined => {
+  if (!Array.isArray(raw) || raw.length !== 3) return undefined;
+  const [stamp, hash, names]: unknown[] = raw;
+  if (
+    typeof stamp === "string" &&
+    typeof hash === "string" &&
+    HEX64.test(hash) &&
+    Array.isArray(names) &&
+    names.every((name): name is string => typeof name === "string")
+  )
+    return { stamp, hash, names: new Set(names) };
+  return undefined;
+};
+
+// A sidecar encodes as [stamp] or [stamp, threadId, agent, parent].
+const parseSidecar = (raw: unknown): SidecarEntry | undefined => {
+  if (!Array.isArray(raw) || (raw.length !== 1 && raw.length !== 4)) return undefined;
+  const [stamp, threadId, agent, parent]: unknown[] = raw;
+  if (typeof stamp !== "string") return undefined;
+  if (raw.length === 1) return { stamp };
+  if ([threadId, agent, parent].every((id) => typeof id === "string"))
+    return {
+      stamp,
+      fact: {
+        type: "usage-agent",
+        threadId: threadId as string,
+        agent: agent as string,
+        parent: parent as string,
+      },
+    };
+  return undefined;
+};
+
+/** What a cache file holds, read as far as its lines hold up. */
+interface Stored {
+  /** The file's bytes, which entries' tallies are read from for as long as the cache is open. */
+  bytes: Buffer;
+  /** The file's inode and size when read, to tell whether another process changed it since. */
+  ino: number | undefined;
+  size: number | undefined;
+  salt: string | undefined;
+  generation: string;
   readonly strings: string[];
-  readonly files: Record<string, unknown>;
-  readonly parents?: Record<string, unknown>;
+  readonly ranges: Record<Kind, Map<string, Range>>;
+  readonly parents: Map<string, ParentContext>;
+  readonly sidecars: Map<string, SidecarEntry>;
+  /** Bytes of the header, the `S` lines and the lines that are not superseded or deleted. */
+  live: number;
+  /** Whether reading stopped before the end, or the file is not this tool's: save rewrites it. */
+  mustCompact: boolean;
 }
 
-const readDocument = async (
-  file: string,
-  tool: string,
-  fingerprint: string,
-): Promise<Document | undefined> => {
+const readStored = async (file: string, tool: string, fingerprint: string): Promise<Stored> => {
+  const stored: Stored = {
+    bytes: Buffer.alloc(0),
+    ino: undefined,
+    size: undefined,
+    salt: undefined,
+    generation: "",
+    strings: [],
+    ranges: { F: new Map(), P: new Map(), C: new Map() },
+    parents: new Map(),
+    sidecars: new Map(),
+    live: 0,
+    mustCompact: true,
+  };
+  let bytes: Buffer;
+  let ino: number;
+  let size: number;
   try {
-    const stored = storedDocument(await readFile(file));
-    if (isRecord(stored) && stored.tool === tool && stored.format === fingerprint) {
-      const { salt, strings, files, parents } = stored;
-      if (
-        typeof salt === "string" &&
-        Array.isArray(strings) &&
-        strings.every((text): text is string => typeof text === "string") &&
-        isRecord(files) &&
-        (parents === undefined || isRecord(parents))
-      )
-        return { salt, strings, files, ...(parents === undefined ? {} : { parents }) };
+    const handle = await open(file, "r");
+    try {
+      ({ ino, size } = await handle.stat());
+      bytes = await handle.readFile();
+    } finally {
+      await handle.close();
     }
   } catch {
-    // Missing, unreadable, or nested too deep to parse, which nothing loadsheet saved is.
+    return stored;
   }
-  return undefined;
+  const headerEnd = bytes.indexOf(10);
+  const fields = headerEnd < 0 ? [] : bytes.toString("utf8", 0, headerEnd).split("\t");
+  const [magic, layout, json, sum] = fields;
+  if (
+    fields.length !== 4 ||
+    magic !== MAGIC ||
+    layout !== String(CACHE_LAYOUT) ||
+    sum !== sha256(bytes.subarray(0, headerEnd - SUM_BYTES))
+  ) {
+    return stored;
+  }
+  const header = parseJson(json!);
+  if (
+    !isRecord(header) ||
+    header.tool !== tool ||
+    header.format !== fingerprint ||
+    typeof header.salt !== "string" ||
+    typeof header.generation !== "string" ||
+    !HEX32.test(header.generation)
+  ) {
+    return stored;
+  }
+  const { generation, salt } = header;
+  Object.assign(stored, { bytes, ino, size, salt, generation, mustCompact: false });
+  stored.live = headerEnd + 1;
+  let at = headerEnd + 1;
+  walk: while (at < bytes.length) {
+    const end = bytes.indexOf(10, at);
+    const sumAt = end < 0 ? -1 : bytes.lastIndexOf(9, end - 1);
+    if (
+      sumAt < at + 2 ||
+      end - sumAt !== SUM_BYTES ||
+      bytes[at + 1] !== 9 ||
+      createHash("sha256")
+        .update(`${generation}\t`)
+        .update(bytes.subarray(at, sumAt))
+        .digest("hex") !== bytes.toString("latin1", sumAt + 1, end)
+    ) {
+      break;
+    }
+    const kind = String.fromCharCode(bytes[at]!);
+    const range: Range = [at, end];
+    if (kind === "F") {
+      // Nothing but the key is read: `get` parses the rest.
+      const keyEnd = bytes.indexOf(9, at + 2);
+      if (keyEnd < 0 || keyEnd > sumAt) break;
+      stored.ranges.F.set(bytes.toString("utf8", at + 2, keyEnd), range);
+      at = end + 1;
+      continue;
+    }
+    const text = bytes.toString("utf8", at + 2, sumAt);
+    const split = text.indexOf("\t");
+    const first = text.slice(0, split);
+    const rest = text.slice(split + 1);
+    switch (kind) {
+      case "S": {
+        const items = first === String(stored.strings.length) ? parseJson(rest) : undefined;
+        if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) break walk;
+        for (const item of items) stored.strings.push(item);
+        stored.live += end - range[0] + 1;
+        break;
+      }
+      case "P": {
+        const value = parseParent(parseJson(rest));
+        if (value === undefined) break;
+        stored.ranges.P.set(first, range);
+        stored.parents.set(first, value);
+        break;
+      }
+      case "C": {
+        const value = parseSidecar(parseJson(rest));
+        if (value === undefined) break;
+        stored.ranges.C.set(first, range);
+        stored.sidecars.set(first, value);
+        break;
+      }
+      case "D": {
+        if (first !== "F" && first !== "P" && first !== "C") break walk;
+        stored.ranges[first].delete(rest);
+        if (first === "P") stored.parents.delete(rest);
+        if (first === "C") stored.sidecars.delete(rest);
+        break;
+      }
+      default:
+        break walk;
+    }
+    at = end + 1;
+  }
+  // Reading stopped before the end of the file.
+  stored.mustCompact = at < bytes.length;
+  for (const ranges of Object.values(stored.ranges))
+    for (const [from, to] of ranges.values()) stored.live += to - from + 1;
+  return stored;
 };
 
 /**
@@ -311,48 +492,141 @@ export const openCache = async (
   tool: string,
   format: TranscriptFormat<unknown>,
 ): Promise<HarnessCache> => {
-  const file = join(dir, `${harness.replace(/[^\w.-]/gu, "_")}.json`);
+  const name = harness.replace(/[^\w.-]/gu, "_");
+  const file = join(dir, `${name}.cache`);
   const fingerprint = formatFingerprint(format);
-  const stored = await readDocument(file, tool, fingerprint);
-  const entries = new Map(Object.entries(stored?.files ?? {}));
-  const parents = new Map<string, ParentContext>();
-  for (const [key, entry] of Object.entries(stored?.parents ?? {})) {
-    if (!Array.isArray(entry) || entry.length !== 3) continue;
-    const [stamp, hash, names]: unknown[] = entry;
-    if (
-      typeof stamp === "string" &&
-      typeof hash === "string" &&
-      /^[\da-f]{64}$/u.test(hash) &&
-      Array.isArray(names) &&
-      names.every((name): name is string => typeof name === "string")
-    )
-      parents.set(key, { stamp, hash, names: new Set(names) });
-  }
-  const decoder = new Decoder(stored?.strings ?? []);
-  const salt = stored?.salt;
+  const stored = await readStored(file, tool, fingerprint);
+  const { bytes, ranges, parents, sidecars, mustCompact } = stored;
+  const decoder = new Decoder(stored.strings);
   // A fresh salt per cold cache, so keys cannot be matched against a guessed path's hash.
-  const keySalt = salt ?? randomBytes(16).toString("hex");
+  const keySalt = stored.salt ?? randomBytes(16).toString("hex");
 
   /** Entries decoded by `get`, null when malformed. */
   const opened = new Map<string, CachedFile | null>();
   /** What the cache file holds for each CachedFile `get` returned, to sum and save it as it is. */
-  const held = new WeakMap<CachedFile, OpenedFile>();
+  const held = new WeakMap<CachedFile, Held>();
+  /** The document's table, which the files read in this run are encoded into as they arrive. */
+  const table = StringTable.from(stored.strings);
+  /** The tally `keep` encoded into `table` for each CachedFile it returned. */
+  const kept = new WeakMap<CachedFile, unknown[]>();
 
-  const unchanged = (next: ReadonlyMap<string, CachedFile>) => {
-    if (salt === undefined || next.size !== entries.size) return false;
-    for (const [key, entry] of next) if (opened.get(key) !== entry) return false;
-    return true;
+  /** An entry's state and tally encoded into `target`, a table that holds `table`'s strings or none. */
+  const encodeEntry = (entry: CachedFile, target: StringTable) => {
+    const from = held.get(entry);
+    if (from) {
+      return {
+        state: retable(from.state, decoder.strings, target),
+        tally: retableTally(checkTally(tallyOf(bytes, from), decoder), decoder.strings, target),
+      };
+    }
+    const raw = kept.get(entry);
+    return {
+      state: encodeValue(entry.position.state, target),
+      tally: raw
+        ? target === table
+          ? raw
+          : retableTally(openTally(raw, table.strings), table.strings, target)
+        : encodeTally(entry.tally, target),
+    };
+  };
+
+  const fileBody = (key: string, entry: CachedFile, target: StringTable) => {
+    const { state, tally } = encodeEntry(entry, target);
+    return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
+  };
+  const parentBody = (key: string, { stamp, hash, names }: ParentContext) =>
+    `P\t${key}\t${JSON.stringify([stamp, hash, [...names]])}`;
+  const sidecarBody = (key: string, { stamp, fact }: SidecarEntry) =>
+    `C\t${key}\t${JSON.stringify(fact ? [stamp, fact.threadId, fact.agent, fact.parent] : [stamp])}`;
+
+  /** Whether the live line at `range` has this text, its sum aside. */
+  const sameBody = ([start, end]: Range, body: string) => {
+    const text = Buffer.from(body);
+    return (
+      end - SUM_BYTES - start === text.length && bytes.subarray(start, end - SUM_BYTES).equals(text)
+    );
+  };
+
+  const header = (generation: string) => {
+    const text = `${MAGIC}\t${CACHE_LAYOUT}\t${JSON.stringify({ tool, format: fingerprint, salt: keySalt, generation })}`;
+    return `${text}\t${sha256(text)}\n`;
+  };
+
+  /** Writes the cache anew, with only what `next` and the parents and sidecars hold. */
+  const compact = async (
+    next: ReadonlyMap<string, CachedFile>,
+    nextParents: ReadonlyMap<string, ParentContext>,
+    nextSidecars: ReadonlyMap<string, SidecarEntry>,
+  ) => {
+    const generation = randomBytes(16).toString("hex");
+    const target = new StringTable();
+    const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      // A directory that was already there keeps its mode, so the names in it could be listed.
+      await chmod(dir, 0o700);
+      const handle = await open(temporary, "w", 0o600);
+      try {
+        let pending = header(generation);
+        let chunk: string[] = [];
+        let size = 0;
+        let written = 0;
+        const flush = async () => {
+          const fresh = target.strings.slice(written);
+          if (fresh.length > 0)
+            pending += lineOf(generation, `S\t${written}\t${JSON.stringify(fresh)}`);
+          written = target.strings.length;
+          await handle.writeFile(Buffer.from(pending + chunk.join("")));
+          pending = "";
+          chunk = [];
+          size = 0;
+        };
+        const add = async (body: string) => {
+          const line = lineOf(generation, body);
+          chunk.push(line);
+          size += line.length;
+          if (size >= CHUNK_BYTES) await flush();
+        };
+        for (const [key, entry] of next) await add(fileBody(key, entry, target));
+        for (const [key, context] of nextParents) await add(parentBody(key, context));
+        for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry));
+        await flush();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, file);
+      // Layout 24 kept the cache in `<harness>.json`.
+      await rm(join(dir, `${name}.json`), { force: true });
+    } catch {
+      await rm(temporary, { force: true }).catch(() => undefined);
+    }
   };
 
   return {
     key: (path) => sha256(`${keySalt}\u0000${path}`),
     getParent: (key) => parents.get(key),
+    getSidecar: (key) => sidecars.get(key),
+    keep(file, tally, strings) {
+      const raw = retableTally(tally, strings, table);
+      let decoded: Tally | undefined;
+      const entry: CachedFile = {
+        ...file,
+        hasSessions: tally.sessions.flat.length > 0,
+        get tally() {
+          decoded ??= decodeTally(openTally(raw, table.strings), table.strings);
+          return decoded;
+        },
+      };
+      kept.set(entry, raw);
+      return entry;
+    },
     get(key) {
       let entry = opened.get(key);
-      if (entry === undefined && entries.has(key)) {
+      const range = ranges.F.get(key);
+      if (entry === undefined && range) {
         try {
-          const decoded = decodeFile(entries.get(key), decoder);
-          held.set(decoded.file, decoded);
+          const decoded = decodeFile(bytes, range, decoder);
+          held.set(decoded.file, decoded.held);
           entry = decoded.file;
         } catch {
           // Malformed: read the transcript again, as if it were not cached.
@@ -365,62 +639,78 @@ export const openCache = async (
     sum(files, window, usageWindow) {
       const sum = new Accumulator(window, usageWindow);
       for (const entry of files) {
-        const encoded = held.get(entry)?.tally;
-        if (encoded) addTally(sum, encoded, decoder.strings);
-        else sum.tally(entry.tally);
+        const cached = held.get(entry);
+        // `get` checked these bytes, so the sum builds the tally without checking them again.
+        if (cached) {
+          const raw = tallyOf(bytes, cached) as unknown[];
+          addTally(sum, openTally(raw, decoder.strings), decoder.strings);
+        } else sum.tally(entry.tally);
       }
       return sum.result();
     },
-    async save(next, nextParents = new Map<string, ParentContext>()) {
-      if (
-        unchanged(next) &&
-        nextParents.size === parents.size &&
-        [...nextParents].every(([key, context]) => parents.get(key) === context)
-      )
-        return;
-      const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    async save(
+      next,
+      nextParents = new Map<string, ParentContext>(),
+      nextSidecars = new Map<string, SidecarEntry>(),
+    ) {
       try {
-        const table = new StringTable();
-        const files: Record<string, unknown> = {};
-        for (const [key, entry] of next) {
-          const opened = held.get(entry);
-          files[key] = opened
-            ? encodeFile(
-                entry,
-                retable(opened.state, decoder.strings, table),
-                retableTally(opened.tally, decoder.strings, table),
-              )
-            : encodeFile(
-                entry,
-                encodeValue(entry.position.state, table),
-                encodeTally(entry.tally, table),
-              );
+        const bodies: string[] = [];
+        let dead = stored.mustCompact ? 0 : bytes.length - stored.live;
+        let deleted = 0;
+        const put = (kind: Kind, key: string, body: string) => {
+          const range = ranges[kind].get(key);
+          if (range && sameBody(range, body)) return;
+          if (range) dead += range[1] - range[0] + 1;
+          bodies.push(body);
+        };
+        const drop = (kind: Kind, key: string) => {
+          const [start, end] = ranges[kind].get(key)!;
+          dead += end - start + 1;
+          const body = `D\t${kind}\t${key}`;
+          deleted += body.length + SUM_BYTES + 1;
+          bodies.push(body);
+        };
+        if (!mustCompact) {
+          for (const [key, entry] of next) {
+            if (opened.get(key) !== entry) put("F", key, fileBody(key, entry, table));
+          }
+          for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
+          for (const [key, context] of nextParents) {
+            if (parents.get(key) !== context) put("P", key, parentBody(key, context));
+          }
+          for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
+          for (const [key, entry] of nextSidecars) {
+            if (sidecars.get(key) !== entry) put("C", key, sidecarBody(key, entry));
+          }
+          for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
         }
-        const document = JSON.stringify({
-          tool,
-          format: fingerprint,
-          salt: keySalt,
-          strings: table.strings,
-          files,
-          ...(nextParents.size === 0
-            ? {}
-            : {
-                parents: Object.fromEntries(
-                  [...nextParents].map(([key, context]) => [
-                    key,
-                    [context.stamp, context.hash, [...context.names]],
-                  ]),
-                ),
-              }),
-        });
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        // A directory that was already there keeps its mode, so the names in it could be listed.
-        await chmod(dir, 0o700);
-        await writeFile(temporary, storedText(document), { mode: 0o600 });
-        await rename(temporary, file);
+        const grown = table.strings.length > stored.strings.length;
+        if (bodies.length === 0 && !grown && !mustCompact) return;
+        let appended = false;
+        if (!mustCompact) {
+          if (grown) {
+            const fresh = table.strings.slice(stored.strings.length);
+            bodies.unshift(`S\t${stored.strings.length}\t${JSON.stringify(fresh)}`);
+          }
+          const batch = Buffer.from(bodies.map((body) => lineOf(stored.generation, body)).join(""));
+          if ((dead + deleted) * 2 <= bytes.length + batch.length) {
+            const handle = await open(file, "a", 0o600);
+            try {
+              const { ino, size } = await handle.stat();
+              if (ino === stored.ino && size === stored.size) {
+                // One write on an O_APPEND descriptor, so another process's lines stay whole. A
+                // short write leaves a torn last line, which the next open compacts.
+                await handle.write(batch);
+                appended = true;
+              }
+            } finally {
+              await handle.close();
+            }
+          }
+        }
+        if (!appended) await compact(next, nextParents, nextSidecars);
       } catch {
         // The cache only saves time: a run that cannot write it still returns its Scan.
-        await rm(temporary, { force: true }).catch(() => undefined);
       }
     },
   };

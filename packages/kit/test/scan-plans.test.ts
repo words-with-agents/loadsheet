@@ -1,0 +1,182 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import type { Fact, MachineReader, TranscriptFormat } from "../src/index.ts";
+import { foldFacts } from "../src/index.ts";
+import { openCache } from "../src/node/cache.ts";
+import { StringTable } from "../src/node/cache-table.ts";
+import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
+import {
+  planTranscripts,
+  readPlans,
+  summedTallies,
+  type TranscriptPlan,
+} from "../src/node/scan-plans.ts";
+import { readTranscriptTally, type TranscriptPool } from "../src/node/workers.ts";
+
+// One line per Fact: a title, a subagent's type, a day's session or a use of an item.
+const format: TranscriptFormat<object> = {
+  markers: ['"t":"'],
+  initial: () => ({}),
+  parse(line): Fact[] {
+    const value = JSON.parse(line) as Record<string, string>;
+    switch (value.t) {
+      case "title":
+        return [{ type: "usage-title", threadId: "thread", title: value.text! }];
+      case "agent":
+        return [
+          { type: "usage-agent", threadId: "thread", agent: "agent", agentType: value.text! },
+        ];
+      case "session":
+        return [{ type: "session", day: value.text!, via: "cli" }];
+      default:
+        return [{ type: "used", day: "2026-11-20", via: "cli", item: value.text!, by: "model" }];
+    }
+  },
+};
+
+const machine = {
+  home: (place) => `${place.home}/.fake`,
+  sources: () => [],
+  roots: (place) => [`${place.home}/.fake/sessions`],
+  inventory: async () => [],
+  transcripts: format,
+} as MachineReader<object>;
+
+const WINDOW = ["2026-11-14", "2026-11-24"] as const;
+const SINCE = { listMs: 0, windowMs: 0 };
+const FILES = 6;
+
+let home: string;
+let cacheDir: string;
+
+beforeEach(async () => {
+  home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-plans-"));
+  cacheDir = NodePath.join(home, "cache");
+  await NodeFSP.mkdir(`${home}/.fake/sessions`, { recursive: true });
+  // Every file names the same thread and subagent, each its own title and type.
+  for (let index = 0; index < FILES; index += 1) {
+    const lines = [
+      { t: "session", text: "2026-11-20" },
+      { t: "title", text: `title ${index}` },
+      { t: "agent", text: `type ${index}` },
+      ...Array.from({ length: index + 1 }, () => ({ t: "use", text: "skill:a" })),
+    ];
+    await NodeFSP.writeFile(
+      `${home}/.fake/sessions/${index}.jsonl`,
+      `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+    );
+  }
+});
+
+afterEach(async () => {
+  await NodeFSP.rm(home, { recursive: true, force: true });
+});
+
+const plan = async (cache: string | false): Promise<TranscriptPlan> => {
+  const planned = await planTranscripts(
+    machine,
+    "fake",
+    { home, env: {} },
+    SINCE,
+    { tool: "loadsheet@0.0.0-test", cacheDir: cache, concurrency: 4 },
+    Promise.resolve(undefined),
+  );
+  return planned!;
+};
+
+/** A pool on this thread whose reads end in the order of `delays`, by file name, whatever the order they started in. */
+const poolEnding = (delays: ReadonlyMap<string, number>): TranscriptPool => ({
+  size: 1,
+  grow: () => undefined,
+  read: async (job) => {
+    await new Promise((resolve) => setTimeout(resolve, delays.get(NodePath.basename(job.path))));
+    return readTranscriptTally(format, job);
+  },
+  parent: () => Promise.reject(new Error("no parents here")),
+  close: async () => undefined,
+});
+
+const read = async (cache: string | false, endingOrder: readonly number[]) => {
+  const planned = await plan(cache);
+  const delays = new Map(endingOrder.map((file, rank) => [`${file}.jsonl`, rank * 15]));
+  await readPlans([planned], {
+    concurrency: 4,
+    pool: poolEnding(delays),
+    place: { home, env: {} },
+    window: WINDOW,
+    usageWindow: WINDOW,
+  });
+  return planned;
+};
+
+const ascending = Array.from({ length: FILES }, (_, index) => index);
+
+describe("reads summed as they arrive", () => {
+  it.each([
+    ["with a cache", () => cacheDir],
+    ["without one (--no-cache)", () => false as const],
+  ])("give the same sum whatever order they end in, %s", async (_, where) => {
+    const forward = await read(where(), ascending);
+    const backward = await read(where(), ascending.toReversed());
+    const shuffled = await read(where(), [3, 0, 5, 1, 4, 2]);
+    const sums = [forward, backward, shuffled].map((planned) =>
+      summedTallies(planned, WINDOW, WINDOW),
+    );
+    expect(sums[1]).toEqual(sums[0]);
+    expect(sums[2]).toEqual(sums[0]);
+    const usage = sums[0]!.flatMap(({ usage }) => (usage ? [usage] : []))[0]!;
+    // The file listed last has the last word on the title and the type, as if read after the others.
+    const last = forward.toRead.reduce((a, b) => (b.order > a.order ? b : a));
+    const index = Number(NodePath.basename(last.file.path, ".jsonl"));
+    expect(usage.titles).toEqual([{ harness: "fake", id: "thread", title: `title ${index}` }]);
+    expect(usage.agents).toEqual([
+      { harness: "fake", id: "thread", agent: "agent", type: `type ${index}` },
+    ]);
+    const uses = sums[0]!
+      .flatMap(({ cells }) => cells)
+      .reduce((sum, cell) => sum + cell.byModel, 0);
+    expect(uses).toBe((FILES * (FILES + 1)) / 2);
+  });
+
+  it("keep the files encoded for the cache, which a later run reads as the Tallies they were", async () => {
+    const first = await read(cacheDir, [4, 2, 0, 5, 1, 3]);
+    expect(first.kept.size).toBe(FILES);
+    const cache = first.cache!;
+    await cache.save(first.kept);
+    const again = await openCache(cacheDir, "fake", "loadsheet@0.0.0-test", format);
+    for (const [key, entry] of first.kept) {
+      expect(again.get(key)).toEqual(entry);
+    }
+    const warm = await plan(cacheDir);
+    expect(warm.toRead).toHaveLength(0);
+    expect(summedTallies(warm, WINDOW, WINDOW)).toEqual(summedTallies(first, WINDOW, WINDOW));
+  });
+});
+
+describe("a read of part of a file, encoded", () => {
+  it("keeps the lengths a turn passed in it, though it starts after the first", () => {
+    // A turn that ran 20 s before this read and 70 s in it passes 30 s and 60 s here, not 0 s.
+    const tally = foldFacts("fake", [
+      {
+        type: "usage-turn",
+        day: "2026-11-20",
+        via: "cli",
+        project: "p",
+        thread: "main",
+        turns: 0,
+        interrupted: 0,
+        timed: 0,
+        durationMs: 70_000,
+        toolCalls: 0,
+        withSubagents: 0,
+        longer: [1, 2],
+      },
+    ]);
+    expect(tally.usage?.turns?.[0]?.longer?.slice(0, 3)).toEqual([0, 1, 1]);
+    const table = new StringTable();
+    const opened = openTally(encodeTally(tally, table), table.strings);
+    expect(decodeTally(opened, table.strings)).toEqual(tally);
+  });
+});

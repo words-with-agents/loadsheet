@@ -189,15 +189,51 @@ const appendTranscript = async (home: string, sid: string, text: string, mtime: 
   await NodeFSP.utimes(path, mtime, mtime);
 };
 
-/** A cache file's document. */
-const readStored = async (file: string) => JSON.parse(await NodeFSP.readFile(file, "utf8")).doc;
+const sumOf = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
-/** A cache file holding `doc`, with the sum of its text as loadsheet would write, or `sum`. */
-const writeStored = async (file: string, doc: unknown, sum?: string) => {
-  const text = JSON.stringify(doc);
-  sum ??= NodeCrypto.createHash("sha256").update(text).digest("hex");
-  const { layout } = JSON.parse(await NodeFSP.readFile(file, "utf8")) as { layout: number };
-  await NodeFSP.writeFile(file, `{"layout":${layout},"sum":"${sum}","doc":${text}}`);
+/** A cache file's lines, their fields split by tab. */
+const readLines = async (file: string) =>
+  (await NodeFSP.readFile(file, "utf8"))
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => line.split("\t"));
+
+/**
+ * Rewrites a cache file through `edit`, which gets its lines without their sums and the strings the
+ * `S` lines hold. Every sum is recomputed as loadsheet would, unless `keepSums`, which leaves each
+ * line the sum it had.
+ */
+const editCache = async (
+  file: string,
+  edit: (lines: string[][], strings: string[]) => void,
+  keepSums = false,
+) => {
+  const all = await readLines(file);
+  const sums = all.map((fields) => fields.at(-1)!);
+  const lines = all.map((fields) => fields.slice(0, -1));
+  const { generation } = JSON.parse(lines[0]![2]!) as { generation: string };
+  const strings = lines
+    .filter((fields) => fields[0] === "S")
+    .flatMap((fields) => JSON.parse(fields[2]!) as string[]);
+  edit(lines, strings);
+  await NodeFSP.writeFile(
+    file,
+    lines
+      .map((fields, index) => {
+        const text = fields.join("\t");
+        const sum = keepSums ? sums[index]! : sumOf(index === 0 ? text : `${generation}\t${text}`);
+        return `${text}\t${sum}\n`;
+      })
+      .join(""),
+  );
+};
+
+/** The first `F` line's field `at` (2 meta, 3 state, 4 tally), parsed, then written back as JSON. */
+const editEntry = (lines: string[][], at: number, edit: (value: unknown[]) => void) => {
+  const line = lines.find((fields) => fields[0] === "F")!;
+  const value = JSON.parse(line[at]!) as unknown[];
+  edit(value);
+  line[at] = JSON.stringify(value);
 };
 
 const scan = (home: string, cacheDir: string | false, tool = "loadsheet@0.0.0-test") =>
@@ -636,14 +672,17 @@ describe("the scan cache", () => {
     const home = await makeHome("edited", SESSIONS.slice(0, 1));
     await scan(home, cacheDir());
     // The cached state forgets that the session was measured; resuming would measure it again.
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const { sum } = JSON.parse(await NodeFSP.readFile(file, "utf8")) as { sum: string };
-    const stored = await readStored(file);
-    const state = (Object.values(stored.files)[0] as unknown[])[7] as unknown[];
-    const measured = state.indexOf(stored.strings.indexOf("measured")) + 1;
-    expect(state[measured]).toBe(true);
-    state[measured] = false;
-    await writeStored(file, stored, sum);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(
+      file,
+      (lines, strings) =>
+        editEntry(lines, 3, (state) => {
+          const measured = state.indexOf(strings.indexOf("measured")) + 1;
+          expect(state[measured]).toBe(true);
+          state[measured] = false;
+        }),
+      true,
+    );
 
     const sid = SESSIONS[0]!.sid;
     await appendTranscript(home, sid, `${JSON.stringify({ t: "usage", sid, tokens: 9 })}\n`, LATER);
@@ -656,11 +695,12 @@ describe("the scan cache", () => {
     const home = await makeHome("bad-state", SESSIONS.slice(0, 1));
     await scan(home, cacheDir());
     // The cached state's `listed` becomes null, so the next list line throws in the parser.
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const stored = await readStored(file);
-    const state = (Object.values(stored.files)[0] as unknown[])[7] as unknown[];
-    state[state.indexOf(stored.strings.indexOf("listed")) + 1] = null;
-    await writeStored(file, stored);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(file, (lines, strings) =>
+      editEntry(lines, 3, (state) => {
+        state[state.indexOf(strings.indexOf("listed")) + 1] = null;
+      }),
+    );
 
     const sid = SESSIONS[0]!.sid;
     const list = { t: "list", sid, items: [{ id: "skill:alpha", chars: 30, bare: false }] };
@@ -693,7 +733,7 @@ describe("the scan cache", () => {
   it("leaves the cache file alone on a run that read nothing", async () => {
     const home = await makeHome("idle", SESSIONS);
     await scan(home, cacheDir());
-    const file = NodePath.join(cacheDir(), "fake.json");
+    const file = NodePath.join(cacheDir(), "fake.cache");
     const before = await NodeFSP.stat(file);
 
     parsed = 0;
@@ -705,19 +745,24 @@ describe("the scan cache", () => {
 
     await NodeFSP.rm(transcriptPath(home, SESSIONS[2]!.sid));
     await scan(home, cacheDir());
-    expect((await NodeFSP.stat(file)).ino).not.toBe(before.ino);
+    // The entry is dropped by a line appended to the file.
+    const dropped = await NodeFSP.stat(file);
+    expect(dropped.ino).toBe(before.ino);
+    expect(dropped.size).toBeGreaterThan(before.size);
+    expect((await readLines(file)).at(-1)!.slice(0, 2)).toEqual(["D", "F"]);
   });
 
   it("reads again the one transcript whose cache entry is damaged", async () => {
     const home = await makeHome("damaged", SESSIONS);
     const expected = await cold(home);
     await scan(home, cacheDir());
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const stored = await readStored(file);
-    const keys = Object.keys(stored.files);
-    expect(keys).toHaveLength(SESSIONS.length);
-    stored.files[keys[0]!][8] = [[], [0, 0, 0, [stored.strings.length, 1, 0, 0, 0, 0]], [], []];
-    await writeStored(file, stored);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(file, (lines, strings) => {
+      expect(lines.filter((fields) => fields[0] === "F")).toHaveLength(SESSIONS.length);
+      editEntry(lines, 4, (tally) => {
+        tally.splice(0, 4, [], [0, 0, 0, [strings.length, 1, 0, 0, 0, 0]], [], []);
+      });
+    });
 
     parsed = 0;
     expect(await scan(home, cacheDir())).toEqual(expected);
@@ -972,5 +1017,178 @@ describe("usage history", () => {
     expect(result.usage!.sessions.map((cell) => cell.day)).toEqual(["2026-11-22"]);
     expect(result.usage!.tokens.map((cell) => cell.day)).toEqual(["2026-11-22"]);
     expect(result.sessions.map((cell) => cell.day)).toEqual(["2026-11-22"]);
+  });
+});
+
+describe("a parent transcript's names", () => {
+  // The fake harness, where a subagent's `call` names a tool its parent's `names` lines verify.
+  let collected = 0;
+  const base = fake.machine!.transcripts!;
+  const nested: Harness<FakeState> = defineHarness({
+    ...fake,
+    machine: {
+      ...fake.machine!,
+      transcripts: {
+        ...base,
+        parse(line, state, place, parentNames): readonly Fact[] {
+          const value = JSON.parse(line) as { t?: string; name?: string };
+          if (value.t !== "call") return base.parse(line, state, place, parentNames);
+          parsed += 1;
+          if (state.day === undefined || state.via === undefined) return [];
+          const verified = value.name !== undefined && parentNames?.has(value.name);
+          const item = verified ? `mcp:${value.name}` : "mcp:unverified";
+          // Listed too: a Scan keeps no cell of an item nothing lists.
+          const at = { day: state.day, via: state.via, item };
+          return [
+            { type: "listed", ...at, chars: 0, bare: false },
+            { type: "used", ...at, by: "model" },
+          ];
+        },
+        parent: {
+          path: (child) => {
+            const match = /^(.*)\/subagents\/[^/]+\.jsonl$/u.exec(child);
+            return match ? `${match[1]}.jsonl` : undefined;
+          },
+          markers: ['"names"'],
+          collect(line, names) {
+            collected += 1;
+            for (const name of (JSON.parse(line) as { names: string[] }).names) names.add(name);
+          },
+        },
+      },
+    },
+  });
+  const scanNested = (home: string, cacheDir: string | false) =>
+    scanMachine({
+      harnesses: [nested],
+      days: DAYS,
+      tool: "loadsheet@0.0.0-test",
+      machine: "test-machine",
+      now: NOW,
+      place: { home, env: {} },
+      cacheDir,
+    });
+  const json = (lines: unknown[]) => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+  const start = { t: "start", day: "2026-11-23", via: "cli" };
+  const sid = "sid-parent-private";
+  const parentPath = (home: string) => transcriptPath(home, sid);
+  const write = async (path: string, text: string, mtime = RECENT) => {
+    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+    await NodeFSP.writeFile(path, text);
+    await NodeFSP.utimes(path, mtime, mtime);
+  };
+  const append = async (path: string, text: string) => {
+    await NodeFSP.appendFile(path, text);
+    await NodeFSP.utimes(path, LATER, LATER);
+  };
+  /** A parent that verifies `files`, and two subagents that call `files` and `search`. */
+  const makeNested = async (parent = json([start, { t: "names", names: ["files"] }])) => {
+    const home = NodePath.join(tmp, "home-nested-private");
+    const subagents = `${home}/.fake/sessions/project-private/${sid}/subagents`;
+    await write(parentPath(home), parent);
+    for (const [agent, name] of [
+      ["a", "files"],
+      ["b", "search"],
+    ])
+      await write(`${subagents}/agent-${agent}.jsonl`, json([start, { t: "call", name }]));
+    return home;
+  };
+  const items = (result: Scan) =>
+    result.cells.flatMap((cell) => (cell.item.startsWith("mcp:") ? [cell.item] : [])).sort();
+  const cacheDir = () => NodePath.join(tmp, "cache");
+
+  beforeEach(() => {
+    collected = 0;
+  });
+
+  it("reads each parent once on a cold run, and nothing on a warm one", async () => {
+    const home = await makeNested();
+    const first = await scanNested(home, cacheDir());
+    expect(items(first)).toEqual(["mcp:files", "mcp:unverified"]);
+    expect(collected).toBe(1);
+    expect(first).toEqual(await scanNested(home, false));
+    collected = 0;
+    parsed = 0;
+    expect(await scanNested(home, cacheDir())).toEqual(first);
+    expect([collected, parsed]).toEqual([0, 0]);
+  });
+
+  it("resumes a grown parent and keeps its subagents when its names did not change", async () => {
+    const home = await makeNested();
+    await scanNested(home, cacheDir());
+    await append(parentPath(home), json([{ t: "text", text: CANARY }]));
+    collected = 0;
+    parsed = 0;
+    const grown = await scanNested(home, cacheDir());
+    // The new line alone is parsed: the subagents' entries still hold.
+    expect([collected, parsed]).toEqual([0, 1]);
+    expect(grown).toEqual(await scanNested(home, false));
+  });
+
+  it("reads again the subagents of a grown parent whose names changed", async () => {
+    const home = await makeNested();
+    await scanNested(home, cacheDir());
+    await append(parentPath(home), json([{ t: "names", names: ["search"] }]));
+    collected = 0;
+    parsed = 0;
+    const grown = await scanNested(home, cacheDir());
+    expect(items(grown)).toEqual(["mcp:files", "mcp:search"]);
+    // The parent's new line, and each subagent's two lines again.
+    expect([collected, parsed]).toEqual([1, 5]);
+    expect(grown).toEqual(await scanNested(home, false));
+    collected = 0;
+    parsed = 0;
+    expect(await scanNested(home, cacheDir())).toEqual(grown);
+    expect([collected, parsed]).toEqual([0, 0]);
+  });
+
+  it("counts the names of a parent's unterminated last line this run, and once it ends, keeps them", async () => {
+    const tail = JSON.stringify({ t: "names", names: ["search"] });
+    const home = await makeNested(json([start, { t: "names", names: ["files"] }]) + tail);
+    const first = await scanNested(home, cacheDir());
+    expect(items(first)).toEqual(["mcp:files", "mcp:search"]);
+    expect(first).toEqual(await scanNested(home, false));
+
+    await append(parentPath(home), "\n");
+    collected = 0;
+    parsed = 0;
+    const ended = await scanNested(home, cacheDir());
+    expect(ended).toEqual(first);
+    // The parent resumes at its last line, whose names its subagents already had.
+    expect([collected, parsed]).toEqual([1, 1]);
+    collected = 0;
+    parsed = 0;
+    expect(await scanNested(home, cacheDir())).toEqual(first);
+    expect([collected, parsed]).toEqual([0, 0]);
+  });
+
+  it("reads the names of a parent outside the files read, and again only once it changes", async () => {
+    const home = await makeNested();
+    await NodeFSP.utimes(parentPath(home), OLD, OLD);
+    const usageDays = (cache: string | false) =>
+      scanMachine({
+        harnesses: [nested],
+        days: DAYS,
+        usageDays: DAYS,
+        tool: "loadsheet@0.0.0-test",
+        machine: "test-machine",
+        now: NOW,
+        place: { home, env: {} },
+        cacheDir: cache,
+      });
+    const first = await usageDays(cacheDir());
+    expect(items(first)).toEqual(["mcp:files", "mcp:unverified"]);
+    expect(collected).toBe(1);
+    expect(first).toEqual(await usageDays(false));
+    collected = 0;
+    expect(await usageDays(cacheDir())).toEqual(first);
+    expect(collected).toBe(0);
+
+    await NodeFSP.appendFile(parentPath(home), json([{ t: "names", names: ["search"] }]));
+    await NodeFSP.utimes(parentPath(home), OLD, OLD);
+    collected = 0;
+    const changed = await usageDays(cacheDir());
+    expect(items(changed)).toEqual(["mcp:files", "mcp:search"]);
+    expect(collected).toBe(2);
   });
 });

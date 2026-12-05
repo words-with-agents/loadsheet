@@ -22,6 +22,16 @@ export class StringTable {
   readonly strings: string[] = [];
   readonly #index = new Map<string, number>();
 
+  /** A table holding `strings`, at the indices they have. */
+  static from(strings: readonly string[]): StringTable {
+    const table = new StringTable();
+    for (const text of strings) {
+      const index = table.strings.push(text) - 1;
+      if (!table.#index.has(text)) table.#index.set(text, index);
+    }
+    return table;
+  }
+
   ref(text: string): number {
     let index = this.#index.get(text);
     if (index === undefined) {
