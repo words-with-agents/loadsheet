@@ -189,15 +189,51 @@ const appendTranscript = async (home: string, sid: string, text: string, mtime: 
   await NodeFSP.utimes(path, mtime, mtime);
 };
 
-/** A cache file's document. */
-const readStored = async (file: string) => JSON.parse(await NodeFSP.readFile(file, "utf8")).doc;
+const sumOf = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
-/** A cache file holding `doc`, with the sum of its text as loadsheet would write, or `sum`. */
-const writeStored = async (file: string, doc: unknown, sum?: string) => {
-  const text = JSON.stringify(doc);
-  sum ??= NodeCrypto.createHash("sha256").update(text).digest("hex");
-  const { layout } = JSON.parse(await NodeFSP.readFile(file, "utf8")) as { layout: number };
-  await NodeFSP.writeFile(file, `{"layout":${layout},"sum":"${sum}","doc":${text}}`);
+/** A cache file's lines, their fields split by tab. */
+const readLines = async (file: string) =>
+  (await NodeFSP.readFile(file, "utf8"))
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => line.split("\t"));
+
+/**
+ * Rewrites a cache file through `edit`, which gets its lines without their sums and the strings the
+ * `S` lines hold. Every sum is recomputed as loadsheet would, unless `keepSums`, which leaves each
+ * line the sum it had.
+ */
+const editCache = async (
+  file: string,
+  edit: (lines: string[][], strings: string[]) => void,
+  keepSums = false,
+) => {
+  const all = await readLines(file);
+  const sums = all.map((fields) => fields.at(-1)!);
+  const lines = all.map((fields) => fields.slice(0, -1));
+  const { generation } = JSON.parse(lines[0]![2]!) as { generation: string };
+  const strings = lines
+    .filter((fields) => fields[0] === "S")
+    .flatMap((fields) => JSON.parse(fields[2]!) as string[]);
+  edit(lines, strings);
+  await NodeFSP.writeFile(
+    file,
+    lines
+      .map((fields, index) => {
+        const text = fields.join("\t");
+        const sum = keepSums ? sums[index]! : sumOf(index === 0 ? text : `${generation}\t${text}`);
+        return `${text}\t${sum}\n`;
+      })
+      .join(""),
+  );
+};
+
+/** The first `F` line's field `at` (2 meta, 3 state, 4 tally), parsed, then written back as JSON. */
+const editEntry = (lines: string[][], at: number, edit: (value: unknown[]) => void) => {
+  const line = lines.find((fields) => fields[0] === "F")!;
+  const value = JSON.parse(line[at]!) as unknown[];
+  edit(value);
+  line[at] = JSON.stringify(value);
 };
 
 const scan = (home: string, cacheDir: string | false, tool = "loadsheet@0.0.0-test") =>
@@ -636,14 +672,17 @@ describe("the scan cache", () => {
     const home = await makeHome("edited", SESSIONS.slice(0, 1));
     await scan(home, cacheDir());
     // The cached state forgets that the session was measured; resuming would measure it again.
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const { sum } = JSON.parse(await NodeFSP.readFile(file, "utf8")) as { sum: string };
-    const stored = await readStored(file);
-    const state = (Object.values(stored.files)[0] as unknown[])[7] as unknown[];
-    const measured = state.indexOf(stored.strings.indexOf("measured")) + 1;
-    expect(state[measured]).toBe(true);
-    state[measured] = false;
-    await writeStored(file, stored, sum);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(
+      file,
+      (lines, strings) =>
+        editEntry(lines, 3, (state) => {
+          const measured = state.indexOf(strings.indexOf("measured")) + 1;
+          expect(state[measured]).toBe(true);
+          state[measured] = false;
+        }),
+      true,
+    );
 
     const sid = SESSIONS[0]!.sid;
     await appendTranscript(home, sid, `${JSON.stringify({ t: "usage", sid, tokens: 9 })}\n`, LATER);
@@ -656,11 +695,12 @@ describe("the scan cache", () => {
     const home = await makeHome("bad-state", SESSIONS.slice(0, 1));
     await scan(home, cacheDir());
     // The cached state's `listed` becomes null, so the next list line throws in the parser.
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const stored = await readStored(file);
-    const state = (Object.values(stored.files)[0] as unknown[])[7] as unknown[];
-    state[state.indexOf(stored.strings.indexOf("listed")) + 1] = null;
-    await writeStored(file, stored);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(file, (lines, strings) =>
+      editEntry(lines, 3, (state) => {
+        state[state.indexOf(strings.indexOf("listed")) + 1] = null;
+      }),
+    );
 
     const sid = SESSIONS[0]!.sid;
     const list = { t: "list", sid, items: [{ id: "skill:alpha", chars: 30, bare: false }] };
@@ -693,7 +733,7 @@ describe("the scan cache", () => {
   it("leaves the cache file alone on a run that read nothing", async () => {
     const home = await makeHome("idle", SESSIONS);
     await scan(home, cacheDir());
-    const file = NodePath.join(cacheDir(), "fake.json");
+    const file = NodePath.join(cacheDir(), "fake.cache");
     const before = await NodeFSP.stat(file);
 
     parsed = 0;
@@ -705,19 +745,24 @@ describe("the scan cache", () => {
 
     await NodeFSP.rm(transcriptPath(home, SESSIONS[2]!.sid));
     await scan(home, cacheDir());
-    expect((await NodeFSP.stat(file)).ino).not.toBe(before.ino);
+    // The entry is dropped by a line appended to the file.
+    const dropped = await NodeFSP.stat(file);
+    expect(dropped.ino).toBe(before.ino);
+    expect(dropped.size).toBeGreaterThan(before.size);
+    expect((await readLines(file)).at(-1)!.slice(0, 2)).toEqual(["D", "F"]);
   });
 
   it("reads again the one transcript whose cache entry is damaged", async () => {
     const home = await makeHome("damaged", SESSIONS);
     const expected = await cold(home);
     await scan(home, cacheDir());
-    const file = NodePath.join(cacheDir(), "fake.json");
-    const stored = await readStored(file);
-    const keys = Object.keys(stored.files);
-    expect(keys).toHaveLength(SESSIONS.length);
-    stored.files[keys[0]!][8] = [[], [0, 0, 0, [stored.strings.length, 1, 0, 0, 0, 0]], [], []];
-    await writeStored(file, stored);
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    await editCache(file, (lines, strings) => {
+      expect(lines.filter((fields) => fields[0] === "F")).toHaveLength(SESSIONS.length);
+      editEntry(lines, 4, (tally) => {
+        tally.splice(0, 4, [], [0, 0, 0, [strings.length, 1, 0, 0, 0, 0]], [], []);
+      });
+    });
 
     parsed = 0;
     expect(await scan(home, cacheDir())).toEqual(expected);
