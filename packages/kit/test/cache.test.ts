@@ -304,33 +304,90 @@ const cachedFile = (seed: number): CachedFile => ({
   },
 });
 
-const cacheFile = () => NodePath.join(dir, "fake.json");
+const cacheFile = () => NodePath.join(dir, "fake.cache");
 
-interface Stored {
-  tool: string;
-  format: string;
-  salt: string;
-  strings: string[];
-  files: Record<string, unknown[]>;
+const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+
+/** A cache file's lines, split into their fields with the sum left off. */
+type Line = string[];
+
+const lines = async (): Promise<Line[]> =>
+  (await NodeFSP.readFile(cacheFile(), "utf8"))
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => line.split("\t").slice(0, -1));
+
+const generationOf = (all: Line[]) =>
+  (JSON.parse(all[0]![2]!) as { generation: string }).generation;
+
+/** A line as loadsheet writes it: the header hashes its text, the others the generation and theirs. */
+const sealed = (fields: Line, generation: string, header = false) => {
+  const text = fields.join("\t");
+  return `${text}\t${sha256(header ? text : `${generation}\t${text}`)}\n`;
+};
+
+/** Writes `all` the way loadsheet would have, with every sum recomputed from the header's generation. */
+const writeLines = async (all: Line[]) => {
+  const generation = generationOf(all);
+  await NodeFSP.writeFile(
+    cacheFile(),
+    all.map((fields, index) => sealed(fields, generation, index === 0)).join(""),
+  );
+};
+
+/** Lines added to the end of the file, summed for `generation`. */
+const append = async (generation: string, ...added: Line[]) => {
+  await NodeFSP.appendFile(cacheFile(), added.map((fields) => sealed(fields, generation)).join(""));
+};
+
+/** An `F` line's meta, state and tally as parsed JSON. */
+interface Entry {
+  meta: unknown[];
+  state: unknown;
+  tally: unknown[][];
 }
 
-/** The cache file's layout, sum and document. */
-const readFile = async () =>
-  JSON.parse(await NodeFSP.readFile(cacheFile(), "utf8")) as {
-    layout: number;
-    sum: string;
-    doc: Stored;
-  };
+const findLine = (all: Line[], key: string) =>
+  all.findIndex((fields) => fields[0] === "F" && fields[1] === key);
 
-const readStored = async () => (await readFile()).doc;
-
-/** Writes `doc` the way loadsheet would have, with the sum of its text, or with `sum` when given. */
-const writeStored = async (stored: Stored, sum?: string) => {
-  const doc = JSON.stringify(stored);
-  sum ??= NodeCrypto.createHash("sha256").update(doc).digest("hex");
-  const { layout } = await readFile();
-  await NodeFSP.writeFile(cacheFile(), `{"layout":${layout},"sum":"${sum}","doc":${doc}}`);
+const entryOf = (all: Line[], key: string): Entry => {
+  const [, , meta, state, tally] = all[findLine(all, key)]!;
+  return { meta: JSON.parse(meta!), state: JSON.parse(state!), tally: JSON.parse(tally!) };
 };
+
+const setEntry = (all: Line[], key: string, entry: Entry) => {
+  all[findLine(all, key)] = [
+    "F",
+    key,
+    JSON.stringify(entry.meta),
+    JSON.stringify(entry.state),
+    JSON.stringify(entry.tally),
+  ];
+};
+
+/** Every string of the file, as its `S` lines give them. */
+const stringsOf = (all: Line[]) =>
+  all.filter((fields) => fields[0] === "S").flatMap((fields) => JSON.parse(fields[2]!) as string[]);
+
+const fileKeys = (all: Line[]) =>
+  all.filter((fields) => fields[0] === "F").map((fields) => fields[1]);
+
+/** Saves entries 1 to `count`, keyed `f1`, `f2`, and so on. */
+const fill = async (count: number) => {
+  const files = new Map<string, CachedFile>();
+  for (let seed = 1; seed <= count; seed += 1) files.set(`f${seed}`, cachedFile(seed));
+  await (await open()).save(files);
+};
+
+/** Opens the cache and gets every key. */
+const openAll = async (count: number) => {
+  const cache = await open();
+  const files = new Map<string, CachedFile>();
+  for (let seed = 1; seed <= count; seed += 1) files.set(`f${seed}`, cache.get(`f${seed}`)!);
+  return { cache, files };
+};
+
+const hashOf = "a".repeat(64);
 
 describe("the scan cache file", () => {
   it("round-trips spend with unknown and not-yet-started prompt times", async () => {
@@ -426,94 +483,368 @@ describe("the scan cache file", () => {
     expect(third.get("one")).toEqual(one);
     expect(third.get("two")).toEqual(two);
     expect(third.get("three")).toBeUndefined();
-    // Each name is stored once.
-    const stored = await readStored();
-    expect(new Set(stored.strings).size).toBe(stored.strings.length);
-    expect(stored.strings.filter((text) => text === "skill:alpha")).toHaveLength(1);
+    // Each name is stored once, across the lines that add them.
+    const strings = stringsOf(await lines());
+    expect(new Set(strings).size).toBe(strings.length);
+    expect(strings.filter((text) => text === "skill:alpha")).toHaveLength(1);
   });
 
   it("keeps a parent transcript's names in its entry, with or without its own parent hash", async () => {
-    const hash = "a".repeat(64);
     const withNames = (seed: number, parentNamesHash?: string): CachedFile => {
       const file = cachedFile(seed);
       const names = ["files", "mcp:files/read"];
       return {
         ...file,
-        position: { ...file.position, ...(parentNamesHash ? { parentNamesHash } : {}), names },
+        position: {
+          ...file.position,
+          ...(parentNamesHash ? { parentNamesHash } : {}),
+          names,
+        },
       };
     };
     const files = new Map([
       ["parent", withNames(1)],
-      ["nested", withNames(2, hash)],
+      ["nested", withNames(2, hashOf)],
       ["plain", cachedFile(3)],
     ]);
     await (await open()).save(files);
-    const stored = await readStored();
-    expect(stored.files.parent).toHaveLength(11);
-    expect(stored.files.parent?.[9]).toBeNull();
-    expect(stored.files.nested?.[9]).toBe(hash);
-    expect(stored.files.plain).toHaveLength(9);
+    const all = await lines();
+    expect(entryOf(all, "parent").meta).toHaveLength(9);
+    expect(entryOf(all, "parent").meta[7]).toBeNull();
+    expect(entryOf(all, "nested").meta[7]).toBe(hashOf);
+    expect(entryOf(all, "plain").meta).toHaveLength(7);
     const opened = await open();
     for (const [key, file] of files) expect(opened.get(key)).toEqual(file);
 
     // A null hash with no names after it is not one loadsheet saved.
-    await writeStored({ ...stored, files: { one: stored.files.parent!.slice(0, 10) } });
+    const bad = entryOf(all, "parent");
+    bad.meta = bad.meta.slice(0, 8);
+    all.push([
+      "F",
+      "one",
+      JSON.stringify(bad.meta),
+      JSON.stringify(bad.state),
+      JSON.stringify(bad.tally),
+    ]);
+    await writeLines(all);
     expect((await open()).get("one")).toBeUndefined();
   });
 
-  it("does not rewrite the file when every entry is the one it opened", async () => {
-    await (
-      await open()
-    ).save(
-      new Map([
-        ["one", cachedFile(1)],
-        ["two", cachedFile(2)],
-      ]),
-    );
+  it("writes nothing when every entry is the one it opened", async () => {
+    await fill(2);
     const before = await NodeFSP.stat(cacheFile());
 
-    const cache = await open();
-    await cache.save(
-      new Map([
-        ["one", cache.get("one")!],
-        ["two", cache.get("two")!],
-      ]),
-    );
+    const { cache, files } = await openAll(2);
+    await cache.save(files);
     const after = await NodeFSP.stat(cacheFile());
-    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+    expect([after.ino, after.size, after.mtimeMs]).toEqual([
+      before.ino,
+      before.size,
+      before.mtimeMs,
+    ]);
+  });
 
-    // Dropping an entry rewrites it.
-    const dropped = await open();
-    await dropped.save(new Map([["one", dropped.get("one")!]]));
+  it("writes nothing for a new entry that encodes as the one in the file", async () => {
+    await fill(3);
+    const before = await NodeFSP.stat(cacheFile());
+    const { cache, files } = await openAll(3);
+    await cache.save(new Map([...files, ["f1", cachedFile(1)]]));
+    const after = await NodeFSP.stat(cacheFile());
+    expect([after.ino, after.size, after.mtimeMs]).toEqual([
+      before.ino,
+      before.size,
+      before.mtimeMs,
+    ]);
+  });
+
+  it("appends a changed entry, and the strings it adds, to the file", async () => {
+    await fill(8);
+    const before = await NodeFSP.stat(cacheFile());
+    const was = await lines();
+
+    const { cache, files } = await openAll(8);
+    const changed = cachedFile(30);
+    await cache.save(new Map([...files, ["f3", changed]]));
+    const after = await NodeFSP.stat(cacheFile());
+    expect(after.ino).toBe(before.ino);
+    const now = await lines();
+    expect(now.slice(0, was.length)).toEqual(was);
+    expect(now.slice(was.length).map((fields) => fields[0])).toEqual(["S", "F"]);
+    expect(now.at(-1)![1]).toBe("f3");
+    // Only the line that changed, and the new strings, were written.
+    expect(after.size - before.size).toBeLessThan(before.size / 4);
+
+    const reopened = await open();
+    for (const seed of [1, 2, 4, 5, 6, 7, 8]) {
+      expect(reopened.get(`f${seed}`)).toEqual(cachedFile(seed));
+    }
+    expect(reopened.get("f3")).toEqual(changed);
+  });
+
+  it("appends a delete for a dropped entry, which then misses", async () => {
+    await fill(8);
+    const before = await NodeFSP.stat(cacheFile());
+    const { cache, files } = await openAll(8);
+    files.delete("f5");
+    await cache.save(files);
+    expect((await NodeFSP.stat(cacheFile())).ino).toBe(before.ino);
+    expect((await lines()).at(-1)).toEqual(["D", "F", "f5"]);
+    const reopened = await open();
+    expect(reopened.get("f5")).toBeUndefined();
+    expect(reopened.get("f4")).toEqual(cachedFile(4));
+  });
+
+  it("reads a torn last line as a miss, and the next save compacts it away", async () => {
+    await fill(4);
+    const before = await NodeFSP.stat(cacheFile());
+    const bytes = await NodeFSP.readFile(cacheFile());
+    await NodeFSP.writeFile(cacheFile(), bytes.subarray(0, bytes.length - 100));
+
+    const cache = await open();
+    expect(cache.get("f4")).toBeUndefined();
+    for (const seed of [1, 2, 3]) expect(cache.get(`f${seed}`)).toEqual(cachedFile(seed));
+    await cache.save(
+      new Map([1, 2, 3].map((seed) => [`f${seed}`, cache.get(`f${seed}`)!] as const)),
+    );
     expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(before.ino);
-    expect((await open()).get("two")).toBeUndefined();
+    expect(await NodeFSP.readFile(cacheFile(), "utf8")).toMatch(/\n$/u);
+    expect(fileKeys(await lines())).toEqual(["f1", "f2", "f3"]);
+    expect((await open()).get("f3")).toEqual(cachedFile(3));
+  });
+
+  it("ignores lines after a strings line that starts at the wrong index", async () => {
+    await fill(3);
+    const before = await NodeFSP.stat(cacheFile());
+    const all = await lines();
+    const late = entryOf(all, "f1");
+    await append(
+      generationOf(all),
+      ["S", String(stringsOf(all).length - 1), JSON.stringify(["stale"])],
+      [
+        "F",
+        "late",
+        JSON.stringify(late.meta),
+        JSON.stringify(late.state),
+        JSON.stringify(late.tally),
+      ],
+    );
+
+    const { cache, files } = await openAll(3);
+    expect(cache.get("late")).toBeUndefined();
+    await cache.save(files);
+    expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(before.ino);
+    expect(stringsOf(await lines())).not.toContain("stale");
+    expect(fileKeys(await lines())).toEqual(["f1", "f2", "f3"]);
+  });
+
+  it("ignores lines summed for another generation", async () => {
+    await fill(3);
+    const before = await NodeFSP.stat(cacheFile());
+    const all = await lines();
+    const late = entryOf(all, "f1");
+    await append("0".repeat(32), [
+      "F",
+      "late",
+      JSON.stringify(late.meta),
+      JSON.stringify(late.state),
+      JSON.stringify(late.tally),
+    ]);
+
+    const { cache, files } = await openAll(3);
+    expect(cache.get("late")).toBeUndefined();
+    await cache.save(files);
+    expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(before.ino);
+    expect(fileKeys(await lines())).toEqual(["f1", "f2", "f3"]);
+  });
+
+  it("rewrites the file once dead lines pass half of it", async () => {
+    await fill(4);
+    const gone = cachedFile(50);
+    {
+      const { cache, files } = await openAll(4);
+      await cache.save(new Map([...files, ["gone", gone]]));
+    }
+    const first = await NodeFSP.stat(cacheFile());
+    const generation = generationOf(await lines());
+    expect(stringsOf(await lines())).toContain("Fix the build, take 50");
+
+    // The entry only `gone` used is dropped, and `f1` rewritten, until the file compacts.
+    let rewrites = 0;
+    let now = first;
+    while (now.ino === first.ino && rewrites < 20) {
+      rewrites += 1;
+      const { cache, files } = await openAll(4);
+      files.set("f1", cachedFile(10 + rewrites));
+      await cache.save(files);
+      now = await NodeFSP.stat(cacheFile());
+    }
+    expect(now.ino).not.toBe(first.ino);
+    expect(rewrites).toBeGreaterThan(1);
+    const all = await lines();
+    expect(generationOf(all)).not.toBe(generation);
+    expect(stringsOf(all)).not.toContain("Fix the build, take 50");
+    expect(fileKeys(all)).toEqual(["f1", "f2", "f3", "f4"]);
+    const cache = await open();
+    expect(cache.get("f1")).toEqual(cachedFile(10 + rewrites));
+    for (const seed of [2, 3, 4]) expect(cache.get(`f${seed}`)).toEqual(cachedFile(seed));
+    expect(cache.get("gone")).toBeUndefined();
+  });
+
+  it("compacts a handle whose file another process changed since it opened it", async () => {
+    await fill(4);
+    const before = await NodeFSP.stat(cacheFile());
+    const a = await openAll(4);
+    const b = await openAll(4);
+
+    // A appends; B finds the file grown and writes its own view of it.
+    await a.cache.save(new Map([...a.files, ["f1", cachedFile(41)]]));
+    const appended = await NodeFSP.stat(cacheFile());
+    expect(appended.ino).toBe(before.ino);
+    await b.cache.save(new Map([...b.files, ["f2", cachedFile(42)]]));
+    const written = await NodeFSP.stat(cacheFile());
+    expect(written.ino).not.toBe(before.ino);
+    const cache = await open();
+    expect(cache.get("f2")).toEqual(cachedFile(42));
+    expect(cache.get("f1")).toEqual(cachedFile(1));
+
+    // B compacted after A opened the file, so A's save compacts as well.
+    const c = await openAll(4);
+    const d = await openAll(4);
+    const only = new Map([["f1", c.files.get("f1")!]]);
+    await c.cache.save(only);
+    const compacted = await NodeFSP.stat(cacheFile());
+    expect(compacted.ino).not.toBe(written.ino);
+    await d.cache.save(new Map([...d.files, ["f3", cachedFile(43)]]));
+    const last = await NodeFSP.stat(cacheFile());
+    expect(last.ino).not.toBe(compacted.ino);
+    const back = await open();
+    expect(back.get("f3")).toEqual(cachedFile(43));
+    expect(back.get("f4")).toEqual(cachedFile(4));
+  });
+
+  it("round-trips parents and sidecars, with deletes, and writes nothing when they are unchanged", async () => {
+    const parent = (stamp: string, ...names: string[]) => ({
+      stamp,
+      hash: hashOf,
+      names: new Set(names),
+    });
+    const fact = {
+      type: "usage-agent" as const,
+      threadId: "t1",
+      agent: "a1",
+      parent: "p1",
+    };
+    const parents = new Map([
+      ["p1", parent("[1,2,3]", "files")],
+      ["p2", parent("[4,5,6]", "files", "mcp:files/read")],
+    ]);
+    const sidecars = new Map([
+      ["c1", { stamp: "[7,8,9]" }],
+      ["c2", { stamp: "[7,8,10]", fact }],
+    ]);
+    await fill(8);
+    const first = await open();
+    const files = new Map(
+      [1, 2, 3, 4, 5, 6, 7, 8].map((seed) => [`f${seed}`, first.get(`f${seed}`)!]),
+    );
+    await first.save(files, parents, sidecars);
+    const before = await NodeFSP.stat(cacheFile());
+
+    const second = await open();
+    expect(second.getParent("p1")).toEqual(parents.get("p1"));
+    expect(second.getParent("p2")).toEqual(parents.get("p2"));
+    expect(second.getSidecar("c1")).toEqual(sidecars.get("c1"));
+    expect(second.getSidecar("c2")).toEqual(sidecars.get("c2"));
+    const kept = new Map([...files.keys()].map((key) => [key, second.get(key)!] as const));
+    const keptParents = new Map([
+      ["p1", second.getParent("p1")!],
+      ["p2", second.getParent("p2")!],
+    ]);
+    const keptSidecars = new Map([
+      ["c1", second.getSidecar("c1")!],
+      ["c2", second.getSidecar("c2")!],
+    ]);
+    await second.save(kept, keptParents, keptSidecars);
+    expect(await NodeFSP.stat(cacheFile())).toMatchObject({ ino: before.ino, size: before.size });
+
+    // One parent changes and is replaced, one sidecar is dropped.
+    const third = await open();
+    const changed = new Map([
+      ["p1", parent("[1,2,4]", "files", "extra")],
+      ["p2", third.getParent("p2")!],
+    ]);
+    await third.save(kept, changed, new Map([["c2", third.getSidecar("c2")!]]));
+    const now = await lines();
+    expect(await NodeFSP.stat(cacheFile())).toMatchObject({ ino: before.ino });
+    expect(now.slice(-2).map((fields) => fields[0])).toEqual(["P", "D"]);
+    expect(now.at(-1)).toEqual(["D", "C", "c1"]);
+    const fourth = await open();
+    expect(fourth.getParent("p1")).toEqual(changed.get("p1"));
+    expect(fourth.getParent("p2")).toEqual(parents.get("p2"));
+    expect(fourth.getSidecar("c1")).toBeUndefined();
+    expect(fourth.getSidecar("c2")).toEqual(sidecars.get("c2"));
+  });
+
+  it("removes the layout-26 file when it compacts", async () => {
+    const old = NodePath.join(dir, "fake.json");
+    await NodeFSP.writeFile(old, '{"layout":26}');
+    await fill(2);
+    await expect(NodeFSP.stat(old)).rejects.toThrow();
+    expect((await NodeFSP.stat(cacheFile())).isFile()).toBe(true);
+  });
+
+  it("keeps the file private when it appends", async () => {
+    await fill(8);
+    await NodeFSP.chmod(cacheFile(), 0o600);
+    const { cache, files } = await openAll(8);
+    await cache.save(new Map([...files, ["f2", cachedFile(20)]]));
+    expect((await lines()).at(-1)![1]).toBe("f2");
+    expect((await NodeFSP.stat(cacheFile())).mode & 0o777).toBe(0o600);
+  });
+
+  it("sums as summing the tallies does after a save that compacted", async () => {
+    await fill(4);
+    const cache = await open();
+    const files = [1, 2, 3].map((seed) => cache.get(`f${seed}`)!);
+    const first = (await NodeFSP.stat(cacheFile())).ino;
+    // Dropping three of the four entries leaves dead lines over half of the file.
+    await cache.save(new Map([["f3", files[2]!]]));
+    expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(first);
+    const window = ["2026-11-01", "2026-11-30"] as const;
+    expect(cache.sum(files, window)).toEqual(
+      sumTallies(
+        [1, 2, 3].map((seed) => cachedFile(seed).tally),
+        window,
+      ),
+    );
   });
 
   it("opens a damaged entry as a miss and keeps the others", async () => {
-    const damages: Array<(entry: unknown[], strings: string[]) => void> = [
-      (entry) => entry.pop(),
-      (entry) => (entry[0] = -1),
-      (entry) => (entry[2] = "then"),
-      (entry) => (entry[3] = true),
-      (entry, strings) => ((entry[8] as unknown[][])[1]![0] = strings.length),
-      (entry) => (((entry[8] as unknown[][])[1]![3] as unknown[])[1] = 1.5),
-      (entry) => (entry[8] as unknown[][])[0]!.push(1),
-      (entry) => (entry[7] = [0]),
-      (entry) => (entry[7] = { a: [], b: [] }),
-      (entry) => (entry[7] = "NaN"),
-      (entry) => (entry[7] = { a: ["01"] }),
-      (entry) => (entry[8] = "tally"),
-      (entry) => ((entry[8] as unknown[])[5] = null),
-      (entry) => ((entry[8] as unknown[])[19] = null),
-      (entry) => ((entry[8] as unknown[])[21] = null),
+    const damages: Array<(entry: Entry, strings: string[]) => void> = [
+      (entry) => entry.meta.pop(),
+      (entry) => (entry.meta[0] = -1),
+      (entry) => (entry.meta[2] = "then"),
+      (entry) => (entry.meta[3] = true),
+      (entry, strings) => (entry.tally[1]![0] = strings.length),
+      (entry) => ((entry.tally[1]![3] as unknown as unknown[])[1] = 1.5),
+      (entry) => entry.tally[0]!.push(1),
+      (entry) => (entry.state = [0]),
+      (entry) => (entry.state = { a: [], b: [] }),
+      (entry) => (entry.state = "NaN"),
+      (entry) => (entry.state = { a: ["01"] }),
+      (entry) => (entry.tally = "tally" as never),
+      (entry) => ((entry.tally as unknown[])[5] = null),
+      (entry) => ((entry.tally as unknown[])[19] = null),
+      (entry) => ((entry.tally as unknown[])[21] = null),
       // A day that is a string but not YYYY-MM-DD, in sessions, a cell group and versions.
-      (entry, strings) => ((entry[8] as unknown[][])[0]![0] = strings.indexOf("fake")),
-      (entry, strings) => ((entry[8] as unknown[][])[1]![0] = strings.indexOf("cli")),
-      (entry, strings) => ((entry[8] as unknown[][])[2]![1] = strings.indexOf("1.2.0")),
+      (entry, strings) => (entry.tally[0]![0] = strings.indexOf("fake") as never),
+      (entry, strings) => (entry.tally[1]![0] = strings.indexOf("cli") as never),
+      (entry, strings) => (entry.tally[2]![1] = strings.indexOf("1.2.0") as never),
       // A day no calendar has, which parseScan would refuse.
-      (entry, strings) => ((entry[8] as unknown[][])[0]![0] = strings.push("2026-11-31") - 1),
+      (entry, strings) => (entry.tally[0]![0] = (strings.push("2026-11-31") - 1) as never),
     ];
     for (const damage of damages) {
+      await NodeFSP.rm(cacheFile(), { force: true });
       await (
         await open()
       ).save(
@@ -522,9 +853,14 @@ describe("the scan cache file", () => {
           ["bad", cachedFile(2)],
         ]),
       );
-      const stored = await readStored();
-      damage(stored.files.bad!, stored.strings);
-      await writeStored(stored);
+      const all = await lines();
+      const strings = stringsOf(all);
+      const entry = entryOf(all, "bad");
+      damage(entry, strings);
+      setEntry(all, "bad", entry);
+      const at = all.findIndex((fields) => fields[0] === "S");
+      all[at] = ["S", "0", JSON.stringify(strings)];
+      await writeLines(all);
 
       const cache = await open();
       expect(cache.get("bad"), damage.toString()).toBeUndefined();
@@ -532,47 +868,53 @@ describe("the scan cache file", () => {
     }
   });
 
-  it("opens empty a file whose contents are not the ones it saved", async () => {
-    await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const stored = await readStored();
-    expect((await open()).get("one")).toEqual(cachedFile(1));
-
-    // A well-formed entry with one counter changed, which no check of its shape would catch.
-    const { sum } = await readFile();
-    (stored.files.one![8] as number[][])[0]![3] = 7;
-    await writeStored(stored, sum);
-    expect((await open()).get("one")).toBeUndefined();
-
-    // The same text spelled with other whitespace.
-    await writeStored(await readStored());
+  it("opens a line edited without its sum as a miss, with every line after it", async () => {
+    await fill(3);
     const text = await NodeFSP.readFile(cacheFile(), "utf8");
-    await NodeFSP.writeFile(cacheFile(), text.replace('"doc":', '"doc": '));
-    expect((await open()).get("one")).toBeUndefined();
+    const rows = text.split("\n");
+    const at = rows.findIndex((row) => row.startsWith("F\tf2\t"));
+    // A well-formed entry with one counter changed, which no check of its shape would catch.
+    const fields = rows[at]!.split("\t");
+    const tally = JSON.parse(fields[4]!) as number[][];
+    tally[0]![3] = 7;
+    fields[4] = JSON.stringify(tally);
+    rows[at] = fields.join("\t");
+    await NodeFSP.writeFile(cacheFile(), rows.join("\n"));
+
+    const cache = await open();
+    expect(cache.get("f1")).toEqual(cachedFile(1));
+    expect(cache.get("f2")).toBeUndefined();
+    expect(cache.get("f3")).toBeUndefined();
+  });
+
+  it("opens empty a file whose header text was edited", async () => {
+    await fill(1);
+    const text = await NodeFSP.readFile(cacheFile(), "utf8");
+    await NodeFSP.writeFile(cacheFile(), text.replace('"tool"', ' "tool"'));
+    expect((await open()).get("f1")).toBeUndefined();
   });
 
   it("opens empty a file saved in another layout", async () => {
-    await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const file = await readFile();
-    expect(file.layout).toBe(26);
-    // Layout 2 kept the document's fields beside its sum.
-    await NodeFSP.writeFile(cacheFile(), JSON.stringify({ layout: 2, ...file.doc, sum: file.sum }));
-    expect((await open()).get("one")).toBeUndefined();
-
-    await NodeFSP.writeFile(cacheFile(), JSON.stringify(file));
-    expect((await open()).get("one")).toEqual(cachedFile(1));
-    const text = await NodeFSP.readFile(cacheFile(), "utf8");
-    await NodeFSP.writeFile(cacheFile(), text.replace('"layout":26', '"layout":25'));
-    expect((await open()).get("one")).toBeUndefined();
+    await fill(1);
+    const all = await lines();
+    expect(all[0]![1]).toBe("27");
+    await writeLines(all);
+    expect((await open()).get("f1")).toEqual(cachedFile(1));
+    for (const layout of ["26", "28", "2"]) {
+      await writeLines([[all[0]![0]!, layout, all[0]![2]!], ...all.slice(1)]);
+      expect((await open()).get("f1")).toBeUndefined();
+    }
   });
 
   it("reads an entry saved before a subagent's opener was kept, without one", async () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const stored = await readStored();
-    const entry = stored.files.one!;
-    const tally = entry[8] as unknown[];
-    expect(tally).toHaveLength(23);
+    const all = await lines();
+    const entry = entryOf(all, "one");
+    expect(entry.tally).toHaveLength(23);
     // Such an entry's tally ended at its wakes.
-    await writeStored({ ...stored, files: { one: entry.with(8, tally.slice(0, 19)) } });
+    entry.tally = entry.tally.slice(0, 19);
+    setEntry(all, "one", entry);
+    await writeLines(all);
     const file = cachedFile(1);
     const { agentTree: _agentTree, ...usage } = file.tally.usage!;
     expect((await open()).get("one")).toEqual({
@@ -586,12 +928,11 @@ describe("the scan cache file", () => {
 
   it("reads an entry saved before tokens and tool calls were kept per thread, without them", async () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const stored = await readStored();
-    const entry = stored.files.one!;
-    await writeStored({
-      ...stored,
-      files: { one: entry.with(8, (entry[8] as unknown[]).slice(0, 20)) },
-    });
+    const all = await lines();
+    const entry = entryOf(all, "one");
+    entry.tally = entry.tally.slice(0, 20);
+    setEntry(all, "one", entry);
+    await writeLines(all);
     expect((await open()).get("one")).toEqual(cachedFile(1));
   });
 
@@ -599,26 +940,26 @@ describe("the scan cache file", () => {
     await openCache(dir, "fake", "loadsheet@0.0.0-older", format).then((cache) =>
       cache.save(new Map([["one", cachedFile(1)]])),
     );
-    const { sum, doc } = await readFile();
-    await writeStored({ ...doc, tool: TOOL }, sum);
+    // The header text is the tool's, so the file only opens when its sum is recomputed.
+    const text = await NodeFSP.readFile(cacheFile(), "utf8");
+    await NodeFSP.writeFile(cacheFile(), text.replace("loadsheet@0.0.0-older", TOOL));
     expect((await open()).get("one")).toBeUndefined();
   });
 
   it("opens an entry nested too deep to decode as a miss", async () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
     const depth = 20_000;
-    const stored = await readStored();
-    // JSON.stringify overflows on a state this deep, so the document is spliced together.
-    const doc = JSON.stringify(stored).replace(
-      '"files":{',
-      `"files":{"deep":${JSON.stringify(stored.files.one!.with(7, null)).replace(
-        ",null,",
-        `,${'{"a":['.repeat(depth)}${"]}".repeat(depth)},`,
-      )},`,
-    );
-    const sum = NodeCrypto.createHash("sha256").update(doc).digest("hex");
-    const { layout } = await readFile();
-    await NodeFSP.writeFile(cacheFile(), `{"layout":${layout},"sum":"${sum}","doc":${doc}}`);
+    const all = await lines();
+    const entry = entryOf(all, "one");
+    // JSON.stringify overflows on a state this deep, so the line is spliced together.
+    all.push([
+      "F",
+      "deep",
+      JSON.stringify(entry.meta),
+      `${'{"a":['.repeat(depth)}${"]}".repeat(depth)}`,
+      JSON.stringify(entry.tally),
+    ]);
+    await writeLines(all);
     const cache = await open();
     expect(cache.get("deep")).toBeUndefined();
     expect(cache.get("one")).toEqual(cachedFile(1));
@@ -643,21 +984,23 @@ describe("the scan cache file", () => {
 
   it("opens as a miss an entry whose usage thread is neither main nor subagent", async () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const stored = await readStored();
-    const tally = stored.files.one![8] as number[][];
+    const all = await lines();
+    const entry = entryOf(all, "one");
     // The first usage session's thread, swapped for the string its via names.
-    tally[4]![4] = tally[4]![2]!;
-    await writeStored(stored);
+    entry.tally[4]![4] = entry.tally[4]![2]!;
+    setEntry(all, "one", entry);
+    await writeLines(all);
     expect((await open()).get("one")).toBeUndefined();
   });
 
   it("opens as a miss an entry whose usage hour is not one of a day's", async () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const stored = await readStored();
-    const tally = stored.files.one![8] as number[][];
+    const all = await lines();
+    const entry = entryOf(all, "one");
     // The first hour cell's hour.
-    tally[7]![3] = 24;
-    await writeStored(stored);
+    entry.tally[7]![3] = 24;
+    setEntry(all, "one", entry);
+    await writeLines(all);
     expect((await open()).get("one")).toBeUndefined();
   });
 
