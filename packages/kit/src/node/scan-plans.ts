@@ -90,11 +90,12 @@ interface ParentRead {
   readonly done: (context: ParentContext) => void;
 }
 
-/** A transcript file the cache holds unchanged whose session a driver drove. */
-interface DrivenCached {
+/** A transcript file the cache holds unchanged and its placement in the scan. */
+interface CachedRead {
   readonly file: CachedFile;
+  readonly order: number;
   readonly old: boolean;
-  readonly via: string;
+  readonly via: string | undefined;
 }
 
 /** The counters of the files read in this run, summed as each arrived: those of one age and via. */
@@ -115,11 +116,7 @@ export interface TranscriptPlan {
   readonly kept: Map<string, CachedFile>;
   readonly keptParents: Map<string, ParentContext>;
   readonly keptSidecars: Map<string, SidecarEntry>;
-  /** Files the cache holds unchanged that changed in the window, and those that did not. */
-  readonly fromCache: CachedFile[];
-  readonly fromCacheOld: CachedFile[];
-  /** Files the cache holds unchanged whose session a driver drove, summed apart to be relabeled. */
-  readonly fromCacheDriven: DrivenCached[];
+  readonly fromCache: CachedRead[];
   readonly toRead: ToRead[];
   /** Subagents' transcripts whose parent is read in this scan, sorted once it has been. */
   readonly waiting: Waiting[];
@@ -139,6 +136,8 @@ export interface TranscriptPlan {
   readonly cachedBytes: number;
   /** The reads' counters by age and via, so none is held once it is summed. */
   readonly sums: Map<string, ReadSum>;
+  /** Titles, subagent types and openers follow listing order across all groups. */
+  readonly metadata: Accumulator;
 }
 
 /**
@@ -257,9 +256,7 @@ export const planTranscripts = async (
       }
     });
   }
-  const fromCache: CachedFile[] = [];
-  const fromCacheOld: CachedFile[] = [];
-  const fromCacheDriven: DrivenCached[] = [];
+  const fromCache: CachedRead[] = [];
   const toRead: ToRead[] = [];
   const waiting: Waiting[] = [];
   const ids = new Set<string>();
@@ -271,6 +268,7 @@ export const planTranscripts = async (
     const id = machine.sessionId?.(file.path);
     const via = id === undefined ? undefined : drivenVia(driven, id);
     const old = file.mtimeMs < since.windowMs;
+    const order = orders.get(file.path)!;
     const key = cache?.key(file.path);
     const asParent = parentDone.get(file.path);
     const previous = key === undefined ? undefined : cache?.get(key);
@@ -294,8 +292,7 @@ export const planTranscripts = async (
       const counted = fallback
         ? { ...cached, tally: fallbackThread(cached.tally, fallback) }
         : cached;
-      if (via !== undefined) fromCacheDriven.push({ file: counted, old, via });
-      else (old ? fromCacheOld : fromCache).push(counted);
+      fromCache.push({ file: counted, order, old, via });
       asParent?.(parentContextOf(new Set(cached.position.names)));
       return undefined;
     }
@@ -312,7 +309,7 @@ export const planTranscripts = async (
       ...(parentContext ? { parentContext } : {}),
       ...(id === undefined ? {} : { id }),
       bytes: file.size - from,
-      order: orders.get(file.path)!,
+      order,
       old,
       ...(via === undefined ? {} : { via }),
       ...(key === undefined ? {} : { key }),
@@ -352,8 +349,6 @@ export const planTranscripts = async (
     keptParents,
     keptSidecars,
     fromCache,
-    fromCacheOld,
-    fromCacheDriven,
     toRead,
     waiting,
     parentReads,
@@ -362,12 +357,12 @@ export const planTranscripts = async (
     idsWithSessions,
     cachedBytes,
     sums: new Map(),
+    metadata: new Accumulator(),
     sidecar: sidecarFacts.length ? foldFacts(harness, sidecarFacts) : undefined,
   };
 };
 
-const cachedCount = (plan: TranscriptPlan) =>
-  plan.fromCache.length + plan.fromCacheOld.length + plan.fromCacheDriven.length;
+const cachedCount = (plan: TranscriptPlan) => plan.fromCache.length;
 
 const fallbackThread = (tally: Tally, { from, to }: { from: string; to: string }): Tally => {
   const rekey = <Cell extends { id: string }>(cell: Cell): Cell =>
@@ -503,7 +498,7 @@ export const readPlans = async (
       if (!read) {
         read = {
           via,
-          sum: new Accumulator(old ? false : options.window, options.usageWindow),
+          sum: new Accumulator(old ? false : options.window, options.usageWindow, plan.metadata),
         };
         plan.sums.set(group, read);
       }
@@ -580,24 +575,29 @@ export const summedTallies = (
     );
   }
   const { cache } = plan;
-  if (!cache) return tallies;
-  if (plan.fromCache.length)
-    tallies.push(
-      inheritActivityVia(cache.sum(plan.fromCache, window, usageWindow), plan.drivenByThread),
-    );
-  if (plan.fromCacheOld.length)
-    tallies.push(
-      inheritActivityVia(cache.sum(plan.fromCacheOld, false, usageWindow), plan.drivenByThread),
-    );
-  // Summed once per via and age, then relabeled.
-  const groups = new Map<string, { via: string; old: boolean; files: CachedFile[] }>();
-  for (const { file, old, via } of plan.fromCacheDriven) {
-    const group = groups.get(`${old} ${via}`);
-    if (group) group.files.push(file);
-    else groups.set(`${old} ${via}`, { via, old, files: [file] });
+  if (cache) {
+    const groups = new Map<string, CachedRead[]>();
+    for (const read of plan.fromCache) {
+      const key = `${read.old} ${read.via ?? ""}`;
+      const group = groups.get(key);
+      if (group) group.push(read);
+      else groups.set(key, [read]);
+    }
+    for (const group of groups.values()) {
+      const { old, via } = group[0]!;
+      const sum = new Accumulator(old ? false : window, usageWindow, plan.metadata);
+      for (const { file, order } of group) {
+        sum.order = order;
+        cache.add(sum, file);
+      }
+      tallies.push(
+        via === undefined
+          ? inheritActivityVia(sum.result(), plan.drivenByThread)
+          : relabelTally(sum.result(), via),
+      );
+    }
   }
-  for (const { via, old, files } of groups.values()) {
-    tallies.push(relabelTally(cache.sum(files, old ? false : window, usageWindow), via));
-  }
+  const metadata = plan.metadata.result();
+  if (metadata.usage) tallies.push(metadata);
   return tallies;
 };

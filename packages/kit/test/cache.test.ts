@@ -4,7 +4,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies, type Fact, type TranscriptFormat } from "../src/index.ts";
-import { openCache, type CachedFile } from "../src/node/cache.ts";
+import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
+import { Accumulator } from "../src/sum.ts";
 
 const format: TranscriptFormat<unknown> = {
   markers: ['"t":"'],
@@ -25,6 +26,16 @@ afterEach(async () => {
 });
 
 const open = () => openCache(dir, "fake", TOOL, format);
+
+const sumCached = (
+  cache: HarnessCache,
+  files: readonly CachedFile[],
+  window: readonly [string, string],
+) => {
+  const sum = new Accumulator(window);
+  for (const file of files) cache.add(sum, file);
+  return sum.result();
+};
 
 const cell = (day: string, via: string, item: string, n: number) => ({
   day,
@@ -811,7 +822,7 @@ describe("the scan cache file", () => {
     await cache.save(new Map([["f3", files[2]!]]));
     expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(first);
     const window = ["2026-11-01", "2026-11-30"] as const;
-    expect(cache.sum(files, window)).toEqual(
+    expect(sumCached(cache, files, window)).toEqual(
       sumTallies(
         [1, 2, 3].map((seed) => cachedFile(seed).tally),
         window,
@@ -897,10 +908,10 @@ describe("the scan cache file", () => {
   it("opens empty a file saved in another layout", async () => {
     await fill(1);
     const all = await lines();
-    expect(all[0]![1]).toBe("25");
+    expect(all[0]![1]).toBe("26");
     await writeLines(all);
     expect((await open()).get("f1")).toEqual(cachedFile(1));
-    for (const layout of ["24", "26", "2"]) {
+    for (const layout of ["24", "25", "27", "2"]) {
       await writeLines([[all[0]![0]!, layout, all[0]![2]!], ...all.slice(1)]);
       expect((await open()).get("f1")).toBeUndefined();
     }
@@ -910,7 +921,7 @@ describe("the scan cache file", () => {
     await (await open()).save(new Map([["one", cachedFile(1)]]));
     const all = await lines();
     const entry = entryOf(all, "one");
-    expect(entry.tally).toHaveLength(23);
+    expect(entry.tally).toHaveLength(24);
     // Such an entry's tally ended at its wakes.
     entry.tally = entry.tally.slice(0, 19);
     setEntry(all, "one", entry);
@@ -977,9 +988,9 @@ describe("the scan cache file", () => {
       ["2026-11-23", "2026-11-23"],
       ["2026-12-01", "2026-12-07"],
     ] as const) {
-      expect(cache.sum(files, window)).toEqual(sumTallies(tallies, window));
+      expect(sumCached(cache, files, window)).toEqual(sumTallies(tallies, window));
     }
-    expect(cache.sum([], ["2026-11-01", "2026-11-30"])).toEqual(sumTallies([]));
+    expect(sumCached(cache, [], ["2026-11-01", "2026-11-30"])).toEqual(sumTallies([]));
   });
 
   it("opens as a miss an entry whose usage thread is neither main nor subagent", async () => {

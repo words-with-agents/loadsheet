@@ -11,10 +11,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Day } from "@loadsheet/schema";
 import type { Tally, TranscriptFormat, UsageAgentFact } from "../index.ts";
 import { isRecord } from "../helpers.ts";
-import { Accumulator } from "../sum.ts";
+import type { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, StringTable } from "./cache-table.ts";
 import {
   addTally,
@@ -28,7 +27,7 @@ import {
 import type { ParentContext, ReadPosition } from "./reader.ts";
 
 /** The layout of a cache file; a change here starts every cache cold. */
-const CACHE_LAYOUT = 25;
+const CACHE_LAYOUT = 26;
 
 /** What the cache keeps for one transcript file. */
 export interface CachedFile {
@@ -68,15 +67,8 @@ export interface HarnessCache {
     tally: EncodedTally,
     strings: readonly string[],
   ): CachedFile;
-  /**
-   * The sum of `files`' tallies, as `sumTallies(tallies, window, usageWindow)` gives it. Those
-   * `get` returned are summed as the cache file holds them, without building their Tally.
-   */
-  sum(
-    files: Iterable<CachedFile>,
-    window: readonly [Day, Day] | false,
-    usageWindow?: readonly [Day, Day],
-  ): Tally;
+  /** Adds a cached file to a sum without building its Tally when still encoded. */
+  add(sum: Accumulator, entry: CachedFile): void;
   /**
    * Makes `files` the whole cache; files it leaves out are forgotten. Appends the entries that
    * changed, and writes nothing when none did.
@@ -636,17 +628,13 @@ export const openCache = async (
       }
       return entry ?? undefined;
     },
-    sum(files, window, usageWindow) {
-      const sum = new Accumulator(window, usageWindow);
-      for (const entry of files) {
-        const cached = held.get(entry);
-        // `get` checked these bytes, so the sum builds the tally without checking them again.
-        if (cached) {
-          const raw = tallyOf(bytes, cached) as unknown[];
-          addTally(sum, openTally(raw, decoder.strings), decoder.strings);
-        } else sum.tally(entry.tally);
-      }
-      return sum.result();
+    add(sum, entry) {
+      const cached = held.get(entry);
+      // `get` checked these bytes, so the sum builds the tally without checking them again.
+      if (cached) {
+        const raw = tallyOf(bytes, cached) as unknown[];
+        addTally(sum, openTally(raw, decoder.strings), decoder.strings);
+      } else sum.tally(entry.tally);
     },
     async save(
       next,

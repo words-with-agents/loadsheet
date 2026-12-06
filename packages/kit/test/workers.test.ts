@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { defineHarness, type Harness } from "../src/index.ts";
+import { defineHarness, foldFacts, type Harness } from "../src/index.ts";
 import {
   MIN_POOLED_BYTES,
   openTranscriptPool,
@@ -11,10 +11,11 @@ import {
   workersFor,
   type ScanProgress,
 } from "../src/node/index.ts";
-import { countingFormat } from "./workers/format.ts";
+import { countingFormat, usageFacts } from "./workers/format.ts";
 import { driverStore, jsonDriver, storedHarness } from "./workers/stored.ts";
 
 const worker = new URL("./workers/worker.ts", import.meta.url);
+const transcriptOnly = new URL("./workers/transcript-only.ts", import.meta.url);
 const NOW = new Date("2026-11-24T15:00:00.000Z");
 
 const harness = (id: string): Harness =>
@@ -97,6 +98,26 @@ const sizes = async () => {
 };
 
 describe("scanMachine on worker threads", () => {
+  it("preserves unsplit tokens and pulls from fresh, appended and cached transcripts", async () => {
+    const path = `${home}/.counting/sessions/usage.jsonl`;
+    const line = '{"t":"usage"}\n';
+    const cacheDir = NodePath.join(home, "cache");
+    const check = async (runs: number, options: Parameters<typeof scan>[0]) => {
+      const { usage } = foldFacts(
+        "counting",
+        Array.from({ length: runs }, () => usageFacts).flat(),
+      );
+      expect((await scan(options)).usage).toEqual(usage);
+    };
+    await NodeFSP.writeFile(path, line);
+    await check(1, { cacheDir: false });
+    await check(1, { cacheDir: false, worker: transcriptOnly });
+    await check(1, { cacheDir });
+    await NodeFSP.appendFile(path, line);
+    await check(2, { cacheDir, worker: transcriptOnly });
+    await check(2, { cacheDir });
+  });
+
   it("gives the Scan this thread gives, and a cache this thread reads", async () => {
     const inline = await scan({ cacheDir: false });
     expect(inline.sessions.length).toBeGreaterThan(0);
@@ -127,7 +148,7 @@ describe("scanMachine's stores on a worker thread", () => {
       `${home}/.drive/x/d.json`,
       JSON.stringify({ id: "d", day: "2026-11-23" }),
     );
-    const stores = (url?: URL) =>
+    const stores = (workers: { worker?: URL; storeWorker?: URL } = {}) =>
       scanMachine({
         harnesses: [storedHarness],
         stores: [driverStore],
@@ -138,11 +159,15 @@ describe("scanMachine's stores on a worker thread", () => {
         now: NOW,
         place: { home, env: {} },
         cacheDir: false,
-        ...(url ? { worker: url } : {}),
+        ...workers,
       });
     const inline = await stores();
     expect(inline.usage?.sessions.reduce((sum, cell) => sum + cell.sessions, 0)).toBe(4);
-    expect(await stores(worker)).toEqual(inline);
+    expect(await stores({ storeWorker: worker })).toEqual(inline);
+    expect(await stores({ worker: transcriptOnly })).toEqual(inline);
+    await expect(stores({ storeWorker: transcriptOnly })).rejects.toThrow(
+      "This worker reads no stores",
+    );
   });
 });
 

@@ -176,6 +176,7 @@ async function scanTables(
       tool: TOOL,
       onProgress: (read) => progress.update(read),
       worker: SCAN_WORKER,
+      storeWorker: SCAN_WORKER,
       ...(values["no-cache"] ? { cacheDir: false as const } : {}),
       onTallies: (read, stored) => {
         parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));

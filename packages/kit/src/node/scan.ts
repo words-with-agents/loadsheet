@@ -79,6 +79,8 @@ export interface ScanMachineOptions {
    * so a first run uses more than one core; else they are read on this thread.
    */
   readonly worker?: URL | string;
+  /** Opts into reading stores and driver records in a module that supplies their `StoreLookup`. */
+  readonly storeWorker?: URL | string;
   /** The most worker threads to start; default one fewer than the cores. */
   readonly workers?: number;
   /** Bytes to read below which no worker thread starts; default MIN_POOLED_BYTES. */
@@ -270,19 +272,13 @@ const planAll = async (
   planned: (plan: TranscriptPlan) => void,
 ): Promise<Map<string, TranscriptPlan>> => {
   const settled = await Promise.allSettled(
-    machines.map(({ harness, machine }) =>
-      planTranscripts(
-        machine,
-        harness.id,
-        place,
-        since,
-        options,
-        driven.then(({ ids }) => ids.get(harness.id)),
-      ).then((plan) => {
-        if (plan) planned(plan);
-        return plan;
-      }),
-    ),
+    machines.map(async ({ harness, machine }) => {
+      const ids = driven.then(({ ids }) => ids.get(harness.id));
+      ids.catch(() => {});
+      const plan = await planTranscripts(machine, harness.id, place, since, options, ids);
+      if (plan) planned(plan);
+      return plan;
+    }),
   );
   const plans = new Map<string, TranscriptPlan>();
   for (const result of settled) {
@@ -361,13 +357,13 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   let stored: StoresRead = { unread: new Map(), backfill: new Map() };
   let reaches = new Map<string, string[] | undefined>();
   let resolve: ((key: string) => string) | undefined;
-  // One thread reads the drivers' records and then the stores, when there is a worker module.
+  // One thread reads the drivers' records and then the stores, when explicitly requested.
   const reader: StoreReader | undefined =
-    options.worker &&
+    options.storeWorker &&
     ((options.drivers ?? []).length ||
       (options.stores ?? []).length ||
       machines.some(({ machine }) => machine.stores !== undefined))
-      ? openStoreReader(options.worker)
+      ? openStoreReader(options.storeWorker)
       : undefined;
   try {
     // What is installed for every harness is read at once, beside the listing and the reads: it

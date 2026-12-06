@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { Fact, MachineReader, TranscriptFormat } from "../src/index.ts";
-import { foldFacts } from "../src/index.ts";
+import { foldFacts, sumTallies } from "../src/index.ts";
 import { openCache } from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
 import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
@@ -28,6 +28,8 @@ const format: TranscriptFormat<object> = {
         return [
           { type: "usage-agent", threadId: "thread", agent: "agent", agentType: value.text! },
         ];
+      case "parent":
+        return [{ type: "usage-agent", threadId: "thread", agent: "agent", parent: value.text! }];
       case "session":
         return [{ type: "session", day: value.text!, via: "cli" }];
       default:
@@ -40,6 +42,7 @@ const machine = {
   home: (place) => `${place.home}/.fake`,
   sources: () => [],
   roots: (place) => [`${place.home}/.fake/sessions`],
+  sessionId: (path) => NodePath.basename(path, ".jsonl"),
   inventory: async () => [],
   transcripts: format,
 } as MachineReader<object>;
@@ -74,14 +77,18 @@ afterEach(async () => {
   await NodeFSP.rm(home, { recursive: true, force: true });
 });
 
-const plan = async (cache: string | false): Promise<TranscriptPlan> => {
+const plan = async (
+  cache: string | false,
+  since = SINCE,
+  driven?: ReadonlyMap<string, string>,
+): Promise<TranscriptPlan> => {
   const planned = await planTranscripts(
     machine,
     "fake",
     { home, env: {} },
-    SINCE,
+    since,
     { tool: "loadsheet@0.0.0-test", cacheDir: cache, concurrency: 4 },
-    Promise.resolve(undefined),
+    Promise.resolve(driven),
   );
   return planned!;
 };
@@ -98,8 +105,13 @@ const poolEnding = (delays: ReadonlyMap<string, number>): TranscriptPool => ({
   close: async () => undefined,
 });
 
-const read = async (cache: string | false, endingOrder: readonly number[]) => {
-  const planned = await plan(cache);
+const read = async (
+  cache: string | false,
+  endingOrder: readonly number[],
+  since = SINCE,
+  driven?: ReadonlyMap<string, string>,
+) => {
+  const planned = await plan(cache, since, driven);
   const delays = new Map(endingOrder.map((file, rank) => [`${file}.jsonl`, rank * 15]));
   await readPlans([planned], {
     concurrency: 4,
@@ -114,6 +126,43 @@ const read = async (cache: string | false, endingOrder: readonly number[]) => {
 const ascending = Array.from({ length: FILES }, (_, index) => index);
 
 describe("reads summed as they arrive", () => {
+  it("keeps per-field metadata precedence across age and driver groups, fresh or cached", async () => {
+    const listed = await plan(false);
+    const [last, opener] = listed.toRead.toSorted((a, b) => b.order - a.order);
+    const index = Number(NodePath.basename(last!.file.path, ".jsonl"));
+    await NodeFSP.appendFile(opener!.file.path, '{"t":"parent","text":"opener"}\n');
+    const recent = new Date("2026-11-20T12:00:00Z");
+    const older = new Date("2026-11-19T12:00:00Z");
+    for (const { file } of listed.toRead) {
+      const time = file.path === last!.file.path ? recent : older;
+      await NodeFSP.utimes(file.path, time, time);
+    }
+    const since = { ...SINCE, windowMs: recent.valueOf() };
+    const driven = new Map([[NodePath.basename(opener!.file.path, ".jsonl"), "driver"]]);
+    const cold = await read(cacheDir, ascending, since, driven);
+    const metadata = (planned: TranscriptPlan) => {
+      const { usage } = sumTallies(summedTallies(planned, WINDOW, WINDOW), WINDOW, WINDOW);
+      return { titles: usage?.titles, agents: usage?.agents, agentTree: usage?.agentTree };
+    };
+    const expected = {
+      titles: [{ harness: "fake", id: "thread", title: `title ${index}` }],
+      agents: [{ harness: "fake", id: "thread", agent: "agent", type: `type ${index}` }],
+      agentTree: [{ harness: "fake", id: "thread", agent: "agent", parent: "opener" }],
+    };
+    expect(metadata(cold)).toEqual(expected);
+    await cold.cache!.save(cold.kept);
+    const warm = await plan(cacheDir, since, driven);
+    expect(warm.toRead).toHaveLength(0);
+    expect(metadata(warm)).toEqual(expected);
+    await NodeFSP.appendFile(last!.file.path, '{"t":"title","text":"updated"}\n');
+    await NodeFSP.utimes(last!.file.path, recent, recent);
+    const mixed = await read(cacheDir, ascending, since, driven);
+    expect(mixed.toRead).toHaveLength(1);
+    expect(metadata(mixed)).toEqual({
+      ...expected,
+      titles: [{ harness: "fake", id: "thread", title: "updated" }],
+    });
+  });
   it.each([
     ["with a cache", () => cacheDir],
     ["without one (--no-cache)", () => false as const],
@@ -126,7 +175,7 @@ describe("reads summed as they arrive", () => {
     );
     expect(sums[1]).toEqual(sums[0]);
     expect(sums[2]).toEqual(sums[0]);
-    const usage = sums[0]!.flatMap(({ usage }) => (usage ? [usage] : []))[0]!;
+    const usage = sumTallies(sums[0]!).usage!;
     // The file listed last has the last word on the title and the type, as if read after the others.
     const last = forward.toRead.reduce((a, b) => (b.order > a.order ? b : a));
     const index = Number(NodePath.basename(last.file.path, ".jsonl"));

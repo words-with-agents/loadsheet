@@ -3,7 +3,7 @@
 //
 // A Tally encodes as [sessions, cells, versions, windows, usageSessions, usageTokens, usageTurns,
 // usageHours, usageTools, usageLimits, usageThreads, titles, usageSkills, listedSkills, activity,
-// agents, spend, firsts, wakes, openers, threadTokens, threadTools, threadCompactions]:
+// agents, spend, firsts, wakes, openers, threadTokens, threadTools, threadCompactions, usagePulls]:
 //   sessions:      day, harness, via, sessions, fixedTokens, measured, ...
 //   cells:         day, harness, via, [item, sessions, bare, chars, byModel, byUser, ...], ...
 //   versions:      harness, day, version, ...
@@ -12,8 +12,7 @@
 //                  manualCompactions, spoke, yelled, ...
 //   usageTokens:   day, harness, via, project, thread, model, requests, input, output, reasoning,
 //                  cacheRead, cacheWrite, cacheWrite5m, cacheWrite1h, cacheRewrite,
-//                  activeSeconds, ...
-//                  (no `unsplit`: only session stores count it, and they are never cached)
+//                  activeSeconds, unsplit, ...
 //   usageTurns:    day, harness, via, project, thread, turns, interrupted, timed, durationMs,
 //                  toolCalls, withSubagents, spoke, yelled, shouted, swore, thanked, then `longer`'s
 //                  entries, all 0 when it is absent, ...
@@ -42,6 +41,7 @@
 //                  manual, subagent (0 or 1), ...
 //                  an entry written before `openers`, `threadTokens`, `threadTools` or
 //                  `threadCompactions` has no such part, and reads as none
+//   usagePulls:    day, harness, via, project, model, then PULL_COUNTERS in order, ...
 // Within each tuple the strings come first. `SECTIONS` holds every part but `cells`, in order.
 import type { Cell, Day } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
@@ -133,7 +133,8 @@ const checkPart = (section: Section, raw: unknown, decoder: Decoder): Part => {
 
 /** Throws Malformed unless `raw` is an encoded tally. */
 export const checkTally = (raw: unknown, decoder: Decoder): EncodedTally => {
-  if (!Array.isArray(raw) || ![19, 20, 22, 23].includes(raw.length)) throw new Malformed();
+  if (!Array.isArray(raw) || ![19, 20, 22, 23, 2 + LATER.length].includes(raw.length))
+    throw new Malformed();
   const [first, cells, ...rest] = raw;
   return {
     sessions: checkPart(sessions, first, decoder),

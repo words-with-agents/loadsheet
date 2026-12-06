@@ -128,10 +128,16 @@ export class Accumulator {
   readonly #wakes = new Map<string, WakeCell>();
   readonly #links: PullLink[] = [];
   readonly #threadLinks: ThreadLink[] = [];
+  readonly #metadata: Pick<Accumulator, "title" | "agent"> | undefined;
 
-  constructor(window?: Span | false, usageWindow?: Span) {
+  constructor(
+    window?: Span | false,
+    usageWindow?: Span,
+    metadata?: Pick<Accumulator, "title" | "agent">,
+  ) {
     this.keep = inSpan(window);
     this.keepUsage = inSpan(usageWindow);
+    this.#metadata = metadata;
   }
 
   session(day: Day, harness: string, via: string): SessionCell {
@@ -295,11 +301,12 @@ export class Accumulator {
     return cellIn(this.#usageThreads, usageThreadKey(blank), blank);
   }
 
-  title(title: UsageTitle): void {
+  title(title: UsageTitle, order = this.order): void {
+    if (this.#metadata) return this.#metadata.title(title, order);
     const { harness, id } = title;
     const key = titleKey(title);
-    if ((this.#titleOrders.get(key) ?? 0) > this.order) return;
-    if (this.order) this.#titleOrders.set(key, this.order);
+    if ((this.#titleOrders.get(key) ?? 0) > order) return;
+    if (order) this.#titleOrders.set(key, order);
     this.#titles.set(key, { harness, id, title: title.title });
   }
 
@@ -402,22 +409,23 @@ export class Accumulator {
   }
 
   /** Keeps a subagent's type and opener: a later reading replaces only what it names. */
-  agent(agent: UsageAgentNode & { type?: string }): void {
+  agent(agent: UsageAgentNode & { type?: string }, order = this.order): void {
+    if (this.#metadata) return this.#metadata.agent(agent, order);
     const { harness, id } = agent;
     const key = agentKey(agent);
     const seen = this.#agents.get(key);
     const orders = this.#agentOrders.get(key) ?? { type: 0, parent: 0 };
     let { type, parent } = seen ?? {};
-    if (agent.type !== undefined && orders.type <= this.order) {
+    if (agent.type !== undefined && orders.type <= order) {
       type = agent.type;
-      orders.type = this.order;
+      orders.type = order;
     }
-    if (agent.parent !== undefined && orders.parent <= this.order) {
+    if (agent.parent !== undefined && orders.parent <= order) {
       parent = agent.parent;
-      orders.parent = this.order;
+      orders.parent = order;
     }
     if (type === undefined && parent === undefined) return;
-    if (this.order) this.#agentOrders.set(key, orders);
+    if (order) this.#agentOrders.set(key, orders);
     this.#agents.set(key, {
       harness,
       id,
@@ -788,7 +796,7 @@ const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
 };
 
 /** The counters of a pull-request cell, which sum. */
-const PULL_COUNTERS = [
+export const PULL_COUNTERS = [
   "pulls",
   "merged",
   "closed",

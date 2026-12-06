@@ -154,8 +154,8 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
 
 /**
  * Serves `scanMachine`'s reads in a worker thread. The module passed as its `worker` option calls
- * it with the formats of the harnesses it may be asked to read, by harness id, and with where to
- * find the harnesses, stores and drivers whose records it may be asked to read:
+ * it with the formats of the harnesses it may be asked to read, by harness id. The module passed
+ * as `storeWorker` also supplies where to find harnesses, stores and drivers:
  *
  *   serveTranscripts((id) => findHarness(id)?.machine?.transcripts, { harness: findHarness, stores, drivers });
  */
