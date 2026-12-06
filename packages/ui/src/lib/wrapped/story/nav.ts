@@ -112,7 +112,7 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
   // Only the Tokens flood can be carried into the Dollars background. If another slide reused its block,
   // let that block exit normally and let the wipe bring the colour.
   const rows = Object.values(pool).map((B) => {
-    const t = need(T[B.id]),
+    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined),
       skipAbsorb = !t.hidden && t.absorb && (from !== "tokens" || B.hidden);
     return { B, t: skipAbsorb ? ({ hidden: true } as const) : t, v0: visualNow(B) };
   });
@@ -262,7 +262,7 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
   cellsEl.replaceChildren();
   if (S.cells) showCells(st, S.cells, "grown");
   for (const B of Object.values(pool)) {
-    const t = need(T[B.id]);
+    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined);
     B.tr = null;
     B.accsEl.replaceChildren();
     B.accs = [];

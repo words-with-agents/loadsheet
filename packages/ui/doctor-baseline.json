@@ -70,16 +70,6 @@
     },
     {
       "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "src/lib/wrapped/story/nav.ts",
-      "fingerprint": "483d54c3cdf29567b71fde21087656633e4a532408ea11f6916cd21df2cd9bc3"
-    },
-    {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "src/lib/wrapped/story/nav.ts",
-      "fingerprint": "a82615822c97f86de1b0d434bbb476f68e1fddf0af17ac15543dafb75467ce40"
-    },
-    {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
       "file": "src/lib/wrapped/story/state.ts",
       "fingerprint": "05646af821ce7b7fda2400211ed02531e35bec75178decbdba7a9c5bba1b407a"
     },
