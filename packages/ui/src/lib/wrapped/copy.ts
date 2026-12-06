@@ -102,7 +102,7 @@ export const COPY = {
     },
     turns: {
       head: "of agent work\nper turn",
-      body: "The median of {turns} turns, from a prompt to the agent's last action. One in ten kept the agent busy past {p90}.",
+      body: "A turn is one prompt of yours and everything the agent did for it, often several model requests and tool calls. That's the median of {turns} turns; one in ten kept the agent busy past {p90}.",
       median: "median {v}",
     },
     projects: {

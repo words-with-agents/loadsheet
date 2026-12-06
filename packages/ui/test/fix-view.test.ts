@@ -63,7 +63,7 @@ describe("the fix for a heavy memory index", () => {
       report,
     );
     expect(prompt).toContain(
-      "(on server): Shorten the memory index to under 30 lines and 4,000 characters. To locate it, run: locate-server",
+      "On server: Shorten the memory index to under 30 lines and 4,000 characters. To locate it, run: locate-server",
     );
   });
 });
@@ -96,9 +96,9 @@ it("copies each memory command with its own machine, including the stale index e
     report,
   );
   const lines = prompt.split("\n");
-  expect(lines).toHaveLength(7);
+  expect(lines.filter((line) => line.includes("Recommended fix:"))).toHaveLength(6);
   for (const machine of machines) {
-    const labeled = lines.filter((line) => line.includes(`(on ${machine})`));
+    const labeled = lines.filter((line) => line.includes(`On ${machine}:`));
     expect(labeled).toEqual([
       expect.stringContaining(`run: heavy-${machine}`),
       expect.stringContaining(`archive-${machine}`),
@@ -132,7 +132,8 @@ describe("the fix for a long skill description", () => {
         { ...installed, machine: "other", pack: "other/skills" },
       ],
     };
-    const [header, ...lines] = agentPrompt([fleet], report).split("\n");
+    const [header] = agentPrompt([fleet], report).split("\n");
+    const lines = agentPrompt([fleet], report).split("\nFindings:\n")[1]!.split("\n");
     const [local, shared, other] = fixViews(fleet, report).map((view) => view.text);
     expect(header).toContain("3 fixes");
     expect(local).toContain(
@@ -141,8 +142,9 @@ describe("the fix for a long skill description", () => {
     expect(local).not.toContain("acme/skills");
     expect(shared).toMatch(/On server and desktop: .* in acme\/skills .*npx skills update/u);
     expect(other).toMatch(/On other: .* in other\/skills/u);
-    expect(lines).toEqual(
-      [local, shared, other].map((text, index) => `${index + 1}. api-designer: ${text}`),
+    expect(lines[0]).toMatch(/^1\. Long description: api-designer\. /u);
+    expect(lines.slice(1)).toEqual(
+      [local, shared, other].map((text) => `   Recommended fix: ${text}`),
     );
   });
 
@@ -201,5 +203,63 @@ describe("the fix for a long skill description", () => {
     expect(view(managed)).toBe(
       `Shorten the description of the api-designer skill to ${limit} characters ${where}`,
     );
+  });
+});
+
+describe("the one prompt for the whole report", () => {
+  const report = parseReport(example);
+  const fixable = report.findings.filter((f) => f.fixes.length);
+  const prompt = agentPrompt(fixable, report);
+  const [head = "", body = ""] = prompt.split("\nFindings:\n");
+  const entries = body.split(/\n(?=\d+\. )/u);
+
+  it("asks for a grouped, keep-skip-change round before it changes anything", () => {
+    expect(head.split("\n")[0]).toMatch(/^loadsheet found \d+ fixes? in my agent setup\./u);
+    const steps = head.split("\n").filter((line) => /^\d\. /u.test(line));
+    expect(steps).toHaveLength(4);
+    expect(steps[1]).toContain("recommend");
+    expect(steps[2]).toMatch(/keep, skip or change/u);
+    expect(steps[3]).toMatch(/Apply only what I accepted/u);
+  });
+
+  it("lists every finding with its what, why and recommended fix", () => {
+    expect(entries).toHaveLength(fixable.length);
+    entries.forEach((entry, index) => {
+      const finding = fixable[index]!;
+      const [found, ...fixes] = entry.split("\n");
+      expect(found).toMatch(new RegExp(`^${index + 1}\\. `, "u"));
+      expect(found).toContain(evidence(finding, report));
+      expect(fixes.length).toBeGreaterThan(0);
+      expect(fixes.every((line) => line.startsWith("   Recommended fix: "))).toBe(true);
+    });
+    const unused = fixable.find((f) => f.rule === "dead-skill")!;
+    const entry = entries[fixable.indexOf(unused)]!;
+    expect(entry).toContain(`Never used: ${unused.item!.replace(/^skill:/u, "")}.`);
+    expect(entry).toContain(fixView(unused, report)!.text);
+    expect(entry).toContain(
+      `saves about ${unused.savesTokens!.value.toLocaleString("en-US")} tokens`,
+    );
+  });
+
+  it("tells the agent to change an installer-managed skill in its source", () => {
+    expect(head).toMatch(/installer manages/u);
+    expect(head).toMatch(/source/u);
+  });
+
+  it("leads each fix with its machine when the finding holds on several", () => {
+    const unused = fixable.find((f) => f.rule === "dead-skill")!;
+    const fixes = ["laptop", "server"].map((machine) => ({
+      ...unused.fixes[0]!,
+      machine,
+      run: `fix-${machine}`,
+    }));
+    expect(agentPrompt([{ ...unused, fixes }], report)).toContain(
+      "Recommended fix: On laptop and server: fix-laptop",
+    );
+  });
+
+  it("leaves out a finding with no fix", () => {
+    const unused = fixable[0]!;
+    expect(agentPrompt([{ ...unused, fixes: [] }], report)).toContain("0 fixes");
   });
 });

@@ -208,7 +208,7 @@ const RULE: Record<string, string> = {
   "oversized-subagent": "Large subagent context",
   "pull-waiting": "Woken by pull requests",
   "idle-mcp": "MCP never called",
-  "harness-mismatch": "Unused harness",
+  "harness-mismatch": "Agent you don't use",
   drift: "Differs between machines",
   "short-history": "Short history",
   "cache-ttl": "Prompt cache lasts 5 minutes",
@@ -260,7 +260,7 @@ export function evidence(f: Finding, r: Report): string {
     case "duplicate":
       return `${n("copies")} copies installed, and every session lists each one.`;
     case "harness-mismatch":
-      return "Installed for a harness with no sessions.";
+      return "Installed for a coding agent (harness) you have no sessions with.";
     case "short-history":
       if (e.retentionDays !== undefined)
         return `Claude Code deletes transcripts after ${n("retentionDays")} days, so history stops at ${n("days")} days.`;
@@ -377,27 +377,82 @@ function fixLine(f: Finding, r: Report, fix: Fix | undefined = f.fixes[0]) {
   return view.type === "set" ? `Set ${view.text} in ${fix.path}` : view.text;
 }
 
+/** Why a finding is worth a change, in one sentence for someone who has never counted tokens. */
+const WHY: Record<string, string> = {
+  "invisible-skill":
+    "The model picks a skill by its description, so a skill listed without one is one it can't choose.",
+  "dead-skill":
+    "Every session lists the skill's name and description for the model, so a skill nobody uses costs tokens in every chat.",
+  "dead-pack":
+    "Every session lists each of its skills for the model, so a pack nobody uses costs tokens in every chat.",
+  "manual-only":
+    "The model reads its description in every session and never picks it, so hiding it from the model saves those tokens while you can still call it by name.",
+  "expensive-description":
+    "Every session reads the whole description, so each character over the limit costs tokens in every chat.",
+  duplicate: "Every session lists each copy, so the extra copies cost tokens and add nothing.",
+  "heavy-instructions":
+    "Every session that loads the file pays for all of it before you type a word.",
+  "heavy-memory":
+    "The agent can load the index at the start of a session, so a long one costs tokens in each.",
+  "stale-memory":
+    "Notes about old pull requests, branches or dates can mislead the agent, and the index still pays for them.",
+  "heavy-skill": "A skill that runs puts its whole body in the context, every time it runs.",
+  "oversized-subagent":
+    "Every request a subagent makes resends its whole context, so a large one adds up over many requests.",
+  "pull-waiting": "Each update of a watched pull request wakes the agent and starts a paid turn.",
+  "idle-mcp":
+    "Every session that loads the server pays for its tool list, and the model never called it.",
+  "harness-mismatch": "It is installed for an agent you don't run, so it only adds clutter.",
+  drift: "The copies differ, so the agent behaves differently depending on the machine.",
+  "short-history": "The checks that judge use need about a month of sessions to be fair.",
+  "cache-ttl":
+    "A 5-minute prompt cache can expire between your messages, so the agent pays again to write the same context.",
+  "cache-off": "Without the prompt cache, every request pays full price for the whole context.",
+};
+
+/** A finding's fixes as lines for an agent, each led by its machines when there are several. */
+function fixLines(f: Finding, r: Report): string[] {
+  if (f.rule === "expensive-description") return fixViews(f, r).map((view) => view.text);
+  if (f.rule === "heavy-memory" || f.rule === "stale-memory")
+    return f.fixes.map((fix) => `${fix.machine ? `On ${fix.machine}: ` : ""}${fixLine(f, r, fix)}`);
+  const machines = list(f.fixes.flatMap((fix) => (fix.machine ? [fix.machine] : [])));
+  return [`${f.fixes.length > 1 && machines ? `On ${machines}: ` : ""}${fixLine(f, r)}`];
+}
+
+/** What was found and why it matters, in one line: the rule, the item, the numbers and the reason. */
+function foundLine(f: Finding, r: Report): string {
+  const why = Object.hasOwn(WHY, f.rule) ? WHY[f.rule] : undefined;
+  const tokens = saved(f) ? ` Fixing it saves about ${fmt(saved(f))} tokens per session.` : "";
+  return `${ruleName(f.rule)}: ${findingName(f)}. ${evidence(f, r)}${why ? ` ${why}` : ""}${tokens}`;
+}
+
+/**
+  One prompt for the whole report, to paste into an agent: it asks for a short grilling round, a few questions at most,
+  each with the one fix the agent recommends and why, then applies what I keep. Every finding follows with its
+  recommended fix.
+*/
 export function agentPrompt(fs: Finding[], r: Report): string {
-  const acts = fs
-    .filter((finding) => finding.fixes.length)
-    .flatMap((finding) => {
-      const name = findingName(finding);
-      if (finding.rule === "expensive-description")
-        return fixViews(finding, r).map((view) => `${name}: ${view.text}`);
-      if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
-        return finding.fixes.map(
-          (fix) =>
-            `${name}${fix.machine ? ` (on ${fix.machine})` : ""}: ${fixLine(finding, r, fix)}`,
-        );
-      const machines = list(finding.fixes.flatMap((fix) => (fix.machine ? [fix.machine] : [])));
-      return [
-        `${name}: ${fixLine(finding, r)}${finding.fixes.length > 1 ? ` (on ${machines})` : ""}`,
-      ];
-    });
-  return (
-    `loadsheet found ${plural(acts.length, "fix", "fixes")} in my agent setup. Show me the list, apply the ones I approve one at a time, and tell me what changed:\n` +
-    acts.map((act, index) => `${index + 1}. ${act}`).join("\n")
+  const items = fs.flatMap((finding) =>
+    finding.fixes.length ? [{ finding, fixes: fixLines(finding, r) }] : [],
   );
+  const count = items.reduce((sum, { fixes }) => sum + fixes.length, 0);
+  return [
+    `loadsheet found ${plural(count, "fix", "fixes")} in my agent setup. Walk me through them, then apply the ones I accept.`,
+    "",
+    "How to do it:",
+    "1. Group the findings below into a few questions, five at most, putting similar findings in one. Don't ask about each finding alone.",
+    '2. Put every question in one message. Under each, name the one fix you recommend and say why. Word it so that "yes" accepts your recommendation.',
+    "3. I answer each with keep, skip or change. Ask nothing else, and wait for my answers.",
+    "4. Apply only what I accepted, show each change before you make it, and tell me what changed. Leave what I skipped as it is.",
+    "",
+    "A skill, pack or file that an installer manages (skills, fleetrc, a plugin) is changed in its source, or with the installer's own command, not by editing the installed copy: the installer's next update would overwrite that edit. Each fix below already says where.",
+    "",
+    "Findings:",
+    ...items.map(
+      ({ finding, fixes }, index) =>
+        `${index + 1}. ${foundLine(finding, r)}\n${fixes.map((line) => `   Recommended fix: ${line}`).join("\n")}`,
+    ),
+  ].join("\n");
 }
 
 /** Findings about one harness: those that name it, and those that name none. */
