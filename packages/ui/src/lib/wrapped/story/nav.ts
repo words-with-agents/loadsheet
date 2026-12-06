@@ -109,7 +109,13 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
     hold = flood ? 320 : 0;
   exitText(st, false, hold);
   exitParts(st, T, false);
-  const rows = Object.values(pool).map((B) => ({ B, t: need(T[B.id]), v0: visualNow(B) }));
+  // Only the Tokens flood can be carried into the Dollars background. If another slide reused its block,
+  // let that block exit normally and let the wipe bring the colour.
+  const rows = Object.values(pool).map((B) => {
+    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined),
+      skipAbsorb = !t.hidden && t.absorb && (from !== "tokens" || B.hidden);
+    return { B, t: skipAbsorb ? ({ hidden: true } as const) : t, v0: visualNow(B) };
+  });
   const V0s = Object.fromEntries(rows.map(({ B, v0 }) => [B.id, v0]));
   const interrupted = rows.some(({ B }) => isMoving(B));
   // projects ↔ models is one move: hero "a" turns into the top row while the cells' membrane becomes the background
@@ -174,9 +180,12 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
       : 0;
   const base = interrupted ? 0 : leavers.length ? 130 : 90;
   let land = base;
-  movers.forEach(({ B, t }, i) => {
+  movers.forEach(({ B, t, on }, i) => {
     const delay = base + i * step;
-    const bd = !interrupted && t.dur ? t.dur : dur,
+    // a block's own pace is for rising onto the stage; one already there moves with the rest, so its colour change
+    // lands with the background's (the limits bar turning back into the dollars column)
+    const rise = !interrupted && !on ? t.dur : undefined,
+      bd = rise ?? dur,
       bdl = delay + (!interrupted && t.delay ? t.delay : 0);
     const hero = pair !== 0 && B.id === "a" && !interrupted;
     moveBlock(
@@ -188,7 +197,7 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
         : {
             delay: bdl,
             dur: bd,
-            ez: t.dur && !interrupted ? EZ_RISE : ez,
+            ez: rise ? EZ_RISE : ez,
             arc: S.verb === "dots" && t.dot ? (i % 2 ? 1 : -1) : 0,
           },
       V0s,
@@ -253,7 +262,7 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
   cellsEl.replaceChildren();
   if (S.cells) showCells(st, S.cells, "grown");
   for (const B of Object.values(pool)) {
-    const t = need(T[B.id]);
+    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined);
     B.tr = null;
     B.accsEl.replaceChildren();
     B.accs = [];
