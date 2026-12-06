@@ -380,33 +380,47 @@ describe("the Wrapped story", () => {
     story.destroy();
   });
 
-  it("leaves the dollars background to the wipe when coming back from limits", async () => {
-    const animate = vi.spyOn(Element.prototype, "animate");
-    const { host, story } = await start(rich);
-    for (const n of [3, 4, 5]) {
-      story.api.go(n);
+  it.each([4, 9])(
+    "leaves the dollars background to the wipe after %i weeks of limits",
+    async (weeks) => {
+      const animate = vi.spyOn(Element.prototype, "animate");
+      const limits = rich.limits!;
+      const perWeek = [...limits.perWeek];
+      while (perWeek.length < weeks) {
+        perWeek.push({ ...perWeek[0]!, resetsAt: perWeek.at(-1)!.resetsAt + 604_800 });
+      }
+      const { host, story } = await start({ ...rich, limits: { ...limits, weeks, perWeek } });
+      for (const n of [3, 4, 5]) {
+        story.api.go(n);
+        await vi.advanceTimersByTimeAsync(4000);
+        // fake animations never finish on their own; let the stage settle between slides, as a browser does
+        animate.mock.results.forEach((r) => r.type === "return" && r.value.finish());
+      }
+      const block = host.querySelector<HTMLElement>('.blk[data-id="d"]')!;
+      expect(block.style.opacity).toBe(weeks === 4 ? "0" : "1");
+      animate.mockClear();
+      story.api.go(4);
       await vi.advanceTimersByTimeAsync(4000);
-      // fake animations never finish on their own; let the stage settle between slides, as a browser does
-      animate.mock.results.forEach((r) => r.type === "return" && r.value.finish());
-    }
-    log = [];
-    animate.mockClear();
-    story.api.go(4);
-    await vi.advanceTimersByTimeAsync(4000);
-    // the flood's block was absorbed into the background on the way in; it must not regrow as a box from the centre
-    expect(log.filter((l) => l.startsWith("div.blk[d]"))).toEqual([]);
-    expect(host.querySelector<HTMLElement>('.blk[data-id="d"]')!.style.opacity).toBe("0");
-    const endOf = (el: Element | undefined) => {
-      const i = animate.mock.contexts.findIndex((c) => c === el),
-        o = animate.mock.calls[i]?.[1] as KeyframeAnimationOptions;
-      return Number(o.delay ?? 0) + Number(o.duration);
-    };
-    const wipe = animate.mock.contexts.find((el) => el.parentElement?.id === "bg");
-    // the limits slide's orange bar becomes the paper column; its orange is gone by the time the wipe lands
-    const fill = host.querySelector('.blk[data-id="e"] .fill:last-child')!;
-    expect(endOf(fill)).toBeLessThanOrEqual(endOf(wipe));
-    story.destroy();
-  });
+      const moves = animate.mock.calls.filter((_, i) => animate.mock.contexts[i] === block);
+      expect(moves).toHaveLength(weeks === 4 ? 0 : 1);
+      if (weeks === 9) {
+        const frames = moves[0]?.[0];
+        expect(Array.isArray(frames) && frames.at(-1)).toMatchObject({ opacity: 0 });
+      }
+      expect(block.style.opacity).toBe("0");
+      const endOf = (el: Element) => {
+        const i = animate.mock.contexts.findIndex((c) => c === el),
+          o = animate.mock.calls[i]?.[1];
+        if (typeof o !== "object") throw new Error("Expected a timed animation");
+        return Number(o.delay ?? 0) + Number(o.duration);
+      };
+      const wipe = host.querySelector("#bg > :last-child")!;
+      // the limits slide's orange bar becomes the paper column; its orange is gone by the time the wipe lands
+      const fill = host.querySelector('.blk[data-id="e"] .fill:last-child')!;
+      expect(endOf(fill)).toBeLessThanOrEqual(endOf(wipe));
+      story.destroy();
+    },
+  );
 
   it("starts on the slide asked for, and answers keys and wheel", async () => {
     const { host, story } = await start(data, { slide: 3 });

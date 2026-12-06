@@ -109,12 +109,12 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
     hold = flood ? 320 : 0;
   exitText(st, false, hold);
   exitParts(st, T, false);
-  // a block the background absorbs only carries a stage it is already on into that background; off stage, the wipe
-  // brings the colour alone instead of the block regrowing from the centre (limits → dollars)
+  // Only the Tokens flood can be carried into the Dollars background. If another slide reused its block,
+  // let that block exit normally and let the wipe bring the colour.
   const rows = Object.values(pool).map((B) => {
     const t = need(T[B.id]),
-      absorbed = !t.hidden && t.absorb && B.hidden;
-    return { B, t: absorbed ? ({ hidden: true } as const) : t, v0: visualNow(B) };
+      skipAbsorb = !t.hidden && t.absorb && (from !== "tokens" || B.hidden);
+    return { B, t: skipAbsorb ? ({ hidden: true } as const) : t, v0: visualNow(B) };
   });
   const V0s = Object.fromEntries(rows.map(({ B, v0 }) => [B.id, v0]));
   const interrupted = rows.some(({ B }) => isMoving(B));
