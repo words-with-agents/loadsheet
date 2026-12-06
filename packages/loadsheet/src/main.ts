@@ -192,8 +192,6 @@ try {
       all: { type: "boolean" },
       full: { type: "boolean" },
       fleet: { type: "boolean" },
-      // The default since 0.1.0; still taken so older scripts keep working.
-      local: { type: "boolean" },
       scan: { type: "boolean" },
       timeout: { type: "string" },
       version: { type: "boolean", short: "v" },
@@ -237,8 +235,7 @@ if (breakdown !== undefined) {
 if (values.all && breakdown === undefined)
   fail(`--all lists every skill of one harness, such as loadsheet ${claudeCode.id} --all`);
 if (values.fleet && values.scan) fail("--scan prints this machine's Scan; it takes no --fleet");
-if (values.fleet && values.local) fail("--local and --fleet ask for different reports");
-for (const flag of ["fleet", "local", "scan", "timeout", "github"] as const)
+for (const flag of ["fleet", "scan", "timeout", "github"] as const)
   if (positionals.length > 0 && values[flag] !== undefined)
     fail(`--${flag} is for this machine and its fleet, not a pack`);
 if (values.timeout !== undefined && !values.fleet) fail("--timeout is for --fleet");

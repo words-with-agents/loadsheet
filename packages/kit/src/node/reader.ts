@@ -28,7 +28,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { LineBytes, Place, TranscriptParent } from "../index.ts";
 import { limiter } from "./limit.ts";
-import { createZstdDecompress, zstdFrames } from "./zstd.ts";
+import { zstdFrames } from "./zstd.ts";
 
 export interface TranscriptFile {
   readonly path: string;
@@ -763,7 +763,6 @@ async function readCompressed<State, Entry>(
   wipe: boolean,
   asParent: TranscriptParent | undefined,
 ): Promise<ReadResult<Entry> | null> {
-  if (createZstdDecompress === undefined) return null;
   let handle: NodeFSP.FileHandle;
   try {
     handle = await NodeFSP.open(path, "r");
@@ -782,7 +781,7 @@ async function readCompressed<State, Entry>(
       collecting(asParent, undefined),
     );
     const input = handle.createReadStream({ autoClose: false, highWaterMark: chunkBytes });
-    for await (const chunk of zstdFrames(input, createZstdDecompress)) lines.push(chunk);
+    for await (const chunk of zstdFrames(input)) lines.push(chunk);
     const { tail, state, skippedTail, names } = lines.finish();
     const committed = lines.names;
     return {

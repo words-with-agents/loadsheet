@@ -252,14 +252,9 @@ try {
       `npx loadsheet build wrote a page with ${page || "no"} sessions, exit ${build.status}: ${build.stderr}`,
     );
 
-  // `loadsheet fleet` moved to fleetrc: it names the command to run, exit 2.
-  const fleet = npx("fleet", "sync");
-  if (fleet.status !== 2 || !fleet.stderr.includes("with `npx fleetrc`"))
-    problem(`npx loadsheet fleet sync exited ${fleet.status}: ${fleet.stderr}`);
-
   if (problems.length) throw new Error("the installed packages do not run");
   console.log(
-    `npm installed them together: --version ${version}, --json a Report (sessions: ${harnesses}), build a page with that Report, fleet points to fleetrc`,
+    `npm installed them together: --version ${version}, --json a Report (sessions: ${harnesses}), and build a page with that Report`,
   );
 } catch (error) {
   for (const text of problems) console.error(`- ${text}`);

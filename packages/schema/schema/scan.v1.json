@@ -118,41 +118,48 @@
               "usage": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "cacheTtl": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "turns": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "hours": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "tools": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "limits": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               }
             },
-            "required": ["listing", "modelUse", "userUse", "instructions", "mcp", "tokens"],
+            "required": [
+              "listing",
+              "modelUse",
+              "userUse",
+              "instructions",
+              "mcp",
+              "tokens",
+              "usage",
+              "cacheTtl",
+              "turns",
+              "hours",
+              "tools",
+              "limits"
+            ],
             "description": "How well each signal is provided."
           },
           "contextWindow": {

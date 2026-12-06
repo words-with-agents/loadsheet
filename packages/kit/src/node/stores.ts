@@ -49,7 +49,7 @@ const FOLDER_CONCURRENCY = 16;
 type Sqlite = typeof import("node:sqlite");
 let sqlite: Promise<Sqlite | undefined> | undefined;
 
-/** node:sqlite, or undefined where Node lacks it: it is unflagged from Node 22.13, and the engines allow 22.12. */
+/** node:sqlite, or undefined where Node runs with `--no-experimental-sqlite`. */
 const loadSqlite = (): Promise<Sqlite | undefined> =>
   (sqlite ??= import("node:sqlite").catch(() => undefined));
 

@@ -98,7 +98,7 @@ const HARNESS: Record<string, string> = {
   antigravity: "Antigravity",
   kiro: "Kiro",
   pi: "Pi",
-  windsurf: "Windsurf (legacy Cascade)",
+  windsurf: "Windsurf",
 };
 export const harnessName = (h: string) => HARNESS[h] ?? h;
 
@@ -284,6 +284,7 @@ export type FixView =
   | { type: "cmd"; text: string }
   | { type: "set"; text: string; file: string }
   | { type: "ask"; text: string };
+/** @internal */
 export function fixView(
   f: Finding,
   r: Report,

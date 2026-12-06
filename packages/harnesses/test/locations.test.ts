@@ -253,7 +253,7 @@ describe("project paths", () => {
     ]);
   });
 
-  it("includes legacy Windsurf paths", () => {
+  it("includes the Windsurf project paths Devin Local imports", () => {
     expect(at("windsurf").project).toEqual({
       instructions: ["AGENTS.md", ".windsurfrules", ".windsurf/global_rules.md"],
       rules: [".windsurf/rules"],

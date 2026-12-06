@@ -64,7 +64,7 @@ export interface GithubGone {
 
 /** `github-pulls.json`: GitHub's answers by `owner/repo#number`. */
 export interface GithubPulls {
-  readonly version: 1;
+  readonly version: 2;
   readonly pulls: Readonly<Record<string, GithubPull | GithubGone>>;
 }
 
@@ -73,14 +73,6 @@ export const githubPullsPath = (place: Place): string =>
   `${trimSlash(place.env.XDG_CACHE_HOME || `${trimSlash(place.home)}/.cache`)}/loadsheet/github-pulls.json`;
 
 const STATES = new Set(["open", "merged", "closed"]);
-
-/**
- * The most commits a file `loadsheet usage --github` wrote before it dated every commit could
- * count of one pull request, by its `complete` marker (`readCache` in its `github.ts`): without
- * one, the last 40; with `complete: true`, the 250 GitHub lists. `complete: 2` counts them all.
- */
-const capOf = (complete: unknown): number =>
-  complete === 2 ? Infinity : complete === true ? 250 : 40;
 
 /** One row of `$github`. */
 interface GithubRow {
@@ -97,24 +89,21 @@ interface GithubRow {
 /**
  * The rows `$github` binds, from `github-pulls.json`; throws on a version it does not know. Only
  * pull requests GitHub found bind: one it did not find tells nothing of its state, so T3's stands,
- * stale or not. One with no commit count, or more commits than its file could count, keeps its
- * state and dates but binds no commits.
+ * stale or not. One with no commit count keeps its state and dates but binds no commits.
  */
 export const githubRows = (document: unknown): GithubRow[] => {
   const doc = document as {
     version?: unknown;
     pulls?: Readonly<Record<string, GithubPull | GithubGone | null>> | null;
-    complete?: unknown;
   } | null; // Checked below.
-  if (doc?.version !== 1 || typeof doc.pulls !== "object" || doc.pulls === null) {
+  if (doc?.version !== 2 || typeof doc.pulls !== "object" || doc.pulls === null) {
     throw new Error("unknown github-pulls.json");
   }
-  const cap = capOf(doc.complete);
   return Object.entries(doc.pulls).flatMap(([key, pull]): GithubRow[] => {
     if (!pull || "gone" in pull || !STATES.has(pull.state) || typeof pull.createdAt !== "string") {
       return [];
     }
-    const known = typeof pull.commits === "number" && pull.commits <= cap;
+    const known = typeof pull.commits === "number";
     return [
       {
         k: key,

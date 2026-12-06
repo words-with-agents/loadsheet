@@ -1455,7 +1455,7 @@ describe("T3 Code's database", () => {
     run("id-canary-pb", "codex", "2026-11-21T09:00:01.000Z", "gpt-z");
     db.close();
     await write(`${home}/.cache/loadsheet/github-pulls.json`, {
-      version: 1,
+      version: 2,
       pulls: {
         "acme/app#1": {
           state: "merged",
@@ -1642,7 +1642,7 @@ describe("T3 Code's database", () => {
       ...rest,
     });
     await write(`${home}/.cache/loadsheet/github-pulls.json`, {
-      version: 1,
+      version: 2,
       pulls: {
         "acme/app#13": github("2026-11-18T09:00:00Z", {
           state: "merged",
@@ -1870,7 +1870,7 @@ describe("T3 Code's database", () => {
     expect(findCanary(result, [tmp, SECRET, "id-canary"])).toEqual([]);
   });
 
-  it("leaves unchecked the commits GitHub did not date, or a file --github wrote could not count", async () => {
+  it("leaves unchecked the commits GitHub did not date", async () => {
     const { db, add } = await makeT3();
     const now = new Date().toISOString();
     add(
@@ -1928,16 +1928,8 @@ describe("T3 Code's database", () => {
       commitsAfterOpen: 0,
       oneShot: counted.length,
     });
-    const scanWith = async (complete: object) => {
-      await write(`${home}/.cache/loadsheet/github-pulls.json`, { version: 1, ...complete, pulls });
-      return (await scan([], sessionStores)).usage!.pulls;
-    };
-
-    // Written when --github read the last 40 commits of each pull request.
-    expect(await scanWith({})).toEqual([cell([3])]);
-    // Written when it read the 250 GitHub lists.
-    expect(await scanWith({ complete: true })).toEqual([cell([3, 45])]);
-    expect(await scanWith({ complete: 2 })).toEqual([cell([3, 45, 260])]);
+    await write(`${home}/.cache/loadsheet/github-pulls.json`, { version: 2, pulls });
+    expect((await scan([], sessionStores)).usage!.pulls).toEqual([cell([3, 45, 260])]);
   });
 
   it("lists the GitHub pull requests it counts, for --github to ask about", async () => {
@@ -2641,12 +2633,12 @@ describe("Paseo's agent records", () => {
     },
   );
 
-  it("reads legacy flat records, preferring a project record for the same agent", async () => {
+  it("reads records at the root, preferring a project record for the same agent", async () => {
     await agent("pi", null);
     const flat = `${home}/.paseo/agents`;
-    const legacy = { cwd: `${home}/code/app`, createdAt: IN.toISOString() };
-    await write(`${flat}/id-canary-agent-pi-none.json`, { ...legacy, provider: "copilot" });
-    await write(`${flat}/id-canary-legacy.json`, { ...legacy, provider: "constructor" });
+    const record = { cwd: `${home}/code/app`, createdAt: IN.toISOString() };
+    await write(`${flat}/id-canary-agent-pi-none.json`, { ...record, provider: "copilot" });
+    await write(`${flat}/id-canary-root.json`, { ...record, provider: "constructor" });
     const result = await paseoScan([]);
     expect(parseScan(JSON.parse(JSON.stringify(result)))).toEqual(result);
     expect(sessionRows(result)).toEqual({

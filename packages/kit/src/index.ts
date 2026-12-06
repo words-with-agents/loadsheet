@@ -650,7 +650,7 @@ export interface JsonSessionDriver {
   root(place: Place): string;
   /** How many folders below the root a record is: 1 for `<root>/<folder>/<id>.json`. */
   readonly depth: number;
-  /** Also read legacy files at the root, preferring the configured depth for matching filenames. */
+  /** Also read records directly in the root, as Paseo does, preferring the configured depth for matching filenames. */
   readonly includeRoot?: boolean;
   /**
    * A JSON file every record is read with, such as the driver's config: kit reads it once per scan
