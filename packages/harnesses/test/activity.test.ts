@@ -356,6 +356,15 @@ describe("Claude Code activity", () => {
     expect(findCanary(warm, [SESSION_ID, "agent-a", "agent-b", "new-opener", "canary"])).toEqual(
       [],
     );
+    // The cache now holds the sidecar's stamp: an unchanged one is kept, a changed one is read.
+    expect((await snapshot()).usage?.agentTree).toEqual(tree("new-opener"));
+    await NodeFSP.writeFile(
+      NodePath.join(subagents, "agent-agent-b.meta.json"),
+      JSON.stringify({ parentAgentId: "another-opener" }),
+    );
+    expect((await snapshot()).usage?.agentTree).toEqual(tree("another-opener"));
+    await NodeFSP.rm(NodePath.join(subagents, "agent-agent-b.meta.json"));
+    expect((await snapshot()).usage?.agentTree).toEqual(tree("agent-a"));
   });
 });
 

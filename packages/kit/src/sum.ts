@@ -82,6 +82,13 @@ import { joinSpend, SPEND_FIELDS } from "./sum-spend.ts";
 export class Accumulator {
   readonly keep: (day: Day) => boolean;
   readonly keepUsage: (day: Day) => boolean;
+  /**
+   * Where the tallies added from now on stand: of two readings of one title, subagent type or
+   * opener, the higher `order` wins, and of equal ones the later added. A caller whose tallies
+   * arrive in any order sets it to the tally's place in a fixed order, so the sum does not depend
+   * on the arrival.
+   */
+  order = 0;
   readonly #sessions = new Map<string, SessionCell>();
   /** Cells by their day, harness and via, then by item. */
   readonly #groups = new Map<string, Map<string, Cell>>();
@@ -108,6 +115,9 @@ export class Accumulator {
   readonly #activity = new Map<string, UsageActivityCell>();
   /** Subagent types by harness, thread and subagent: the latest one set wins. */
   readonly #agents = new Map<string, UsageAgentNode & { type?: string }>();
+  /** The `order` of the reading that set each title, and each agent's type and opener; 0 when unset. */
+  readonly #titleOrders = new Map<string, number>();
+  readonly #agentOrders = new Map<string, { type: number; parent: number }>();
   /** Spend runs by conversation, project and model, unjoined until `result`. */
   readonly #spend = new Map<string, SpendCell>();
   readonly #threadTokens = new Map<string, ThreadTokenCell>();
@@ -118,10 +128,16 @@ export class Accumulator {
   readonly #wakes = new Map<string, WakeCell>();
   readonly #links: PullLink[] = [];
   readonly #threadLinks: ThreadLink[] = [];
+  readonly #metadata: Pick<Accumulator, "title" | "agent"> | undefined;
 
-  constructor(window?: Span | false, usageWindow?: Span) {
+  constructor(
+    window?: Span | false,
+    usageWindow?: Span,
+    metadata?: Pick<Accumulator, "title" | "agent">,
+  ) {
     this.keep = inSpan(window);
     this.keepUsage = inSpan(usageWindow);
+    this.#metadata = metadata;
   }
 
   session(day: Day, harness: string, via: string): SessionCell {
@@ -285,9 +301,13 @@ export class Accumulator {
     return cellIn(this.#usageThreads, usageThreadKey(blank), blank);
   }
 
-  title(title: UsageTitle): void {
+  title(title: UsageTitle, order = this.order): void {
+    if (this.#metadata) return this.#metadata.title(title, order);
     const { harness, id } = title;
-    this.#titles.set(titleKey(title), { harness, id, title: title.title });
+    const key = titleKey(title);
+    if ((this.#titleOrders.get(key) ?? 0) > order) return;
+    if (order) this.#titleOrders.set(key, order);
+    this.#titles.set(key, { harness, id, title: title.title });
   }
 
   /** Adds runs, flattened as an activity cell's, to the conversation's activity. */
@@ -389,12 +409,24 @@ export class Accumulator {
   }
 
   /** Keeps a subagent's type and opener: a later reading replaces only what it names. */
-  agent(agent: UsageAgentNode & { type?: string }): void {
+  agent(agent: UsageAgentNode & { type?: string }, order = this.order): void {
+    if (this.#metadata) return this.#metadata.agent(agent, order);
     const { harness, id } = agent;
-    const type = agent.type ?? this.#agents.get(agentKey(agent))?.type;
-    const parent = agent.parent ?? this.#agents.get(agentKey(agent))?.parent;
+    const key = agentKey(agent);
+    const seen = this.#agents.get(key);
+    const orders = this.#agentOrders.get(key) ?? { type: 0, parent: 0 };
+    let { type, parent } = seen ?? {};
+    if (agent.type !== undefined && orders.type <= order) {
+      type = agent.type;
+      orders.type = order;
+    }
+    if (agent.parent !== undefined && orders.parent <= order) {
+      parent = agent.parent;
+      orders.parent = order;
+    }
     if (type === undefined && parent === undefined) return;
-    this.#agents.set(agentKey(agent), {
+    if (order) this.#agentOrders.set(key, orders);
+    this.#agents.set(key, {
       harness,
       id,
       agent: agent.agent,
@@ -764,7 +796,7 @@ const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
 };
 
 /** The counters of a pull-request cell, which sum. */
-const PULL_COUNTERS = [
+export const PULL_COUNTERS = [
   "pulls",
   "merged",
   "closed",

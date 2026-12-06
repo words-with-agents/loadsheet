@@ -423,6 +423,12 @@ export interface TranscriptFormat<State> {
    */
   skip?(line: LineBytes, state: State): boolean;
   /**
+   * Reads a line `skip` and the markers kept from its bytes alone: `parse`'s Facts, with `state`
+   * changed as `parse` would change it, or undefined, with `state` untouched, to have the line
+   * decoded and parsed. Not called for a file's unterminated last line.
+   */
+  quick?(line: LineBytes, state: State): readonly Fact[] | undefined;
+  /**
    * May mutate `state`. A throw fails the whole read, so catch malformed lines inside. `place` is
    * the machine's, for writing a working directory the way the Files keys paths; nothing of it
    * goes into `state`. kit's readers always pass it; a test may leave it out.

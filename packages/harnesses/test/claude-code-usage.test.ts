@@ -352,10 +352,11 @@ describe("Claude Code usage", () => {
       await NodeFSP.appendFile(parent, `${line({ type: "progress" })}\n`);
       const done: number[] = [];
       expect(await scan((progress) => done.push(progress.done))).toEqual(cold);
-      expect(done).toEqual([2, 3]);
-      expect(parentReads).toBe(2);
+      // The subagents wait on their parent, which resumes and finds no new names.
+      expect(done).toEqual([0, 1, 2, 3]);
+      expect(parentReads).toBe(1);
       expect(await scan()).toEqual(cold);
-      expect(parentReads).toBe(2);
+      expect(parentReads).toBe(1);
       await NodeFSP.rm(parent);
       const after = await scan();
       expect(

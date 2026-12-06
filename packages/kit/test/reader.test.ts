@@ -276,6 +276,50 @@ describe("reading modes", () => {
       expect(result!.position.state).toEqual({ count: 2 });
     },
   );
+
+  it.each([false, true])(
+    "reads a kept line with quick and parses it only when quick gives no answer, sync %s",
+    async (sync) => {
+      const path = NodePath.join(dir, "t.jsonl");
+      const content =
+        line(1, "QUICK") +
+        line(2, "SKIP QUICK") +
+        '{"k":"other","text":"QUICK"}\r\n' +
+        line(3) +
+        line(4, "QUICK").replace("\n", "\r\n") +
+        line(5, "QUICK").trimEnd();
+      await NodeFSP.writeFile(path, content);
+      const quick: string[] = [];
+      const parsed: number[] = [];
+      const format: LineFormat<{ count: number }, Entry> = {
+        ...counting,
+        skip: (bytes) => bytes.includes("SKIP"),
+        quick(bytes, state) {
+          quick.push(bytes.slice(0));
+          if (!bytes.includes("QUICK")) return undefined;
+          state.count += 1;
+          return [{ n: -1, text: "quick", seq: state.count }];
+        },
+        parse(raw, state) {
+          const records = counting.parse(raw, state);
+          parsed.push(...records.map((entry) => entry.n));
+          return records;
+        },
+      };
+      const result = await readTranscript(path, format, undefined, { chunkBytes: 7, sync });
+      expect(result!.records.map((entry) => [entry.n, entry.seq])).toEqual([
+        [-1, 1],
+        [3, 2],
+        [-1, 3],
+      ]);
+      // Only marked lines that skip kept reach quick, without their carriage return; the
+      // unfinished last line is parsed on a copy of the state.
+      expect(quick).toEqual([line(1, "QUICK"), line(3), line(4, "QUICK")].map((l) => l.trimEnd()));
+      expect(parsed).toEqual([3, 5]);
+      expect(result!.tail).toEqual([{ n: 5, text: "QUICK", seq: 4 }]);
+      expect(result!.position.state).toEqual({ count: 3 });
+    },
+  );
 });
 
 describe("readTranscript", () => {
@@ -510,6 +554,63 @@ describe("readTranscript", () => {
 
   it("returns null for a missing file", async () => {
     expect(await readTranscript(NodePath.join(dir, "missing.jsonl"), counting)).toBeNull();
+  });
+
+  describe("asParent", () => {
+    const parent: LineFormat<{ count: number }, Entry> = {
+      ...counting,
+      parent: {
+        path: () => undefined,
+        markers: ['"names"'],
+        collect(text, names) {
+          for (const name of (JSON.parse(text) as { names: string[] }).names) names.add(name);
+        },
+      },
+    };
+    const names = (...list: string[]) => JSON.stringify({ k: "rec", n: 0, text: "", names: list });
+    const options: ReadOptions = { asParent: true, maxLineBytes: 64 };
+
+    it("collects names from every line, leaving out an oversized one, and commits none of the tail's", async () => {
+      const path = NodePath.join(dir, "parent.jsonl");
+      const long = names("long", "x".repeat(64));
+      await NodeFSP.writeFile(
+        path,
+        `${names("a")}\n${line(1)}${long}\r\n${names("b")}\r\n${names("tail")}`,
+      );
+      const first = await readTranscript(path, parent, undefined, options);
+      expect(first!.skippedLines).toBe(1);
+      expect(first!.records.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+      expect(first!.names).toEqual(["a", "b", "tail"]);
+      expect(first!.position.names).toEqual(["a", "b"]);
+
+      // A resumed read adds the names of the lines after the position to the committed ones.
+      await NodeFSP.appendFile(path, `\n${names("c")}\n`);
+      const resumed = await readTranscript(path, parent, first!.position, options);
+      expect(resumed!.resumed).toBe(true);
+      expect(resumed!.names).toEqual(["a", "b", "tail", "c"]);
+      expect(resumed!.position.names).toEqual(resumed!.names);
+      expect(await readTranscript(path, parent, undefined, options)).toMatchObject({
+        names: resumed!.names,
+      });
+
+      // A position saved without names is not resumed from.
+      const { names: _names, ...position } = resumed!.position;
+      const again = await readTranscript(path, parent, position, options);
+      expect(again!.resumed).toBe(false);
+      expect(again!.names).toEqual(resumed!.names);
+      expect((await readTranscript(path, parent, position))!.names).toBeUndefined();
+    });
+
+    it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
+      "collects names from a .zst file",
+      async () => {
+        const path = NodePath.join(dir, "parent.jsonl.zst");
+        await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(`${names("a")}\n${names("b")}`));
+        const read = await readTranscript(path, parent, undefined, options);
+        expect(read!.names).toEqual(["a", "b"]);
+        expect(read!.position.names).toEqual(["a"]);
+      },
+    );
   });
 });
 

@@ -314,7 +314,7 @@ describe("Copilot CLI sessions", () => {
           tool: "loadsheet@test",
           now: new Date("2026-11-29T23:00:00.000Z"),
         });
-        const cache = await NodeFSP.readFile(NodePath.join(cacheDir, "copilot.json"), "utf8");
+        const cache = await NodeFSP.readFile(NodePath.join(cacheDir, "copilot.cache"), "utf8");
         expect(cache).not.toContain(home);
         expect(cache).toContain("~/play");
         expect(scan.usage?.sessions).toEqual([expect.objectContaining({ project: "~/play" })]);

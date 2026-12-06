@@ -3,7 +3,7 @@ import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
 import type { Day, Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS } from "../fold.ts";
-import { Accumulator } from "../sum.ts";
+import { Accumulator, PULL_COUNTERS } from "../sum.ts";
 import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed } from "./cache-table.ts";
 
@@ -167,7 +167,7 @@ const usageSessions: Section = {
 };
 
 const usageTokens: Section = {
-  fields: tupleFields(["day", "text", "text", "text", "thread", "text"], 10),
+  fields: tupleFields(["day", "text", "text", "text", "thread", "text"], 11),
   encode: (tally, ref) =>
     (tally.usage?.tokens ?? []).flatMap((cell) => [
       ref(cell.day),
@@ -186,6 +186,7 @@ const usageTokens: Section = {
       cell.cacheWrite1h,
       cell.cacheRewrite,
       cell.activeSeconds ?? 0,
+      cell.unsplit ?? 0,
     ]),
   add(sum, tuple) {
     const day = tuple.text(0);
@@ -208,6 +209,28 @@ const usageTokens: Section = {
     cell.cacheWrite1h += tuple.at(13);
     cell.cacheRewrite += tuple.at(14);
     if (tuple.at(15)) cell.activeSeconds = (cell.activeSeconds ?? 0) + tuple.at(15);
+    if (tuple.at(16)) cell.unsplit = (cell.unsplit ?? 0) + tuple.at(16);
+  },
+};
+
+const usagePulls: Section = {
+  fields: tupleFields(["day", "text", "text", "text", "text"], PULL_COUNTERS.length),
+  encode: (tally, ref) =>
+    (tally.usage?.pulls ?? []).flatMap((cell) => [
+      ...[cell.day, cell.harness, cell.via, cell.project, cell.model].map(ref),
+      ...PULL_COUNTERS.map((counter) => cell[counter]),
+    ]),
+  add(sum, tuple) {
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usagePull({
+      day,
+      harness: tuple.text(1),
+      via: tuple.text(2),
+      project: tuple.text(3),
+      model: tuple.text(4),
+    });
+    for (const [index, counter] of PULL_COUNTERS.entries()) cell[counter] += tuple.at(5 + index);
   },
 };
 
@@ -259,12 +282,13 @@ const usageTurns: Section = {
     if (tuple.at(13)) cell.shouted = (cell.shouted ?? 0) + tuple.at(13);
     if (tuple.at(14)) cell.swore = (cell.swore ?? 0) + tuple.at(14);
     if (tuple.at(15)) cell.thanked = (cell.thanked ?? 0) + tuple.at(15);
-    // Entries never rise, so a first entry of 0 is a turn cell with no lengths.
-    if (tuple.at(USAGE_TURN_LONGER)) {
-      const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
-      longer.forEach((count, entry) => {
-        longer[entry] = count + tuple.at(USAGE_TURN_LONGER + entry);
-      });
+    // The lengths a read of part of a turn passes need not start at the first.
+    for (let entry = 0; entry < TURN_LENGTH_SECONDS.length; entry += 1) {
+      const count = tuple.at(USAGE_TURN_LONGER + entry);
+      if (count) {
+        const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
+        longer[entry] = longer[entry]! + count;
+      }
     }
   },
 };
@@ -675,4 +699,5 @@ export const LATER: readonly Section[] = [
   threadTokens,
   threadTools,
   threadCompactions,
+  usagePulls,
 ];

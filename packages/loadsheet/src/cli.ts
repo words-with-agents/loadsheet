@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // `loadsheet fleet ...` moved to fleetrc and only says so; `loadsheet usage query ...` answers a question from the scan cache, `loadsheet usage audit`
 // every one and `loadsheet usage thread ...` one thread's cost; anything else is loadsheet's.
+import { availableParallelism } from "node:os";
 import { exit, validateReader } from "./common.ts";
+
+// A scan makes thousands of metadata calls; libuv's default 4 threads serve them one cold inode at a time.
+process.env.UV_THREADPOOL_SIZE ??= String(Math.min(16, availableParallelism()));
 
 const argv = process.argv.slice(2);
 const [first, ...rest] = argv;

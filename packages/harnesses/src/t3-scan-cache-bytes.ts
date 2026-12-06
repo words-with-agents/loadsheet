@@ -60,7 +60,7 @@ const fail = (): never => {
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
-const skipSpace = (bytes: Uint8Array, at: number) => {
+export const skipSpace = (bytes: Uint8Array, at: number) => {
   while (SPACE[bytes[at]!]) at += 1;
   return at;
 };
@@ -251,7 +251,7 @@ const numberEnd = (bytes: Uint8Array, at: number): number => {
 };
 
 /** Where the value that starts at `at` ends. */
-const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
+export const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
   const code = bytes[at]!;
   if (code === QUOTE) return stringEnd(bytes, at) + 1;
   if (code === OPEN_ARRAY || code === OPEN_OBJECT) return nestedEnd(bytes, at, depth);

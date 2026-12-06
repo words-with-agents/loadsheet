@@ -175,10 +175,11 @@ describe("a message's text", () => {
           machine: "test-machine",
           place: { home, env },
           cacheDir,
-          ...(pooled ? { worker, workers: 2, minPooledBytes: 0 } : {}),
+          ...(pooled ? { worker, storeWorker: worker, workers: 2, minPooledBytes: 0 } : {}),
         });
-        // One job posted for each transcript, Claude Code's four and Codex's seven, or none at all.
-        expect(posted.mock.calls.length).toBe(pooled ? 11 : 0);
+        // One job posted for each transcript, Claude Code's four and Codex's seven, and the two
+        // reads of the drivers' records and the stores; or none at all.
+        expect(posted.mock.calls.length).toBe(pooled ? 13 : 0);
       } finally {
         posted.mockRestore();
       }

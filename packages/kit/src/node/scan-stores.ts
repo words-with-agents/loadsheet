@@ -31,6 +31,13 @@ export interface DriversRead {
   readonly unread: Map<string, string[]>;
 }
 
+/** What `readDrivers` is given, with the drivers by name, so it can be posted to a worker thread. */
+export interface DriversRequest {
+  readonly names: readonly string[];
+  readonly place: Place;
+  readonly sinceMs: number;
+}
+
 export const readDrivers = async (
   drivers: readonly SessionDriver[],
   place: Place,
@@ -61,6 +68,20 @@ export const readDrivers = async (
   }
   return read;
 };
+
+/**
+ * What `readStores` is given, with the harnesses and stores by name, so it can be posted to a
+ * worker thread that finds them itself.
+ */
+export interface StoresRequest {
+  readonly machines: readonly string[];
+  readonly extra: readonly { readonly harness: string; readonly name: string }[];
+  readonly place: Place;
+  readonly usage: { window: readonly [Day, Day]; sinceMs: number };
+  readonly listed: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly withSessions: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly driven: DriversRead;
+}
 
 /** What the stores said: their usage, the stores not read, and what each backfilled, by harness. */
 export interface StoresRead {

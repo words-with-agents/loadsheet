@@ -195,32 +195,37 @@ export const unlistedCall = (state: ClaudeState, id: string, label: string): voi
   unlisted.set(state, calls.set(id, label));
 };
 
+/**
+ * Retires the call a result answers, by the hash of its id: counts an error against the call's
+ * cell, and names the MCP tool that ran. Drops `state.calls` once it is empty.
+ */
+export const answered = (state: ClaudeState, id: string, error: boolean, facts: Fact[]): void => {
+  const calls = state.calls;
+  const call = calls?.[id];
+  if (!call) return;
+  const { needsReplay: _needsReplay, ...pending } = call;
+  delete calls[id];
+  if (Object.keys(calls).length === 0) delete state.calls;
+  const named = unlisted.get(state)?.get(id);
+  unlisted.get(state)?.delete(id);
+  if (error) facts.push({ type: "usage-tool", ...pending, calls: 0, errors: 1 });
+  else if (named !== undefined) {
+    // A tool that ran is registered under its name, though no listing named it, as for the
+    // tools a session loads up front.
+    (state.listedMcpTools ??= {})[named] = true;
+    facts.push({ type: "usage-tool", ...pending, calls: 0, named });
+  }
+};
+
 /** Retire all answered calls; count errors against the original call's cell, and name the MCP tools that ran. */
 export const toolResults = (record: Json, state: ClaudeState): Fact[] => {
-  const calls = state.calls;
-  if (!calls) return [];
   const content =
     isRecord(record.message) && Array.isArray(record.message.content) ? record.message.content : [];
   const facts: Fact[] = [];
   for (const block of content) {
     if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string")
       continue;
-    const id = idHash(block.tool_use_id);
-    const call = calls[id];
-    if (!call) continue;
-    const { needsReplay: _needsReplay, ...pending } = call;
-    delete calls[id];
-    const named = unlisted.get(state)?.get(id);
-    unlisted.get(state)?.delete(id);
-    if (block.is_error === true)
-      facts.push({ type: "usage-tool", ...pending, calls: 0, errors: 1 });
-    else if (named !== undefined) {
-      // A tool that ran is registered under its name, though no listing named it, as for the
-      // tools a session loads up front.
-      (state.listedMcpTools ??= {})[named] = true;
-      facts.push({ type: "usage-tool", ...pending, calls: 0, named });
-    }
+    answered(state, idHash(block.tool_use_id), block.is_error === true, facts);
   }
-  if (Object.keys(calls).length === 0) delete state.calls;
   return facts;
 };

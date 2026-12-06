@@ -849,11 +849,21 @@ describe("no canary leaves the machine", () => {
       ]),
     );
     utimesSync(path, timestamp, timestamp);
-    const cacheFile = join(cache, "loadsheet", "claude-code.json");
+    const cacheFile = join(cache, "loadsheet", "claude-code.cache");
+    /** The files the append-only cache holds: the last `F` line per key wins, and `D F` removes one. */
+    const cachedFiles = (text: string) => {
+      const files = new Set<string>();
+      for (const line of text.split("\n").slice(1, -1)) {
+        const [kind, first, second] = line.split("\t");
+        if (kind === "F") files.add(first!);
+        if (kind === "D" && first === "F") files.delete(second!);
+      }
+      return files;
+    };
     try {
       expect(run("usage").status).toBe(0);
       const warm = readFileSync(cacheFile, "utf8");
-      expect(Object.keys(JSON.parse(warm).doc.files)).toHaveLength(2);
+      expect(cachedFiles(warm).size).toBe(2);
       expect(run("usage", "query", "spend-share", ...since).status).toBe(0);
       expect(readFileSync(cacheFile, "utf8")).toBe(warm);
     } finally {
