@@ -1966,6 +1966,18 @@ describe("T3 Code's database", () => {
     }
   });
 
+  it("treats a GitHub cache with an unsupported version like a missing cache", async () => {
+    (await makeT3()).db.close();
+    const missing = await scan([], sessionStores);
+    expect(missing.coverage.find((row) => row.harness === "t3-code")?.unread).toBeUndefined();
+
+    await write(`${home}/.cache/loadsheet/github-pulls.json`, {
+      version: 999,
+      pulls: { "acme/app#1": true },
+    });
+    expect(await scan([], sessionStores)).toEqual(missing);
+  });
+
   it("gets a Coverage row only to say it could not be read", async () => {
     await write(`${home}/.t3/userdata/statev2.sqlite`, "not a database\n");
     const result = await scan([], sessionStores);

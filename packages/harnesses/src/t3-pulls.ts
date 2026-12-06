@@ -87,7 +87,7 @@ interface GithubRow {
 }
 
 /**
- * The rows `$github` binds, from `github-pulls.json`; throws on a version it does not know. Only
+ * The rows `$github` binds, from `github-pulls.json`; unsupported versions bind no rows. Only
  * pull requests GitHub found bind: one it did not find tells nothing of its state, so T3's stands,
  * stale or not. One with no commit count keeps its state and dates but binds no commits.
  */
@@ -96,6 +96,7 @@ export const githubRows = (document: unknown): GithubRow[] => {
     version?: unknown;
     pulls?: Readonly<Record<string, GithubPull | GithubGone | null>> | null;
   } | null; // Checked below.
+  if (typeof doc?.version === "number" && doc.version !== 2) return [];
   if (doc?.version !== 2 || typeof doc.pulls !== "object" || doc.pulls === null) {
     throw new Error("unknown github-pulls.json");
   }
