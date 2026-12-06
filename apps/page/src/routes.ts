@@ -10,7 +10,7 @@ import {
   Usage,
   Wrapped,
 } from "@loadsheet/ui";
-import type { RouteLocation, RouteLocationRaw, RouteRecordRaw } from "vue-router";
+import type { RouteLocationRaw, RouteRecordRaw } from "vue-router";
 
 /**
   The page's hash routes, under the names `@loadsheet/ui` links by. `home` is where `/` goes when the CLI inlined a
@@ -30,16 +30,6 @@ export function routes(home?: RouteLocationRaw): RouteRecordRaw[] {
         { path: "usage", name: "usage", component: Usage },
         { path: "activity", name: "activity", component: Activity },
         { path: "skills", name: "my-skills", component: MySkills },
-        // Links from older pages: Overview and Map are the Report, the List its table.
-        { path: "overview", redirect: (to) => ({ name: "report", query: to.query }) },
-        { path: "map", redirect: (to) => ({ name: "report", query: to.query }) },
-        {
-          path: "list",
-          redirect: (to: RouteLocation) => ({
-            name: "report",
-            query: { ...to.query, view: "table" },
-          }),
-        },
       ],
     },
     { path: "/wrapped", name: "wrapped", component: Wrapped },

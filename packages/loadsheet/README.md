@@ -16,7 +16,7 @@ npx loadsheet build      # the report as a web page in ./loadsheet-report
 npx loadsheet --ui       # the same page, served on 127.0.0.1
 ```
 
-`npx loadsheet --help` lists every option. Bare `--fleet` reads the hosts [fleetrc](https://github.com/words-with-agents/fleetrc) recorded in its `hosts.json`: run `npx fleetrc sync` once, or name the hosts. `loadsheet fleet` moved to fleetrc: run `npx fleetrc` with the same arguments.
+`npx loadsheet --help` lists every option. Bare `--fleet` reads the hosts [fleetrc](https://github.com/words-with-agents/fleetrc) recorded in its `hosts.json`: run `npx fleetrc sync` once, or name the hosts.
 
 To have your agent apply the fixes you accept, paste it [the prompt in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt).
 

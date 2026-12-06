@@ -462,20 +462,13 @@ describe("loadsheet with a fleet", () => {
     expect(sshCalls()).toBe(false);
   });
 
-  it("reports this machine alone without --fleet, with the old --local, and with no hosts.json", () => {
+  it("reports this machine alone without --fleet, and with no hosts.json", () => {
     rmSync(log, { force: true });
     recorded(["box"]);
-    for (const args of [["--json"], ["--json", "--local"]]) {
-      const local = loadsheet(args);
-      expect(local.status).toBe(0);
-      expect(local.stderr).toBe("");
-      expect(parseReport(JSON.parse(local.stdout)).mode).toBe("local");
-    }
-    const conflicting = loadsheet(["--fleet", "--local", "--json"]);
-    expect(conflicting.status).toBe(2);
-    expect(JSON.parse(conflicting.stdout).error.message).toContain(
-      "--local and --fleet ask for different reports",
-    );
+    const local = loadsheet(["--json"]);
+    expect(local.status).toBe(0);
+    expect(local.stderr).toBe("");
+    expect(parseReport(JSON.parse(local.stdout)).mode).toBe("local");
     const none = loadsheet(["--fleet", "--json"], { XDG_STATE_HOME: join(root, "no-state") });
     expect(none.status).toBe(0);
     expect(none.stderr).toBe(noFleet);
@@ -494,18 +487,6 @@ describe("loadsheet with a fleet", () => {
     expect(scan.items.map((item) => item.id)).toContain("skill:desk-notes");
     expect(result.stdout).not.toContain(CANARY);
     expect(result.stdout).not.toContain(root);
-    expect(sshCalls()).toBe(false);
-  });
-
-  it("loadsheet fleet gives a shell-independent migration hint and runs nothing", () => {
-    rmSync(log, { force: true });
-    const run = loadsheet(["fleet", "fleet", "run", "--dry-run", "--", "echo", "it's here"]);
-    expect(run.status).toBe(2);
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toContain("loadsheet fleet moved to fleetrc.");
-    expect(run.stderr).toContain(
-      "fix: Replace `loadsheet fleet` with `npx fleetrc` and keep your original arguments as typed.",
-    );
     expect(sshCalls()).toBe(false);
   });
 });

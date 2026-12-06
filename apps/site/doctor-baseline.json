@@ -9,11 +9,6 @@
       "fingerprint": "a339ca9449290fbf2a581adf005084cdee44d0e2dbb7278c451786d1dbfa8d91"
     },
     {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "app/plugins/legacy-hash.client.ts",
-      "fingerprint": "b4603457e8960c792e90696823487671013273581be2c8e3be3ec26c21c1e5ac"
-    },
-    {
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
       "file": "app/skills/catalog.ts",
       "fingerprint": "51d4cb3f815138e01f14929911a68656d3fd71a5df6efc394aed855a2984283b"

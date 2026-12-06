@@ -39,7 +39,6 @@ export function modelName(id: string): string {
     .join(" ");
 }
 
-// Not report.ts's harnessName: the card says "Windsurf", where the report adds "(legacy Cascade)".
 export const HARNESS_NAMES: Record<string, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",

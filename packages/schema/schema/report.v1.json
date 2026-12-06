@@ -318,10 +318,7 @@
                 }
               },
               "required": ["enabled"],
-              "description": "Claude Code's prompt cache kept 5 minutes on recent days.",
-              "default": {
-                "enabled": true
-              }
+              "description": "Claude Code's prompt cache kept 5 minutes on recent days."
             },
             "cache-off": {
               "type": "object",
@@ -332,10 +329,7 @@
                 }
               },
               "required": ["enabled"],
-              "description": "No request read the prompt cache.",
-              "default": {
-                "enabled": true
-              }
+              "description": "No request read the prompt cache."
             },
             "heavy-memory": {
               "type": "object",
@@ -356,12 +350,7 @@
                 }
               },
               "required": ["enabled", "maxLines", "maxChars"],
-              "description": "An auto memory index longer than it should be.",
-              "default": {
-                "enabled": true,
-                "maxLines": 30,
-                "maxChars": 4000
-              }
+              "description": "An auto memory index longer than it should be."
             },
             "stale-memory": {
               "type": "object",
@@ -377,11 +366,7 @@
                 }
               },
               "required": ["enabled", "minFiles"],
-              "description": "Memories that look like dated state and have not changed in 30 days.",
-              "default": {
-                "enabled": true,
-                "minFiles": 1
-              }
+              "description": "Memories that look like dated state and have not changed in 30 days."
             },
             "heavy-skill": {
               "type": "object",
@@ -402,12 +387,7 @@
                 }
               },
               "required": ["enabled", "maxChars", "minLoads"],
-              "description": "A skill whose body is long and loaded often.",
-              "default": {
-                "enabled": true,
-                "maxChars": 6000,
-                "minLoads": 20
-              }
+              "description": "A skill whose body is long and loaded often."
             },
             "oversized-subagent": {
               "type": "object",
@@ -428,12 +408,7 @@
                 }
               },
               "required": ["enabled", "maxContext", "minRequests"],
-              "description": "A subagent type whose requests carry a large context on one model.",
-              "default": {
-                "enabled": true,
-                "maxContext": 100000,
-                "minRequests": 500
-              }
+              "description": "A subagent type whose requests carry a large context on one model."
             },
             "pull-waiting": {
               "type": "object",
@@ -454,12 +429,7 @@
                 }
               },
               "required": ["enabled", "maxWakes", "minThreads"],
-              "description": "Threads that pull-request notifications keep waking.",
-              "default": {
-                "enabled": true,
-                "maxWakes": 8,
-                "minThreads": 10
-              }
+              "description": "Threads that pull-request notifications keep waking."
             }
           },
           "required": [
@@ -473,7 +443,14 @@
             "idle-mcp",
             "harness-mismatch",
             "drift",
-            "short-history"
+            "short-history",
+            "cache-ttl",
+            "cache-off",
+            "heavy-memory",
+            "stale-memory",
+            "heavy-skill",
+            "oversized-subagent",
+            "pull-waiting"
           ],
           "description": "Each rule, whether it runs, and its thresholds."
         }
@@ -558,41 +535,48 @@
               "usage": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "cacheTtl": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "turns": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "hours": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "tools": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "limits": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               }
             },
-            "required": ["listing", "modelUse", "userUse", "instructions", "mcp", "tokens"],
+            "required": [
+              "listing",
+              "modelUse",
+              "userUse",
+              "instructions",
+              "mcp",
+              "tokens",
+              "usage",
+              "cacheTtl",
+              "turns",
+              "hours",
+              "tools",
+              "limits"
+            ],
             "description": "How well each signal is provided."
           },
           "contextWindow": {

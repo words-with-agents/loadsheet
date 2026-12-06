@@ -203,26 +203,17 @@ describe("parsing", () => {
     ]);
   });
 
-  it("reads a Scan and a Report written before usage: no usage, and neither signal graded", () => {
+  it("reads a Scan and a Report without usage or settings", () => {
     const scan = clone(example("scan.example.json")) as Scan;
     const report = fleet();
     for (const doc of [scan, report]) {
       delete doc.usage;
-      for (const row of doc.coverage) {
-        const signals = row.signals as Partial<typeof row.signals>;
-        delete signals.usage;
-        delete signals.cacheTtl;
-        delete row.settings;
-      }
+      for (const row of doc.coverage) delete row.settings;
     }
     expect(validators.get("scan.v1.json")!(scan)).toBe(true);
     expect(validators.get("report.v1.json")!(report)).toBe(true);
-    for (const parsed of [parseScan(scan), parseReport(report)]) {
+    for (const parsed of [parseScan(scan), parseReport(report)])
       expect("usage" in parsed).toBe(false);
-      for (const row of parsed.coverage) {
-        expect(row.signals).toMatchObject({ usage: "none", cacheTtl: "none" });
-      }
-    }
   });
 
   it("reads usage and settings as the examples write them", () => {

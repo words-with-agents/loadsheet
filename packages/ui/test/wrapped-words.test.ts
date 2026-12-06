@@ -84,10 +84,6 @@ describe("Wrapped's names", () => {
     expect(fmtSpan(24 * 30.44 * 12, words)).toBe("1 year");
     expect(fmtSpan(24 * 30.44 * 24, words)).toBe("2 years");
   });
-
-  it("keeps Windsurf's short label for the card, apart from the report's", () => {
-    expect(HARNESS_NAMES.windsurf).toBe("Windsurf");
-  });
 });
 
 describe("shareInputFromWrapped's options", () => {

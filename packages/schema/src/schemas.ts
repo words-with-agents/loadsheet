@@ -485,13 +485,12 @@ const CoverageSchema = v.pipe(
         instructions: GradeSchema,
         mcp: GradeSchema,
         tokens: GradeSchema,
-        // Signals added after 0.1: a Scan or Report written before them could not tell either.
-        usage: v.optional(GradeSchema, "none"),
-        cacheTtl: v.optional(GradeSchema, "none"),
-        turns: v.optional(GradeSchema, "none"),
-        hours: v.optional(GradeSchema, "none"),
-        tools: v.optional(GradeSchema, "none"),
-        limits: v.optional(GradeSchema, "none"),
+        usage: GradeSchema,
+        cacheTtl: GradeSchema,
+        turns: GradeSchema,
+        hours: GradeSchema,
+        tools: GradeSchema,
+        limits: GradeSchema,
       }),
       v.description("How well each signal is provided."),
     ),
@@ -1281,7 +1280,6 @@ const ResolvedConfigSchema = v.pipe(
       v.description("The entrypoint filter."),
     ),
     ignore: describe(v.array(IdSchema), "Item ids never reported."),
-    // A rule added after 0.0.1 must be optional here, or its loadsheet could not read an older Report.
     rules: v.pipe(
       v.looseObject({
         "invisible-skill": resolvedRule(
@@ -1307,32 +1305,16 @@ const ResolvedConfigSchema = v.pipe(
         ),
         drift: resolvedRule(ruleEntries["drift"], ruleDocs["drift"]),
         "short-history": resolvedRule(ruleEntries["short-history"], ruleDocs["short-history"]),
-        "cache-ttl": v.optional(resolvedRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]), {
-          enabled: true,
-        }),
-        "cache-off": v.optional(resolvedRule(ruleEntries["cache-off"], ruleDocs["cache-off"]), {
-          enabled: true,
-        }),
-        "heavy-memory": v.optional(
-          resolvedRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
-          { enabled: true, maxLines: 30, maxChars: 4000 },
+        "cache-ttl": resolvedRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]),
+        "cache-off": resolvedRule(ruleEntries["cache-off"], ruleDocs["cache-off"]),
+        "heavy-memory": resolvedRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
+        "stale-memory": resolvedRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
+        "heavy-skill": resolvedRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
+        "oversized-subagent": resolvedRule(
+          ruleEntries["oversized-subagent"],
+          ruleDocs["oversized-subagent"],
         ),
-        "stale-memory": v.optional(
-          resolvedRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
-          { enabled: true, minFiles: 1 },
-        ),
-        "heavy-skill": v.optional(
-          resolvedRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
-          { enabled: true, maxChars: 6000, minLoads: 20 },
-        ),
-        "oversized-subagent": v.optional(
-          resolvedRule(ruleEntries["oversized-subagent"], ruleDocs["oversized-subagent"]),
-          { enabled: true, maxContext: 100000, minRequests: 500 },
-        ),
-        "pull-waiting": v.optional(
-          resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
-          { enabled: true, maxWakes: 8, minThreads: 10 },
-        ),
+        "pull-waiting": resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
       }),
       v.description("Each rule, whether it runs, and its thresholds."),
     ),

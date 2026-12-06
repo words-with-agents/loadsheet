@@ -38,8 +38,8 @@ Change nothing until I accept a fix.
    - `path`: A memory path is a display label, not a target. On the named machine, `shorten`'s
      `run` prints the real path without editing it; `remove` resolves it before moving anything.
      Other paths are absolute, home-relative, or relative to the pack's folder in a pack Report.
-   - `harnesses` lists which harnesses this edit applies to. If omitted (as in older or pack
-     Reports), identify the applicable harness from the target and installation when needed.
+   - `harnesses` lists which harnesses this edit applies to. If omitted, identify the applicable
+     harness from the target and installation when needed.
    - `run`: show me the exact command first, then run it. Never alter it.
    - `set`: write `key` = `value` into the file at `path`, keeping the value's JSON type (the
      string "24000" stays a string). `key` is a dotted path in the file's own format:
