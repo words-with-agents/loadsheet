@@ -21,7 +21,7 @@ npx loadsheet --ui       # the same page, served on 127.0.0.1
 To have your agent apply the fixes you accept, paste this line into it ([details in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt)):
 
 ```text
-Fetch https://loadsheet.dev/docs/agent.md with `curl -sL` and follow it. If you can't read it, stop and ask me.
+Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
 The first run reads every transcript and can take a minute; it prints its progress on stderr, and later runs read only what changed.

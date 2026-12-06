@@ -18,7 +18,7 @@ Paste [the prompt](#the-prompt) into Claude Code, Codex or another agent, on the
 Copy the line below.
 
 ```text
-Fetch https://loadsheet.dev/docs/agent.md with `curl -sL` and follow it. If you can't read it, stop and ask me.
+Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
 The agent follows [the page it fetches](/docs/agent), which holds the steps above and the checks for each kind of fix.

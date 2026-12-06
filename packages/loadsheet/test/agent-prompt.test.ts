@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const prompt = read("../../../apps/site/content/docs/agent.md");
 const ONE_LINE =
-  "Fetch https://loadsheet.dev/docs/agent.md with `curl -sL` and follow it. If you can't read it, stop and ask me.";
+  "Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.";
 
 // Typed so that an action added to or taken from the schema's Fix fails the typecheck here.
 const ACTIONS: Record<Fix["action"], true> = {

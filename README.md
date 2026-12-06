@@ -28,7 +28,7 @@ npx loadsheet usage    # sessions, tokens and pull requests per project and mode
 To have your agent apply the fixes you accept, paste this line into it ([details in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt)):
 
 ```text
-Fetch https://loadsheet.dev/docs/agent.md with `curl -sL` and follow it. If you can't read it, stop and ask me.
+Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
 ## Development
