@@ -25,13 +25,17 @@ Use loadsheet to find the context the user's coding agents pay for and don't use
    - `set`, `hide-from-model`: the user's answer in step 2 is the yes. Before writing, note the previous value (or that the key was absent); after, show the changed lines and that old value so the user can put it back.
    - `shorten`: show the new text and wait for approval.
    - `remove`, `dedupe`: show the exact `run` command, say whether it deletes or moves and that a delete cannot be undone, and get a fresh yes for that command alone; the answer in step 2 does not count.
+
    Done when every accepted fix is applied, or named with why it was not.
+
 4. Check. Rerun `npx loadsheet --json` and check each applied fix in the new Report:
    - Hidden or turned off: its finding no longer offers that fix for that copy on this machine.
    - Removed or deduped: the item's line in `sheet[].lines` has no `path`.
    - Shortened: the finding is gone, or its `evidence` is under the limit.
    - Any other `set`: reread the changed lines.
+
    If a check fails, reread the fix, correct the edit, and rerun until it passes or you can say why it cannot. Findings about past use can stay until new sessions run without the item; report them as waiting, not failed. Done when every applied fix passes or is named as waiting.
+
 5. Report only what you checked: fixes in place, findings gone, findings that remain and why, fixes not applied, and what each session saves.
 
 ## Reference
@@ -49,7 +53,9 @@ Each finding lists its fixes in `fixes`.
   - `config.toml` (TOML): `skills.config[path="~/x/SKILL.md"].enabled` is `enabled` in the `[[skills.config]]` entry whose `path` is that exact value. Add the entry with that `path` when none exists. The last matching entry wins, so put it after every other `[[skills.config]]` entry; the end of the file is fine.
   - `agents/openai.yaml` (YAML): `policy.allow_implicit_invocation` is `allow_implicit_invocation` under `policy`.
   - `SKILL.md` and an agent file such as `~/.claude/agents/<name>.md`: the key, such as `disable-model-invocation` or `model`, goes in YAML frontmatter at the top.
+
   Create a missing file or parent key. Keep everything else in the file as it is.
+
 - `hide-from-model`: carries a `set` (apply as above). The model stops invoking the skill on its own; the user can still call it by name.
 - `shorten`: say when to use the skill in fewer characters in its `SKILL.md` `description`, or keep one short line per memory outside `archive/` in `MEMORY.md` (limits: `evidence` or `config.rules`). After `stale-memory`, remove links only to notes reported as archived, even if other moves failed. For an installer-managed skill (`managedBy`), do not edit the installed copy; tell the user to change its source (`pack`, if present) or ask its author. If `managedBy` is missing outside pack mode, check how the copy at `path` was installed before editing it. Show the new text and wait for approval.
 - `remove` with a `run`: before running it, look for links into `path` and for work that exists nowhere else (`git status`, unpushed commits); if any, stop and ask the user.
