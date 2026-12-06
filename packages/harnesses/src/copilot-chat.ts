@@ -137,7 +137,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   }
 
   // Custom agents: `~/.copilot/agents`, `~/.claude/agents`, and the profile's `*.agent.md` and
-  // older `*.chatmode.md`.
+  // `*.chatmode.md`, which VS Code reads as agent files too (`promptFileLocations.ts`).
   for (const folder of folders(settings, "chat.agentFilesLocations", [
     "~/.copilot/agents",
     "~/.claude/agents",

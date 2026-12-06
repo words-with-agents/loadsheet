@@ -796,14 +796,6 @@ describe("the scan cache file", () => {
     expect(fourth.getSidecar("c2")).toEqual(sidecars.get("c2"));
   });
 
-  it("removes the layout-24 file when it compacts", async () => {
-    const old = NodePath.join(dir, "fake.json");
-    await NodeFSP.writeFile(old, '{"layout":24}');
-    await fill(2);
-    await expect(NodeFSP.stat(old)).rejects.toThrow();
-    expect((await NodeFSP.stat(cacheFile())).isFile()).toBe(true);
-  });
-
   it("keeps the file private when it appends", async () => {
     await fill(8);
     await NodeFSP.chmod(cacheFile(), 0o600);
@@ -915,36 +907,6 @@ describe("the scan cache file", () => {
       await writeLines([[all[0]![0]!, layout, all[0]![2]!], ...all.slice(1)]);
       expect((await open()).get("f1")).toBeUndefined();
     }
-  });
-
-  it("reads an entry saved before a subagent's opener was kept, without one", async () => {
-    await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const all = await lines();
-    const entry = entryOf(all, "one");
-    expect(entry.tally).toHaveLength(24);
-    // Such an entry's tally ended at its wakes.
-    entry.tally = entry.tally.slice(0, 19);
-    setEntry(all, "one", entry);
-    await writeLines(all);
-    const file = cachedFile(1);
-    const { agentTree: _agentTree, ...usage } = file.tally.usage!;
-    expect((await open()).get("one")).toEqual({
-      ...file,
-      tally: {
-        ...file.tally,
-        usage,
-      },
-    });
-  });
-
-  it("reads an entry saved before tokens and tool calls were kept per thread, without them", async () => {
-    await (await open()).save(new Map([["one", cachedFile(1)]]));
-    const all = await lines();
-    const entry = entryOf(all, "one");
-    entry.tally = entry.tally.slice(0, 20);
-    setEntry(all, "one", entry);
-    await writeLines(all);
-    expect((await open()).get("one")).toEqual(cachedFile(1));
   });
 
   it("opens empty a file another tool version saved, renamed to this one", async () => {

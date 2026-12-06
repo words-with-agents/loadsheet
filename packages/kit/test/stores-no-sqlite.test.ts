@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { SqliteStore } from "../src/index.ts";
 import { readStore } from "../src/node/index.ts";
 
-// A Node without node:sqlite, as before 22.13: the import itself fails.
+// A Node run with --no-experimental-sqlite: the import itself fails.
 vi.mock("node:sqlite", () => {
   throw new Error("No such built-in module: node:sqlite");
 });

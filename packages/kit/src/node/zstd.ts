@@ -1,11 +1,6 @@
 // A zstd stream decoded frame by frame, for `.jsonl.zst` transcripts.
 import * as NodeZlib from "node:zlib";
 
-/** `zlib.createZstdDecompress` landed in Node 22.15 and 23.8; older runtimes cannot read `.zst`. */
-export const createZstdDecompress: CreateZstd | undefined = NodeZlib.createZstdDecompress;
-
-type CreateZstd = typeof NodeZlib.createZstdDecompress;
-
 /** One zstd decoder and what its events said since. */
 interface ZstdDecoder {
   readonly decoder: NodeZlib.ZstdDecompress;
@@ -15,8 +10,8 @@ interface ZstdDecoder {
   wake: () => void;
 }
 
-function openZstdDecoder(create: CreateZstd): ZstdDecoder {
-  const decoder = create();
+function openZstdDecoder(): ZstdDecoder {
+  const decoder = NodeZlib.createZstdDecompress();
   const state: ZstdDecoder = {
     decoder,
     ended: false,
@@ -109,14 +104,11 @@ function zstdFrameTracker() {
  * Decodes every frame of a zstd stream, reading the output as it comes so the decoder never
  * holds more than its own buffer. Node's decoder closes when a frame ends inside a chunk and
  * drops the rest of that chunk, so the rest goes to a new decoder. Throws on a stream that is
- * empty or stops inside a frame. `create` is `createZstdDecompress`, where this runtime has it.
+ * empty or stops inside a frame.
  */
-export async function* zstdFrames(
-  input: AsyncIterable<Buffer>,
-  create: CreateZstd,
-): AsyncGenerator<Buffer> {
+export async function* zstdFrames(input: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
   const tracker = zstdFrameTracker();
-  let current = openZstdDecoder(create);
+  let current = openZstdDecoder();
   async function* decodedUntil(reached: () => boolean): AsyncGenerator<Buffer> {
     for (;;) {
       if (current.failure !== undefined) throw current.failure;
@@ -146,7 +138,7 @@ export async function* zstdFrames(
         if (rest.length > 0) {
           yield* decodedUntil(() => current.ended);
           decoder.destroy();
-          current = openZstdDecoder(create);
+          current = openZstdDecoder();
         }
       }
     }

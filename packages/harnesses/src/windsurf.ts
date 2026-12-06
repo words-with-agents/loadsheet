@@ -1,12 +1,12 @@
-// Legacy Windsurf/Cascade configuration, not the native inventory of Devin Local. loadsheet reads
-// none of its conversations, so it declares every usage signal `none`.
+// Windsurf's own configuration, not the native inventory of Devin Local. loadsheet reads none of
+// its conversations, so it declares every usage signal `none`.
 //
 // Source: Windsurf 3.15.14's Linux bundle (product 1.141.2). The workbench
 // (`out/vs/workbench/workbench.desktop.main.js`) keeps Windsurf's files in `~/.codeium/windsurf`
-// (`codeiumDirPathSegments`) and names `mcp_config.json`, `memories/global_rules.md`,
-// `global_workflows` and `skills` there; its global skill check also takes `~/.agents/skills`, and
-// `~/.claude/skills` unless `devin.cascade.readClaudeCodeConfig` (else the older
-// `windsurf.cascade.readClaudeCodeConfig`, default true) is false. Cascade tabs run Devin Local, the
+// (`codeiumDirPathSegments`) and names `mcp_config.json`, `memories/global_rules.md` and `skills`
+// there; its global skill check also takes `~/.agents/skills`, and `~/.claude/skills` unless
+// `devin.cascade.readClaudeCodeConfig` (else `windsurf.cascade.readClaudeCodeConfig`, default
+// true) is false. Cascade tabs run Devin Local, the
 // bundled `devin` CLI, by default (`devin.acp.preferredAgent`); the extension starts it with
 // `WINDSURF_CODEIUM_DIR` set to that folder. Its Windsurf importer joins `memories` and
 // `global_rules.md` onto it, reads `mcp_config.json` and respects `disabled: true`, and reads
@@ -14,7 +14,7 @@
 // out `model` (its bundled docs: `reference/configuration/read-config-from.mdx`,
 // `extensibility/skills/creating-skills.mdx`). macOS and Windows keep the same folder under home.
 //
-// Usage: the bundled language server no longer runs Cascade (it has no StartCascade,
+// Usage: the bundled language server does not run Cascade (it has no StartCascade,
 // SendUserCascadeMessage or trajectory RPCs), and the store it keeps (`exa/cortex/proto_saver`) has
 // an `encryptionKey`, so its `.pb` files are not plain protobuf. Devin Local writes its sessions,
 // with model and total tokens, to the Devin CLI's own store (`sessions.db` or a folder store under
@@ -26,14 +26,12 @@
 // text is private; plugins, which come from a Devin Cloud account or `devin plugins install`;
 // Devin Local's own `~/.config/devin` and `~/.devin` config and what it imports from other tools,
 // which the standalone CLI loads too; the `windsurf-next`, `windsurf-insiders` and airgap folders,
-// which separate builds read. The workflow entries belong to legacy Cascade only; Devin Local
-// cannot call them without migration. How Cascade words its skill listing is not documented, so a
+// which separate builds read; `global_workflows`, which Devin Local does not run. How Cascade words its skill listing is not documented, so a
 // skill's listed size is the plain `- name: description` form, and every folder counts.
 import { defineHarness, type Files, type Place } from "@loadsheet/kit";
 import type { Item } from "@loadsheet/schema";
 import {
   envDir,
-  filesDirectlyIn,
   findSkills,
   instructionItem,
   jsonMcpItems,
@@ -119,15 +117,6 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     items.push(await instructionItem(HARNESS, { name, path: rulesPath, source: rules }));
   }
 
-  // Global workflows: the `.md` files directly in `global_workflows`, loaded when the user calls one.
-  for (const { path, name: rest } of filesDirectlyIn(files, `${home}/global_workflows`)) {
-    const source = await files.text(path);
-    if (source === undefined) continue;
-    const name = `~/.codeium/windsurf/global_workflows/${rest}`;
-    const chars = { listed: 0, body: splitFrontmatter(source).body.length };
-    items.push(await instructionItem(HARNESS, { name, path, source }, chars, false));
-  }
-
   // MCP servers: `mcp_config.json`'s, but those set `disabled: true`.
   const mcpPath = `${home}/mcp_config.json`;
   items.push(
@@ -141,7 +130,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   return items;
 };
 
-/** Legacy Windsurf/Cascade configuration; inventory only. */
+/** Windsurf's configuration; inventory only. */
 export const windsurf = defineHarness({
   id: HARNESS,
   signals: NO_USAGE,
@@ -158,7 +147,6 @@ export const windsurf = defineHarness({
       return [
         `${home}/skills`,
         `${home}/memories/global_rules.md`,
-        `${home}/global_workflows`,
         `${home}/mcp_config.json`,
         `${user}/.agents/skills`,
         `${user}/.claude/skills`,

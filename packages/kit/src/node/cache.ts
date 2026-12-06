@@ -587,8 +587,6 @@ export const openCache = async (
         await handle.close();
       }
       await rename(temporary, file);
-      // Layout 24 kept the cache in `<harness>.json`.
-      await rm(join(dir, `${name}.json`), { force: true });
     } catch {
       await rm(temporary, { force: true }).catch(() => undefined);
     }

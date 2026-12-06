@@ -21,7 +21,7 @@ It then lists what to cut or fix, with the exact change for each. It never edits
 | MCP servers       | Tokens of their tool list, and how often a session called them                                   |
 | Subagents         | Tokens of their listing entry, and how often they ran                                            |
 
-It reads Claude Code, Codex, Grok, the GitHub Copilot CLI, Copilot Chat in VS Code, Pi, OpenCode, Cursor, Gemini, Kiro and legacy Windsurf/Cascade. Each report says what it could see for each harness. The Windsurf sheet is inventory-only: it covers legacy global configuration, including Cascade workflows, not the native configuration of Devin Local. Pi's sessions count from its session files in `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_SESSION_DIR`): sessions, turns, models, tokens and tool calls. See [Read the report](/docs/guide/reading).
+It reads Claude Code, Codex, Grok, the GitHub Copilot CLI, Copilot Chat in VS Code, Pi, OpenCode, Cursor, Gemini, Kiro and Windsurf. Each report says what it could see for each harness. The Windsurf sheet is inventory-only: it covers Windsurf's global configuration in `~/.codeium/windsurf`, not the native configuration of Devin Local. Pi's sessions count from its session files in `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_SESSION_DIR`): sessions, turns, models, tokens and tool calls. See [Read the report](/docs/guide/reading).
 
 ## Start
 

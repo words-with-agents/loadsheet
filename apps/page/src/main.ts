@@ -22,6 +22,7 @@ const loadsheet = createLoadsheet({
   packs: home?.packs,
   // A page the CLI served or wrote is on 127.0.0.1 or on disk, where no one else can open it.
   shareBase: () => (fromPage ? "https://loadsheet.dev/" : `${location.origin}${location.pathname}`),
+  shareForm: fromPage ? "path" : "hash",
 });
 
 // Hash history: the same file works from disk, from `loadsheet --ui` and on a static host.
