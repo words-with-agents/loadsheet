@@ -283,7 +283,7 @@ export function evidence(f: Finding, r: Report): string {
 export type FixView =
   | { type: "cmd"; text: string }
   | { type: "set"; text: string; file: string }
-  | { type: "ask"; text: string };
+  | { type: "ask"; text: string; hasCommand?: boolean };
 /** @internal */
 export function fixView(
   f: Finding,
@@ -294,6 +294,7 @@ export function fixView(
   if (f.rule === "stale-memory" && x.action === "shorten")
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index by removing only references to notes the archive command reports as moved. To locate it, run: ${x.run}`
         : `Shorten ${x.path} by removing only references to notes the archive command reports as moved`,
@@ -326,6 +327,7 @@ export function fixView(
         : `${fmt(maxLines)} lines and ${fmt(maxChars)} characters`;
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index to under ${limits}. To locate it, run: ${x.run}`
         : `Shorten ${x.path} to under ${limits}`,

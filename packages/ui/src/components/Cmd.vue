@@ -7,7 +7,11 @@ defineProps<{ fix: FixView }>();
 </script>
 
 <template>
-  <div class="cmd" :data-type="fix.type">
+  <div
+    class="cmd"
+    :data-type="fix.type"
+    :data-compact="fix.type !== 'ask' || fix.hasCommand || undefined"
+  >
     <code v-if="fix.type === 'cmd'"
       ><span class="pr" aria-hidden="true">$</span>{{ fix.text }}</code
     >

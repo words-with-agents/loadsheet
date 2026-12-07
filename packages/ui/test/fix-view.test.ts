@@ -38,6 +38,7 @@ describe("the fix for a heavy memory index", () => {
     const view = fixView({ ...finding, fixes: [fix] }, report);
     expect(view).toEqual({
       type: "ask",
+      hasCommand: true,
       text: `Shorten the memory index to under 30 lines and 4,000 characters. To locate it, run: ${fix.run}`,
     });
   });

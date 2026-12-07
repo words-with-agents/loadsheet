@@ -181,7 +181,7 @@ watch(
 
 <template>
   <div class="ccard" :class="{ room }">
-    <table class="ctable">
+    <table class="ctable setup-table">
       <thead>
         <tr>
           <th>What loads</th>

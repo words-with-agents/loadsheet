@@ -410,12 +410,13 @@
   border-radius: 6px;
   background: var(--muted);
 }
-/* A fix reads whole up to four lines; a longer script shows its start, and the copy button still copies all of it. */
 :where(.loadsheet) .cmd > :is(code, span) {
-  display: -webkit-box;
   min-width: 0;
-  overflow: hidden;
   overflow-wrap: anywhere;
+}
+:where(.loadsheet) .cmd[data-compact] > :is(code, span) {
+  display: -webkit-box;
+  overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
 }
@@ -1541,9 +1542,13 @@
   text-overflow: ellipsis;
   vertical-align: bottom;
 }
-/* On a phone the first sentence has no room and would read as a cut name; a tap still opens it. */
+/* On a phone leave room for names to wrap; a tap still opens the description. */
 @media (max-width: 760px) {
-  :where(.loadsheet) .ctable .desc {
+  :where(.loadsheet) .ctable.setup-table td:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :where(.loadsheet) .ctable.setup-table .desc {
     display: none;
   }
 }
