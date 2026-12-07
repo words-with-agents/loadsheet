@@ -73,7 +73,7 @@ const rows = computed<Row[]>(() => {
         tokens: rest.reduce((n, i) => n + i.tokens, 0),
       });
     } else if (st.more.has(key) && !st.all && !q && items.length > TOP + 1)
-      out.push({ t: "fewer", key: `fewer:${key}`, list: key, lvl });
+      out.push({ t: "fewer", key: `more:${key}`, list: key, lvl });
   };
   for (const s of segments) {
     const loaded = s.items.filter((i) => i.tokens > 0);
@@ -109,9 +109,7 @@ const rows = computed<Row[]>(() => {
         key: `src:${key}`,
         s,
         name: g.off ? "Installed, not loaded" : groupName(g.g),
-        note: g.off
-          ? "slash-only skills, they cost nothing until you call them"
-          : groupNote(g.g, g.items),
+        note: g.off ? "they add nothing before you type" : groupNote(g.g, g.items),
         tokens: g.tokens,
         n: items.length,
         open: gopen,
@@ -163,13 +161,19 @@ watch(
   async (pending) => {
     if (!pending) return;
     st.revealPending = false;
-    if (!st.flash) return;
-    lit.value = true;
+    const flash = !!st.flash;
+    lit.value = flash;
     room.value = true;
     // The router scrolls to the top once the switch to the table has rendered; wait it out.
     await nextTick();
     await new Promise((done) => requestAnimationFrame(done));
-    document.querySelector(".ctable tr.flash")?.scrollIntoView({ block: "center" });
+    // The tile that sent you here is gone with the map, so a keyboard carries on from its row, or a "+N more"
+    // tile from its group's.
+    const row = document.querySelector<HTMLElement>(
+      flash ? ".ctable tr.flash" : ".ctable tr.grp.on",
+    );
+    row?.scrollIntoView({ block: "center" });
+    row?.focus({ preventScroll: true });
   },
   { immediate: true, flush: "post" },
 );
@@ -281,7 +285,7 @@ watch(
                 flash: lit && st.flash === `item:${r.s.id}:${r.i.id}`,
               },
             ]"
-            :tabindex="r.desc ? 0 : undefined"
+            :tabindex="r.desc ? 0 : -1"
             :aria-expanded="r.desc ? r.open : undefined"
             @click="r.desc && toggle(st.desc, `${r.s.id}:${r.i.id}`)"
             @keydown="r.desc && onKey($event, () => toggle(st.desc, `${r.s.id}:${r.i.id}`))"
@@ -303,7 +307,7 @@ watch(
                 class="tag"
                 :style="{ background: KVAR[r.s.id] }"
                 >project</span
-              ><span v-if="r.i.tokens === 0" class="note">only when you type /{{ r.i.name }}</span>
+              >
               <span v-if="r.desc && r.open" class="dfull"
                 >{{ r.desc
                 }}<button

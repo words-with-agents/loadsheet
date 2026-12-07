@@ -51,7 +51,11 @@ const notes = computed(() => coverage(report.value));
     <template v-if="h.fixes.value.length">
       <RouterLink
         class="back"
-        :to="{ name: 'report', query: { h: $route.query.h, r: $route.query.r }, hash: $route.hash }"
+        :to="{
+          name: 'report',
+          query: { h: $route.query.h, r: $route.query.r, view: $route.query.view },
+          hash: $route.hash,
+        }"
         >← Report</RouterLink
       >
       <div class="ph">

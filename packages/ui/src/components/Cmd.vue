@@ -8,7 +8,7 @@ defineProps<{ fix: FixView }>();
 
 <template>
   <div class="cmd" :data-type="fix.type">
-    <code v-if="fix.type === 'cmd'" :title="fix.text"
+    <code v-if="fix.type === 'cmd'"
       ><span class="pr" aria-hidden="true">$</span>{{ fix.text }}</code
     >
     <code v-else-if="fix.type === 'set'"

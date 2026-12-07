@@ -52,9 +52,8 @@ provide(VIEW, {
     if (more) st.more.add(seg);
     if (item) st.desc.add(`${seg}:${item}`);
     st.flash = item ? `item:${seg}:${item}` : seg === "skill" && group ? `skill:${group}` : null;
-    st.revealPending = !!st.flash;
+    st.revealPending = true;
     show("table");
-    if (!st.flash) scrollTo({ top: 0 });
   },
 });
 function expandAll() {
@@ -111,7 +110,11 @@ const tokenFocus = (e: FocusEvent) => tipBeside(e, TOKEN_ABOUT);
       <RouterLink
         v-if="h.fixes.value.length"
         class="fixl"
-        :to="{ name: 'fixes', query: { h: route.query.h, r: route.query.r }, hash: route.hash }"
+        :to="{
+          name: 'fixes',
+          query: { h: route.query.h, r: route.query.r, view: route.query.view },
+          hash: route.hash,
+        }"
         >{{ plural(h.fixes.value.length, "fix", "fixes") }}</RouterLink
       >
       <div v-if="table" class="ctools">
