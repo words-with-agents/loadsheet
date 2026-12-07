@@ -283,7 +283,7 @@ export function evidence(f: Finding, r: Report): string {
 export type FixView =
   | { type: "cmd"; text: string }
   | { type: "set"; text: string; file: string }
-  | { type: "ask"; text: string };
+  | { type: "ask"; text: string; hasCommand?: boolean };
 /** @internal */
 export function fixView(
   f: Finding,
@@ -294,6 +294,7 @@ export function fixView(
   if (f.rule === "stale-memory" && x.action === "shorten")
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index by removing only references to notes the archive command reports as moved. To locate it, run: ${x.run}`
         : `Shorten ${x.path} by removing only references to notes the archive command reports as moved`,
@@ -326,6 +327,7 @@ export function fixView(
         : `${fmt(maxLines)} lines and ${fmt(maxChars)} characters`;
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index to under ${limits}. To locate it, run: ${x.run}`
         : `Shorten ${x.path} to under ${limits}`,
@@ -378,26 +380,40 @@ function fixLine(f: Finding, r: Report, fix: Fix | undefined = f.fixes[0]) {
   return view.type === "set" ? `Set ${view.text} in ${fix.path}` : view.text;
 }
 
+/** One numbered line per change: findings that ask for the same change, such as one setting, share a line. */
 export function agentPrompt(fs: Finding[], r: Report): string {
-  const acts = fs
-    .filter((finding) => finding.fixes.length)
-    .flatMap((finding) => {
-      const name = findingName(finding);
-      if (finding.rule === "expensive-description")
-        return fixViews(finding, r).map((view) => `${name}: ${view.text}`);
-      if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
-        return finding.fixes.map(
-          (fix) =>
-            `${name}${fix.machine ? ` (on ${fix.machine})` : ""}: ${fixLine(finding, r, fix)}`,
-        );
-      const machines = list(finding.fixes.flatMap((fix) => (fix.machine ? [fix.machine] : [])));
-      return [
-        `${name}: ${fixLine(finding, r)}${finding.fixes.length > 1 ? ` (on ${machines})` : ""}`,
-      ];
-    });
+  // Each change on each machine, such as a budget sized to that machine's skills, with the findings that ask for it.
+  const changes = new Map<string, { line: string; machine?: string; names: string[] }>();
+  const act = (name: string, line: string, machine?: string) => {
+    const key = JSON.stringify([line, machine]);
+    const change = changes.get(key) ?? { line, machine, names: [] };
+    if (!change.names.includes(name)) change.names.push(name);
+    changes.set(key, change);
+  };
+  for (const finding of fs.filter((f) => f.fixes.length)) {
+    const name = findingName(finding);
+    if (finding.rule === "expensive-description")
+      for (const view of fixViews(finding, r)) act(name, view.text);
+    else if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
+      for (const fix of finding.fixes)
+        act(`${name}${fix.machine ? ` (on ${fix.machine})` : ""}`, fixLine(finding, r, fix));
+    else for (const fix of finding.fixes) act(name, fixLine(finding, r, fix), fix.machine);
+  }
+  // Machines that need one change for the same findings share its line.
+  const shared = new Map<string, { of: string; line: string; on: string[] }>();
+  for (const { line, machine, names } of changes.values()) {
+    const of = list(names);
+    const key = JSON.stringify([of, line]);
+    const entry = shared.get(key) ?? { of, line, on: [] };
+    if (machine) entry.on.push(machine);
+    shared.set(key, entry);
+  }
+  const acts = [...shared.values()].map(
+    ({ of, line, on }) => `${of}: ${on.length ? `On ${list(on)}: ` : ""}${line}`,
+  );
   return (
     `loadsheet found ${plural(acts.length, "fix", "fixes")} in my agent setup. Show me the list, apply the ones I approve one at a time, and tell me what changed:\n` +
-    acts.map((act, index) => `${index + 1}. ${act}`).join("\n")
+    acts.map((line, index) => `${index + 1}. ${line}`).join("\n")
   );
 }
 

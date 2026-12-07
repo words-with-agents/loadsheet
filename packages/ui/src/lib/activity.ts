@@ -296,8 +296,10 @@ export const hm = (t: number) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 /** A day as `Thu 3`. */
-export const dayName = (t: number) =>
-  new Date(t).toLocaleDateString("en", { weekday: "short", day: "numeric" });
+export const dayName = (t: number) => {
+  const d = new Date(t);
+  return `${d.toLocaleDateString("en", { weekday: "short" })} ${d.getDate()}`;
+};
 /** A duration as `<1m`, `25m` or `2h 05m`. */
 export const dur = (ms: number) => {
   const m = Math.round(ms / MIN);

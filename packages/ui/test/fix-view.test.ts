@@ -38,6 +38,7 @@ describe("the fix for a heavy memory index", () => {
     const view = fixView({ ...finding, fixes: [fix] }, report);
     expect(view).toEqual({
       type: "ask",
+      hasCommand: true,
       text: `Shorten the memory index to under 30 lines and 4,000 characters. To locate it, run: ${fix.run}`,
     });
   });
@@ -106,6 +107,35 @@ it("copies each memory command with its own machine, including the stale index e
     ]);
     expect(labeled[2]).toContain("Shorten");
   }
+});
+
+it("copies one change that several findings ask for as one line", () => {
+  const report = parseReport(example);
+  const budget: Fix = {
+    action: "set",
+    path: "~/.claude/settings.json",
+    set: { key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET", value: "71181" },
+  };
+  const hidden = (machines: string[][]) =>
+    report.findings
+      .filter((f) => f.rule === "invisible-skill")
+      .map((f, index) => ({
+        ...f,
+        fixes: machines[index]!.map((machine) => ({ ...budget, machine })),
+      }));
+  const lines = (machines: string[][]) =>
+    agentPrompt(hidden(machines), report).split("\n").slice(1);
+  const set = "Set env.SLASH_COMMAND_TOOL_CHAR_BUDGET: 71181 in ~/.claude/settings.json";
+  expect(lines([["laptop", "server"], ["laptop"]])).toEqual([
+    `1. k8s-debug and terraform-plan: On laptop: ${set}`,
+    `2. k8s-debug: On server: ${set}`,
+  ]);
+  expect(
+    lines([
+      ["laptop", "server"],
+      ["laptop", "server"],
+    ]),
+  ).toEqual([`1. k8s-debug and terraform-plan: On laptop and server: ${set}`]);
 });
 
 describe("the fix for a long skill description", () => {
