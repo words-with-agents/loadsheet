@@ -44,6 +44,10 @@
         "enabled": true,
         "maxChars": 12000
       },
+      "dated-prompt": {
+        "enabled": true,
+        "minPressure": 3
+      },
       "heavy-memory": {
         "enabled": true,
         "maxLines": 30,

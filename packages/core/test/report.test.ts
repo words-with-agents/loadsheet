@@ -1353,6 +1353,88 @@ describe("heavy-instructions", () => {
   });
 });
 
+describe("dated-prompt", () => {
+  const dated = (pressure: number, scaffolds = 0, fossils = 0) => ({
+    dated: { pressure, scaffolds, fossils },
+  });
+  const loaded = (item: string) => ({ ...cell("x", 30, { chars: 30 * 900 }), item });
+
+  it("counts each group in an instruction file or skill, with no fix", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [
+            instructions("CLAUDE.md", 900, dated(5, 2, 3)),
+            skill("old", dated(0, 0, 1)),
+            instructions("rules/calm.md", 900, dated(2)),
+            instructions("rules/clean.md", 900),
+          ],
+          cells: [
+            loaded("instructions:CLAUDE.md"),
+            loaded("instructions:rules/calm.md"),
+            loaded("instructions:rules/clean.md"),
+            cell("old", 30),
+          ],
+        }),
+      ],
+      "dated-prompt",
+    );
+    expect(findings).toEqual([
+      {
+        id: "dated-prompt:instructions:CLAUDE.md",
+        rule: "dated-prompt",
+        level: "info",
+        item: "instructions:CLAUDE.md",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { pressure: 5, scaffolds: 2, fossils: 3, sessions: 30 },
+        fixes: [],
+      },
+      {
+        id: "dated-prompt:skill:old",
+        rule: "dated-prompt",
+        level: "info",
+        item: "skill:old",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { pressure: 0, scaffolds: 0, fossils: 1, sessions: 30 },
+        fixes: [],
+      },
+    ]);
+  });
+
+  it("takes minPressure from the config", () => {
+    const { items } = findingsOf(
+      [
+        scan("laptop", {
+          items: [instructions("CLAUDE.md", 900, dated(2))],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+      ],
+      "dated-prompt",
+      { rules: { "dated-prompt": { minPressure: 2 } } },
+    );
+    expect(items).toEqual(["instructions:CLAUDE.md"]);
+  });
+
+  it("names only the machines whose copy is dated", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [instructions("CLAUDE.md", 900, dated(0, 1))],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+        scan("server", {
+          items: [instructions("CLAUDE.md", 900)],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+      ],
+      "dated-prompt",
+    );
+    expect(findings.map((f) => [f.where, f.evidence])).toEqual([
+      [[{ machine: "laptop", harness: "claude-code" }], { pressure: 0, scaffolds: 1, fossils: 0 }],
+    ]);
+  });
+});
+
 /** A project's MEMORY.md index of `lines` lines and `chars` characters, `stale` of its memories dated state. */
 const memoryIndex = (name: string, lines: number, chars: number, stale = 0): Item => ({
   ...skill(name, { path: `~/.claude/projects/${name}/memory/MEMORY.md` }),

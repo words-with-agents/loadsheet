@@ -32,6 +32,7 @@
   "dependencies": {
     "@loadsheet/kit": "workspace:*",
     "@loadsheet/schema": "workspace:*",
+    "mdast-util-from-markdown": "^2.1.0",
     "tinyaml": "catalog:"
   },
   "devDependencies": {

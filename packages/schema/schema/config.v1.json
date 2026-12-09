@@ -202,6 +202,26 @@
           ],
           "description": "An instruction file larger than it should be."
         },
+        "dated-prompt": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "minPressure": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Least pressure signals in one file, default 3; one scaffold or fossil is enough."
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          ],
+          "description": "A skill or instruction file with prompt patterns written for older models."
+        },
         "idle-mcp": {
           "anyOf": [
             {
