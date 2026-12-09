@@ -4,7 +4,7 @@ description: Hosted instructions for coding agents that apply the loadsheet fixe
 navigation: false
 ---
 
-Version 2, 2026-12-09, for Report schema 1. Always latest: https://loadsheet.dev/docs/agent.md
+Version 3, 2026-12-09, for Report schema 1. Always latest: https://loadsheet.dev/docs/agent.md
 
 Use loadsheet to find the context the user's coding agents pay for and don't use, then apply only the fixes the user accepts.
 
@@ -28,11 +28,11 @@ Use loadsheet to find the context the user's coding agents pay for and don't use
 
    Done when every accepted fix is applied, or named with why it was not.
 
-4. Check. If no fixes were applied, jump to step 5. Run `npx loadsheet --json` again after applying fixes and verify the outcome using the new Report, the changed files, or the command output as appropriate:
+4. Check. If no fixes were applied, jump to step 5. To verify a finding with a new Report, rerun loadsheet with `--json` against the same target and with the same options that affect what it checks, including the pack path or fleet hosts, harness filters, and config. Confirm that the new Report covers the affected copy. If you cannot reproduce that scope, check the approved outcome in the changed files or command output instead. If you cannot check it directly either, say it was not verified. Use the evidence that fits the fix:
    - Hidden or turned off: its finding no longer offers that fix for that copy on this machine.
    - Deleted: check that the approved target at `fix.path` is gone on the named machine (or in the pack for a pack Report). For `dedupe`, a surviving copy on the item's sheet line is expected.
    - Archived by `stale-memory`: check that each note reported as `Archived:` is in `archive/` under the resolved memory folder and no longer at its original path. Report skipped notes separately; do not expect the folder itself to disappear.
-   - Shortened: the finding is gone, or its `evidence` is under the limit.
+   - Shortened: the matching finding is gone from the same scope or its `evidence` is under the limit. To check directly, apply the rule's measurement and limit to the affected file after editing.
    - Any other `set`: reread the changed lines.
 
    If a check fails, report what failed. If correcting it requires another edit or command, follow the approval rules in step 3. Findings about past use can stay until new sessions run without the item; report them as waiting, not failed.
