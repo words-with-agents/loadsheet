@@ -68,10 +68,20 @@ describe("dated prompt patterns", () => {
     ["code fences", "```\nMUST think step by step\n```"],
     ["tilde fences", "~~~\nNEVER\n~~~"],
     ["inline code", "Pass `--no-interim` and `ALWAYS`."],
+    ["multiline code spans", "Example ``show your reasoning\n`MUST` ``."],
+    ["quoted fences", "> ```\n> Think step by step.\n> ```"],
+    ["input requirements", "If the CSV has no header, reject it."],
     ["current model names", "Use claude-opus-4-5 or claude-sonnet-4-5."],
     ["thinking keywords", "Think harder on migrations."],
   ])("leaves %s alone", (_, text) => {
     expect(datedPrompt(text)).toEqual({});
+  });
+
+  it.each([
+    ["a list fence", "1. ```\n   Think step by step.\n   ```\n\nNever use bullets."],
+    ["an unclosed quote fence", "> ~~~\n> Think step by step.\n\nNever use bullets."],
+  ])("counts prose after %s", (_, text) => {
+    expect(datedPrompt(text)).toEqual({ dated: { pressure: 0, scaffolds: 0, fossils: 1 } });
   });
 
   it("counts an instruction file's patterns outside code, and keeps none of its text", async () => {

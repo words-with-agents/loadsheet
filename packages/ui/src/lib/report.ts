@@ -236,7 +236,7 @@ export function evidence(f: Finding, r: Report): string {
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
     case "dated-prompt":
-      return `${n("pressure")} pressure words, ${n("scaffolds")} reasoning scaffolds and ${n("fossils")} fossils outside code.`;
+      return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;
     case "heavy-memory":
       if (e.oversizedBytes !== undefined)
         return `Up to ${n("oversizedBytes")} bytes on disk. Lines and characters were not measured for indexes over the read cap. Session loads are not verified.`;

@@ -41,7 +41,6 @@ const NOUN: Record<string, (n: number, report: Report, brief?: boolean) => strin
   "idle-mcp": (n) => `${plural(n, "MCP server")} never called`,
   "heavy-instructions": (n, report) =>
     `${plural(n, "instruction file")} over ${num(report.config.rules["heavy-instructions"].maxChars)} chars`,
-  "dated-prompt": (n) => `${plural(n, "prompt")} written for older models`,
   "heavy-memory": (n, report) =>
     `${plural(n, "memory index", "memory indexes")} over ${report.config.rules["heavy-memory"].maxLines} lines or ${report.config.rules["heavy-memory"].maxChars.toLocaleString("en-US")} characters`,
   "stale-memory": (n) => `${plural(n, "memory folder")} with stale memories`,
@@ -65,7 +64,6 @@ const VERB: Record<string, string> = {
   "manual-only": "hide",
   "idle-mcp": "turn off",
   "heavy-instructions": "trim",
-  "dated-prompt": "rewrite",
   "heavy-memory": "shorten",
   "stale-memory": "archive",
   "heavy-skill": "trim",

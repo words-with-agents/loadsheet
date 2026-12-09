@@ -1,4 +1,5 @@
 import type { DatedPrompt } from "@loadsheet/schema";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 /**
  * Group 1 of the Claude Code prompt audit, from its "Signals" rows: 1a pressure language, 1b
@@ -29,7 +30,7 @@ const SIGNALS: Record<keyof DatedPrompt, RegExp[]> = {
     /\bclaude-(?:2|3|instant)|\bclaude-(?:opus|sonnet)-4(?:-(?:0|1|2025)|@)/giu,
     /\bhold (?:all )?(?:findings|results)\b|\bdon['’]?t narrate\b|\bno interim\b/giu,
     /\binternal (?:XML )?tags\b|\bbefore (?:each|a) tool call\b/giu,
-    /\bnever use (?:bullets|headers|bold)\b|\bno (?:bullet|header)/giu,
+    /\bnever use (?:bullets|headers|bold)\b|(?:^|[.!?;][ \t]+)[ \t]*(?:(?:[-+*>]|\d+[.)])[ \t]+)*no (?:bullets?(?: points?)?|headers?)\b(?=[ \t]*(?:[.!?;,:]|$)|[ \t]+(?:in|or|and)\b)/gimu,
     /\b(?:by default|always|every|goes to)\W+(?:\w+\W+){0,3}(?:sub-?agents?|delegat)/giu,
     /\bfan(?:s|ning)? out\b/giu,
     /\b(?:orchestrator|lead|coordinator) (?:never|must not|does not|doesn['’]t) (?:write|edit|code|implement)/giu,
@@ -38,21 +39,26 @@ const SIGNALS: Record<keyof DatedPrompt, RegExp[]> = {
   ],
 };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
-const INLINE_CODE = /(`+)[^`]*?\1/gu;
-
-/** Markdown without its fenced code blocks and inline code, where commands and tool input sit. */
+/** Use Markdown's code boundaries but keep the other source verbatim (including prompt tags). */
 const prose = (source: string) => {
   const kept: string[] = [];
-  let fence: string | undefined;
-  for (const line of source.split("\n")) {
-    const open = FENCE.exec(line)?.[1];
-    if (fence === undefined) {
-      if (open) fence = open;
-      else kept.push(line.replace(INLINE_CODE, " "));
-    } else if (open?.startsWith(fence) && !line.trim().slice(open.length)) fence = undefined;
+  const pending = [...fromMarkdown(source).children].reverse();
+  let cursor = 0;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.type === "code" || node.type === "inlineCode") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined) continue;
+      kept.push(source.slice(cursor, start), node.type === "code" ? "\n" : " ");
+      cursor = end;
+    } else if ("children" in node) {
+      for (let index = node.children.length - 1; index >= 0; index--)
+        pending.push(node.children[index]!);
+    }
   }
-  return kept.join("\n");
+  kept.push(source.slice(cursor));
+  return kept.join("");
 };
 
 /** A skill's or instruction file's dated prompt patterns, as counts; none when nothing matched. */
