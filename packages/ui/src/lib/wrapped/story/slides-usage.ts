@@ -15,6 +15,7 @@ import {
   nm,
   shortDate,
   need,
+  PODIUM_IDS,
   tokUnit,
 } from "./state.ts";
 import type { BlockSpec, Slide, TextItem } from "./types.ts";
@@ -280,60 +281,108 @@ export function tokensSlide(st: Ctx): Slide {
   };
 }
 
-// 4 — dollars: the flood becomes the background; the top model's column rises from the floor, the others are labels
+// 4 — dollars: the flood becomes the background; the top three models rise from the floor as a podium, first in the
+// middle, standing on a plinth that names the next ones, each under a column
 export function dollarsSlide(st: Ctx): Slide {
   const { D, COPY, CH, U, priced, cacheShare } = st;
-  const C = COPY.slides.dollars;
-  const top = need(priced[0]);
+  const placed = priced.slice(0, 3),
+    named = priced.slice(3, 5),
+    shownUsd = [...placed, ...named].reduce((a, m) => a + m.usd, 0);
   // "N more" counts every other model, unpriced ones included; its dollars are whatever the shown ones leave
-  const others = priced.slice(1, 5),
-    restN = D.models.length - 1 - others.length,
-    rest = D.dollars.usd - top.usd - others.reduce((a, m) => a + m.usd, 0);
-  const solo = !others.length;
-  const cx = solo ? 7.4 : 6.55,
-    cw = solo ? 3.4 : 2.5,
-    lp = 46;
+  const restN = D.models.length - placed.length - named.length,
+    rest = D.dollars.usd - shownUsd;
+  const solo = placed.length === 1;
+  const cells = [
+    ...named.map(
+      (m, i) =>
+        `${placed.length + i + 1}&nbsp;${logo(st, provider(m.model))}${nm(modelName(m.model))}<b>${fUsd(m.usd)}</b>`,
+    ),
+    ...(restN > 0 && rest >= 0.5
+      ? [`${esc(fill(COPY.more, { n: restN }))}<b>${fUsd(rest)}</b>`]
+      : []),
+  ];
+  const plinth = !solo && cells.length > 0;
+  const cw = solo ? 3.4 : 1.7,
+    step = cw + 0.15,
+    x0 = solo ? 7.4 : 6.2,
+    floor = plinth ? 7.12 : 8;
+  const podium = [
+    { id: "e", x: x0 + (solo ? 0 : step), top: 1.25 },
+    { id: PODIUM_IDS[0], x: x0, top: 2.75 },
+    { id: PODIUM_IDS[1], x: x0 + 2 * step, top: 3.85 },
+  ];
   const blocks: Record<string, BlockSpec> = {
     d: { r: [0, 0, 12, 8], c: "skill", rad: 0, z: 0, absorb: true },
-    e: {
-      r: [cx, 1.25, cw, 6.75],
+  };
+  const text: TextItem[] = [],
+    ranks: TextItem[] = [];
+  placed.forEach((m, rank) => {
+    const { id, x, top } = need(podium[rank]),
+      h = floor - top,
+      lp = rank ? 38 : 46;
+    blocks[id] = {
+      r: [x, top, cw, h],
       c: "paper",
       rad: 8,
       from: "bottom",
       z: 2,
-      dur: 1150,
-      delay: 120,
+      dur: 1150 - rank * 150,
+      delay: 120 + rank * 160,
       acc: {
         t: "logo",
-        name: provider(top.model) ?? "",
+        name: provider(m.model) ?? "",
         c: "skill",
         px: lp,
-        at: [0.5, ((lp / 2 + 30) * U) / (6.75 * CH)],
+        at: [0.5, ((lp / 2 + 30) * U) / (h * CH)],
       },
-    },
-  };
-  const text: TextItem[] = [
-    {
+    };
+    text.push({
       k: "m",
       s: 17,
-      cls: "stack",
-      x: cx + 0.14,
-      y: 1.25 + ((lp + 50) * U) / CH,
+      cls: "stack wrap",
+      x: x + 0.14,
+      y: top + ((lp + 50) * U) / CH,
+      w: cw - 0.28,
       c: "skill",
-      html: `${nm(modelName(top.model))}<b>${fUsd(top.usd)}</b>`,
-    },
-  ];
-  // the rest, as compact labels right of the column, bottom-aligned
-  const rows = others.map(
-    (m) => `${logo(st, provider(m.model))}${nm(modelName(m.model))}<b>${fUsd(m.usd)}</b>`,
-  );
-  if (restN > 0 && rest >= 0.5)
-    rows.push(`${esc(fill(COPY.more, { n: restN }))}<b>${fUsd(rest)}</b>`);
-  const lx = cx + cw + 0.3,
-    lh = 0.42;
-  rows.forEach((html, i) =>
-    text.push({ k: "m", s: 16, x: lx, y: 7.45 - (rows.length - i) * lh, html }),
-  );
+      fit: cw - 0.28,
+      html: `${nm(modelName(m.model))}<b>${fUsd(m.usd)}</b>`,
+    });
+    if (!solo)
+      ranks.push({
+        k: "h",
+        s: 88,
+        x: x + 0.14,
+        y: floor - 0.2 - (88 * 0.9 * U) / CH,
+        c: "skill",
+        o: 0.16,
+        t: String(rank + 1),
+      });
+  });
+  if (plinth) {
+    const py = floor + 0.1;
+    blocks[PODIUM_IDS[2]] = {
+      r: [x0, py, 2 * step + cw, 8.4 - py],
+      c: "paper",
+      rad: 8,
+      from: "bottom",
+      z: 2,
+      delay: 40,
+    };
+    cells.forEach((html, i) =>
+      text.push({
+        k: "m",
+        s: 16,
+        cls: "stack wrap ctr",
+        x: x0 + i * step + 0.1,
+        y: py + 0.13,
+        w: cw - 0.2,
+        c: "skill",
+        fit: cw - 0.2,
+        html,
+      }),
+    );
+  }
+  const C = COPY.slides.dollars;
   text.push(
     {
       id: "n",
@@ -371,6 +420,7 @@ export function dollarsSlide(st: Ctx): Slide {
       c: "skill2",
       html: fill(esc(C.cache), { cache: `<b>${(cacheShare * 100).toFixed(1)}%</b>` }),
     });
+  text.push(...ranks);
   return {
     name: "dollars",
     bg: "skill",

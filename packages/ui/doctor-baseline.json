@@ -110,11 +110,6 @@
     },
     {
       "ruleId": "typescript/evidence/no-known-value-widening",
-      "file": "src/lib/wrapped/story/slides-usage.ts",
-      "fingerprint": "3932464753ad106066a1912058af5531b642050dd1cb96f60baa8aa927b3532e"
-    },
-    {
-      "ruleId": "typescript/evidence/no-known-value-widening",
       "file": "src/lib/wrapped/story/state.ts",
       "fingerprint": "448d7a6b78db457c50a09b57ea83924a0ee0c0bfabbc0523fbea86190d0462fa"
     },
