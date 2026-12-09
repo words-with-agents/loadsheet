@@ -43,7 +43,7 @@ import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { filesKey } from "./path.ts";
 import { promptScan } from "./prompt-scan.ts";
-import { readSkillMd } from "./skill-md.ts";
+import { frontmatterOf, readSkillMd } from "./skill-md.ts";
 
 const HARNESS = "copilot-chat";
 
@@ -135,6 +135,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       chars: { listed: 0, body: md.bodyChars },
       modelInvocable: false,
       ...(await promptScan(files, path, source)),
+      ...frontmatterOf(md),
     });
   }
 

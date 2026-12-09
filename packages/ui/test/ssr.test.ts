@@ -173,7 +173,10 @@ describe("the views on a server", () => {
           rule: "missing-reference",
           level: "fix",
           item: "instructions:CLAUDE.md",
-          where: [{ harness: "claude-code", machine: "laptop" }],
+          where: [
+            { harness: "claude-code", machine: "laptop" },
+            { harness: "codex", machine: "server" },
+          ],
           evidence: { missing: 2 },
           fixes: [],
         },
@@ -182,6 +185,8 @@ describe("the views on a server", () => {
     const html = await render("/report/fixes?h=claude-code", undefined, report);
     expect(html).toContain("Manual review");
     expect(html).toContain("CLAUDE.md: 2 relative paths it names are not there.");
+    expect(html).toContain("Affected machines: laptop");
+    expect(html).not.toContain("Affected machines: server");
     expect(html).not.toContain("Copy all for your agent");
   });
 

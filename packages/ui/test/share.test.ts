@@ -49,10 +49,11 @@ describe("a shared link", () => {
     expect(coverage(opened).join("\n")).not.toContain("claude-opus-5-5@20261130");
     expect(opened.config.ignore).toEqual(["skill:ignored"]);
     expect(local.config.ignore).toEqual(["subagent:unlisted-canary", "skill:ignored"]);
+    expect(local.findings.some((candidate) => candidate.frontmatterFiles?.length)).toBe(true);
     expect(opened.findings).toEqual(
-      local.findings.filter(
-        (candidate) => candidate !== finding && !candidate.item?.startsWith("memory:"),
-      ),
+      local.findings
+        .filter((candidate) => candidate !== finding && !candidate.item?.startsWith("memory:"))
+        .map(({ frontmatterFiles: _frontmatterFiles, ...candidate }) => candidate),
     );
   });
 

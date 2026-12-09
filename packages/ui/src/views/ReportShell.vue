@@ -177,11 +177,21 @@ const link = () =>
     </StateBox>
   </main>
   <main
-    v-else-if="h.empty.value && !everyHarness && !(route.name === 'fixes' && h.fixes.value.length)"
+    v-else-if="
+      h.empty.value &&
+      !everyHarness &&
+      !(route.name === 'fixes' && (h.fixes.value.length || h.overrideNotes.value))
+    "
     class="pg-body"
   >
-    <StateBox :title="report.usage || h.fixes.value.length ? 'No setup data' : 'No sessions found'">
-      <template v-if="report.usage || h.fixes.value.length">
+    <StateBox
+      :title="
+        report.usage || h.fixes.value.length || h.overrideNotes.value
+          ? 'No setup data'
+          : 'No sessions found'
+      "
+    >
+      <template v-if="report.usage || h.fixes.value.length || h.overrideNotes.value">
         No startup-context data was recorded for this report.
       </template>
       <template v-else
@@ -190,10 +200,10 @@ const link = () =>
       >
       <template #actions>
         <RouterLink
-          v-if="h.fixes.value.length"
+          v-if="h.fixes.value.length || h.overrideNotes.value"
           data-slot="button"
           :to="{ name: 'fixes', query: route.query, hash: route.hash }"
-          >View fixes</RouterLink
+          >{{ h.fixes.value.length ? "View fixes" : "Review notes" }}</RouterLink
         >
         <RouterLink
           v-if="report.usage || report.coverage.some((row) => row.unread?.length)"

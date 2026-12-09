@@ -18,6 +18,24 @@ describe("readSkillMd", () => {
     });
   });
 
+  it("marks a frontmatter only the quoting retry parses lenient, and one nothing parses invalid", () => {
+    const lenient = readSkillMd("---\nname: x\ndescription: Use when a: b\n---\nBody\n");
+    expect(lenient).toMatchObject({ description: "Use when a: b", frontmatter: "lenient" });
+    const invalid = readSkillMd(
+      "---\nname: x\ndescription: [Use when\n  bad: : indent\n---\nBody\n",
+    );
+    expect(invalid).toEqual({
+      firstLine: "Body",
+      disableModelInvocation: false,
+      bodyChars: 5,
+      frontmatter: "invalid",
+    });
+    expect(readSkillMd('---\nname: x\ndescription: "Use when a: b"\n---\n')).not.toHaveProperty(
+      "frontmatter",
+    );
+    expect(readSkillMd("---\n# a comment\n---\nBody\n")).not.toHaveProperty("frontmatter");
+  });
+
   it("treats a file without frontmatter as all body", () => {
     expect(readSkillMd("\n  # Just text\nMore\n")).toEqual({
       firstLine: "# Just text",
@@ -88,6 +106,7 @@ describe("readSkillMd", () => {
       firstLine: "body",
       disableModelInvocation: false,
       bodyChars: 4,
+      frontmatter: "invalid",
     });
   });
 

@@ -357,6 +357,7 @@ export interface HarnessScan {
   readonly installed: boolean;
   readonly signals: Record<Signal, Grade>;
   readonly items: readonly Item[];
+  readonly rejectedSkills?: readonly Omit<NonNullable<Scan["rejectedSkills"]>[number], "harness">[];
   readonly tally: Tally;
   /** The context window the harness's settings give, for when no session reported one. */
   readonly contextWindow?: number;
@@ -384,6 +385,9 @@ export const buildScan = (input: {
     tally: sumTallies([part.tally], input.window),
   }));
   const total = sumTallies(windowed.map(({ tally }) => tally));
+  const rejectedSkills = input.harnesses.flatMap(({ harness, rejectedSkills }) =>
+    (rejectedSkills ?? []).map((skill) => ({ harness, ...skill })),
+  );
   // A name reaches a Scan from installed files or a harness's own listing, never from a use alone:
   // a use's name comes from transcript text, so a cell no Item and no listing names is dropped.
   // Only a listing in the window counts, so a Scan depends on its window's sessions alone.
@@ -409,6 +413,7 @@ export const buildScan = (input: {
       input.harnesses.map((part) => part.items),
       "first",
     ),
+    ...(rejectedSkills.length ? { rejectedSkills } : {}),
     sessions: total.sessions,
     cells: total.cells.filter((cell) => named.has(cell.item)),
     ...(total.usage
@@ -553,6 +558,7 @@ export const mergeScans = (first: Scan, ...rest: Scan[]): Scan => {
       ordered.map((scan) => scan.items),
       "last",
     ).map(asOf),
+    ...(latest.rejectedSkills?.length ? { rejectedSkills: latest.rejectedSkills } : {}),
     sessions: total.sessions,
     cells: total.cells,
     ...(total.usage ? { usage: closeAgentTree(total.usage) } : {}),

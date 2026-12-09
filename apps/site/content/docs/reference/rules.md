@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The twenty rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The twenty-two rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -30,6 +30,8 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `heavy-skill`           | info  | A skill whose body is long and loaded often. Every load puts the whole body in context.                                                   | `maxChars` 6000, `minLoads` 20         |
 | `oversized-subagent`    | info  | A subagent type whose requests on one model send a large context on average.                                                              | `maxContext` 100000, `minRequests` 500 |
 | `pull-waiting`          | info  | Threads that pull request updates woke many times each, turns that run while nobody asked.                                                | `maxWakes` 8, `minThreads` 10          |
+| `unparsed-frontmatter`  | fix   | A skill or subagent whose frontmatter is not valid YAML. It is info when the lenient retry Claude Code and Codex use still reads it.      | none                                   |
+| `dead-override`         | info  | A Claude Code `skillOverrides` entry for a skill loadsheet did not see.                                                                   | none                                   |
 
 `minSessions` counts the sessions that listed the item. `minDays` counts days of history. For `harness-mismatch`, a harness with fewer than `minSessions` sessions in the window counts as unused.
 
@@ -70,6 +72,12 @@ A file is reported with at least `minPressure` pressure signals, or any scaffold
 A skill or instruction file that points at a file that moved or was deleted sends the agent looking for it. `missing-reference` counts missing relative Markdown link and image targets such as `[guide](references/guide.md)`, from the file's folder. Reference links and images use the first definition for their label. Inline code is not checked: it may name examples or paths in your project.
 
 URLs, anchors, absolute and `~` paths, globs, placeholders such as `<name>` or `{name}`, and paths that leave the file's root are left out. The finding holds the count and the file's name, never the paths or the text around them. The local HTML report lists it under Manual review: which reference to fix or drop is your call.
+
+## Frontmatter and overrides
+
+`unparsed-frontmatter` parses each skill's and subagent's frontmatter as strict YAML. When that fails, Claude Code (2.1.340) and Codex (0.174.0) both retry it with every value that holds `: ` quoted, so `description: Use for X: Y` still reads whole there; a strict parser, such as the skills CLI's, skips the file. That case is `info`. When the retry fails too, Claude Code drops the frontmatter and lists the skill by its folder name and the first line of its body, and Codex leaves the skill out; that case is `fix`. A machine scan reports the rejected Codex skill by its folder without listing it as installed. The local finding shows each affected path, machine and harness, never the frontmatter. Shared reports omit these locations. To fix it, correct the YAML, often by quoting the value.
+
+`dead-override` reads the skill names in Claude Code's user `skillOverrides` and flags those that do not match an installed skill, a plugin skill, or a skill seen in a session. A plugin skill counts by its `plugin:name` and by its bare name. Claude Code's bundled skills and built-in commands, such as `simplify` and `verify`, always count, even with `disableBundledSkills` on. A project skill that an override turns off may never appear in a session. Treat the findings as candidates to check, not instructions to remove the entries.
 
 ## When a rule does not run
 

@@ -704,7 +704,11 @@ export interface MachineReader<State> {
    * The pieces of context in those files, with paths as the Files keys them. `place` is for telling
    * which key an absolute path in a config file names; nothing of it goes into an Item.
    */
-  inventory(files: Files, place?: Place): Promise<Item[]>;
+  inventory(
+    files: Files,
+    place?: Place,
+    rejectSkill?: (item: Id, path: string) => void,
+  ): Promise<Item[]>;
   /**
    * The model's context window in tokens as the harness's settings in those files give it, for
    * when no session in the window reported one; undefined when they do not say.

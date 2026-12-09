@@ -218,6 +218,14 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "The context size in tokens at which the harness compacts on its own."
+              },
+              "skillOverrides": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none."
               }
             },
             "required": [],
@@ -267,6 +275,32 @@
         "description": "What one harness on one machine could tell."
       },
       "description": "What each harness on this machine could tell."
+    },
+    "rejectedSkills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "harness": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The harness id."
+          },
+          "item": {
+            "type": "string",
+            "pattern": "^(skill|instructions|mcp|subagent|memory):(?!\\s*(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:[\\\\/])).+$",
+            "description": "The skill's id, named by its folder."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+(?:[uU][sS][eE][rR][sS]|[dD][oO][cC][uU][mM][eE][nN][tT][sS] [aA][nN][dD] [sS][eE][tT][tT][iI][nN][gG][sS])(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+))",
+            "description": "The skill folder."
+          }
+        },
+        "required": ["harness", "item", "path"]
+      },
+      "description": "Skills rejected for invalid YAML, separate from the installed inventory."
     },
     "items": {
       "type": "array",
@@ -364,6 +398,11 @@
           "description": {
             "type": "string",
             "description": "A skill's or subagent's description, the text the harness lists for it; absent for other kinds."
+          },
+          "frontmatter": {
+            "enum": ["lenient", "invalid"],
+            "type": "string",
+            "description": "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing."
           },
           "memory": {
             "type": "object",

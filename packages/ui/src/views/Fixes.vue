@@ -19,11 +19,11 @@ import { copy } from "../lib/ui";
 
 const h = useHarness();
 const { report } = useLoadsheet();
-const copyable = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
+const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
 const groups = computed(() =>
   [
-    { name: "Cut", fixes: copyable.value.filter((finding) => finding.level === "cut") },
-    { name: "Fix", fixes: copyable.value.filter((finding) => finding.level === "fix") },
+    { name: "Cut", fixes: exactFixes.value.filter((finding) => finding.level === "cut") },
+    { name: "Fix", fixes: exactFixes.value.filter((finding) => finding.level === "fix") },
     { name: "Manual review", fixes: h.fixes.value.filter((finding) => !finding.fixes.length) },
   ].filter((g) => g.fixes.length),
 );
@@ -69,12 +69,12 @@ const notes = computed(() => coverage(report.value));
           <p class="sub">loadsheet never edits your files.</p>
         </div>
         <button
-          v-if="copyable.length"
+          v-if="exactFixes.length"
           type="button"
           data-slot="button"
           data-variant="solid"
           data-size="lg"
-          @click="copy(agentPrompt(copyable, report), 'Copied. Paste it into your agent')"
+          @click="copy(agentPrompt(exactFixes, report), 'Copied. Paste it into your agent')"
         >
           Copy all for your agent
         </button>
@@ -88,7 +88,7 @@ const notes = computed(() => coverage(report.value));
               <div>
                 <b class="mono">{{ findingName(f) }}</b><span class="muted">{{ kindOf(f) }}</span>
               </div>
-              <p>{{ evidence(f, report) }}</p>
+              <p>{{ evidence(f, report, h.current.value) }}</p>
             </div>
             <div class="fx-cmds">
               <Cmd v-for="(view, index) in fixViews(f, report)" :key="index" :fix="view" />
@@ -112,7 +112,7 @@ const notes = computed(() => coverage(report.value));
         >
       </template>
     </StateBox>
-    <details v-if="notes.length" class="cov">
+    <details v-if="notes.length" class="cov" :open="h.overrideNotes.value && !h.fixes.value.length">
       <summary>What loadsheet checked</summary>
       <ul>
         <li v-for="n in notes" :key="n">{{ n }}</li>

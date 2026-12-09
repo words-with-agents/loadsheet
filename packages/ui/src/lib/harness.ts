@@ -1,6 +1,6 @@
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { costOn, fixesOn, saves, totals } from "./report";
+import { costOn, fixesOn, hasOverrideNotes, isFix, saves, totals } from "./report";
 import { useLoadsheet } from "./state";
 
 /** Every harness the report knows, busiest first; the one in `?h=` is current. */
@@ -17,12 +17,12 @@ export function useHarness() {
       if (c.installed) sessions.set(c.harness, (sessions.get(c.harness) ?? 0) + c.sessions);
     for (const s of report.value.sheet)
       if (!sessions.has(s.harness)) sessions.set(s.harness, s.sessions);
-    const withFixes = new Set(
+    const withFindings = new Set(
       report.value.findings
-        .filter((finding) => finding.level !== "info" && finding.fixes.length)
+        .filter((finding) => isFix(finding) || finding.rule === "dead-override")
         .flatMap((finding) => finding.where.map(({ harness }) => harness)),
     );
-    for (const harness of withFixes) if (!sessions.has(harness)) sessions.set(harness, 0);
+    for (const harness of withFindings) if (!sessions.has(harness)) sessions.set(harness, 0);
     return [...sessions]
       .sort((a, b) => b[1] - a[1])
       .map(([id, n]) => {
@@ -31,7 +31,7 @@ export function useHarness() {
           id,
           sessions: n,
           hasSetupOrSessions,
-          hasReport: hasSetupOrSessions || withFixes.has(id),
+          hasReport: hasSetupOrSessions || withFindings.has(id),
         };
       });
   });
@@ -51,10 +51,11 @@ export function useHarness() {
   const cost = computed(() => (sheet.value ? costOn(sheet.value) : () => 0));
   const sum = computed(() => (sheet.value ? totals(sheet.value) : undefined));
   const fixes = computed(() => fixesOn(report.value, current.value));
+  const overrideNotes = computed(() => hasOverrideNotes(report.value, current.value));
   const saving = computed(() => saves(fixes.value));
   /** No sheet anywhere has a line: loadsheet found nothing to read. */
   const empty = computed(() => populated.value.size === 0);
   // The hash may hold the shared report (`#r=…`), so it stays.
   const set = (h: string) => router.replace({ query: { ...route.query, h }, hash: route.hash });
-  return { all, current, sheet, cost, sum, fixes, saving, empty, set };
+  return { all, current, sheet, cost, sum, fixes, overrideNotes, saving, empty, set };
 }

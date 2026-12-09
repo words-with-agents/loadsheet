@@ -95,6 +95,12 @@
         "enabled": true,
         "maxWakes": 8,
         "minThreads": 10
+      },
+      "unparsed-frontmatter": {
+        "enabled": true
+      },
+      "dead-override": {
+        "enabled": true
       }
     }
   },

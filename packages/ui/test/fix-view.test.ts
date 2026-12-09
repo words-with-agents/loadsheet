@@ -1,7 +1,16 @@
 import { parseReport, type Fix } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import example from "../../../examples/report.example.json";
-import { agentPrompt, evidence, fixesOn, fixView, fixViews } from "../src/lib/report";
+import {
+  agentPrompt,
+  coverage,
+  evidence,
+  findingName,
+  fixesOn,
+  fixView,
+  fixViews,
+  hasOverrideNotes,
+} from "../src/lib/report";
 
 describe("the fix for a heavy memory index", () => {
   const report = parseReport(example);
@@ -231,5 +240,52 @@ describe("the fix for a long skill description", () => {
     expect(view(managed)).toBe(
       `Shorten the description of the api-designer skill to ${limit} characters ${where}`,
     );
+  });
+});
+
+describe("findings without exact edits", () => {
+  const report = parseReport(example);
+  it("shows invalid YAML as a manual fix, never as an edit in the agent prompt", () => {
+    const finding = {
+      ...report.findings.find((f) => f.rule === "unparsed-frontmatter")!,
+      level: "fix" as const,
+      evidence: { files: 1, invalid: 1 },
+      frontmatterFiles: [
+        {
+          machine: "laptop",
+          harness: "codex",
+          path: "~/.codex/skills/broken",
+          status: "invalid" as const,
+        },
+      ],
+    };
+    const broken = { ...report, findings: [finding] };
+    expect(fixesOn(broken, finding.where[0]!.harness)).toEqual([finding]);
+    expect(findingName(finding)).toBe(finding.item!.slice("skill:".length));
+    expect(evidence(finding, broken)).toContain("Correct the YAML");
+    expect(evidence(finding, broken)).toContain(
+      "~/.codex/skills/broken (Codex on laptop; invalid YAML)",
+    );
+    expect(fixViews(finding, broken)).toEqual([]);
+    expect(agentPrompt([finding], broken)).not.toContain(findingName(finding));
+    expect(agentPrompt([finding], broken)).not.toContain("~/.codex/skills/broken");
+  });
+
+  it("lists unobserved override names in the notes without proposing removal", () => {
+    const finding = report.findings.find((f) => f.rule === "dead-override")!;
+    expect(hasOverrideNotes(report, "claude-code")).toBe(true);
+    expect(coverage(report).join("\n")).toContain("loadsheet did not see pr-reviewer.");
+    const fleetFinding = {
+      ...finding,
+      where: [
+        { machine: "laptop", harness: "claude-code" },
+        { machine: "desktop", harness: "claude-code" },
+      ],
+    };
+    expect(coverage({ ...report, findings: [fleetFinding] }).join("\n")).toContain(
+      "Claude Code on laptop and desktop: loadsheet did not see pr-reviewer.",
+    );
+    expect(fixesOn(report, "claude-code")).not.toContain(finding);
+    expect(agentPrompt([finding], report)).not.toContain("pr-reviewer");
   });
 });

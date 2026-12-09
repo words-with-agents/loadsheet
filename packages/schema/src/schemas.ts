@@ -59,6 +59,8 @@ export const RULES = [
   "heavy-skill",
   "oversized-subagent",
   "pull-waiting",
+  "unparsed-frontmatter",
+  "dead-override",
 ] as const satisfies readonly RuleId[];
 
 /** The signals a harness can provide. */
@@ -345,6 +347,12 @@ const ItemSchema = v.pipe(
         "A skill's or subagent's description, the text the harness lists for it; absent for other kinds.",
       ),
     ),
+    frontmatter: v.optional(
+      describe(
+        v.picklist(["lenient", "invalid"]),
+        "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing.",
+      ),
+    ),
     memory: v.optional(
       describe(
         MemoryStatsSchema,
@@ -473,6 +481,12 @@ const SettingsSchema = v.pipe(
     ),
     autoCompactWindow: v.optional(
       count("The context size in tokens at which the harness compacts on its own."),
+    ),
+    skillOverrides: v.optional(
+      describe(
+        v.array(v.pipe(v.string(), v.minLength(1))),
+        "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none.",
+      ),
     ),
   }),
   v.description(
@@ -1103,6 +1117,18 @@ const scanSchema = v.pipe(
     scannedAt: timestamp("When it was scanned, as an ISO 8601 timestamp."),
     window: windowOf("The first and last day it covers, inclusive."),
     coverage: describe(v.array(CoverageSchema), "What each harness on this machine could tell."),
+    rejectedSkills: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            harness: nonEmpty("The harness id."),
+            item: id("The skill's id, named by its folder."),
+            path: inventoryPath("The skill folder."),
+          }),
+        ),
+        "Skills rejected for invalid YAML, separate from the installed inventory.",
+      ),
+    ),
     items: describe(
       v.array(
         v.pipe(
@@ -1196,6 +1222,8 @@ const ruleEntries = {
     maxWakes: count("Most pull-request wakes per woken thread, default 8."),
     minThreads: count("Least woken threads in the window, default 10."),
   },
+  "unparsed-frontmatter": {},
+  "dead-override": {},
 } as const satisfies Record<RuleId, v.ObjectEntries>;
 
 const ruleDocs: Record<RuleId, string> = {
@@ -1219,6 +1247,8 @@ const ruleDocs: Record<RuleId, string> = {
   "heavy-skill": "A skill whose body is long and loaded often.",
   "oversized-subagent": "A subagent type whose requests carry a large context on one model.",
   "pull-waiting": "Threads that pull-request notifications keep waking.",
+  "unparsed-frontmatter": "A skill or subagent whose frontmatter is not valid YAML.",
+  "dead-override": "A Claude Code skillOverrides entry for a skill not observed on its machine.",
 };
 
 const configRule = <E extends v.ObjectEntries>(entries: E, doc: string) =>
@@ -1293,6 +1323,11 @@ const configSchema = v.pipe(
             ruleDocs["oversized-subagent"],
           ),
           "pull-waiting": configRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+          "unparsed-frontmatter": configRule(
+            ruleEntries["unparsed-frontmatter"],
+            ruleDocs["unparsed-frontmatter"],
+          ),
+          "dead-override": configRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
         }),
         v.description("Per rule: false turns it off, an object overrides its thresholds."),
       ),
@@ -1363,6 +1398,11 @@ const ResolvedConfigSchema = v.pipe(
           ruleDocs["oversized-subagent"],
         ),
         "pull-waiting": resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+        "unparsed-frontmatter": resolvedRule(
+          ruleEntries["unparsed-frontmatter"],
+          ruleDocs["unparsed-frontmatter"],
+        ),
+        "dead-override": resolvedRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
       }),
       v.description("Each rule, whether it runs, and its thresholds."),
     ),
@@ -1565,6 +1605,22 @@ const FindingSchema = v.pipe(
         ),
       ),
       "Where it applies; empty in pack mode.",
+    ),
+    frontmatterFiles: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            machine: v.optional(nonEmpty("The affected machine; absent in pack mode.")),
+            harness: nonEmpty("The harness id."),
+            path: inventoryPath("The affected file or skill folder."),
+            status: describe(
+              v.picklist(["lenient", "invalid"]),
+              "Whether the lenient parser could read this copy.",
+            ),
+          }),
+        ),
+        "Local frontmatter diagnostics, not edits. Omitted from shared reports.",
+      ),
     ),
     evidence: describe(v.record(v.string(), v.number()), "The numbers the rule judged on."),
     savesTokens: v.optional(describe(TokensSchema, "Tokens it would save per session.")),

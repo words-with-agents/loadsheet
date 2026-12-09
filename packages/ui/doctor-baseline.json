@@ -154,11 +154,6 @@
       "fingerprint": "6cd8c1460a3840c15b28972ecd0f91b3790395afb5bf50e833e576481095fb47"
     },
     {
-      "ruleId": "typescript/performance/no-array-filter-map",
-      "file": "src/views/Fixes.vue",
-      "fingerprint": "44ba95c83216a578f3ee77ff2f521b3d03cbf9c1af257ab97beb6e5d2ac876f6"
-    },
-    {
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
       "file": "src/lib/ui.ts",
       "fingerprint": "e03b2a06425c8e16819063632a714fe415701029ea4df3385d9752ac0df9c856"

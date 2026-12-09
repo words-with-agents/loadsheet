@@ -21,15 +21,16 @@ export function fmtSpan(hours: number, words: SpanWords): string {
 }
 
 const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
-const CLAUDE_ID = /^claude-([a-z]+)-(\d+)-(\d+)$/;
+const CLAUDE_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
 const GPT_ID = /^gpt-([\d.]+)-([a-z]+)$/;
 
-/** A model id as a display name: claude-opus-5-5 is "Opus 5.5", gpt-5.5-codex is "GPT-5.5 Codex". */
+/** A model id as a display name: claude-opus-5-5 and claude-opus-5-5-20261001 are "Opus 5.5", gpt-5.5-codex is "GPT-5.5 Codex". */
 export function modelName(id: string): string {
   if (CLAUDE_ID.test(id))
     return id.replace(
       CLAUDE_ID,
-      (_, family: string, major: string, minor: string) => `${cap(family)} ${major}.${minor}`,
+      (_, family: string, major: string, minor: string | undefined) =>
+        `${cap(family)} ${major}${minor ? "." + minor : ""}`,
     );
   if (GPT_ID.test(id))
     return id.replace(GPT_ID, (_, version: string, tier: string) => `GPT-${version} ${cap(tier)}`);
