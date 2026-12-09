@@ -439,7 +439,7 @@ export const fixesOn = (r: Report, harness: string) =>
           }
         : finding,
     )
-    .filter((f) => f.level !== "info" && f.fixes.length)
+    .filter((f) => f.level !== "info" && (f.fixes.length || f.rule === "missing-reference"))
     .sort((a, b) => saved(b) - saved(a));
 export const saved = (f: Finding) => f.savesTokens?.value ?? 0;
 export const saves = (fs: Finding[]) => fs.reduce((n, f) => n + saved(f), 0);

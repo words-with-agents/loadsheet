@@ -1,8 +1,10 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { parseReport } from "@loadsheet/schema";
+import { claudeCode } from "@loadsheet/harnesses";
+import { dirFiles, githubFiles } from "@loadsheet/kit/node";
+import { MAX_FILE_BYTES, parseReport } from "@loadsheet/schema";
 import { resolveSource } from "skills";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -72,6 +74,33 @@ afterEach(() => {
 describe("resolvePack", () => {
   const archive = tarball(fixtureDir);
   const now = new Date("2026-11-25T12:00:00Z");
+
+  it("matches local existence checks for an unread asset outside the skill folder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-resolve-assets-"));
+    try {
+      mkdirSync(join(dir, "pack", "alpha"), { recursive: true });
+      writeFileSync(
+        join(dir, "pack", "alpha", "SKILL.md"),
+        "---\nname: alpha\ndescription: Use when testing.\n---\n![Diagram](../diagram.png)\n[Missing](../missing.md)\n",
+      );
+      writeFileSync(join(dir, "pack", "diagram.png"), Buffer.alloc(MAX_FILE_BYTES + 1));
+      const { get } = serve(tarball(dir));
+      const url = "https://github.com/acme/pack/tree/main/pack";
+      const local = await dirFiles(join(dir, "pack"));
+      const remote = await githubFiles(url, { fetch: get });
+      for (const files of [local, remote]) {
+        expect(await files.text("diagram.png")).toBeUndefined();
+        const [item] = await claudeCode.inventory(files);
+        expect.soft(item?.missingReferences).toBe(1);
+      }
+      const report = await resolvePack(url, { fetch: get, now });
+      expect(
+        report.findings.find((finding) => finding.rule === "missing-reference")?.evidence,
+      ).toMatchObject({ missing: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("weighs a GitHub tarball as a pack Report that parseReport accepts", async () => {
     const { get, requests } = serve(archive);

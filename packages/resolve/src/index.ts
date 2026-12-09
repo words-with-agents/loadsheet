@@ -319,7 +319,8 @@ export const resolvePack = async (
         Object.fromEntries(Object.entries(record).filter(([path]) => inSkill(path))),
         files.name,
       ),
-      exists: (path: string) => files.exists(path),
+      exists: (path: string) =>
+        repo.exists(path === "." && source.subpath ? source.subpath : `${prefix}${path}`),
     };
     const itemPaths = new Set(skillPaths.map(itemPathOf));
     const items = (await harness.inventory(kept)).filter((item) => itemPaths.has(item.path));

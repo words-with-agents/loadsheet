@@ -10,6 +10,7 @@ const SKILL = [
   "",
   "Read [the guide](references/guide.md) and [its intro](references/guide.md#intro).",
   "Then [the old notes](references/old.md) and `references/gone.md`.",
+  "Read [the manual][manual] and look at ![the diagram][diagram].",
   "Run `scripts/run.sh` in the skill, and edit `src/app.ts` in the project.",
   "See [the site](https://example.com/x.md), [usage](#usage), [root](/etc/x.md), [home](~/x.md)",
   "and [far up](../../../../x.md).",
@@ -18,6 +19,11 @@ const SKILL = [
   "```md",
   "[in code](references/code.md) and `references/code.md`",
   "```",
+  "",
+  "[manual]: references/guide.md",
+  "[MANUAL]: references/shadowed.md",
+  "[diagram]: references/diagram.png",
+  "[unused]: references/unused.md",
   "",
 ].join("\n");
 
@@ -39,7 +45,15 @@ describe("missing references", () => {
       "skill:refs": 2,
     });
     const json = JSON.stringify(items);
-    for (const text of ["old.md", "gone.md", "guide.md", "run.sh"])
+    for (const text of ["old.md", "gone.md", "guide.md", "run.sh", "diagram.png"])
       expect(json).not.toContain(text);
+  });
+
+  it("ignores inline examples even when their first folder exists", async () => {
+    const items = await inventory({
+      "~/.claude/CLAUDE.md": "For example, `rules/example.md`.",
+      "~/.claude/rules/clean.md": "# A real rule",
+    });
+    expect(items.every((item) => item.missingReferences === undefined)).toBe(true);
   });
 });

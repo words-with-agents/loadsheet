@@ -219,17 +219,28 @@ export const githubFiles = async (
   // codeload puts everything under one `<repo>-<sha>/` folder.
   const prefix = subdir ? `${subdir}/` : "";
   const record: Record<string, string> = {};
+  const present = new Set<string>();
   const utf8 = new TextDecoder();
   for (const [path, bytes] of archive) {
     const inRepo = path.slice(path.indexOf("/") + 1);
-    if (!inRepo.startsWith(prefix) || bytes.length > maxBytes) continue;
+    if (!inRepo.startsWith(prefix)) continue;
     const relative = inRepo.slice(prefix.length);
     if (relative.split("/").some((segment) => segment === ".git" || segment === "node_modules"))
       continue;
-    record[relative] = utf8.decode(bytes);
+    let entry = relative;
+    while (!present.has(entry)) {
+      present.add(entry);
+      const slash = entry.lastIndexOf("/");
+      if (slash < 0) break;
+      entry = entry.slice(0, slash);
+    }
+    if (bytes.length <= maxBytes) record[relative] = utf8.decode(bytes);
   }
-  if (subdir && Object.keys(record).length === 0) {
+  if (subdir && present.size === 0) {
     throw new Error(`${name}@${at} has no folder ${subdir}`);
   }
-  return memoryFiles(record, name);
+  return {
+    ...memoryFiles(record, name),
+    exists: async (path) => path === "." || present.has(path),
+  };
 };

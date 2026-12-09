@@ -7,11 +7,6 @@ import { dirOf, normalPath } from "./dirs.ts";
 type Root = ReturnType<typeof fromMarkdown>;
 type Nodes = Root | Root["children"][number];
 
-/** A relative path in inline code: a folder, a `/`, and a file name with an extension. */
-const CODE_PATH = /^(?:\.\.?\/)*[\w.-]+(?:\/[\w.@+-]+)*\/[\w@+-][\w.@+-]*\.[A-Za-z\d]+$/u;
-/** A first segment such as `example.com`: a host, not a folder. */
-const HOST = /^[a-z\d-]+(?:\.[a-z\d-]+)+$/iu;
-
 /** A link's target as a relative path, without its fragment; none for a URL, an absolute, `~` or glob path, or a placeholder. */
 const linkPath = (url: string) => {
   const path = url.replace(/[#?].*$/su, "");
@@ -23,28 +18,29 @@ const linkPath = (url: string) => {
   }
 };
 
-/**
- * The relative paths a Markdown file names outside code blocks: link, image and definition
- * targets, which are relative to the file, and inline code that reads as a path. Inline code is
- * also how a file names a path in the user's project, so it counts only when its first folder is
- * next to the file.
- */
+/** Relative Markdown link and image destinations, with the first definition for each reference. */
 const namedPaths = (tree: Root) => {
-  const links = new Set<string>();
-  const code = new Set<string>();
+  const destinations = new Set<string>();
+  const definitions = new Map<string, string>();
+  const references = new Set<string>();
   const pending: Nodes[] = [tree];
   while (pending.length) {
     const node = pending.pop()!;
-    if (node.type === "link" || node.type === "image" || node.type === "definition") {
-      const path = linkPath(node.url);
-      if (path) links.add(path);
-    } else if (node.type === "inlineCode") {
-      const first = node.value.split("/").find((segment) => !/^\.\.?$/u.test(segment))!;
-      if (CODE_PATH.test(node.value) && !HOST.test(first)) code.add(node.value);
+    if (node.type === "link" || node.type === "image") destinations.add(node.url);
+    else if (node.type === "linkReference" || node.type === "imageReference")
+      references.add(node.identifier);
+    else if (node.type === "definition" && !definitions.has(node.identifier))
+      definitions.set(node.identifier, node.url);
+    if ("children" in node) {
+      for (let index = node.children.length - 1; index >= 0; index--)
+        pending.push(node.children[index]!);
     }
-    if ("children" in node) pending.push(...node.children);
   }
-  return { links, code };
+  for (const reference of references) {
+    const destination = definitions.get(reference);
+    if (destination !== undefined) destinations.add(destination);
+  }
+  return destinations;
 };
 
 /** How many relative paths `file` names that are not there; paths that leave its root are not judged. */
@@ -57,15 +53,11 @@ const missingReferences = async (files: Files, file: string, tree: Root) => {
       : resolved !== ".." && !resolved.startsWith("../");
     return inside ? resolved : undefined;
   };
-  const { links, code } = namedPaths(tree);
-  const judged = new Set([...links].flatMap((path) => at(path) ?? []));
-  for (const path of code) {
-    const segments = path.split("/");
-    const head = at(
-      segments.slice(0, segments.findIndex((s) => !/^\.\.?$/u.test(s)) + 1).join("/"),
-    );
-    const full = at(path);
-    if (head && full && (await files.exists(head))) judged.add(full);
+  const judged = new Set<string>();
+  for (const destination of namedPaths(tree)) {
+    const path = linkPath(destination);
+    const resolved = path && at(path);
+    if (resolved) judged.add(resolved);
   }
   const found = await Promise.all([...judged].map((path) => files.exists(path)));
   return found.filter((exists) => !exists).length;

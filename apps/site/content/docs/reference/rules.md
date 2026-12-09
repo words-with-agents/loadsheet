@@ -20,7 +20,7 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `drift`                 | fix   | The same skill with different contents on two machines. Fleet reports only.                                                               | none                                   |
 | `heavy-instructions`    | info  | An instruction file longer than it should be. Every session that loads it pays for all of it.                                             | `maxChars` 12000                       |
 | `dated-prompt`          | info  | A skill or instruction file with prompt patterns written for older models: pressure language, reasoning scaffolds, fossils.               | `minPressure` 3                        |
-| `missing-reference`     | fix   | A skill or instruction file that links to, or names in inline code, a relative path that is not there.                                    | none                                   |
+| `missing-reference`     | fix   | A skill or instruction file with a Markdown link or image pointing to a relative path that is not there.                                  | none                                   |
 | `heavy-memory`          | fix   | A project's on-disk `MEMORY.md` index over its line or character limit. The rule does not verify session loads.                           | `maxLines` 30, `maxChars` 4000         |
 | `stale-memory`          | cut   | Memories that name a pull request, a branch or a date and have not changed in 30 days. The fix archives them; it never deletes one.       | `minFiles` 1                           |
 | `idle-mcp`              | info  | An MCP server listed and never called.                                                                                                    | `minSessions` 20                       |
@@ -67,12 +67,9 @@ A file is reported with at least `minPressure` pressure signals, or any scaffold
 
 ## Missing references
 
-A skill or instruction file that points at a file that moved or was deleted sends the agent looking for it. `missing-reference` counts, outside code blocks, the relative paths a file names that are not there:
+A skill or instruction file that points at a file that moved or was deleted sends the agent looking for it. `missing-reference` counts missing relative Markdown link and image targets such as `[guide](references/guide.md)`, from the file's folder. Reference links and images use the first definition for their label. Inline code is not checked: it may name examples or paths in your project.
 
-- link and image targets such as `[guide](references/guide.md)`, from the file's folder;
-- inline code such as `` `scripts/run.sh` ``, when the path's first folder is next to the file; otherwise it may be a path in your project, and it is not judged.
-
-URLs, anchors, absolute and `~` paths, globs, placeholders such as `<name>` or `{name}`, and paths that leave the file's root are left out. The finding holds the count and the file's name, never the paths or the text around them. Which reference to fix or drop is your call, so it has no fix.
+URLs, anchors, absolute and `~` paths, globs, placeholders such as `<name>` or `{name}`, and paths that leave the file's root are left out. The finding holds the count and the file's name, never the paths or the text around them. The local HTML report lists it under Manual review: which reference to fix or drop is your call.
 
 ## When a rule does not run
 

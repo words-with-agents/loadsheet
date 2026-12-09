@@ -19,13 +19,13 @@ import { copy } from "../lib/ui";
 
 const h = useHarness();
 const { report } = useLoadsheet();
+const copyable = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
 const groups = computed(() =>
   [
-    { level: "cut", name: "Cut" },
-    { level: "fix", name: "Fix" },
-  ]
-    .map((g) => ({ ...g, fixes: h.fixes.value.filter((f) => f.level === g.level) }))
-    .filter((g) => g.fixes.length),
+    { name: "Cut", fixes: copyable.value.filter((finding) => finding.level === "cut") },
+    { name: "Fix", fixes: copyable.value.filter((finding) => finding.level === "fix") },
+    { name: "Manual review", fixes: h.fixes.value.filter((finding) => !finding.fixes.length) },
+  ].filter((g) => g.fixes.length),
 );
 const KIND: Record<string, string> = {
   skill: "Skill",
@@ -69,16 +69,17 @@ const notes = computed(() => coverage(report.value));
           <p class="sub">loadsheet never edits your files.</p>
         </div>
         <button
+          v-if="copyable.length"
           type="button"
           data-slot="button"
           data-variant="solid"
           data-size="lg"
-          @click="copy(agentPrompt(h.fixes.value, report), 'Copied. Paste it into your agent')"
+          @click="copy(agentPrompt(copyable, report), 'Copied. Paste it into your agent')"
         >
           Copy all for your agent
         </button>
       </div>
-      <section v-for="g in groups" :key="g.level" class="fxg">
+      <section v-for="g in groups" :key="g.name" class="fxg">
         <h2>{{ g.name }}</h2>
         <ul>
           <li v-for="f in g.fixes" :key="f.id" class="fx">
