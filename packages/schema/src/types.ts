@@ -79,6 +79,21 @@ export interface Item {
   description?: string;
   /** A memory index's size and its folder's, as counts; absent for other kinds. */
   memory?: MemoryStats;
+  /** A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds. */
+  dated?: DatedPrompt;
+}
+
+/**
+ * Prompt patterns written for older models in a skill's or instruction file's text, outside code,
+ * as counts per group of the Claude Code prompt audit: never the text that matched.
+ */
+export interface DatedPrompt {
+  /** Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful". */
+  pressure: number;
+  /** Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps. */
+  scaffolds: number;
+  /** Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits. */
+  fossils: number;
 }
 
 /** An auto memory folder as counts, read on the machine: never a memory's text or file name. */
@@ -607,6 +622,7 @@ export type RuleId =
   | "dead-pack"
   | "duplicate"
   | "heavy-instructions"
+  | "dated-prompt"
   | "idle-mcp"
   | "harness-mismatch"
   | "drift"
@@ -680,6 +696,11 @@ export interface RuleOptions {
   "heavy-instructions": {
     /** Most characters, default 12000. */
     maxChars: number;
+  };
+  /** A skill or instruction file with prompt patterns written for older models. */
+  "dated-prompt": {
+    /** Least pressure signals in one file, default 3; one scaffold or fossil is enough. */
+    minPressure: number;
   };
   /** An MCP server listed and never called. */
   "idle-mcp": {

@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The eighteen rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The nineteen rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -19,6 +19,7 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `harness-mismatch`      | fix   | A skill installed only for harnesses you do not use.                                                                                      | `minSessions` 1                        |
 | `drift`                 | fix   | The same skill with different contents on two machines. Fleet reports only.                                                               | none                                   |
 | `heavy-instructions`    | info  | An instruction file longer than it should be. Every session that loads it pays for all of it.                                             | `maxChars` 12000                       |
+| `dated-prompt`          | info  | A skill or instruction file with prompt patterns written for older models: pressure language, reasoning scaffolds, fossils.               | `minPressure` 3                        |
 | `heavy-memory`          | fix   | A project's on-disk `MEMORY.md` index over its line or character limit. The rule does not verify session loads.                           | `maxLines` 30, `maxChars` 4000         |
 | `stale-memory`          | cut   | Memories that name a pull request, a branch or a date and have not changed in 30 days. The fix archives them; it never deletes one.       | `minFiles` 1                           |
 | `idle-mcp`              | info  | An MCP server listed and never called.                                                                                                    | `minSessions` 20                       |
@@ -53,8 +54,18 @@ These three rules judge what [`loadsheet usage query`](/docs/reference#usage-que
 
 `pull-waiting` counts the turns a pull request update started, as `wakes` does, and the threads they woke. More than `maxWakes` wakes per woken thread, over at least `minThreads` threads, is reported once per harness. Its evidence adds the tokens spent after a pull request's link, from the pull requests the store joined to a thread; a store names the thread of only some of them, so that number is never the threshold. Reports omit a harness's spend evidence when filtered by entrypoint or when the report window narrows a scan with pull spend for that harness. A thread's total can include runs from other entrypoints or from a different day than the pull opened.
 
+## Dated prompts
+
+Older models needed louder prompts than current ones, which over-apply what such text asks for. `dated-prompt` counts, in each skill and instruction file outside code blocks and inline code, the patterns of group 1 of Claude Code's prompt audit:
+
+- pressure: `MUST`, `NEVER`, `ALWAYS`, `CRITICAL` or `IMPORTANT` in capitals, `!!`, "you tend to", "don't be too", "be extra careful", "a demanding reader";
+- scaffolds: "think step by step", "take a deep breath", "show your reasoning", `<scratchpad>`, `<thinking>` or `<brainstorm>` tags, "don't overthink", "every 5 tool calls", "at most 50 words";
+- fossils: retired model names such as `claude-3`, "don't narrate", "no interim updates", "before each tool call", "never use bullets", "fan out", delegating "by default", "double-check", "re-verify", "you have 10 minutes", "running out of context".
+
+A file is reported with at least `minPressure` pressure signals, or any scaffold or fossil. The scan counts them where it reads the file; the finding holds the three counts and the file's name, never the text that matched. Which lines to rewrite is your call, so it has no fix.
+
 ## When a rule does not run
 
 A rule needs signals from the transcripts, such as which skills a session listed or which ones the model invoked. When a harness does not log one, the rule skips that harness, and the report lists it under "Rules not run" with the missing signal. A rule also skips a harness with too few sessions to judge.
 
-A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate` and `heavy-instructions` run on it.
+A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions` and `dated-prompt` run on it.

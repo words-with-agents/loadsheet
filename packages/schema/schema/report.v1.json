@@ -250,6 +250,22 @@
               "required": ["enabled", "maxChars"],
               "description": "An instruction file larger than it should be."
             },
+            "dated-prompt": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                },
+                "minPressure": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Least pressure signals in one file, default 3; one scaffold or fossil is enough."
+                }
+              },
+              "required": ["enabled", "minPressure"],
+              "description": "A skill or instruction file with prompt patterns written for older models."
+            },
             "idle-mcp": {
               "type": "object",
               "properties": {
@@ -440,6 +456,7 @@
             "dead-pack",
             "duplicate",
             "heavy-instructions",
+            "dated-prompt",
             "idle-mcp",
             "harness-mismatch",
             "drift",

@@ -223,6 +223,7 @@ const RULE_TITLE: Record<string, string> = {
   "dead-pack": "a pack none of whose skills is used",
   duplicate: "installed more than once",
   "heavy-instructions": "an instruction file larger than it should be",
+  "dated-prompt": "prompt patterns written for older models",
   "heavy-memory": "a memory index larger than an index needs to be",
   "stale-memory": "memories that look like dated state and have not changed in a month",
   "heavy-skill": "a long skill body loaded often",
@@ -281,6 +282,10 @@ const evidenceOf = (finding: Finding): string => {
         const head = `${num(e.chars!)} characters, over ${num(e.maxChars!)}`;
         return has("sessions") ? `${head}; loaded in ${plural(e.sessions!, "session")}` : head;
       }
+      break;
+    case "dated-prompt":
+      if (has("pressure", "scaffolds", "fossils"))
+        return `${plural(e.pressure!, "pressure word")}, ${plural(e.scaffolds!, "reasoning scaffold")}, ${plural(e.fossils!, "fossil")}`;
       break;
     case "heavy-memory":
       if (has("oversizedBytes"))
@@ -451,6 +456,8 @@ const noFixReason = (report: Report, finding: Finding): string => {
       return "no setting loadsheet reads turns caching off. A gateway or proxy between the harness and the API may drop it; ask its provider whether it passes prompt caching through.";
     case "heavy-instructions":
       return "every session that loads the file pays for all of it; trim what the agent does not need.";
+    case "dated-prompt":
+      return "current models over-apply emphasis and reasoning scaffolds written for older ones; say each rule once, at normal volume, with its reason, and drop workarounds for retired models.";
     case "heavy-memory":
       return "this is the index on disk, not a confirmed session load. Keep one line per memory there and move details into each memory's own file.";
     case "stale-memory":

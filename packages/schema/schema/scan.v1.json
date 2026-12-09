@@ -407,6 +407,28 @@
             },
             "required": ["lines", "bytes", "files", "stale"],
             "description": "A memory index's size and its folder's, as counts; absent for other kinds."
+          },
+          "dated": {
+            "type": "object",
+            "properties": {
+              "pressure": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as \"be extra careful\"."
+              },
+              "scaffolds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Reasoning scaffolds: \"think step by step\", \"show your reasoning\", `<scratchpad>` tags, word caps."
+              },
+              "fossils": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits."
+              }
+            },
+            "required": ["pressure", "scaffolds", "fossils"],
+            "description": "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds."
           }
         },
         "required": [

@@ -16,6 +16,9 @@ const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "U
 
 const dt = (s: string) => new Date(s + "T12:00:00Z");
 
+/** The dollars slide's second and third columns and its plinth: no other slide draws them, so they leave instead of turning into day bars. */
+export const PODIUM_IDS = ["podium2", "podium3", "plinth"] as const;
+
 const dayN = (s: string) => Math.round(dt(s).getTime() / 864e5);
 
 /** One run of consecutive days: its first, in days from the window's first, and how many. */
@@ -173,7 +176,7 @@ export function createContext(D: WrappedData, COPY: WrappedCopy) {
     ..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV".split(""),
     ...Array.from({ length: extra }, (_, i) => "x" + i),
   ];
-  const IDS = [...BASE_IDS, ...HARNESS_ROWS.flatMap((r) => r.more)];
+  const IDS = [...BASE_IDS, ...PODIUM_IDS, ...HARNESS_ROWS.flatMap((r) => r.more)];
   // the dollars slide's column becomes its orange bar, and that bar becomes the rhythm grid's orange peak cell
   const BUSY_I = Math.max(
     0,

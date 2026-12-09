@@ -1,6 +1,7 @@
 import type { RuleId } from "@loadsheet/schema";
 import { cacheOff } from "./cache-off.ts";
 import { cacheTtl } from "./cache-ttl.ts";
+import { datedPrompt } from "./dated-prompt.ts";
 import { deadPack } from "./dead-pack.ts";
 import { deadSkill } from "./dead-skill.ts";
 import { drift } from "./drift.ts";
@@ -28,6 +29,7 @@ export const rules: { [R in RuleId]: Rule<R> } = {
   "dead-pack": deadPack,
   duplicate,
   "heavy-instructions": heavyInstructions,
+  "dated-prompt": datedPrompt,
   "heavy-memory": heavyMemory,
   "stale-memory": staleMemory,
   "idle-mcp": idleMcp,

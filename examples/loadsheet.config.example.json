@@ -12,6 +12,9 @@
     "expensive-description": {
       "maxChars": 400
     },
+    "dated-prompt": {
+      "minPressure": 5
+    },
     "heavy-memory": {
       "maxLines": 40
     },

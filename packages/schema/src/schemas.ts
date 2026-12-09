@@ -46,6 +46,7 @@ export const RULES = [
   "dead-pack",
   "duplicate",
   "heavy-instructions",
+  "dated-prompt",
   "idle-mcp",
   "harness-mismatch",
   "drift",
@@ -285,6 +286,23 @@ const MemoryStatsSchema = v.pipe(
   ),
 );
 
+const DatedPromptSchema = v.pipe(
+  v.looseObject({
+    pressure: count(
+      'Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful".',
+    ),
+    scaffolds: count(
+      'Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps.',
+    ),
+    fossils: count(
+      "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits.",
+    ),
+  }),
+  v.description(
+    "Prompt patterns written for older models in a skill's or instruction file's text, outside code, as counts per group of the Claude Code prompt audit: never the text that matched.",
+  ),
+);
+
 const ItemSchema = v.pipe(
   v.looseObject({
     id: id("Its id, `${kind}:${name}`."),
@@ -330,6 +348,12 @@ const ItemSchema = v.pipe(
       describe(
         MemoryStatsSchema,
         "A memory index's size and its folder's, as counts; absent for other kinds.",
+      ),
+    ),
+    dated: v.optional(
+      describe(
+        DatedPromptSchema,
+        "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds.",
       ),
     ),
   }),
@@ -1135,6 +1159,11 @@ const ruleEntries = {
   "dead-pack": { minSkills: count("Least skills in the pack, default 5.") },
   duplicate: {},
   "heavy-instructions": { maxChars: count("Most characters, default 12000.") },
+  "dated-prompt": {
+    minPressure: count(
+      "Least pressure signals in one file, default 3; one scaffold or fossil is enough.",
+    ),
+  },
   "idle-mcp": { minSessions: count("Least sessions that listed it, default 20.") },
   "harness-mismatch": {
     minSessions: count("A harness with fewer sessions in the window counts as unused, default 1."),
@@ -1170,6 +1199,7 @@ const ruleDocs: Record<RuleId, string> = {
   "dead-pack": "A pack none of whose skills is used.",
   duplicate: "The same piece of context installed more than once.",
   "heavy-instructions": "An instruction file larger than it should be.",
+  "dated-prompt": "A skill or instruction file with prompt patterns written for older models.",
   "idle-mcp": "An MCP server listed and never called.",
   "harness-mismatch": "Context installed for a harness that is not used.",
   drift: "The same piece of context differs between machines.",
@@ -1233,6 +1263,7 @@ const configSchema = v.pipe(
             ruleEntries["heavy-instructions"],
             ruleDocs["heavy-instructions"],
           ),
+          "dated-prompt": configRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
           "idle-mcp": configRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
           "harness-mismatch": configRule(
             ruleEntries["harness-mismatch"],
@@ -1298,6 +1329,7 @@ const ResolvedConfigSchema = v.pipe(
           ruleEntries["heavy-instructions"],
           ruleDocs["heavy-instructions"],
         ),
+        "dated-prompt": resolvedRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
         "idle-mcp": resolvedRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
         "harness-mismatch": resolvedRule(
           ruleEntries["harness-mismatch"],

@@ -386,6 +386,9 @@ importers:
       '@loadsheet/schema':
         specifier: workspace:*
         version: link:../schema
+      mdast-util-from-markdown:
+        specifier: ^2.1.0
+        version: 2.1.0(supports-color@10.2.2)
       tinyaml:
         specifier: 'catalog:'
         version: 0.1.2(eslint@10.16.0(jiti@2.7.0)(supports-color@10.2.2))(vite-doctor@0.3.3(8d9ed0f79ff0ef62bfc03105e9fb6d4f))(yaml-eslint-parser@2.1.0)
