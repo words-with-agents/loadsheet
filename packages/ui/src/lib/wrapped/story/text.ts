@@ -133,7 +133,7 @@ function layoutText(st: Story, rows: TextRow[]) {
   for (const { it, el } of rows) {
     if (it.fit) {
       const max = it.fit * st.CW,
-        w = el.getBoundingClientRect().width;
+        w = Math.max(el.getBoundingClientRect().width, el.scrollWidth);
       if (w > max) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * max) / w + "px";
     }
     if (it.below) {
