@@ -22,11 +22,7 @@ defineProps<{ fix: FixView }>();
     <CopyButton
       :text="fix.text"
       :label="
-        fix.type === 'cmd'
-          ? 'Copy command'
-          : fix.type === 'set'
-            ? 'Copy setting'
-            : 'Copy prompt for your agent'
+        fix.type === 'cmd' ? 'Copy command' : fix.type === 'set' ? 'Copy setting' : 'Copy request'
       "
     />
   </div>
