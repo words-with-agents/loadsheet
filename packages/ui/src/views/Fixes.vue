@@ -76,7 +76,7 @@ const notes = computed(() => coverage(report.value));
           data-size="lg"
           @click="copy(agentPrompt(exactFixes, report), 'Copied. Paste it into your agent')"
         >
-          Copy all for your agent
+          Copy prompt for your agent
         </button>
       </div>
       <section v-for="g in groups" :key="g.name" class="fxg">

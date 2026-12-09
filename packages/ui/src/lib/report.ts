@@ -210,7 +210,7 @@ const RULE: Record<string, string> = {
   "oversized-subagent": "Large subagent context",
   "pull-waiting": "Woken by pull requests",
   "idle-mcp": "MCP never called",
-  "harness-mismatch": "Unused harness",
+  "harness-mismatch": "Agent you rarely use",
   drift: "Differs between machines",
   "short-history": "Short history",
   "cache-ttl": "Prompt cache lasts 5 minutes",
@@ -274,7 +274,7 @@ export function evidence(f: Finding, r: Report, harness?: string): string {
     case "duplicate":
       return `${n("copies")} copies installed, and every session lists each one.`;
     case "harness-mismatch":
-      return "Installed for a harness with no sessions.";
+      return "Installed for a coding agent with too few sessions on the affected machines in this report's window.";
     case "short-history":
       if (e.retentionDays !== undefined)
         return `Claude Code deletes transcripts after ${n("retentionDays")} days, so history stops at ${n("days")} days.`;
@@ -400,47 +400,113 @@ export function fixViews(finding: Finding, report: Report): FixView[] {
 }
 
 /** The fix as one line for a person or an agent. */
-function fixLine(f: Finding, r: Report, fix: Fix | undefined = f.fixes[0]) {
+function fixLine(f: Finding, r: Report, fix: Fix) {
   const view = fixView(f, r, fix);
-  if (!view || !fix) return "";
+  if (!view) return "";
   return view.type === "set" ? `Set ${view.text} in ${fix.path}` : view.text;
 }
 
-/** One numbered line per change: findings that ask for the same change, such as one setting, share a line. */
+/** Why a finding is worth a change, in one sentence for someone who has never counted tokens. */
+const WHY: Record<string, string> = {
+  "invisible-skill":
+    "The model picks a skill by its description, so a skill listed without one is one it can't choose.",
+  "dead-skill":
+    "Every session lists the skill's name and description for the model, so a skill nobody uses costs tokens in every chat.",
+  "dead-pack":
+    "Every session lists each of its skills for the model, so a pack nobody uses costs tokens in every chat.",
+  "manual-only":
+    "The model reads its description in every session and never picks it, so hiding it from the model saves those tokens while you can still call it by name.",
+  "expensive-description":
+    "Every session reads the whole description, so each character over the limit costs tokens in every chat.",
+  duplicate: "Every session lists each copy, so the extra copies cost tokens and add nothing.",
+  "heavy-instructions":
+    "Every session that loads the file pays for all of it before you type a word.",
+  "heavy-memory":
+    "The agent can load the index at the start of a session, so a long one costs tokens in each.",
+  "stale-memory":
+    "Notes about old pull requests, branches or dates can mislead the agent, and the index still pays for them.",
+  "heavy-skill": "A skill that runs puts its whole body in the context, every time it runs.",
+  "oversized-subagent":
+    "Every request a subagent makes resends its whole context, so a large one adds up over many requests.",
+  "pull-waiting": "Each update of a watched pull request wakes the agent and starts a paid turn.",
+  "idle-mcp":
+    "Every session that loads the server pays for its tool list, and the model never called it.",
+  "harness-mismatch": "The install adds clutter where the agent sees little or no use.",
+  drift: "The copies differ, so the agent behaves differently depending on the machine.",
+  "short-history": "The checks that judge use need about a month of sessions to be fair.",
+  "cache-ttl":
+    "A 5-minute prompt cache can expire between your messages, so the agent pays again to write the same context.",
+  "cache-off": "Without the prompt cache, every request pays full price for the whole context.",
+};
+
+/** What was found and why it matters, in one line: the rule, the item, the numbers and the reason. */
+function foundLine(f: Finding, r: Report): string {
+  const why = Object.hasOwn(WHY, f.rule) ? WHY[f.rule] : undefined;
+  const tokens = saved(f) ? ` Fixing it saves about ${fmt(saved(f))} tokens per session.` : "";
+  return `${ruleName(f.rule)}: ${findingName(f)}. ${evidence(f, r)}${why ? ` ${why}` : ""}${tokens}`;
+}
+
+/**
+  One prompt for the supplied findings, with a short approval round and every recommended action.
+*/
 export function agentPrompt(fs: Finding[], r: Report): string {
-  // Each change on each machine, such as a budget sized to that machine's skills, with the findings that ask for it.
-  const changes = new Map<string, { line: string; machine?: string; names: string[] }>();
-  const act = (name: string, line: string, machine?: string) => {
-    const key = JSON.stringify([line, machine]);
-    const change = changes.get(key) ?? { line, machine, names: [] };
-    if (!change.names.includes(name)) change.names.push(name);
-    changes.set(key, change);
-  };
-  for (const finding of fs.filter((f) => f.fixes.length)) {
-    const name = findingName(finding);
-    if (finding.rule === "expensive-description")
-      for (const view of fixViews(finding, r)) act(name, view.text);
-    else if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
-      for (const fix of finding.fixes)
-        act(`${name}${fix.machine ? ` (on ${fix.machine})` : ""}`, fixLine(finding, r, fix));
-    else for (const fix of finding.fixes) act(name, fixLine(finding, r, fix), fix.machine);
+  const findings = fs.filter((finding) => finding.fixes.length);
+  const changes = new Map<
+    string,
+    { line: string; target: string; machine?: string; findings: Set<number> }
+  >();
+  findings.forEach((finding, index) => {
+    for (const fix of finding.fixes) {
+      const line = fixLine(finding, r, fix);
+      if (!line) continue;
+      const target =
+        (finding.rule === "expensive-description" && managedSource(fix)?.source) || fix.path;
+      const key = JSON.stringify([line, target, fix.machine]);
+      const change = changes.get(key) ?? {
+        line,
+        target,
+        machine: fix.machine,
+        findings: new Set(),
+      };
+      change.findings.add(index);
+      changes.set(key, change);
+    }
+  });
+  const shared = new Map<string, { line: string; findings: Set<number>; machines: string[] }>();
+  for (const { line, target, machine, findings: matches } of changes.values()) {
+    const key = JSON.stringify([line, target, Boolean(machine), [...matches]]);
+    const change = shared.get(key) ?? { line, findings: matches, machines: [] };
+    if (machine) change.machines.push(machine);
+    shared.set(key, change);
   }
-  // Machines that need one change for the same findings share its line.
-  const shared = new Map<string, { of: string; line: string; on: string[] }>();
-  for (const { line, machine, names } of changes.values()) {
-    const of = list(names);
-    const key = JSON.stringify([of, line]);
-    const entry = shared.get(key) ?? { of, line, on: [] };
-    if (machine) entry.on.push(machine);
-    shared.set(key, entry);
+  const recommendations = findings.map((): string[] => []);
+  let sharedNumber = 0;
+  for (const { line, findings: matches, machines } of shared.values()) {
+    const [first, ...others] = matches;
+    if (first === undefined) continue;
+    const label = others.length ? `[A${++sharedNumber}] ` : "";
+    const scope = machines.length ? `On ${list(machines)}: ` : "";
+    recommendations[first]!.push(`${label}${scope}${line}`);
+    for (const index of others)
+      recommendations[index]!.push(`Same action as ${label.trimEnd()} under finding ${first + 1}.`);
   }
-  const acts = [...shared.values()].map(
-    ({ of, line, on }) => `${of}: ${on.length ? `On ${list(on)}: ` : ""}${line}`,
-  );
-  return (
-    `loadsheet found ${plural(acts.length, "fix", "fixes")} in my agent setup. Show me the list, apply the ones I approve one at a time, and tell me what changed:\n` +
-    acts.map((line, index) => `${index + 1}. ${line}`).join("\n")
-  );
+  return [
+    `loadsheet found ${plural(shared.size, "fix", "fixes")} in my agent setup. Walk me through them, then apply the ones I accept.`,
+    "",
+    "How to do it:",
+    "1. Group the findings below into a few questions, five at most, putting similar findings in one. Don't ask about each finding alone.",
+    "2. Put every question in one message. Give one recommendation per question and say why. List every action and its target in that recommendation, including dependent edits. Keep actions that depend on each other in the same question, and list shared actions only once.",
+    "3. I answer each with keep, skip or change. Wait for my answers. If I ask for a change, show the revised actions and wait for me to accept them.",
+    "4. Apply only what I accepted, show each change before you make it, and tell me what changed. Leave what I skipped as it is. Get approval before adding any action that was not accepted.",
+    "",
+    "A skill, pack or file that an installer manages (skills, fleetrc, a plugin) is changed in its source, or with the installer's own command, not by editing the installed copy: the installer's next update would overwrite that edit. Each fix below already says where.",
+    "",
+    "Findings:",
+    ...findings.map(
+      (finding, index) =>
+        `${index + 1}. ${foundLine(finding, r)}\n${recommendations[index]!.map((line) => `   Recommended fix: ${line}`).join("\n")}`,
+    ),
+  ].join("\n");
 }
 
 /** Findings about one harness: those that name it, and those that name none. */

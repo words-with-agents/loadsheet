@@ -150,7 +150,7 @@ Is it the main action of this view?
   data-slot="button"
   data-variant="solid"
   data-size="lg"
->Copy all for your agent</button>
+>Copy prompt for your agent</button>
 <!-- Incorrect: a second solid in the same view; the head loses its one action -->
 <RouterLink data-slot="button" data-variant="solid" to="/">Go home</RouterLink>
 ```
@@ -163,6 +163,7 @@ On every pressable thing, `:active` scales to .96. Hover styles live only inside
 - Switching between peer content panels: `@ui-sdk/vue` Tabs (the landing start card).
 - Filtering a list: `.fchip` buttons with `aria-pressed`. Status labels: `.chip`; "never used" is `.chip.no`.
 - Commands: `components/Cmd.vue`, given `fixView(f)`. `cmd` shows a `$` prompt in `--acc`, `set` shows a front-matter key, and `ask` is a plain sentence for the agent in an outlined well.
+- The Fixes head's one button, "Copy prompt for your agent", copies a single prompt for findings with edits in the selected agent's report. It asks a few grouped questions, each with one recommendation that lists every action and its target, then applies only accepted actions. There is no separate prompt per finding.
 - Feedback after copying: the `copy()` toast in `lib/ui.ts`.
 
 ## States
