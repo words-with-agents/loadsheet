@@ -20,12 +20,12 @@ const [from, to] = report.value.window;
   <main class="pg-body">
     <StateBox :title="`${harnessName(h.current.value)} has no sessions here`">
       No session ran between {{ day(from) }} and {{ day(to) }}.
-      <template v-if="busiest || h.fixes.value.length" #actions>
+      <template v-if="busiest || h.fixes.value.length || h.overrideNotes.value" #actions>
         <RouterLink
-          v-if="h.fixes.value.length"
+          v-if="h.fixes.value.length || h.overrideNotes.value"
           data-slot="button"
           :to="{ name: 'fixes', query: route.query, hash: route.hash }"
-          >View fixes</RouterLink
+          >{{ h.fixes.value.length ? "View fixes" : "Review notes" }}</RouterLink
         >
         <button
           v-if="busiest"

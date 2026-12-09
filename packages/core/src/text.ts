@@ -235,6 +235,8 @@ const RULE_TITLE: Record<string, string> = {
   "short-history": "too little history to judge",
   "cache-ttl": "the prompt cache lasted 5 minutes",
   "cache-off": "no request read the prompt cache",
+  "unparsed-frontmatter": "its frontmatter is not valid YAML",
+  "dead-override": "skillOverrides entries for unobserved skills",
 };
 
 const LEVEL_RANK: Record<string, number> = { cut: 0, fix: 1, info: 2 };
@@ -343,6 +345,19 @@ const evidenceOf = (finding: Finding): string => {
     case "cache-off":
       if (has("sessions", "tokens"))
         return `${plural(e.sessions!, "session")}, ${num(e.tokens!)} tokens sent, none read from the cache`;
+      break;
+    case "unparsed-frontmatter":
+      if (has("files", "invalid"))
+        return `${plural(e.files!, "file")}; ${e.invalid ? "no harness reads it" : "only a lenient parser reads it"}`;
+      break;
+    case "dead-override":
+      if (has("overrides")) {
+        const machines = [...new Set(finding.where.map((where) => where.machine))];
+        return (
+          plural(e.overrides!, "entry", "entries") +
+          (machines.length ? ` on ${machines.join(", ")}` : "")
+        );
+      }
       break;
   }
   return Object.entries(e)
@@ -458,6 +473,12 @@ const noFixReason = (report: Report, finding: Finding): string => {
       return "every session that loads the file pays for all of it; trim what the agent does not need.";
     case "dated-prompt":
       return "current models over-apply emphasis and reasoning scaffolds written for older ones; say each rule once, at normal volume, with its reason, and drop workarounds for retired models.";
+    case "unparsed-frontmatter":
+      return finding.evidence.invalid
+        ? "nothing parses the frontmatter: Claude Code drops it and goes by the folder name and first body line, and Codex skips the skill. Fix the YAML, quoting any value that holds `: `."
+        : "Claude Code and Codex read it after quoting the values that hold `: `, but a strict parser, such as the skills CLI's, skips the file. Quote those values.";
+    case "dead-override":
+      return "loadsheet did not see this skill. Check whether it belongs to a project before changing its override.";
     case "heavy-memory":
       return "this is the index on disk, not a confirmed session load. Keep one line per memory there and move details into each memory's own file.";
     case "stale-memory":
@@ -641,10 +662,15 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     }
     for (const [reason, findings] of reasons) {
       const count = fixable.length || reasons.size > 1 ? ` for ${num(findings.length)}` : "";
-      out.push(
-        ...wrap(`  No fix${count}:`, reason.split(" "), "    "),
-        ...findings.map((finding) => rows.get(finding)!),
-      );
+      out.push(...wrap(`  No fix${count}:`, reason.split(" "), "    "));
+      for (const finding of findings) {
+        out.push(rows.get(finding)!);
+        for (const file of finding.frontmatterFiles ?? []) {
+          const where = file.machine ? `${file.machine}, ${file.harness}` : file.harness;
+          const status = file.status === "invalid" ? "invalid YAML" : "needs lenient parsing";
+          out.push(`    ${file.path} (${where}; ${status})`);
+        }
+      }
     }
   }
   return { details: out, summary };

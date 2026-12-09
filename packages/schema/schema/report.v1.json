@@ -446,6 +446,28 @@
               },
               "required": ["enabled", "maxWakes", "minThreads"],
               "description": "Threads that pull-request notifications keep waking."
+            },
+            "unparsed-frontmatter": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A skill or subagent whose frontmatter is not valid YAML."
+            },
+            "dead-override": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A Claude Code skillOverrides entry for a skill not observed on its machine."
             }
           },
           "required": [
@@ -467,7 +489,9 @@
             "stale-memory",
             "heavy-skill",
             "oversized-subagent",
-            "pull-waiting"
+            "pull-waiting",
+            "unparsed-frontmatter",
+            "dead-override"
           ],
           "description": "Each rule, whether it runs, and its thresholds."
         }
@@ -652,6 +676,14 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "The context size in tokens at which the harness compacts on its own."
+              },
+              "skillOverrides": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none."
               }
             },
             "required": [],
@@ -985,6 +1017,37 @@
               "description": "A machine and harness."
             },
             "description": "Where it applies; empty in pack mode."
+          },
+          "frontmatterFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The affected machine; absent in pack mode."
+                },
+                "harness": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The harness id."
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?!(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+(?:[uU][sS][eE][rR][sS]|[dD][oO][cC][uU][mM][eE][nN][tT][sS] [aA][nN][dD] [sS][eE][tT][tT][iI][nN][gG][sS])(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+))",
+                  "description": "The affected file or skill folder."
+                },
+                "status": {
+                  "enum": ["lenient", "invalid"],
+                  "type": "string",
+                  "description": "Whether the lenient parser could read this copy."
+                }
+              },
+              "required": ["harness", "path", "status"]
+            },
+            "description": "Local frontmatter diagnostics, not edits. Omitted from shared reports."
           },
           "evidence": {
             "type": "object",

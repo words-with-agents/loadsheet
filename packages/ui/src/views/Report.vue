@@ -108,14 +108,16 @@ const tokenFocus = (e: FocusEvent) => tipBeside(e, TOKEN_ABOUT);
     <ContextBar />
     <div class="views">
       <RouterLink
-        v-if="h.fixes.value.length"
+        v-if="h.fixes.value.length || h.overrideNotes.value"
         class="fixl"
         :to="{
           name: 'fixes',
           query: { h: route.query.h, r: route.query.r, view: route.query.view },
           hash: route.hash,
         }"
-        >{{ plural(h.fixes.value.length, "fix", "fixes") }}</RouterLink
+        >{{
+          h.fixes.value.length ? plural(h.fixes.value.length, "fix", "fixes") : "Review notes"
+        }}</RouterLink
       >
       <div v-if="table" class="ctools">
         <input

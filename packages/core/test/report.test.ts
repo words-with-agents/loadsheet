@@ -2009,6 +2009,109 @@ describe("short-history", () => {
   });
 });
 
+describe("unparsed-frontmatter", () => {
+  const scanOf = (items: Item[]) => scan("laptop", { items });
+
+  it("asks for a fix when nothing parses it, tells when only the lenient retry does, and passes valid YAML", () => {
+    const { findings } = findingsOf(
+      [
+        scanOf([
+          skill("broken", { frontmatter: "invalid" }),
+          skill("colon", { frontmatter: "lenient" }),
+          skill("valid"),
+        ]),
+      ],
+      "unparsed-frontmatter",
+    );
+    expect(findings).toEqual([
+      {
+        id: "unparsed-frontmatter:skill:broken",
+        rule: "unparsed-frontmatter",
+        level: "fix",
+        item: "skill:broken",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/broken",
+            status: "invalid",
+          },
+        ],
+        evidence: { files: 1, invalid: 1 },
+        fixes: [],
+      },
+      {
+        id: "unparsed-frontmatter:skill:colon",
+        rule: "unparsed-frontmatter",
+        level: "info",
+        item: "skill:colon",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/colon",
+            status: "lenient",
+          },
+        ],
+        evidence: { files: 1, invalid: 0 },
+        fixes: [],
+      },
+    ]);
+  });
+
+  it("leaves an ignored skill alone", () => {
+    expect(
+      findingsOf([scanOf([skill("broken", { frontmatter: "invalid" })])], "unparsed-frontmatter", {
+        ignore: ["skill:broken"],
+      }).findings,
+    ).toEqual([]);
+  });
+});
+
+describe("dead-override", () => {
+  const plugin = skill("tool:helper", {
+    scope: "plugin",
+    managedBy: "plugin",
+    pack: "tool",
+    path: "~/.claude/plugins/cache/market/tool/1.0.0/skills/helper",
+  });
+  const overriding = (skillOverrides: string[], extra: Partial<Scan> = {}) =>
+    scan("laptop", {
+      coverage: [
+        coverage("laptop", "claude-code", {
+          settings: { settingsPath: "~/.claude/settings.json", skillOverrides },
+        }),
+      ],
+      items: [skill("live"), plugin],
+      cells: [cell("seen", 3)],
+      ...extra,
+    });
+
+  it("reports unobserved skill names without offering to remove their overrides", () => {
+    const names = ["gone", "live", "tool:helper", "helper", "seen", "simplify", "old:helper"];
+    expect(findingsOf([overriding(names)], "dead-override").findings).toEqual(
+      ["gone", "old:helper"].map((name) => ({
+        id: `dead-override:skill:${name}`,
+        rule: "dead-override",
+        level: "info",
+        item: `skill:${name}`,
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { overrides: 1 },
+        fixes: [],
+      })),
+    );
+  });
+
+  it("holds when every entry names a skill, and keeps one an ignore list hides", () => {
+    expect(findingsOf([overriding(["live", "seen"])], "dead-override").findings).toEqual([]);
+    expect(
+      findingsOf([overriding(["live"])], "dead-override", { ignore: ["skill:live"] }).findings,
+    ).toEqual([]);
+  });
+});
+
 describe("fixes", () => {
   const dead = (items: Item[], extra: Partial<Scan> = {}) =>
     report([scan("laptop", { items, cells: [cell("idle", 25)], ...extra })]).findings;

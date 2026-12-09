@@ -384,6 +384,11 @@ const buildSheet = (
           (cell) => cell.harness === harness && keep(cell),
         ),
       settingsOn: (machine) => coverage.find((row) => row.machine === machine)?.settings,
+      rejectedSkills: scans.flatMap(({ machine, rejectedSkills }) =>
+        (rejectedSkills ?? [])
+          .filter((skill) => skill.harness === harness)
+          .map(({ item, path }) => ({ machine, item, path })),
+      ),
     },
   };
 };

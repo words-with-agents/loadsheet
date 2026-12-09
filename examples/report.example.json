@@ -107,6 +107,12 @@
         "enabled": true,
         "maxWakes": 8,
         "minThreads": 10
+      },
+      "unparsed-frontmatter": {
+        "enabled": true
+      },
+      "dead-override": {
+        "enabled": true
       }
     }
   },
@@ -139,7 +145,8 @@
         "cacheTtlFrom": "default",
         "caching": "on",
         "retentionDays": 30,
-        "autoCompact": true
+        "autoCompact": true,
+        "skillOverrides": ["commit-style", "pr-reviewer"]
       }
     },
     {
@@ -1863,6 +1870,47 @@
           }
         }
       ]
+    },
+    {
+      "id": "unparsed-frontmatter:skill:pdf-forms",
+      "rule": "unparsed-frontmatter",
+      "level": "info",
+      "item": "skill:pdf-forms",
+      "where": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code"
+        }
+      ],
+      "frontmatterFiles": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code",
+          "path": "~/.claude/skills/pdf-forms",
+          "status": "lenient"
+        }
+      ],
+      "evidence": {
+        "files": 1,
+        "invalid": 0
+      },
+      "fixes": []
+    },
+    {
+      "id": "dead-override:skill:pr-reviewer",
+      "rule": "dead-override",
+      "level": "info",
+      "item": "skill:pr-reviewer",
+      "where": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code"
+        }
+      ],
+      "evidence": {
+        "overrides": 1
+      },
+      "fixes": []
     },
     {
       "id": "cache-off:claude-code",
