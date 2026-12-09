@@ -249,6 +249,7 @@ const DEFAULT_RULES: ResolvedConfig["rules"] = {
   "dead-pack": { enabled: true, minSkills: 5 },
   duplicate: { enabled: true },
   "heavy-instructions": { enabled: true, maxChars: 12000 },
+  "dated-prompt": { enabled: true, minPressure: 3 },
   "idle-mcp": { enabled: true, minSessions: 20 },
   "harness-mismatch": { enabled: true, minSessions: 1 },
   drift: { enabled: true },

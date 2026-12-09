@@ -1,0 +1,96 @@
+import { memoryFiles } from "@loadsheet/kit";
+import { describe, expect, it } from "vite-plus/test";
+import { datedPrompt } from "../src/dated-prompt.ts";
+import { claudeCode } from "../src/index.ts";
+
+const DATED = [
+  "# Rules",
+  "",
+  "IMPORTANT: You MUST run the tests. NEVER push to main!!",
+  "Be extra careful with migrations.",
+  "Think step by step before you answer.",
+  "Plan in a <scratchpad> first.",
+  "Hold all findings for the final response.",
+  "Double-check your work.",
+  "Never use bullets.",
+  "",
+  "```bash",
+  'echo "IMPORTANT: think step by step, never use bullets"',
+  "```",
+  "",
+  "Run `rg -e MUST -e NEVER` to list the old rules.",
+  "",
+].join("\n");
+
+const CLEAN = [
+  "# Rules",
+  "",
+  "Run the tests before you push, because CI is slow to tell you.",
+  "The most important file is `SPEC.md`; read it first.",
+  "Use claude-opus-4-5 for reviews.",
+  "",
+].join("\n");
+
+describe("dated prompt patterns", () => {
+  it.each([
+    ["caps emphasis", "You MUST do it. ALWAYS. CRITICAL!", { pressure: 3 }],
+    ["!!", "Do it!!", { pressure: 1 }],
+    ["trait claims", "You tend to ramble.", { pressure: 1 }],
+    ["don't be too", "Don't be too verbose.", { pressure: 1 }],
+    ["generic caution", "Stay very cautious.", { pressure: 1 }],
+    ["a demanding reader", "A demanding editor will read this.", { pressure: 1 }],
+    ["step by step", "Reason through it step-by-step.", { scaffolds: 1 }],
+    ["a deep breath", "Take a deep breath.", { scaffolds: 1 }],
+    ["written-out reasoning", "Write out your reasoning, then show your work.", { scaffolds: 2 }],
+    ["thinking depth", "Don't overthink it.", { scaffolds: 1 }],
+    ["scratchpad tags", "Use <thinking> and <brainstorm> tags.", { scaffolds: 2 }],
+    ["update cadence", "Summarize every 5 tool calls.", { scaffolds: 1 }],
+    ["word caps", "Answer in at most 50 words.", { scaffolds: 1 }],
+    ["retired models", "Tuned for claude-3-opus and claude-sonnet-4-0.", { fossils: 2 }],
+    ["update suppressors", "Don't narrate; no interim updates.", { fossils: 2 }],
+    ["thinking-off mitigations", "Say a sentence before each tool call.", { fossils: 1 }],
+    ["anti-formatting", "No headers.", { fossils: 1 }],
+    [
+      "delegation mandates",
+      "Fan out by default; always send research to subagents; the orchestrator never writes code.",
+      { fossils: 3 },
+    ],
+    ["verification rituals", "Re-verify, then verify again.", { fossils: 2 }],
+    ["stated limits", "You have 10 minutes, and tokens are limited.", { fossils: 2 }],
+  ])("counts %s", (_, text, counts) => {
+    expect(datedPrompt(text)).toEqual({
+      dated: { pressure: 0, scaffolds: 0, fossils: 0, ...counts },
+    });
+  });
+
+  it.each([
+    ["lowercase emphasis", "It is important that you never skip tests."],
+    ["code fences", "```\nMUST think step by step\n```"],
+    ["tilde fences", "~~~\nNEVER\n~~~"],
+    ["inline code", "Pass `--no-interim` and `ALWAYS`."],
+    ["current model names", "Use claude-opus-4-5 or claude-sonnet-4-5."],
+    ["thinking keywords", "Think harder on migrations."],
+  ])("leaves %s alone", (_, text) => {
+    expect(datedPrompt(text)).toEqual({});
+  });
+
+  it("counts an instruction file's patterns outside code, and keeps none of its text", async () => {
+    const items = await claudeCode.machine!.inventory(
+      memoryFiles({
+        "~/.claude/CLAUDE.md": DATED,
+        "~/.claude/rules/clean.md": CLEAN,
+        "~/.claude/skills/old/SKILL.md": `---\nname: old\ndescription: Reviews.\n---\n\n${DATED}`,
+      }),
+    );
+    const dated = Object.fromEntries(items.map((item) => [item.id, item.dated]));
+    const counts = { pressure: 5, scaffolds: 2, fossils: 3 };
+    expect(dated).toEqual({
+      "instructions:CLAUDE.md": counts,
+      "instructions:rules/clean.md": undefined,
+      "skill:old": counts,
+    });
+    const json = JSON.stringify(items);
+    for (const text of ["IMPORTANT", "MUST", "step by step", "scratchpad", "bullets", "Hold"])
+      expect(json).not.toContain(text);
+  });
+});

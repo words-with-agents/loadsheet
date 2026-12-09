@@ -202,6 +202,7 @@ const RULE: Record<string, string> = {
   "dead-pack": "Unused pack",
   duplicate: "Installed twice",
   "heavy-instructions": "Long instructions",
+  "dated-prompt": "Prompt written for older models",
   "heavy-memory": "Long memory index",
   "stale-memory": "Stale memories",
   "heavy-skill": "Long skill loaded often",
@@ -234,6 +235,8 @@ export function evidence(f: Finding, r: Report): string {
       return `Listed in ${n("sessions")} sessions. Never used, by the model or by you.`;
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
+    case "dated-prompt":
+      return `${n("pressure")} pressure words, ${n("scaffolds")} reasoning scaffolds and ${n("fossils")} fossils outside code.`;
     case "heavy-memory":
       if (e.oversizedBytes !== undefined)
         return `Up to ${n("oversizedBytes")} bytes on disk. Lines and characters were not measured for indexes over the read cap. Session loads are not verified.`;
