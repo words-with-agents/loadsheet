@@ -250,19 +250,41 @@ describe("findings without exact edits", () => {
       ...report.findings.find((f) => f.rule === "unparsed-frontmatter")!,
       level: "fix" as const,
       evidence: { files: 1, invalid: 1 },
+      frontmatterFiles: [
+        {
+          machine: "laptop",
+          harness: "codex",
+          path: "~/.codex/skills/broken",
+          status: "invalid" as const,
+        },
+      ],
     };
     const broken = { ...report, findings: [finding] };
     expect(fixesOn(broken, finding.where[0]!.harness)).toEqual([finding]);
     expect(findingName(finding)).toBe(finding.item!.slice("skill:".length));
     expect(evidence(finding, broken)).toContain("Correct the YAML");
+    expect(evidence(finding, broken)).toContain(
+      "~/.codex/skills/broken (Codex on laptop; invalid YAML)",
+    );
     expect(fixViews(finding, broken)).toEqual([]);
     expect(agentPrompt([finding], broken)).not.toContain(findingName(finding));
+    expect(agentPrompt([finding], broken)).not.toContain("~/.codex/skills/broken");
   });
 
   it("lists unobserved override names in the notes without proposing removal", () => {
     const finding = report.findings.find((f) => f.rule === "dead-override")!;
     expect(hasOverrideNotes(report, "claude-code")).toBe(true);
     expect(coverage(report).join("\n")).toContain("loadsheet did not see pr-reviewer.");
+    const fleetFinding = {
+      ...finding,
+      where: [
+        { machine: "laptop", harness: "claude-code" },
+        { machine: "desktop", harness: "claude-code" },
+      ],
+    };
+    expect(coverage({ ...report, findings: [fleetFinding] }).join("\n")).toContain(
+      "Claude Code on laptop and desktop: loadsheet did not see pr-reviewer.",
+    );
     expect(fixesOn(report, "claude-code")).not.toContain(finding);
     expect(agentPrompt([finding], report)).not.toContain("pr-reviewer");
   });

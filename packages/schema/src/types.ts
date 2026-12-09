@@ -918,6 +918,17 @@ export interface Finding {
   via?: string;
   /** Where it applies; empty in pack mode. */
   where: Where[];
+  /** Local frontmatter diagnostics, not edits. Omitted from shared reports. */
+  frontmatterFiles?: {
+    /** The affected machine; absent in pack mode. */
+    machine?: string;
+    /** The harness id. */
+    harness: string;
+    /** The affected file or skill folder. */
+    path: string;
+    /** Whether the lenient parser could read this copy. */
+    status: "lenient" | "invalid";
+  }[];
   /** The numbers the rule judged on. */
   evidence: Record<string, number>;
   /** Tokens it would save per session. */

@@ -327,7 +327,7 @@ export const shareableReport = (report: Report): Report => {
       .filter(
         (finding) => finding.rule !== "oversized-subagent" && !finding.item?.startsWith("memory:"),
       )
-      .map((finding) => {
+      .map(({ frontmatterFiles: _frontmatterFiles, ...finding }) => {
         const fixes = finding.fixes.filter((fix) => !isCustomSettingsPath(fix.path));
         return fixes.length === finding.fixes.length
           ? finding

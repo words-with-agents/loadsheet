@@ -2030,6 +2030,14 @@ describe("unparsed-frontmatter", () => {
         level: "fix",
         item: "skill:broken",
         where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/broken",
+            status: "invalid",
+          },
+        ],
         evidence: { files: 1, invalid: 1 },
         fixes: [],
       },
@@ -2039,6 +2047,14 @@ describe("unparsed-frontmatter", () => {
         level: "info",
         item: "skill:colon",
         where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/colon",
+            status: "lenient",
+          },
+        ],
         evidence: { files: 1, invalid: 0 },
         fixes: [],
       },

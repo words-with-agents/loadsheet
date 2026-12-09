@@ -137,6 +137,15 @@ describe("renderText on the fleet example", () => {
     expect(text).toContain("skill:pr-reviewer");
     expect(text).toMatch(/Check whether it belongs to a project before changing\s+its override\./u);
     expect(text).not.toContain("remove 0 skillOverrides entries");
+    const finding = fleet.findings.find((finding) => finding.rule === "dead-override")!;
+    const fleetFinding = {
+      ...finding,
+      where: [...finding.where, { machine: "desktop", harness: "claude-code" }],
+      evidence: { overrides: 2 },
+    };
+    expect(renderText({ ...fleet, findings: [fleetFinding] })).toContain(
+      "2 entries on laptop, desktop",
+    );
     expect(text).not.toContain("unset ~/.claude/settings.json");
   });
 

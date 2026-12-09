@@ -351,7 +351,13 @@ const evidenceOf = (finding: Finding): string => {
         return `${plural(e.files!, "file")}; ${e.invalid ? "no harness reads it" : "only a lenient parser reads it"}`;
       break;
     case "dead-override":
-      if (has("overrides")) return plural(e.overrides!, "entry", "entries");
+      if (has("overrides")) {
+        const machines = [...new Set(finding.where.map((where) => where.machine))];
+        return (
+          plural(e.overrides!, "entry", "entries") +
+          (machines.length ? ` on ${machines.join(", ")}` : "")
+        );
+      }
       break;
   }
   return Object.entries(e)
@@ -656,10 +662,15 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     }
     for (const [reason, findings] of reasons) {
       const count = fixable.length || reasons.size > 1 ? ` for ${num(findings.length)}` : "";
-      out.push(
-        ...wrap(`  No fix${count}:`, reason.split(" "), "    "),
-        ...findings.map((finding) => rows.get(finding)!),
-      );
+      out.push(...wrap(`  No fix${count}:`, reason.split(" "), "    "));
+      for (const finding of findings) {
+        out.push(rows.get(finding)!);
+        for (const file of finding.frontmatterFiles ?? []) {
+          const where = file.machine ? `${file.machine}, ${file.harness}` : file.harness;
+          const status = file.status === "invalid" ? "invalid YAML" : "needs lenient parsing";
+          out.push(`    ${file.path} (${where}; ${status})`);
+        }
+      }
     }
   }
   return { details: out, summary };

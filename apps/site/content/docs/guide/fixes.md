@@ -30,6 +30,8 @@ Change nothing until I accept a fix.
    it last). For each: the item (or, when it has none, the harness and the `via` entrypoint),
    what its `evidence` numbers mean, what it saves, and what its fixes would change. Say in
    one line which rules did not run (`skipped`). Ask which to apply.
+   For `unparsed-frontmatter`, show each path with its machine and parse status from
+   `frontmatterFiles`. These locations are for manual repair, not edits to apply.
 4. Apply only the fixes I accept, one at a time. Each finding lists its fixes in `fixes`.
    - `machine`: act only when it names the machine you run on. The Report's `machines` lists
      the machines read; a local Report holds one, this machine. In a fleet Report, yours is the

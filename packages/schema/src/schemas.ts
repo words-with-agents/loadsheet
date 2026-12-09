@@ -1590,6 +1590,22 @@ const FindingSchema = v.pipe(
       ),
       "Where it applies; empty in pack mode.",
     ),
+    frontmatterFiles: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            machine: v.optional(nonEmpty("The affected machine; absent in pack mode.")),
+            harness: nonEmpty("The harness id."),
+            path: inventoryPath("The affected file or skill folder."),
+            status: describe(
+              v.picklist(["lenient", "invalid"]),
+              "Whether the lenient parser could read this copy.",
+            ),
+          }),
+        ),
+        "Local frontmatter diagnostics, not edits. Omitted from shared reports.",
+      ),
+    ),
     evidence: describe(v.record(v.string(), v.number()), "The numbers the rule judged on."),
     savesTokens: v.optional(describe(TokensSchema, "Tokens it would save per session.")),
     fixes: describe(v.array(FixSchema), "Changes that resolve it."),

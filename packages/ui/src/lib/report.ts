@@ -274,10 +274,16 @@ export function evidence(f: Finding, r: Report): string {
       return `${Math.round(((e.cacheWrite5m ?? 0) / (e.cacheWrite || 1)) * 100)}% of cache writes lasted 5 minutes${f.via ? ` in ${f.via} sessions` : ""}. An estimated ${n("cacheRewrite")} tokens had a chance of reuse with a longer cache.`;
     case "cache-off":
       return `${n("sessions")} sessions sent ${n("tokens")} tokens, and no request read the prompt cache.`;
-    case "unparsed-frontmatter":
-      return e.invalid
+    case "unparsed-frontmatter": {
+      const guidance = e.invalid
         ? "Invalid YAML frontmatter. Correct the YAML in the Markdown file, quoting values that contain a colon followed by a space."
         : "Claude Code and Codex read its frontmatter only after quoting values that hold `: `; strict parsers skip it.";
+      const locations = (f.frontmatterFiles ?? []).map(({ path, machine, harness, status }) => {
+        const where = machine ? `${harnessName(harness)} on ${machine}` : harnessName(harness);
+        return `${path} (${where}; ${status === "invalid" ? "invalid YAML" : "needs lenient parsing"})`;
+      });
+      return [guidance, ...locations].join(" ");
+    }
     case "dead-override":
       return `loadsheet did not see ${findingName(f)}. Check whether it belongs to a project before changing its skillOverrides entry.`;
     default:
@@ -480,9 +486,13 @@ export function coverage(r: Report): string[] {
           : "not enough sessions yet."
       }`,
     );
-  for (const f of r.findings.filter((f) => f.level === "info"))
-    out.push(
-      `${f.where[0] ? `${harnessName(f.where[0].harness)} on ${f.where[0].machine}: ` : ""}${evidence(f, r)}`,
-    );
+  for (const f of r.findings.filter((f) => f.level === "info")) {
+    const first = f.where[0];
+    const machines =
+      f.rule === "dead-override" ? list(f.where.map((where) => where.machine)) : first?.machine;
+    const prefix =
+      first && !f.frontmatterFiles?.length ? `${harnessName(first.harness)} on ${machines}: ` : "";
+    out.push(`${prefix}${evidence(f, r)}`);
+  }
   return out;
 }

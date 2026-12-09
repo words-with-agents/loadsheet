@@ -15,10 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildReport, PROMPT_DOC } from "@loadsheet/core";
+import { buildReport, PROMPT_DOC, renderText } from "@loadsheet/core";
 import { harnesses } from "@loadsheet/harnesses";
 import { defaultCacheDir, scanMachine } from "@loadsheet/kit/node";
-import { parseReport, parseScan, resolveConfig } from "@loadsheet/schema";
+import { parseReport, parseScan, resolveConfig, shareableReport } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
 
@@ -517,6 +517,44 @@ it("diagnoses rejected Codex YAML and leaves unobserved project overrides alone"
       level: "info",
       fixes: [],
     });
+    const validCopy = join(home, ".agents", "skills", "broken-codex");
+    mkdirSync(validCopy, { recursive: true });
+    writeFileSync(join(validCopy, "SKILL.md"), "---\ndescription: A valid skill\n---\n");
+    const withBoth = parseScan(
+      await scanMachine({
+        harnesses,
+        now,
+        days: 30,
+        tool: "loadsheet@test",
+        place: { home, cwd: project, env: {} },
+        cacheDir: false,
+      }),
+    );
+    const both = parseReport(
+      buildReport({
+        scans: [withBoth],
+        config: resolveConfig(),
+        now,
+        tool: "loadsheet@test",
+      }),
+    );
+    const codex = both.sheet.find((sheet) => sheet.harness === "codex");
+    expect(codex?.lines.find((line) => line.item === "skill:broken-codex")?.path).toBe(
+      "~/.agents/skills/broken-codex",
+    );
+    const finding = both.findings.find((finding) => finding.rule === "unparsed-frontmatter");
+    expect(finding?.frontmatterFiles).toEqual([
+      {
+        machine: withBoth.machine,
+        harness: "codex",
+        path: "~/.codex/skills/broken-codex",
+        status: "invalid",
+      },
+    ]);
+    expect(renderText(both)).toContain(
+      `~/.codex/skills/broken-codex (${withBoth.machine}, codex; invalid YAML)`,
+    );
+    expect(JSON.stringify(shareableReport(both))).not.toContain("~/.codex/skills/broken-codex");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

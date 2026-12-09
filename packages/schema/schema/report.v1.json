@@ -1018,6 +1018,37 @@
             },
             "description": "Where it applies; empty in pack mode."
           },
+          "frontmatterFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The affected machine; absent in pack mode."
+                },
+                "harness": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The harness id."
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?!(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+(?:[uU][sS][eE][rR][sS]|[dD][oO][cC][uU][mM][eE][nN][tT][sS] [aA][nN][dD] [sS][eE][tT][tT][iI][nN][gG][sS])(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+))",
+                  "description": "The affected file or skill folder."
+                },
+                "status": {
+                  "enum": ["lenient", "invalid"],
+                  "type": "string",
+                  "description": "Whether the lenient parser could read this copy."
+                }
+              },
+              "required": ["harness", "path", "status"]
+            },
+            "description": "Local frontmatter diagnostics, not edits. Omitted from shared reports."
+          },
           "evidence": {
             "type": "object",
             "propertyNames": {

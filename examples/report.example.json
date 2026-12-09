@@ -1882,6 +1882,14 @@
           "harness": "claude-code"
         }
       ],
+      "frontmatterFiles": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code",
+          "path": "~/.claude/skills/pdf-forms",
+          "status": "lenient"
+        }
+      ],
       "evidence": {
         "files": 1,
         "invalid": 0
