@@ -2073,23 +2073,19 @@ describe("dead-override", () => {
       ...extra,
     });
 
-  it("removes the entries that name no installed, plugin, bundled or listed skill", () => {
+  it("reports unobserved skill names without offering to remove their overrides", () => {
     const names = ["gone", "live", "tool:helper", "helper", "seen", "simplify", "old:helper"];
-    expect(findingsOf([overriding(names)], "dead-override").findings).toEqual([
-      {
-        id: "dead-override:claude-code",
+    expect(findingsOf([overriding(names)], "dead-override").findings).toEqual(
+      ["gone", "old:helper"].map((name) => ({
+        id: `dead-override:skill:${name}`,
         rule: "dead-override",
-        level: "fix",
+        level: "info",
+        item: `skill:${name}`,
         where: [{ machine: "laptop", harness: "claude-code" }],
-        evidence: { overrides: 2 },
-        fixes: ["gone", "old:helper"].map((name) => ({
-          machine: "laptop",
-          action: "unset",
-          path: "~/.claude/settings.json",
-          unset: { key: `skillOverrides.${name}` },
-        })),
-      },
-    ]);
+        evidence: { overrides: 1 },
+        fixes: [],
+      })),
+    );
   });
 
   it("holds when every entry names a skill, and keeps one an ignore list hides", () => {

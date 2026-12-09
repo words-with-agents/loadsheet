@@ -246,15 +246,16 @@ const growPool = (
 /** What is installed for one harness, and what its files say of its settings and projects. */
 const inventoryOf = async ({ harness, machine }: MachineHarness, place: Place) => {
   const { installed, files } = await harnessFiles(machine, place);
+  const rejectedSkills: NonNullable<HarnessScan["rejectedSkills"]>[number][] = [];
   const [items, contextWindow, settings, projects] = files
     ? await Promise.all([
-        machine.inventory(files, place),
+        machine.inventory(files, place, (item, path) => rejectedSkills.push({ item, path })),
         machine.contextWindow?.(files, place),
         machine.settings?.(files, place),
         machine.projects?.(files, place),
       ])
     : [[], undefined, undefined, undefined];
-  return { harness, installed, items, contextWindow, settings, projects };
+  return { harness, installed, items, rejectedSkills, contextWindow, settings, projects };
 };
 
 type Inventory = Awaited<ReturnType<typeof inventoryOf>>;
@@ -290,7 +291,7 @@ const planAll = async (
 
 /** One harness's part of the Scan before the stores are read: its Items and its transcripts' tally. */
 const transcriptPart = (
-  { harness, installed, items, contextWindow, settings }: Inventory,
+  { harness, installed, items, rejectedSkills, contextWindow, settings }: Inventory,
   plan: TranscriptPlan | undefined,
   window: readonly [Day, Day],
   usageWindow: readonly [Day, Day],
@@ -301,6 +302,7 @@ const transcriptPart = (
     installed,
     signals: harness.signals,
     items,
+    ...(rejectedSkills.length ? { rejectedSkills } : {}),
     tally: sumTallies(plan?.sidecar ? [...tallies, plan.sidecar] : tallies, window, usageWindow),
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(settings === undefined ? {} : { settings }),

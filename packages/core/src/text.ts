@@ -236,7 +236,7 @@ const RULE_TITLE: Record<string, string> = {
   "cache-ttl": "the prompt cache lasted 5 minutes",
   "cache-off": "no request read the prompt cache",
   "unparsed-frontmatter": "its frontmatter is not valid YAML",
-  "dead-override": "skillOverrides entries that name no skill",
+  "dead-override": "skillOverrides entries for unobserved skills",
 };
 
 const LEVEL_RANK: Record<string, number> = { cut: 0, fix: 1, info: 2 };
@@ -374,7 +374,6 @@ const bodyKey = (fix: Omit<Fix, "machine">) =>
     fix.run,
     fix.set?.key,
     fix.set?.value,
-    fix.unset?.key,
     fix.managedBy,
     fix.pack,
   ]);
@@ -400,9 +399,7 @@ const fixLines = (entry: FixEntry, showMachine: boolean, indent: string): string
     ? `$ ${fix.run}`
     : fix.set
       ? `${fix.set.key} = ${visible(JSON.stringify(fix.set.value))}`
-      : fix.unset
-        ? visible(fix.unset.key)
-        : undefined;
+      : undefined;
   const managed = fix.action === "shorten" ? managedSource(fix) : undefined;
   if (managed) {
     const ask = managed.upstream ? ", or ask its author" : "";
@@ -474,6 +471,8 @@ const noFixReason = (report: Report, finding: Finding): string => {
       return finding.evidence.invalid
         ? "nothing parses the frontmatter: Claude Code drops it and goes by the folder name and first body line, and Codex skips the skill. Fix the YAML, quoting any value that holds `: `."
         : "Claude Code and Codex read it after quoting the values that hold `: `, but a strict parser, such as the skills CLI's, skips the file. Quote those values.";
+    case "dead-override":
+      return "loadsheet did not see this skill. Check whether it belongs to a project before changing its override.";
     case "heavy-memory":
       return "this is the index on disk, not a confirmed session load. Keep one line per memory there and move details into each memory's own file.";
     case "stale-memory":

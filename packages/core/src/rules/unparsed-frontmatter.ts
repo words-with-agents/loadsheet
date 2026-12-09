@@ -11,21 +11,27 @@ import { defineRule } from "./rule.ts";
 export const unparsedFrontmatter = defineRule({
   id: "unparsed-frontmatter",
   needs: [],
-  run: ({ sheets }) => {
+  run: ({ sheets, config }) => {
     const found = new Map<Id, { invalid: boolean; files: Set<string>; where: Where[] }>();
+    const ignored = new Set(config.ignore);
+    const add = (id: Id, path: string, machine: string, harness: string, invalid: boolean) => {
+      const entry = found.get(id) ?? { invalid: false, files: new Set<string>(), where: [] };
+      entry.invalid ||= invalid;
+      entry.files.add(`${machine}\0${path}`);
+      if (
+        machine &&
+        !entry.where.some((where) => where.machine === machine && where.harness === harness)
+      )
+        entry.where.push({ machine, harness });
+      found.set(id, entry);
+    };
     for (const sheet of sheets) {
+      for (const { item, path, machine } of sheet.rejectedSkills ?? [])
+        if (!ignored.has(item)) add(item, path, machine, sheet.harness, true);
       for (const line of sheet.lines) {
         for (const { machine, item } of sheet.installs(line.item)) {
           if (!item.frontmatter) continue;
-          const entry = found.get(line.item) ?? { invalid: false, files: new Set(), where: [] };
-          entry.invalid ||= item.frontmatter === "invalid";
-          entry.files.add(`${machine}\0${item.path}`);
-          // A pack's Items sit on a machine named "", which is no place to fix.
-          const here = entry.where.some(
-            (where) => where.machine === machine && where.harness === sheet.harness,
-          );
-          if (machine && !here) entry.where.push({ machine, harness: sheet.harness });
-          found.set(line.item, entry);
+          add(line.item, item.path, machine, sheet.harness, item.frontmatter === "invalid");
         }
       }
     }

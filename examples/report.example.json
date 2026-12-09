@@ -1889,9 +1889,10 @@
       "fixes": []
     },
     {
-      "id": "dead-override:claude-code",
+      "id": "dead-override:skill:pr-reviewer",
       "rule": "dead-override",
-      "level": "fix",
+      "level": "info",
+      "item": "skill:pr-reviewer",
       "where": [
         {
           "machine": "laptop",
@@ -1901,16 +1902,7 @@
       "evidence": {
         "overrides": 1
       },
-      "fixes": [
-        {
-          "machine": "laptop",
-          "action": "unset",
-          "path": "~/.claude/settings.json",
-          "unset": {
-            "key": "skillOverrides.pr-reviewer"
-          }
-        }
-      ]
+      "fixes": []
     },
     {
       "id": "cache-off:claude-code",

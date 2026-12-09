@@ -609,6 +609,15 @@ export interface Scan {
   coverage: Coverage[];
   /** Installed pieces of context. */
   items: Item[];
+  /** Skills rejected for invalid YAML, separate from the installed inventory. */
+  rejectedSkills?: {
+    /** The harness id. */
+    harness: string;
+    /** The skill's id, named by its folder. */
+    item: Id;
+    /** The skill folder. */
+    path: string;
+  }[];
   /** Session totals. */
   sessions: SessionCell[];
   /** Usage counters. */
@@ -764,7 +773,7 @@ export interface RuleOptions {
   };
   /** A skill or subagent whose frontmatter is not valid YAML. */
   "unparsed-frontmatter": {};
-  /** A Claude Code skillOverrides entry that names no skill. */
+  /** A Claude Code skillOverrides entry for a skill not observed on its machine. */
   "dead-override": {};
 }
 
@@ -875,7 +884,7 @@ export interface Fix {
   /** Harnesses this edit applies to, when recorded per edit rather than only on the finding. */
   harnesses?: string[];
   /** What to do. */
-  action: "remove" | "hide-from-model" | "shorten" | "dedupe" | "set" | "unset";
+  action: "remove" | "hide-from-model" | "shorten" | "dedupe" | "set";
   /** The file or folder to change, relative to the home directory or the project. */
   path: string;
   /** The exact command, when one exists. */
@@ -890,11 +899,6 @@ export interface Fix {
     key: string;
     /** The value to set it to. */
     value: string | number | boolean;
-  };
-  /** The key to remove from the file, for unset. */
-  unset?: {
-    /** The key to remove. */
-    key: string;
   };
 }
 

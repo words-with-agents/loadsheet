@@ -54,6 +54,7 @@ export interface RuleSheet {
   usageOn: (machine: string) => Usage | undefined;
   /** What its settings set on a machine; undefined when that machine reads none. */
   settingsOn: (machine: string) => Settings | undefined;
+  rejectedSkills?: { machine: string; item: Id; path: string }[];
 }
 
 /**

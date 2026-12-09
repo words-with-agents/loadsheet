@@ -13,7 +13,6 @@ const ACTIONS: Record<Fix["action"], true> = {
   shorten: true,
   dedupe: true,
   set: true,
-  unset: true,
 };
 
 /**

@@ -56,8 +56,8 @@ Change nothing until I accept a fix.
        `disable-model-invocation` or `model`, goes in the YAML frontmatter at the top.
      Create a missing file or parent key. Keep everything else in the file as it is. Show me
      the lines you changed, and nothing else from a file that holds keys or tokens.
-   - `unset`: remove the `unset.key` entry from the file at `path`, a key read as for `set`.
-   - `hide-from-model` carries a `set`: the model stops invoking the skill; I can still call it.
+   - `hide-from-model` carries a `set` (apply it as above): the model stops invoking the
+     skill on its own, and I can still call it by name.
    - `shorten`: say when to use the skill in fewer characters in its SKILL.md `description`, or
      keep one short line per memory outside `archive/` in a `MEMORY.md` (limits: `evidence` or
      `config.rules`). After `stale-memory`, remove links only to notes reported as archived,

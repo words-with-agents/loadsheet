@@ -215,7 +215,7 @@ const RULE: Record<string, string> = {
   "cache-ttl": "Prompt cache lasts 5 minutes",
   "cache-off": "Prompt cache unused",
   "unparsed-frontmatter": "Frontmatter is not valid YAML",
-  "dead-override": "Overrides for missing skills",
+  "dead-override": "Overrides for unobserved skills",
 };
 /** A rule a newer loadsheet added still reads as words. */
 const ruleName = (rule: string) =>
@@ -276,12 +276,10 @@ export function evidence(f: Finding, r: Report): string {
       return `${n("sessions")} sessions sent ${n("tokens")} tokens, and no request read the prompt cache.`;
     case "unparsed-frontmatter":
       return e.invalid
-        ? "No parser reads its frontmatter: Claude Code drops it, and Codex skips the skill."
+        ? "Invalid YAML frontmatter. Correct the YAML in the Markdown file, quoting values that contain a colon followed by a space."
         : "Claude Code and Codex read its frontmatter only after quoting values that hold `: `; strict parsers skip it.";
     case "dead-override":
-      return e.overrides === 1
-        ? "1 skillOverrides entry in settings.json names a skill that is not installed."
-        : `${n("overrides")} skillOverrides entries in settings.json name skills that are not installed.`;
+      return `loadsheet did not see ${findingName(f)}. Check whether it belongs to a project before changing its skillOverrides entry.`;
     default:
       return Object.entries(e)
         .map(([k, v]) => `${k} ${fmt(v)}`)
@@ -319,13 +317,6 @@ export function fixView(
   if (x.set) {
     const text = `${x.set.key}: ${String(x.set.value)}`;
     return { type: "set", text, file: lastSegment(x.path) };
-  }
-  if (x.unset) {
-    // One request per file names every key to take out of it.
-    const keys = f.fixes
-      .filter((other) => other.unset && other.machine === x.machine && other.path === x.path)
-      .map((other) => other.unset!.key);
-    return { type: "ask", text: `Remove ${list(keys)} from ${x.path}` };
   }
   if (f.rule === "heavy-instructions")
     return {
@@ -373,7 +364,7 @@ export function fixView(
 }
 
 export function fixViews(finding: Finding, report: Report): FixView[] {
-  if (finding.rule !== "expensive-description" && finding.rule !== "dead-override") {
+  if (finding.rule !== "expensive-description") {
     const view = fixView(finding, report);
     return view ? [view] : [];
   }
@@ -440,6 +431,10 @@ export function agentPrompt(fs: Finding[], r: Report): string {
 /** Findings about one harness: those that name it, and those that name none. */
 const findingsOn = (r: Report, harness: string) =>
   r.findings.filter((f) => !f.where.length || f.where.some((w) => w.harness === harness));
+export const isFix = (f: Finding) =>
+  f.level !== "info" && (f.fixes.length > 0 || f.rule === "unparsed-frontmatter");
+export const hasOverrideNotes = (r: Report, harness: string) =>
+  findingsOn(r, harness).some((f) => f.rule === "dead-override");
 /** What a person can act on in one harness, biggest saving first. */
 export const fixesOn = (r: Report, harness: string) =>
   findingsOn(r, harness)
@@ -453,7 +448,7 @@ export const fixesOn = (r: Report, harness: string) =>
           }
         : finding,
     )
-    .filter((f) => f.level !== "info" && f.fixes.length)
+    .filter(isFix)
     .sort((a, b) => saved(b) - saved(a));
 export const saved = (f: Finding) => f.savesTokens?.value ?? 0;
 export const saves = (fs: Finding[]) => fs.reduce((n, f) => n + saved(f), 0);

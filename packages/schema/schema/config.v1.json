@@ -470,7 +470,7 @@
               "additionalProperties": false
             }
           ],
-          "description": "A Claude Code skillOverrides entry that names no skill."
+          "description": "A Claude Code skillOverrides entry for a skill not observed on its machine."
         }
       },
       "required": [],

@@ -1,5 +1,4 @@
-import type { Finding } from "@loadsheet/schema";
-import { unsetOverrideFixes } from "../fixes.ts";
+import type { Finding, Id, Where } from "@loadsheet/schema";
 import { defineRule, type Unfiltered } from "./rule.ts";
 
 /**
@@ -71,38 +70,35 @@ const liveSkills = (unfiltered: Unfiltered, machine: string) => {
 };
 
 /**
- * Claude Code `skillOverrides` entries that name no skill the machine shows: the skill they set was
- * removed or renamed, so they do nothing. The fix takes each entry out of settings.json. A
- * project's skill an entry turns off is listed in no session, so loadsheet cannot tell it from a
- * removed one.
+ * Claude Code `skillOverrides` entries that name no observed skill. Missing inventory or usage
+ * cannot distinguish a removed skill from a project skill that an override turns off.
  */
 export const deadOverride = defineRule({
   id: "dead-override",
   needs: [],
-  run: ({ sheets, unfiltered }) =>
+  run: ({ sheets, unfiltered, config }) =>
     sheets.flatMap((sheet): Finding[] => {
       if (sheet.harness !== "claude-code") return [];
-      const where = [];
-      const fixes = [];
+      const candidates = new Map<Id, Where[]>();
+      const ignored = new Set(config.ignore);
       for (const machine of sheet.machines) {
         const live = liveSkills(unfiltered, machine);
-        const dead = (sheet.settingsOn(machine)?.skillOverrides ?? []).filter(
-          (name) => !live.has(name),
-        );
-        if (!dead.length) continue;
-        where.push({ machine, harness: sheet.harness });
-        fixes.push(...unsetOverrideFixes(sheet, machine, dead));
+        for (const name of sheet.settingsOn(machine)?.skillOverrides ?? []) {
+          const item: Id = `skill:${name}`;
+          if (live.has(name) || ignored.has(item)) continue;
+          const where = candidates.get(item) ?? [];
+          where.push({ machine, harness: sheet.harness });
+          candidates.set(item, where);
+        }
       }
-      if (!fixes.length) return [];
-      return [
-        {
-          id: `dead-override:${sheet.harness}`,
-          rule: "dead-override",
-          level: "fix",
-          where,
-          evidence: { overrides: fixes.length },
-          fixes,
-        },
-      ];
+      return [...candidates].map(([item, where]) => ({
+        id: `dead-override:${item}`,
+        rule: "dead-override",
+        level: "info",
+        item,
+        where,
+        evidence: { overrides: where.length },
+        fixes: [],
+      }));
     }),
 });

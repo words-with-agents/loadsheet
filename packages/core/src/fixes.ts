@@ -166,9 +166,7 @@ export const installsOf = (sheet: RuleSheet, line: Line) => {
 export const uniqueFixes = (fixes: Fix[]) => {
   const seen = new Set<string>();
   return fixes.filter((fix) => {
-    const keys = [
-      JSON.stringify([fix.machine, fix.action, fix.path, fix.set?.key ?? fix.unset?.key]),
-    ];
+    const keys = [JSON.stringify([fix.machine, fix.action, fix.path, fix.set?.key])];
     if (fix.run !== undefined) keys.push(JSON.stringify([fix.machine, fix.run]));
     if (keys.some((key) => seen.has(key))) return false;
     for (const key of keys) seen.add(key);
@@ -500,17 +498,6 @@ export const listingBudgetFixes = (sheet: RuleSheet, line: Line, unfiltered: Unf
       ];
     }),
   );
-};
-
-/** The edits that take Claude Code's `skillOverrides` entries for these skill names out, on a machine. */
-export const unsetOverrideFixes = (sheet: RuleSheet, machine: string, names: string[]): Fix[] => {
-  const path = sheet.settingsOn(machine)?.settingsPath ?? userSettingsPath(sheet, machine);
-  return names.map((name) => ({
-    machine,
-    action: "unset",
-    path,
-    unset: { key: `skillOverrides.${name}` },
-  }));
 };
 
 /** The variable a knob such as `settings.env.NAME` or `env.NAME` names; undefined for a setting. */

@@ -532,16 +532,18 @@ describe("examples/report.example.json is coherent", () => {
     expect(report.config).toEqual(defaultConfig);
   });
 
-  it("has a finding for every rule, each about an item on some sheet", () => {
+  it("has a finding for every rule, with item references where expected", () => {
     expect(new Set(report.findings.map((finding) => finding.rule))).toEqual(new Set(RULES));
     for (const finding of report.findings) {
       expect(RULES).toContain(finding.rule);
       // A project's memory is no line: it loads only in that project's sessions. Nor is a
-      // subagent type a harness builds in, such as general-purpose.
+      // subagent type a harness builds in, an unobserved skill, or a rejected skill.
       if (
         finding.item &&
         !finding.item.startsWith("memory:") &&
-        finding.rule !== "oversized-subagent"
+        finding.rule !== "oversized-subagent" &&
+        finding.rule !== "dead-override" &&
+        !(finding.rule === "unparsed-frontmatter" && finding.evidence.invalid)
       )
         expect(lines.map((line) => line.item)).toContain(finding.item);
       if (finding.pack) expect(lines.map((line) => line.pack)).toContain(finding.pack);

@@ -1111,6 +1111,18 @@ const scanSchema = v.pipe(
     scannedAt: timestamp("When it was scanned, as an ISO 8601 timestamp."),
     window: windowOf("The first and last day it covers, inclusive."),
     coverage: describe(v.array(CoverageSchema), "What each harness on this machine could tell."),
+    rejectedSkills: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            harness: nonEmpty("The harness id."),
+            item: id("The skill's id, named by its folder."),
+            path: inventoryPath("The skill folder."),
+          }),
+        ),
+        "Skills rejected for invalid YAML, separate from the installed inventory.",
+      ),
+    ),
     items: describe(
       v.array(
         v.pipe(
@@ -1228,7 +1240,7 @@ const ruleDocs: Record<RuleId, string> = {
   "oversized-subagent": "A subagent type whose requests carry a large context on one model.",
   "pull-waiting": "Threads that pull-request notifications keep waking.",
   "unparsed-frontmatter": "A skill or subagent whose frontmatter is not valid YAML.",
-  "dead-override": "A Claude Code skillOverrides entry that names no skill.",
+  "dead-override": "A Claude Code skillOverrides entry for a skill not observed on its machine.",
 };
 
 const configRule = <E extends v.ObjectEntries>(entries: E, doc: string) =>
@@ -1504,7 +1516,7 @@ const FixSchema = v.pipe(
       ),
     ),
     action: describe(
-      v.picklist(["remove", "hide-from-model", "shorten", "dedupe", "set", "unset"]),
+      v.picklist(["remove", "hide-from-model", "shorten", "dedupe", "set"]),
       "What to do.",
     ),
     path: inventoryPath(
@@ -1534,12 +1546,6 @@ const FixSchema = v.pipe(
         v.description("The key and value to set, for set and hide-from-model."),
       ),
     ),
-    unset: v.optional(
-      v.pipe(
-        v.looseObject({ key: nonEmpty("The key to remove.") }),
-        v.description("The key to remove from the file, for unset."),
-      ),
-    ),
   }),
   v.check(
     (fix) =>
@@ -1548,7 +1554,6 @@ const FixSchema = v.pipe(
       fix.run !== undefined,
     "set and hide-from-model need set or run",
   ),
-  v.check((fix) => fix.action !== "unset" || fix.unset !== undefined, "unset needs unset"),
   v.description("One change the user's agent should make."),
 );
 

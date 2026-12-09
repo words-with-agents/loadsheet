@@ -122,7 +122,6 @@ describe("renderText on the fleet example", () => {
         expect(text).toContain(`${fix.action} ${fix.path}`);
         if (fix.run) expect(text).toContain(`$ ${fix.run}`);
         if (fix.set) expect(text).toContain(`${fix.set.key} = ${JSON.stringify(fix.set.value)}`);
-        if (fix.unset) expect(text).toContain(`  ${fix.unset.key}`);
       }
     }
     expect(text).toContain(
@@ -131,7 +130,14 @@ describe("renderText on the fleet example", () => {
     expect(text).toContain(
       "on laptop: hide-from-model ~/.claude/skills/release-checklist/SKILL.md\n      disable-model-invocation = true",
     );
-    expect(text).toContain("on laptop: unset ~/.claude/settings.json  skillOverrides.pr-reviewer");
+  });
+
+  it("identifies unobserved overrides without an exact removal or a zero-count row", () => {
+    expect(text).toContain("dead-override (info), 1");
+    expect(text).toContain("skill:pr-reviewer");
+    expect(text).toMatch(/Check whether it belongs to a project before changing\s+its override\./u);
+    expect(text).not.toContain("remove 0 skillOverrides entries");
+    expect(text).not.toContain("unset ~/.claude/settings.json");
   });
 
   it("has one coverage row per machine and harness, a grade per signal", () => {
