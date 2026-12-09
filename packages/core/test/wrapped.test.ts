@@ -119,6 +119,41 @@ describe("wrappedData", () => {
       activeDays: 2,
       requestedDays: fleet.config.window,
     });
+    expect(data.window.perHarness).toEqual({
+      "claude-code": ["2026-11-20"],
+      codex: ["2026-11-21"],
+      grok: ["2026-11-21"],
+    });
+  });
+
+  it("counts a day with a turn but no tokens as a day used", () => {
+    const turn: UsageTurnCell = {
+      day: "2026-11-22",
+      harness: "codex",
+      via: "cli",
+      project: "acme/app",
+      thread: "main",
+      turns: 1,
+      interrupted: 1,
+      timed: 0,
+      durationMs: 0,
+      toolCalls: 0,
+      withSubagents: 0,
+    };
+    const cancelled = wrappedData({
+      ...report,
+      usage: {
+        ...report.usage!,
+        turns: [
+          turn,
+          { ...turn, day: "2026-11-23", turns: 0 },
+          // a harness with no tokens or sessions has no row, so its turns move no day
+          { ...turn, day: "2026-11-24", harness: "copilot-chat" },
+        ],
+      },
+    })!;
+    expect(cancelled.window.perHarness.codex).toEqual(["2026-11-21", "2026-11-22"]);
+    expect(cancelled.window).toMatchObject({ lastDay: "2026-11-22", days: 3, activeDays: 3 });
   });
 
   it("prices each model at list prices and leaves the unpriced out, counted", () => {

@@ -42,8 +42,8 @@ export interface WrappedTokens {
 export interface WrappedWindow {
   /** The Report's window. */
   report: [Day, Day];
-  /** The first and last day each harness has usage on. */
-  perHarness: Record<string, { firstDay: Day; lastDay: Day }>;
+  /** The days each harness has usage on, in order. */
+  perHarness: Record<string, Day[]>;
   firstDay: Day;
   lastDay: Day;
   /** Days from firstDay to lastDay, both counted. */

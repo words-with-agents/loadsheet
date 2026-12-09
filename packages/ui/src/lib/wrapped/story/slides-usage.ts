@@ -4,7 +4,6 @@ import { esc } from "../../ui.ts";
 import {
   comma,
   type Ctx,
-  dayN,
   days1,
   fixRows,
   fPct,
@@ -122,7 +121,7 @@ export function welcomeSlide(st: Ctx): Slide {
   };
 }
 
-// 2 — N days: one coverage strip per harness, most days first; every label starts at the axis, above its lane
+// 2 — N days: one strip per harness, a block per run of days it was used, most active days first; every label starts at the axis, above its lane
 export function daysSlide(st: Ctx): Slide {
   const { D, COPY, W0, N, IDS, HARNESS_ROWS, H_COLOR, H_ID, DAYS_ROWS } = st;
   const C = COPY.slides.days;
@@ -135,23 +134,27 @@ export function daysSlide(st: Ctx): Slide {
     // the cleanup can't explain what the cut dropped from other harnesses
     full = W0.usageDays !== undefined,
     trimmed =
-      !full && cleanup && HARNESS_ROWS.some((r) => r.h === "claude-code" && r.n >= 28 && r.n <= 31);
+      !full &&
+      cleanup &&
+      HARNESS_ROWS.some((r) => r.h === "claude-code" && r.span >= 28 && r.span <= 31);
   const x0 = 5.5,
     span = 5.9,
-    d0 = dayN(W0.firstDay),
     dw = span / N,
     { y0, rh, bh } = DAYS_ROWS;
   const blocks: Record<string, BlockSpec> = {},
     text: TextItem[] = [];
-  HARNESS_ROWS.forEach(({ h, s, n }, i) => {
-    const a = dayN(s.firstDay) - d0,
-      y = y0 + i * rh;
-    blocks[H_ID[h] || need(IDS[10 + i])] = {
-      r: [x0 + a * dw, y, n * dw, bh],
-      c: H_COLOR[h] || "h",
-      rad: 6,
-      gap: 0,
-    };
+  HARNESS_ROWS.forEach(({ h, n, runs, more }, i) => {
+    const y = y0 + i * rh,
+      own = H_ID[h] || need(IDS[10 + i]);
+    // one block per run of days, so a pause shows as a gap
+    runs.forEach(([a, len], k) => {
+      blocks[k === 0 ? own : need(more[k - 1])] = {
+        r: [x0 + a * dw, y, len * dw, bh],
+        c: H_COLOR[h] || "h",
+        rad: 6,
+        gap: 0,
+      };
+    });
     text.push({
       k: "m",
       s: 15,
