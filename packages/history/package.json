@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/history",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Writes your prompts and your agents' last replies from Claude Code, Codex and Pi as JSONL, read on your machine.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
@@ -35,6 +35,6 @@
     "readerly": "^0.1.2"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.20.0"
   }
 }

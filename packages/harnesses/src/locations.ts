@@ -492,17 +492,15 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
     };
   },
 
-  // Windsurf 3.15.14's bundle: `~/.codeium/windsurf` with `memories/global_rules.md`,
-  // `global_workflows` (run as slash commands), `skills` (and `~/.agents/skills`, and
-  // `~/.claude/skills` unless its setting turns that off) and `mcp_config.json`. For legacy project
-  // paths, see Devin's `cli/reference/configuration/read-config-from` Windsurf imports.
+  // Windsurf 3.15.14's bundle: `~/.codeium/windsurf` with `memories/global_rules.md`, `skills`
+  // (and `~/.agents/skills`, and `~/.claude/skills` unless its setting turns that off) and
+  // `mcp_config.json`. For the project paths, see Devin's `cli/reference/configuration/read-config-from` Windsurf imports.
   windsurf: (place) => {
     const user = userOf(place);
     const home = `${user}/.codeium/windsurf`;
     return {
       home,
       instructions: { file: `${home}/memories/global_rules.md` },
-      commands: { dir: `${home}/global_workflows` },
       skills: { dir: `${home}/skills`, also: [`${user}/.agents/skills`, `${user}/.claude/skills`] },
       mcp: json(`${home}/mcp_config.json`),
       project: {
@@ -566,8 +564,8 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
 
   // https://fx.sh/docs (Vercel Labs' fx, `llms-full.txt`): `configuration` (`FX_HOME` replaces `~/.fx`),
   // `AGENTS.md` (`~/.fx/AGENTS.md` or `$FX_HOME/AGENTS.md`), `skills` (discovery roots) and
-  // `capabilities/mcp/protocol#profile-fields` (`~/.fx/mcp.json`, servers under `mcpServers`; older files
-  // use `mcp`). Agents are profile folders (`~/.fx/agents/<name>/profile.json`), not files, so no
+  // `capabilities/mcp/protocol#profile-fields` (`~/.fx/mcp.json`, servers under `mcpServers`, and
+  // fx still loads a file that uses `mcp`). Agents are profile folders (`~/.fx/agents/<name>/profile.json`), not files, so no
   // subagents cell.
   fx: (place) => {
     const user = userOf(place);

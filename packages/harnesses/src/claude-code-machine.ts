@@ -17,7 +17,8 @@ import { packInventory } from "./pack.ts";
 import { trimSlash } from "./dirs.ts";
 import { agentLocations } from "./locations.ts";
 import { filesKey, isAbsolute, normalPath } from "./path.ts";
-import { readSkillMd, SKILL_NAME } from "./skill-md.ts";
+import { datedPrompt } from "./dated-prompt.ts";
+import { frontmatterOf, readSkillMd, SKILL_NAME } from "./skill-md.ts";
 
 const HARNESS = "claude-code";
 
@@ -203,6 +204,8 @@ const fileItem = async (
     chars: { listed, body: md.bodyChars },
     modelInvocable: kind === "subagent" || (!hidden && !md.disableModelInvocation),
     ...(description ? { description } : {}),
+    ...(kind === "skill" ? datedPrompt(source) : {}),
+    ...frontmatterOf(md),
   };
 };
 
@@ -331,6 +334,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
         digest: await sha256(text),
         chars: { listed: text.length, body: 0 },
         modelInvocable: true,
+        ...datedPrompt(text),
       });
     }
 
@@ -446,7 +450,8 @@ const CACHING_OFF = /^DISABLE_PROMPT_CACHING(?:_[A-Z0-9]+)?$/u;
  * only what they mean is kept. Precedence for the cache's lifetime, as Claude Code documents it:
  * FORCE_PROMPT_CACHING_5M, then CLAUDE_CODE_PROMPT_CACHE_TTL, then `promptCacheTtl`, then
  * ENABLE_PROMPT_CACHING_1H; with none set the lifetime is the default and left out. Retention is
- * `cleanupPeriodDays`, or Claude Code's 30 days when that is unset.
+ * `cleanupPeriodDays`, or Claude Code's 30 days when that is unset. It also names the skills
+ * `skillOverrides` sets.
  */
 export const claudeSettings = async (files: Files, place: Place): Promise<Settings | undefined> => {
   const settingsPath = `${filesKey(claudeConfigDir(place), place.home)}/settings.json`;
@@ -507,6 +512,10 @@ export const claudeSettings = async (files: Files, place: Place): Promise<Settin
     positive(variable("CLAUDE_CODE_AUTO_COMPACT_WINDOW")?.value) ??
     positive(settings.autoCompactWindow);
   if (window !== undefined) out.autoCompactWindow = window;
+
+  // The names alone, as a skill's id would carry them; never the values.
+  const overrides = [...skillOverrides(settings).keys()].filter((name) => SKILL_NAME.test(name));
+  if (overrides.length) out.skillOverrides = overrides.sort();
 
   return out;
 };

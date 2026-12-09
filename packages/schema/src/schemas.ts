@@ -46,6 +46,7 @@ export const RULES = [
   "dead-pack",
   "duplicate",
   "heavy-instructions",
+  "dated-prompt",
   "idle-mcp",
   "harness-mismatch",
   "drift",
@@ -57,6 +58,8 @@ export const RULES = [
   "heavy-skill",
   "oversized-subagent",
   "pull-waiting",
+  "unparsed-frontmatter",
+  "dead-override",
 ] as const satisfies readonly RuleId[];
 
 /** The signals a harness can provide. */
@@ -285,6 +288,23 @@ const MemoryStatsSchema = v.pipe(
   ),
 );
 
+const DatedPromptSchema = v.pipe(
+  v.looseObject({
+    pressure: count(
+      'Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful".',
+    ),
+    scaffolds: count(
+      'Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps.',
+    ),
+    fossils: count(
+      "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits.",
+    ),
+  }),
+  v.description(
+    "Prompt patterns written for older models in a skill's or instruction file's text, outside code, as counts per group of the Claude Code prompt audit: never the text that matched.",
+  ),
+);
+
 const ItemSchema = v.pipe(
   v.looseObject({
     id: id("Its id, `${kind}:${name}`."),
@@ -326,10 +346,22 @@ const ItemSchema = v.pipe(
         "A skill's or subagent's description, the text the harness lists for it; absent for other kinds.",
       ),
     ),
+    frontmatter: v.optional(
+      describe(
+        v.picklist(["lenient", "invalid"]),
+        "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing.",
+      ),
+    ),
     memory: v.optional(
       describe(
         MemoryStatsSchema,
         "A memory index's size and its folder's, as counts; absent for other kinds.",
+      ),
+    ),
+    dated: v.optional(
+      describe(
+        DatedPromptSchema,
+        "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds.",
       ),
     ),
   }),
@@ -444,6 +476,12 @@ const SettingsSchema = v.pipe(
     autoCompactWindow: v.optional(
       count("The context size in tokens at which the harness compacts on its own."),
     ),
+    skillOverrides: v.optional(
+      describe(
+        v.array(v.pipe(v.string(), v.minLength(1))),
+        "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none.",
+      ),
+    ),
   }),
   v.description(
     "What a harness's settings and environment set, as derived values: never a setting's text or an environment variable's value.",
@@ -485,13 +523,12 @@ const CoverageSchema = v.pipe(
         instructions: GradeSchema,
         mcp: GradeSchema,
         tokens: GradeSchema,
-        // Signals added after 0.1: a Scan or Report written before them could not tell either.
-        usage: v.optional(GradeSchema, "none"),
-        cacheTtl: v.optional(GradeSchema, "none"),
-        turns: v.optional(GradeSchema, "none"),
-        hours: v.optional(GradeSchema, "none"),
-        tools: v.optional(GradeSchema, "none"),
-        limits: v.optional(GradeSchema, "none"),
+        usage: GradeSchema,
+        cacheTtl: GradeSchema,
+        turns: GradeSchema,
+        hours: GradeSchema,
+        tools: GradeSchema,
+        limits: GradeSchema,
       }),
       v.description("How well each signal is provided."),
     ),
@@ -1074,6 +1111,18 @@ const scanSchema = v.pipe(
     scannedAt: timestamp("When it was scanned, as an ISO 8601 timestamp."),
     window: windowOf("The first and last day it covers, inclusive."),
     coverage: describe(v.array(CoverageSchema), "What each harness on this machine could tell."),
+    rejectedSkills: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            harness: nonEmpty("The harness id."),
+            item: id("The skill's id, named by its folder."),
+            path: inventoryPath("The skill folder."),
+          }),
+        ),
+        "Skills rejected for invalid YAML, separate from the installed inventory.",
+      ),
+    ),
     items: describe(
       v.array(
         v.pipe(
@@ -1136,6 +1185,11 @@ const ruleEntries = {
   "dead-pack": { minSkills: count("Least skills in the pack, default 5.") },
   duplicate: {},
   "heavy-instructions": { maxChars: count("Most characters, default 12000.") },
+  "dated-prompt": {
+    minPressure: count(
+      "Least pressure signals in one file, default 3; one scaffold or fossil is enough.",
+    ),
+  },
   "idle-mcp": { minSessions: count("Least sessions that listed it, default 20.") },
   "harness-mismatch": {
     minSessions: count("A harness with fewer sessions in the window counts as unused, default 1."),
@@ -1161,6 +1215,8 @@ const ruleEntries = {
     maxWakes: count("Most pull-request wakes per woken thread, default 8."),
     minThreads: count("Least woken threads in the window, default 10."),
   },
+  "unparsed-frontmatter": {},
+  "dead-override": {},
 } as const satisfies Record<RuleId, v.ObjectEntries>;
 
 const ruleDocs: Record<RuleId, string> = {
@@ -1171,6 +1227,7 @@ const ruleDocs: Record<RuleId, string> = {
   "dead-pack": "A pack none of whose skills is used.",
   duplicate: "The same piece of context installed more than once.",
   "heavy-instructions": "An instruction file larger than it should be.",
+  "dated-prompt": "A skill or instruction file with prompt patterns written for older models.",
   "idle-mcp": "An MCP server listed and never called.",
   "harness-mismatch": "Context installed for a harness that is not used.",
   drift: "The same piece of context differs between machines.",
@@ -1182,6 +1239,8 @@ const ruleDocs: Record<RuleId, string> = {
   "heavy-skill": "A skill whose body is long and loaded often.",
   "oversized-subagent": "A subagent type whose requests carry a large context on one model.",
   "pull-waiting": "Threads that pull-request notifications keep waking.",
+  "unparsed-frontmatter": "A skill or subagent whose frontmatter is not valid YAML.",
+  "dead-override": "A Claude Code skillOverrides entry for a skill not observed on its machine.",
 };
 
 const configRule = <E extends v.ObjectEntries>(entries: E, doc: string) =>
@@ -1234,6 +1293,7 @@ const configSchema = v.pipe(
             ruleEntries["heavy-instructions"],
             ruleDocs["heavy-instructions"],
           ),
+          "dated-prompt": configRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
           "idle-mcp": configRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
           "harness-mismatch": configRule(
             ruleEntries["harness-mismatch"],
@@ -1251,6 +1311,11 @@ const configSchema = v.pipe(
             ruleDocs["oversized-subagent"],
           ),
           "pull-waiting": configRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+          "unparsed-frontmatter": configRule(
+            ruleEntries["unparsed-frontmatter"],
+            ruleDocs["unparsed-frontmatter"],
+          ),
+          "dead-override": configRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
         }),
         v.description("Per rule: false turns it off, an object overrides its thresholds."),
       ),
@@ -1281,7 +1346,6 @@ const ResolvedConfigSchema = v.pipe(
       v.description("The entrypoint filter."),
     ),
     ignore: describe(v.array(IdSchema), "Item ids never reported."),
-    // A rule added after 0.0.1 must be optional here, or its loadsheet could not read an older Report.
     rules: v.pipe(
       v.looseObject({
         "invisible-skill": resolvedRule(
@@ -1300,6 +1364,7 @@ const ResolvedConfigSchema = v.pipe(
           ruleEntries["heavy-instructions"],
           ruleDocs["heavy-instructions"],
         ),
+        "dated-prompt": resolvedRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
         "idle-mcp": resolvedRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
         "harness-mismatch": resolvedRule(
           ruleEntries["harness-mismatch"],
@@ -1307,32 +1372,21 @@ const ResolvedConfigSchema = v.pipe(
         ),
         drift: resolvedRule(ruleEntries["drift"], ruleDocs["drift"]),
         "short-history": resolvedRule(ruleEntries["short-history"], ruleDocs["short-history"]),
-        "cache-ttl": v.optional(resolvedRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]), {
-          enabled: true,
-        }),
-        "cache-off": v.optional(resolvedRule(ruleEntries["cache-off"], ruleDocs["cache-off"]), {
-          enabled: true,
-        }),
-        "heavy-memory": v.optional(
-          resolvedRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
-          { enabled: true, maxLines: 30, maxChars: 4000 },
+        "cache-ttl": resolvedRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]),
+        "cache-off": resolvedRule(ruleEntries["cache-off"], ruleDocs["cache-off"]),
+        "heavy-memory": resolvedRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
+        "stale-memory": resolvedRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
+        "heavy-skill": resolvedRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
+        "oversized-subagent": resolvedRule(
+          ruleEntries["oversized-subagent"],
+          ruleDocs["oversized-subagent"],
         ),
-        "stale-memory": v.optional(
-          resolvedRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
-          { enabled: true, minFiles: 1 },
+        "pull-waiting": resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+        "unparsed-frontmatter": resolvedRule(
+          ruleEntries["unparsed-frontmatter"],
+          ruleDocs["unparsed-frontmatter"],
         ),
-        "heavy-skill": v.optional(
-          resolvedRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
-          { enabled: true, maxChars: 6000, minLoads: 20 },
-        ),
-        "oversized-subagent": v.optional(
-          resolvedRule(ruleEntries["oversized-subagent"], ruleDocs["oversized-subagent"]),
-          { enabled: true, maxContext: 100000, minRequests: 500 },
-        ),
-        "pull-waiting": v.optional(
-          resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
-          { enabled: true, maxWakes: 8, minThreads: 10 },
-        ),
+        "dead-override": resolvedRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
       }),
       v.description("Each rule, whether it runs, and its thresholds."),
     ),
@@ -1535,6 +1589,22 @@ const FindingSchema = v.pipe(
         ),
       ),
       "Where it applies; empty in pack mode.",
+    ),
+    frontmatterFiles: v.optional(
+      describe(
+        v.array(
+          v.looseObject({
+            machine: v.optional(nonEmpty("The affected machine; absent in pack mode.")),
+            harness: nonEmpty("The harness id."),
+            path: inventoryPath("The affected file or skill folder."),
+            status: describe(
+              v.picklist(["lenient", "invalid"]),
+              "Whether the lenient parser could read this copy.",
+            ),
+          }),
+        ),
+        "Local frontmatter diagnostics, not edits. Omitted from shared reports.",
+      ),
     ),
     evidence: describe(v.record(v.string(), v.number()), "The numbers the rule judged on."),
     savesTokens: v.optional(describe(TokensSchema, "Tokens it would save per session.")),

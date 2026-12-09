@@ -8,7 +8,8 @@ import {
   type UsageTurnCell,
 } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
-import { fixPrompt, shareableWrapped, wrappedData, wrappedFixes } from "../src/index.ts";
+import { cellUsd, fixPrompt, shareableWrapped, wrappedData, wrappedFixes } from "../src/index.ts";
+import type { ModelPrice, PriceTable } from "../src/index.ts";
 
 const fleet = parseReport(
   JSON.parse(
@@ -119,6 +120,41 @@ describe("wrappedData", () => {
       activeDays: 2,
       requestedDays: fleet.config.window,
     });
+    expect(data.window.perHarness).toEqual({
+      "claude-code": ["2026-11-20"],
+      codex: ["2026-11-21"],
+      grok: ["2026-11-21"],
+    });
+  });
+
+  it("counts a day with a turn but no tokens as a day used", () => {
+    const turn: UsageTurnCell = {
+      day: "2026-11-22",
+      harness: "codex",
+      via: "cli",
+      project: "acme/app",
+      thread: "main",
+      turns: 1,
+      interrupted: 1,
+      timed: 0,
+      durationMs: 0,
+      toolCalls: 0,
+      withSubagents: 0,
+    };
+    const cancelled = wrappedData({
+      ...report,
+      usage: {
+        ...report.usage!,
+        turns: [
+          turn,
+          { ...turn, day: "2026-11-23", turns: 0 },
+          // a harness with no tokens or sessions has no row, so its turns move no day
+          { ...turn, day: "2026-11-24", harness: "copilot-chat" },
+        ],
+      },
+    })!;
+    expect(cancelled.window.perHarness.codex).toEqual(["2026-11-21", "2026-11-22"]);
+    expect(cancelled.window).toMatchObject({ lastDay: "2026-11-22", days: 3, activeDays: 3 });
   });
 
   it("prices each model at list prices and leaves the unpriced out, counted", () => {
@@ -133,6 +169,67 @@ describe("wrappedData", () => {
     });
     expect(data.dollars.prices.fetched).toBe("2026-11-28");
     expect(data.harnesses.map((h) => h.harness)).toEqual(["claude-code", "codex", "grok"]);
+  });
+
+  it("counts a dated Claude id and its alias as one model, priced", () => {
+    const both = wrappedData({
+      ...report,
+      usage: {
+        ...report.usage!,
+        tokens: [
+          tokens({ model: "claude-haiku-4-5-20251001", output: 1_000_000 }),
+          tokens({ model: "claude-haiku-4-5", output: 1_000_000 }),
+        ],
+      },
+    })!;
+    expect(both.models).toHaveLength(1);
+    expect(both.models[0]).toMatchObject({ model: "claude-haiku-4-5", share: 1, usd: 10 });
+    expect(both.dayMix["2026-11-20"]?.m).toEqual([["claude-haiku-4-5", 2_000_000]]);
+  });
+
+  it.each([
+    { aliasPriced: false, usd: 9, pricedTokens: 2_000_000, cacheReadUsdPerMTok: 2 },
+    { aliasPriced: true, usd: 13, pricedTokens: 4_000_000, cacheReadUsdPerMTok: 1.5 },
+  ])("honors the exact dated Claude price (alias priced: $aliasPriced)", (expected) => {
+    const alias = "claude-haiku-4-5";
+    const dated = `${alias}-20251001`;
+    const price: ModelPrice = {
+      input: 1,
+      output: 3,
+      cacheRead: 1,
+      cacheWrite5m: 1,
+      cacheWrite1h: 1,
+      source: "custom",
+    };
+    const prices: PriceTable = {
+      fetched: "2026-11-28",
+      unit: "USD per MTok",
+      sources: [price.source],
+      models: {
+        [dated]: { ...price, output: 7, cacheRead: 2 },
+        ...(expected.aliasPriced ? { [alias]: price } : {}),
+      },
+    };
+    const datedCell = tokens({ model: dated, output: 1_000_000, cacheRead: 1_000_000 });
+    const aliasCell = tokens({ model: alias, output: 1_000_000, cacheRead: 1_000_000 });
+    const wrapped = wrappedData(
+      { ...report, usage: { ...report.usage!, tokens: [datedCell, aliasCell] } },
+      { prices },
+    )!;
+
+    expect(wrapped.models).toMatchObject([
+      { model: alias, tokens: 4_000_000, priced: true, usd: expected.usd },
+    ]);
+    expect(wrapped.dollars).toMatchObject({
+      usd: expected.usd,
+      pricedTokens: expected.pricedTokens,
+      unpricedTokens: 4_000_000 - expected.pricedTokens,
+    });
+    expect(wrapped.harnesses.find((h) => h.harness === "claude-code")?.usd).toBe(expected.usd);
+    expect(wrapped.doctor.perHarness.find((h) => h.harness === "claude-code")).toMatchObject({
+      cacheReadUsdPerMTok: expected.cacheReadUsdPerMTok,
+    });
+    expect(cellUsd(datedCell, prices)).toBe(9);
   });
 
   it("finds the busiest day and each day's top harnesses and models", () => {

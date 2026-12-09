@@ -34,7 +34,9 @@ import {
   cellUsd,
   groupBy,
   limitsOf,
+  modelKey,
   pct,
+  priceOf,
   PRICES,
   rhythmOf,
   round,
@@ -99,14 +101,19 @@ const windowOf = ({
   sessionCells,
   harnessIds,
 }: WrappedState): WrappedWindow => {
-  const allDays = [...tokenCells, ...sessionCells].map((c) => c.day).sort();
+  // a day counts once a harness used tokens, started a session or started a turn: a turn cancelled
+  // before its first token still shows the day was worked. Turns count only for a harness with a row.
+  const used = [
+    ...tokenCells,
+    ...sessionCells,
+    ...(report.usage?.turns ?? []).filter((c) => c.turns > 0 && harnessIds.includes(c.harness)),
+  ];
+  const allDays = used.map((c) => c.day).sort();
   const perHarness: WrappedWindow["perHarness"] = {};
   for (const harness of harnessIds) {
-    const days = [...tokenCells, ...sessionCells]
-      .filter((c) => c.harness === harness)
-      .map((c) => c.day)
-      .sort();
-    perHarness[harness] = { firstDay: days[0]!, lastDay: days.at(-1)! };
+    perHarness[harness] = [
+      ...new Set(used.filter((c) => c.harness === harness).map((c) => c.day)),
+    ].sort();
   }
   return {
     report: report.window,
@@ -140,21 +147,23 @@ const modelsOf = ({ tokenCells, prices, sum }: WrappedState) => {
   const unpricedModels: string[] = [];
   let usd = 0;
   let unpricedTokens = 0;
-  for (const [model, cells] of groupBy(tokenCells, (c) => c.model)) {
+  for (const [model, cells] of groupBy(tokenCells, (c) => modelKey(c.model))) {
     const own = sumTokens(cells);
-    const priced = prices.models[model] !== undefined;
-    const modelUsd = priced
-      ? round(
-          cells.reduce((a, c) => a + cellUsd(c, prices)!, 0),
-          2,
-        )
-      : undefined;
+    let spend: number | undefined;
+    for (const cell of cells) {
+      const cost = cellUsd(cell, prices);
+      if (cost === undefined) {
+        unpricedTokens += totalOf(cell);
+      } else {
+        spend = (spend ?? 0) + cost;
+        unpricedTokens += cell.unsplit ?? 0;
+      }
+    }
+    const modelUsd = spend === undefined ? undefined : round(spend, 2);
     if (modelUsd === undefined) {
-      unpricedTokens += own.tokens;
       unpricedModels.push(model);
     } else {
       usd += modelUsd;
-      unpricedTokens += own.unsplit;
     }
     models.push({
       model,
@@ -170,7 +179,7 @@ const modelsOf = ({ tokenCells, prices, sum }: WrappedState) => {
         cacheWrite5m: own.cacheWrite5m,
         cacheWrite1h: own.cacheWrite1h,
       },
-      priced,
+      priced: modelUsd !== undefined,
       ...(modelUsd === undefined ? {} : { usd: modelUsd }),
     });
   }
@@ -236,7 +245,7 @@ const daysOf = ({ tokenCells, sessionCells }: WrappedState) => {
       mix.set(cell.day, split);
     }
     add(split.h, cell.harness, tokens);
-    add(split.m, cell.model, tokens);
+    add(split.m, modelKey(cell.model), tokens);
   }
   for (const cell of sessionCells) {
     const entry = dayOf(cell.day);
@@ -317,7 +326,7 @@ const doctorOf = (
   const readTokens = new Map<string, number>();
   for (const cell of tokenCells) {
     if (cell.thread === "main") add(mainRequests, cell.harness, cell.requests);
-    const price = prices.models[cell.model];
+    const price = priceOf(cell.model, prices);
     if (price) {
       add(readUsd, cell.harness, cell.cacheRead * price.cacheRead);
       add(readTokens, cell.harness, cell.cacheRead);

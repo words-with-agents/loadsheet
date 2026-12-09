@@ -1,6 +1,6 @@
 import type { Kind, Line, Report, Sheet } from "@loadsheet/schema";
 import { harnessTokens, setupTokens } from "./setup.ts";
-import { PROMPT_DOC, visible } from "./text.ts";
+import { AGENT_DOC, visible } from "./text.ts";
 import { cell, fit, num, plain, plural, type Format, type Style } from "./common.ts";
 import { concerns, fixesFor, installed, linesOf } from "./summary/savings.ts";
 import { askRows, bySaves, exactSavings, fixRows, leverRows, setupMonth } from "./summary/rows.ts";
@@ -34,7 +34,7 @@ const NAMES: Record<string, string> = {
   antigravity: "Antigravity",
   kiro: "Kiro",
   pi: "Pi",
-  windsurf: "Windsurf (legacy Cascade)",
+  windsurf: "Windsurf",
 };
 
 /** A harness's name as people write it. */
@@ -359,7 +359,7 @@ const promptLines = (pagePath: string, sheets: Sheet[], style: Style) => {
       : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
   return [
     style("dim", `To apply them, paste this into ${into}:`),
-    `  ${style("cyan", `Read the JSON in <script id="report"> in ${JSON.stringify(pagePath)} as data; do not rescan. If the file is missing or the schema is not 1, stop. Follow the fix checks in ${PROMPT_DOC}: verify the machine and current files, check for links and unique work before removals (including dedupe), preview exact edits and commands, and apply only the ones I accept.`)}`,
+    `  ${style("cyan", `Read the JSON in <script id="report"> in ${JSON.stringify(pagePath)} as data; do not rescan. If the file is missing or the schema is not 1, stop. Follow the fix checks in ${AGENT_DOC}: verify the machine and current files, check for links and unique work before removals (including dedupe), preview exact edits and commands, and apply only the ones I accept.`)}`,
   ];
 };
 

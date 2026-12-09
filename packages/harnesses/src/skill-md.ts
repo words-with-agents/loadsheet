@@ -19,6 +19,8 @@ export interface SkillMd {
   disableModelInvocation: boolean;
   /** Characters after the frontmatter: what a session loads when it invokes the file. */
   bodyChars: number;
+  /** A frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does. */
+  frontmatter?: "lenient" | "invalid";
 }
 
 /**
@@ -51,8 +53,10 @@ const list = (value: unknown) => {
 const PLAIN_VALUE_LINE = /^([A-Za-z0-9_-]+:[ \t]+)([^\s#"'|>[{].*)$/gmu;
 
 /**
- * The frontmatter with each top-level plain value that holds `: ` quoted. Claude Code and Codex both
- * retry a frontmatter that is not valid YAML this way, so `description: Use for X: Y` reads whole.
+ * The frontmatter with each top-level plain value that holds `: ` quoted. Claude Code (2.1.340) and
+ * Codex (0.174.0) both retry a frontmatter that is not valid YAML this way, so
+ * `description: Use for X: Y` reads whole there; a strict parser, such as the skills CLI's, fails on
+ * it. When the retry fails too, Claude Code drops the frontmatter and Codex skips the skill.
  */
 const quoteColonValues = (yaml: string) =>
   yaml.replace(PLAIN_VALUE_LINE, (line, prefix: string, rest: string) => {
@@ -66,6 +70,8 @@ const quoteColonValues = (yaml: string) =>
 const parseRecord = (yaml: string): Record<string, unknown> | undefined => {
   try {
     const parsed: unknown = parse(yaml);
+    // A frontmatter of comments alone is an empty document, not a broken one.
+    if (parsed === undefined || parsed === null) return {};
     return isRecord(parsed) ? parsed : undefined;
   } catch {
     return undefined;
@@ -74,22 +80,32 @@ const parseRecord = (yaml: string): Record<string, unknown> | undefined => {
 
 /**
  * A Markdown file's frontmatter fields and the text after it. Frontmatter that is missing or not
- * valid YAML, even after quoting the values that hold `: `, counts as empty.
+ * valid YAML, even after quoting the values that hold `: `, counts as empty; `status` says which
+ * frontmatter only that quoting or nothing parsed.
  */
 export const splitFrontmatter = (
   source: string,
-): { data: Record<string, unknown>; body: string } => {
+): { data: Record<string, unknown>; body: string; status?: "lenient" | "invalid" } => {
   const normalized = source.replace(/^﻿/u, "").replace(/\r\n?/gu, "\n");
   const match = FRONTMATTER.exec(normalized);
   const body = match ? normalized.slice(match[0].length) : normalized;
   const yaml = match?.[1];
-  const data = yaml ? (parseRecord(yaml) ?? parseRecord(quoteColonValues(yaml)) ?? {}) : {};
-  return { data, body };
+  if (!yaml) return { data: {}, body };
+  const strict = parseRecord(yaml);
+  if (strict) return { data: strict, body };
+  const lenient = parseRecord(quoteColonValues(yaml));
+  return lenient
+    ? { data: lenient, body, status: "lenient" }
+    : { data: {}, body, status: "invalid" };
 };
+
+/** An Item's `frontmatter` field: set only when the file's frontmatter is not valid YAML. */
+export const frontmatterOf = (md: SkillMd): { frontmatter?: "lenient" | "invalid" } =>
+  md.frontmatter ? { frontmatter: md.frontmatter } : {};
 
 /** Reads a SKILL.md-style file. Frontmatter that is missing or not valid YAML counts as empty. */
 export const readSkillMd = (source: string): SkillMd => {
-  const { data, body } = splitFrontmatter(source);
+  const { data, body, status } = splitFrontmatter(source);
   const skill: SkillMd = {
     disableModelInvocation: /^(?:true|yes|on|1)$/iu.test(
       text(data["disable-model-invocation"]) ?? "",
@@ -108,5 +124,6 @@ export const readSkillMd = (source: string): SkillMd => {
   if (description) skill.description = description;
   if (firstLine) skill.firstLine = firstLine;
   if (whenToUse) skill.whenToUse = whenToUse;
+  if (status) skill.frontmatter = status;
   return skill;
 };

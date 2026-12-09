@@ -3,8 +3,9 @@ import type { Fix } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-const doc = read("../../../apps/site/content/docs/guide/fixes.md");
-const prompt = /```text\n([\s\S]*?)```/u.exec(doc)?.[1] ?? "";
+const prompt = read("../../../apps/site/content/docs/agent.md");
+const ONE_LINE =
+  "Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.";
 
 // Typed so that an action added to or taken from the schema's Fix fails the typecheck here.
 const ACTIONS: Record<Fix["action"], true> = {
@@ -36,14 +37,21 @@ const keyFamilies = () => {
   return [...families];
 };
 
-describe("the agent prompt in the fixes guide", () => {
-  it("is linked from the README", () => {
+describe("the agent page", () => {
+  it("is the page the prompt fetches", () => {
+    expect(prompt).toContain("https://loadsheet.dev/docs/agent.md");
+  });
+
+  it("is fetched by the one-line prompt in the fixes guide and the README", () => {
+    expect(read("../../../apps/site/content/docs/guide/fixes.md")).toContain(
+      `\`\`\`text\n${ONE_LINE}\n\`\`\``,
+    );
+    expect(read("../../../README.md")).toContain(ONE_LINE);
     expect(read("../../../README.md")).toContain("loadsheet.dev/docs/guide/fixes#the-prompt");
   });
 
-  it("holds a prompt short enough to paste", () => {
+  it("runs the CLI for the Report", () => {
     expect(prompt).toContain("npx loadsheet --json");
-    expect(prompt.split("\n").length).toBeLessThanOrEqual(60);
   });
 
   it("names every action a Fix can have", () => {

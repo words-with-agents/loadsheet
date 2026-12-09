@@ -42,7 +42,8 @@ import { agentLocations, vscodeDataDirs } from "./locations.ts";
 import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { filesKey } from "./path.ts";
-import { readSkillMd } from "./skill-md.ts";
+import { datedPrompt } from "./dated-prompt.ts";
+import { frontmatterOf, readSkillMd } from "./skill-md.ts";
 
 const HARNESS = "copilot-chat";
 
@@ -133,11 +134,13 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       digest: await sha256(source),
       chars: { listed: 0, body: md.bodyChars },
       modelInvocable: false,
+      ...datedPrompt(source),
+      ...frontmatterOf(md),
     });
   }
 
   // Custom agents: `~/.copilot/agents`, `~/.claude/agents`, and the profile's `*.agent.md` and
-  // older `*.chatmode.md`.
+  // `*.chatmode.md`, which VS Code reads as agent files too (`promptFileLocations.ts`).
   for (const folder of folders(settings, "chat.agentFilesLocations", [
     "~/.copilot/agents",
     "~/.claude/agents",

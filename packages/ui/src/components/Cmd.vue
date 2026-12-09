@@ -7,8 +7,12 @@ defineProps<{ fix: FixView }>();
 </script>
 
 <template>
-  <div class="cmd" :data-type="fix.type">
-    <code v-if="fix.type === 'cmd'" :title="fix.text"
+  <div
+    class="cmd"
+    :data-type="fix.type"
+    :data-compact="fix.type !== 'ask' || fix.hasCommand || undefined"
+  >
+    <code v-if="fix.type === 'cmd'"
       ><span class="pr" aria-hidden="true">$</span>{{ fix.text }}</code
     >
     <code v-else-if="fix.type === 'set'"
@@ -18,11 +22,7 @@ defineProps<{ fix: FixView }>();
     <CopyButton
       :text="fix.text"
       :label="
-        fix.type === 'cmd'
-          ? 'Copy command'
-          : fix.type === 'set'
-            ? 'Copy setting'
-            : 'Copy prompt for your agent'
+        fix.type === 'cmd' ? 'Copy command' : fix.type === 'set' ? 'Copy setting' : 'Copy request'
       "
     />
   </div>

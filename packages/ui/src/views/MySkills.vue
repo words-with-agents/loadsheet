@@ -269,7 +269,9 @@ useEventListener("keydown", slash);
       </div>
 
       <StateBox v-if="!found.length" :title="`No skill mentions “${st.q.trim()}”`">
-        Search looks through each skill’s name, description and SKILL.md.
+        Search looks through each skill’s name{{
+          mains.state === "ok" ? ", description and SKILL.md" : " and description"
+        }}.
         <template #actions>
           <button type="button" data-slot="button" data-size="sm" @click="clearSearch">
             Clear search
@@ -357,8 +359,11 @@ useEventListener("keydown", slash);
             <tr v-if="visible.length > shown.length" class="sk-more">
               <td :colspan="counted ? 6 : 4">
                 <button type="button" class="more-b" @click="st.show += 80">
-                  Show {{ Math.min(80, visible.length - shown.length) }} more of
-                  {{ visible.length - shown.length }}
+                  Show {{ Math.min(80, visible.length - shown.length) }} more<template
+                    v-if="visible.length - shown.length > 80"
+                  >
+                    of {{ visible.length - shown.length }}</template
+                  >
                 </button>
               </td>
             </tr>

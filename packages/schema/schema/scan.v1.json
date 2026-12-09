@@ -118,41 +118,48 @@
               "usage": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "cacheTtl": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "turns": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "hours": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "tools": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "limits": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               }
             },
-            "required": ["listing", "modelUse", "userUse", "instructions", "mcp", "tokens"],
+            "required": [
+              "listing",
+              "modelUse",
+              "userUse",
+              "instructions",
+              "mcp",
+              "tokens",
+              "usage",
+              "cacheTtl",
+              "turns",
+              "hours",
+              "tools",
+              "limits"
+            ],
             "description": "How well each signal is provided."
           },
           "contextWindow": {
@@ -211,6 +218,14 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "The context size in tokens at which the harness compacts on its own."
+              },
+              "skillOverrides": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none."
               }
             },
             "required": [],
@@ -260,6 +275,32 @@
         "description": "What one harness on one machine could tell."
       },
       "description": "What each harness on this machine could tell."
+    },
+    "rejectedSkills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "harness": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The harness id."
+          },
+          "item": {
+            "type": "string",
+            "pattern": "^(skill|instructions|mcp|subagent|memory):(?!\\s*(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:[\\\\/])).+$",
+            "description": "The skill's id, named by its folder."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+(?:[uU][sS][eE][rR][sS]|[dD][oO][cC][uU][mM][eE][nN][tT][sS] [aA][nN][dD] [sS][eE][tT][tT][iI][nN][gG][sS])(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+))",
+            "description": "The skill folder."
+          }
+        },
+        "required": ["harness", "item", "path"]
+      },
+      "description": "Skills rejected for invalid YAML, separate from the installed inventory."
     },
     "items": {
       "type": "array",
@@ -358,6 +399,11 @@
             "type": "string",
             "description": "A skill's or subagent's description, the text the harness lists for it; absent for other kinds."
           },
+          "frontmatter": {
+            "enum": ["lenient", "invalid"],
+            "type": "string",
+            "description": "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing."
+          },
           "memory": {
             "type": "object",
             "properties": {
@@ -400,6 +446,28 @@
             },
             "required": ["lines", "bytes", "files", "stale"],
             "description": "A memory index's size and its folder's, as counts; absent for other kinds."
+          },
+          "dated": {
+            "type": "object",
+            "properties": {
+              "pressure": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as \"be extra careful\"."
+              },
+              "scaffolds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Reasoning scaffolds: \"think step by step\", \"show your reasoning\", `<scratchpad>` tags, word caps."
+              },
+              "fossils": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits."
+              }
+            },
+            "required": ["pressure", "scaffolds", "fossils"],
+            "description": "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds."
           }
         },
         "required": [

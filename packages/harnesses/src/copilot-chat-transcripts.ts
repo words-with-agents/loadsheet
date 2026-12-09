@@ -70,7 +70,8 @@ interface ChatRequest {
 export interface CopilotChatState {
   /** False once the file's first line is not a chat session's. */
   valid?: boolean;
-  day?: Day;
+  /** Whether a request has started the session: VS Code saves one for each chat it opens. */
+  started?: boolean;
   project?: string;
   threadId?: string;
   /** The requests' hashed ids, by index. */
@@ -307,6 +308,10 @@ const whole = (state: CopilotChatState, index: number, value: unknown): Fact[] =
     };
     state.requests[id] = request;
     if (state.at === undefined || start.ms > state.at) state.at = start.ms;
+    if (!state.started) {
+      state.started = true;
+      facts.push(...sessionStart(start.day, VIA, projectOf(state)));
+    }
     if (!request.system) facts.push(...turnStart(start, VIA, projectOf(state)));
   }
   // The result names the model the tokens after it are counted under.
@@ -354,7 +359,7 @@ const provisionalUsage = (state: CopilotChatState): Fact[] =>
   });
 
 /**
- * VS Code's chat session log, one file per session. The session counts once, from its first line;
+ * VS Code's chat session log, one file per session. The session counts once, from its first request;
  * a request is a turn unless VS Code started it, timed to when its response settled and
  * interrupted when cancelled; its tool calls count under their tool ids, an MCP server's as
  * `mcp:<server>`, and a subagent's on the subagent thread.
@@ -382,13 +387,9 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
         return [];
       }
       state.valid = true;
-      state.day = start.day;
       state.threadId = threadHash(session.sessionId);
       state.project = projectOfUri(session.workingDirectory, place);
-      return [
-        ...sessionStart(start.day, VIA, state.project),
-        ...requests(state, 0, session.requests),
-      ];
+      return requests(state, 0, session.requests);
     }
     if (state.valid === undefined) state.valid = false;
     if (!state.valid || !Array.isArray(entry.k)) return [];

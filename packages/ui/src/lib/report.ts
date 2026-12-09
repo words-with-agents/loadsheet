@@ -98,7 +98,7 @@ const HARNESS: Record<string, string> = {
   antigravity: "Antigravity",
   kiro: "Kiro",
   pi: "Pi",
-  windsurf: "Windsurf (legacy Cascade)",
+  windsurf: "Windsurf",
 };
 export const harnessName = (h: string) => HARNESS[h] ?? h;
 
@@ -202,17 +202,20 @@ const RULE: Record<string, string> = {
   "dead-pack": "Unused pack",
   duplicate: "Installed twice",
   "heavy-instructions": "Long instructions",
+  "dated-prompt": "Prompt written for older models",
   "heavy-memory": "Long memory index",
   "stale-memory": "Stale memories",
   "heavy-skill": "Long skill loaded often",
   "oversized-subagent": "Large subagent context",
   "pull-waiting": "Woken by pull requests",
   "idle-mcp": "MCP never called",
-  "harness-mismatch": "Agent you don't use",
+  "harness-mismatch": "Agent you rarely use",
   drift: "Differs between machines",
   "short-history": "Short history",
   "cache-ttl": "Prompt cache lasts 5 minutes",
   "cache-off": "Prompt cache unused",
+  "unparsed-frontmatter": "Frontmatter is not valid YAML",
+  "dead-override": "Overrides for unobserved skills",
 };
 /** A rule a newer loadsheet added still reads as words. */
 const ruleName = (rule: string) =>
@@ -234,6 +237,8 @@ export function evidence(f: Finding, r: Report): string {
       return `Listed in ${n("sessions")} sessions. Never used, by the model or by you.`;
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
+    case "dated-prompt":
+      return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;
     case "heavy-memory":
       if (e.oversizedBytes !== undefined)
         return `Up to ${n("oversizedBytes")} bytes on disk. Lines and characters were not measured for indexes over the read cap. Session loads are not verified.`;
@@ -260,7 +265,7 @@ export function evidence(f: Finding, r: Report): string {
     case "duplicate":
       return `${n("copies")} copies installed, and every session lists each one.`;
     case "harness-mismatch":
-      return "Installed for a coding agent (harness) you have no sessions with.";
+      return "Installed for a coding agent with too few sessions on the affected machines in this report's window.";
     case "short-history":
       if (e.retentionDays !== undefined)
         return `Claude Code deletes transcripts after ${n("retentionDays")} days, so history stops at ${n("days")} days.`;
@@ -269,6 +274,18 @@ export function evidence(f: Finding, r: Report): string {
       return `${Math.round(((e.cacheWrite5m ?? 0) / (e.cacheWrite || 1)) * 100)}% of cache writes lasted 5 minutes${f.via ? ` in ${f.via} sessions` : ""}. An estimated ${n("cacheRewrite")} tokens had a chance of reuse with a longer cache.`;
     case "cache-off":
       return `${n("sessions")} sessions sent ${n("tokens")} tokens, and no request read the prompt cache.`;
+    case "unparsed-frontmatter": {
+      const guidance = e.invalid
+        ? "Invalid YAML frontmatter. Correct the YAML in the Markdown file, quoting values that contain a colon followed by a space."
+        : "Claude Code and Codex read its frontmatter only after quoting values that hold `: `; strict parsers skip it.";
+      const locations = (f.frontmatterFiles ?? []).map(({ path, machine, harness, status }) => {
+        const where = machine ? `${harnessName(harness)} on ${machine}` : harnessName(harness);
+        return `${path} (${where}; ${status === "invalid" ? "invalid YAML" : "needs lenient parsing"})`;
+      });
+      return [guidance, ...locations].join(" ");
+    }
+    case "dead-override":
+      return `loadsheet did not see ${findingName(f)}. Check whether it belongs to a project before changing its skillOverrides entry.`;
     default:
       return Object.entries(e)
         .map(([k, v]) => `${k} ${fmt(v)}`)
@@ -283,7 +300,8 @@ export function evidence(f: Finding, r: Report): string {
 export type FixView =
   | { type: "cmd"; text: string }
   | { type: "set"; text: string; file: string }
-  | { type: "ask"; text: string };
+  | { type: "ask"; text: string; hasCommand?: boolean };
+/** @internal */
 export function fixView(
   f: Finding,
   r: Report,
@@ -293,6 +311,7 @@ export function fixView(
   if (f.rule === "stale-memory" && x.action === "shorten")
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index by removing only references to notes the archive command reports as moved. To locate it, run: ${x.run}`
         : `Shorten ${x.path} by removing only references to notes the archive command reports as moved`,
@@ -325,6 +344,7 @@ export function fixView(
         : `${fmt(maxLines)} lines and ${fmt(maxChars)} characters`;
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index to under ${limits}. To locate it, run: ${x.run}`
         : `Shorten ${x.path} to under ${limits}`,
@@ -371,9 +391,9 @@ export function fixViews(finding: Finding, report: Report): FixView[] {
 }
 
 /** The fix as one line for a person or an agent. */
-function fixLine(f: Finding, r: Report, fix: Fix | undefined = f.fixes[0]) {
+function fixLine(f: Finding, r: Report, fix: Fix) {
   const view = fixView(f, r, fix);
-  if (!view || !fix) return "";
+  if (!view) return "";
   return view.type === "set" ? `Set ${view.text} in ${fix.path}` : view.text;
 }
 
@@ -402,22 +422,13 @@ const WHY: Record<string, string> = {
   "pull-waiting": "Each update of a watched pull request wakes the agent and starts a paid turn.",
   "idle-mcp":
     "Every session that loads the server pays for its tool list, and the model never called it.",
-  "harness-mismatch": "It is installed for an agent you don't run, so it only adds clutter.",
+  "harness-mismatch": "The install adds clutter where the agent sees little or no use.",
   drift: "The copies differ, so the agent behaves differently depending on the machine.",
   "short-history": "The checks that judge use need about a month of sessions to be fair.",
   "cache-ttl":
     "A 5-minute prompt cache can expire between your messages, so the agent pays again to write the same context.",
   "cache-off": "Without the prompt cache, every request pays full price for the whole context.",
 };
-
-/** A finding's fixes as lines for an agent, each led by its machines when there are several. */
-function fixLines(f: Finding, r: Report): string[] {
-  if (f.rule === "expensive-description") return fixViews(f, r).map((view) => view.text);
-  if (f.rule === "heavy-memory" || f.rule === "stale-memory")
-    return f.fixes.map((fix) => `${fix.machine ? `On ${fix.machine}: ` : ""}${fixLine(f, r, fix)}`);
-  const machines = list(f.fixes.flatMap((fix) => (fix.machine ? [fix.machine] : [])));
-  return [`${f.fixes.length > 1 && machines ? `On ${machines}: ` : ""}${fixLine(f, r)}`];
-}
 
 /** What was found and why it matters, in one line: the rule, the item, the numbers and the reason. */
 function foundLine(f: Finding, r: Report): string {
@@ -427,30 +438,64 @@ function foundLine(f: Finding, r: Report): string {
 }
 
 /**
-  One prompt for the whole report, to paste into an agent: it asks for a short grilling round, a few questions at most,
-  each with the one fix the agent recommends and why, then applies what I keep. Every finding follows with its
-  recommended fix.
+  One prompt for the supplied findings, with a short approval round and every recommended action.
 */
 export function agentPrompt(fs: Finding[], r: Report): string {
-  const items = fs.flatMap((finding) =>
-    finding.fixes.length ? [{ finding, fixes: fixLines(finding, r) }] : [],
-  );
-  const count = items.reduce((sum, { fixes }) => sum + fixes.length, 0);
+  const findings = fs.filter((finding) => finding.fixes.length);
+  const changes = new Map<
+    string,
+    { line: string; target: string; machine?: string; findings: Set<number> }
+  >();
+  findings.forEach((finding, index) => {
+    for (const fix of finding.fixes) {
+      const line = fixLine(finding, r, fix);
+      if (!line) continue;
+      const target =
+        (finding.rule === "expensive-description" && managedSource(fix)?.source) || fix.path;
+      const key = JSON.stringify([line, target, fix.machine]);
+      const change = changes.get(key) ?? {
+        line,
+        target,
+        machine: fix.machine,
+        findings: new Set(),
+      };
+      change.findings.add(index);
+      changes.set(key, change);
+    }
+  });
+  const shared = new Map<string, { line: string; findings: Set<number>; machines: string[] }>();
+  for (const { line, target, machine, findings: matches } of changes.values()) {
+    const key = JSON.stringify([line, target, Boolean(machine), [...matches]]);
+    const change = shared.get(key) ?? { line, findings: matches, machines: [] };
+    if (machine) change.machines.push(machine);
+    shared.set(key, change);
+  }
+  const recommendations = findings.map((): string[] => []);
+  let sharedNumber = 0;
+  for (const { line, findings: matches, machines } of shared.values()) {
+    const [first, ...others] = matches;
+    if (first === undefined) continue;
+    const label = others.length ? `[A${++sharedNumber}] ` : "";
+    const scope = machines.length ? `On ${list(machines)}: ` : "";
+    recommendations[first]!.push(`${label}${scope}${line}`);
+    for (const index of others)
+      recommendations[index]!.push(`Same action as ${label.trimEnd()} under finding ${first + 1}.`);
+  }
   return [
-    `loadsheet found ${plural(count, "fix", "fixes")} in my agent setup. Walk me through them, then apply the ones I accept.`,
+    `loadsheet found ${plural(shared.size, "fix", "fixes")} in my agent setup. Walk me through them, then apply the ones I accept.`,
     "",
     "How to do it:",
     "1. Group the findings below into a few questions, five at most, putting similar findings in one. Don't ask about each finding alone.",
-    '2. Put every question in one message. Under each, name the one fix you recommend and say why. Word it so that "yes" accepts your recommendation.',
-    "3. I answer each with keep, skip or change. Ask nothing else, and wait for my answers.",
-    "4. Apply only what I accepted, show each change before you make it, and tell me what changed. Leave what I skipped as it is.",
+    "2. Put every question in one message. Give one recommendation per question and say why. List every action and its target in that recommendation, including dependent edits. Keep actions that depend on each other in the same question, and list shared actions only once.",
+    "3. I answer each with keep, skip or change. Wait for my answers. If I ask for a change, show the revised actions and wait for me to accept them.",
+    "4. Apply only what I accepted, show each change before you make it, and tell me what changed. Leave what I skipped as it is. Get approval before adding any action that was not accepted.",
     "",
     "A skill, pack or file that an installer manages (skills, fleetrc, a plugin) is changed in its source, or with the installer's own command, not by editing the installed copy: the installer's next update would overwrite that edit. Each fix below already says where.",
     "",
     "Findings:",
-    ...items.map(
-      ({ finding, fixes }, index) =>
-        `${index + 1}. ${foundLine(finding, r)}\n${fixes.map((line) => `   Recommended fix: ${line}`).join("\n")}`,
+    ...findings.map(
+      (finding, index) =>
+        `${index + 1}. ${foundLine(finding, r)}\n${recommendations[index]!.map((line) => `   Recommended fix: ${line}`).join("\n")}`,
     ),
   ].join("\n");
 }
@@ -458,6 +503,10 @@ export function agentPrompt(fs: Finding[], r: Report): string {
 /** Findings about one harness: those that name it, and those that name none. */
 const findingsOn = (r: Report, harness: string) =>
   r.findings.filter((f) => !f.where.length || f.where.some((w) => w.harness === harness));
+export const isFix = (f: Finding) =>
+  f.level !== "info" && (f.fixes.length > 0 || f.rule === "unparsed-frontmatter");
+export const hasOverrideNotes = (r: Report, harness: string) =>
+  findingsOn(r, harness).some((f) => f.rule === "dead-override");
 /** What a person can act on in one harness, biggest saving first. */
 export const fixesOn = (r: Report, harness: string) =>
   findingsOn(r, harness)
@@ -471,7 +520,7 @@ export const fixesOn = (r: Report, harness: string) =>
           }
         : finding,
     )
-    .filter((f) => f.level !== "info" && f.fixes.length)
+    .filter(isFix)
     .sort((a, b) => saved(b) - saved(a));
 export const saved = (f: Finding) => f.savesTokens?.value ?? 0;
 export const saves = (fs: Finding[]) => fs.reduce((n, f) => n + saved(f), 0);
@@ -503,9 +552,13 @@ export function coverage(r: Report): string[] {
           : "not enough sessions yet."
       }`,
     );
-  for (const f of r.findings.filter((f) => f.level === "info"))
-    out.push(
-      `${f.where[0] ? `${harnessName(f.where[0].harness)} on ${f.where[0].machine}: ` : ""}${evidence(f, r)}`,
-    );
+  for (const f of r.findings.filter((f) => f.level === "info")) {
+    const first = f.where[0];
+    const machines =
+      f.rule === "dead-override" ? list(f.where.map((where) => where.machine)) : first?.machine;
+    const prefix =
+      first && !f.frontmatterFiles?.length ? `${harnessName(first.harness)} on ${machines}: ` : "";
+    out.push(`${prefix}${evidence(f, r)}`);
+  }
   return out;
 }

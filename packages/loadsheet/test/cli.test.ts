@@ -15,9 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROMPT_DOC } from "@loadsheet/core";
-import { defaultCacheDir } from "@loadsheet/kit/node";
-import { parseReport, parseScan } from "@loadsheet/schema";
+import { buildReport, PROMPT_DOC, renderText } from "@loadsheet/core";
+import { harnesses } from "@loadsheet/harnesses";
+import { defaultCacheDir, scanMachine } from "@loadsheet/kit/node";
+import { parseReport, parseScan, resolveConfig, shareableReport } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
 
@@ -458,6 +459,105 @@ describe("loadsheet (this machine)", () => {
       expect(result.stderr).toContain("fix: Run `loadsheet --help`");
     },
   );
+});
+
+it("diagnoses rejected Codex YAML and leaves unobserved project overrides alone", async () => {
+  const home = mkdtempSync(join(tmpdir(), "loadsheet-diagnostics-"));
+  try {
+    const codexSkill = join(home, ".codex", "skills", "broken-codex");
+    const project = join(home, "site");
+    const projectSkill = join(project, ".claude", "skills", "project-only");
+    mkdirSync(codexSkill, { recursive: true });
+    mkdirSync(projectSkill, { recursive: true });
+    writeFileSync(join(codexSkill, "SKILL.md"), `---\ndescription: [unclosed ${CANARY}\n---\n`);
+    writeFileSync(join(projectSkill, "SKILL.md"), "---\ndescription: A project skill\n---\n");
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(
+      join(home, ".claude", "settings.json"),
+      '{"skillOverrides":{"project-only":"off"}}',
+    );
+    const now = new Date("2026-12-09T12:00:00Z");
+    const scan = parseScan(
+      await scanMachine({
+        harnesses,
+        now,
+        days: 30,
+        tool: "loadsheet@test",
+        place: { home, cwd: project, env: {} },
+        cacheDir: false,
+      }),
+    );
+    expect(scan.rejectedSkills).toEqual([
+      { harness: "codex", item: "skill:broken-codex", path: "~/.codex/skills/broken-codex" },
+    ]);
+    expect(JSON.stringify(scan)).not.toContain(CANARY);
+    const report = parseReport(
+      buildReport({
+        scans: [scan],
+        config: resolveConfig(),
+        now,
+        tool: "loadsheet@test",
+      }),
+    );
+    expect(JSON.stringify(report)).not.toContain(CANARY);
+    expect(report.sheet.flatMap((sheet) => sheet.lines.map((line) => line.item))).not.toContain(
+      "skill:broken-codex",
+    );
+    expect(
+      report.findings.find((finding) => finding.rule === "unparsed-frontmatter"),
+    ).toMatchObject({
+      item: "skill:broken-codex",
+      level: "fix",
+      where: [{ harness: "codex" }],
+      evidence: { files: 1, invalid: 1 },
+      fixes: [],
+    });
+    expect(report.findings.find((finding) => finding.rule === "dead-override")).toMatchObject({
+      item: "skill:project-only",
+      level: "info",
+      fixes: [],
+    });
+    const validCopy = join(home, ".agents", "skills", "broken-codex");
+    mkdirSync(validCopy, { recursive: true });
+    writeFileSync(join(validCopy, "SKILL.md"), "---\ndescription: A valid skill\n---\n");
+    const withBoth = parseScan(
+      await scanMachine({
+        harnesses,
+        now,
+        days: 30,
+        tool: "loadsheet@test",
+        place: { home, cwd: project, env: {} },
+        cacheDir: false,
+      }),
+    );
+    const both = parseReport(
+      buildReport({
+        scans: [withBoth],
+        config: resolveConfig(),
+        now,
+        tool: "loadsheet@test",
+      }),
+    );
+    const codex = both.sheet.find((sheet) => sheet.harness === "codex");
+    expect(codex?.lines.find((line) => line.item === "skill:broken-codex")?.path).toBe(
+      "~/.agents/skills/broken-codex",
+    );
+    const finding = both.findings.find((finding) => finding.rule === "unparsed-frontmatter");
+    expect(finding?.frontmatterFiles).toEqual([
+      {
+        machine: withBoth.machine,
+        harness: "codex",
+        path: "~/.codex/skills/broken-codex",
+        status: "invalid",
+      },
+    ]);
+    expect(renderText(both)).toContain(
+      `~/.codex/skills/broken-codex (${withBoth.machine}, codex; invalid YAML)`,
+    );
+    expect(JSON.stringify(shareableReport(both))).not.toContain("~/.codex/skills/broken-codex");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // An invented home whose Report holds a fix of each kind an agent applies: a command to run, a key

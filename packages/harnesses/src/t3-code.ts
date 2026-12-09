@@ -27,9 +27,9 @@
 // thread's `tokenUsage` is the context's size at its last turn, which does not sum, and some
 // providers leave it out. `inputTokens` holds `cachedInputTokens` and `cacheCreationTokens`, and
 // `outputTokens` holds `reasoningTokens`. T3 records usage once per turn, so a turn counts as one
-// request. Subagents (including legacy parent-only lineage) count under their parent; forks
-// count separately. Compactions are `compaction` turn items. A thread's project is its worktree,
-// else its project's workspace root.
+// request. Subagents, including those whose lineage names only a parent, count under their
+// parent; forks count separately. Compactions are `compaction` turn items. A thread's project is
+// its worktree, else its project's workspace root.
 //
 // Each provider turn is a turn, with or without usage, keyed by the day and hour it started; one
 // with both stamps is timed, and one whose status is `interrupted` was stopped by the user.

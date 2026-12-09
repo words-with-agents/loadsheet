@@ -1,7 +1,16 @@
-import { parseReport, type Fix } from "@loadsheet/schema";
+import { parseReport, type Finding, type Fix } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import example from "../../../examples/report.example.json";
-import { agentPrompt, evidence, fixesOn, fixView, fixViews } from "../src/lib/report";
+import {
+  agentPrompt,
+  coverage,
+  evidence,
+  findingName,
+  fixesOn,
+  fixView,
+  fixViews,
+  hasOverrideNotes,
+} from "../src/lib/report";
 
 describe("the fix for a heavy memory index", () => {
   const report = parseReport(example);
@@ -38,6 +47,7 @@ describe("the fix for a heavy memory index", () => {
     const view = fixView({ ...finding, fixes: [fix] }, report);
     expect(view).toEqual({
       type: "ask",
+      hasCommand: true,
       text: `Shorten the memory index to under 30 lines and 4,000 characters. To locate it, run: ${fix.run}`,
     });
   });
@@ -106,6 +116,41 @@ it("copies each memory command with its own machine, including the stale index e
     ]);
     expect(labeled[2]).toContain("Shorten");
   }
+});
+
+it("lists shared changes once without widening their machine scope", () => {
+  const report = parseReport(example);
+  const budget: Fix = {
+    action: "set",
+    path: "~/.claude/settings.json",
+    set: { key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET", value: "71181" },
+  };
+  const hidden = (machines: string[][]) =>
+    report.findings
+      .filter((f) => f.rule === "invisible-skill")
+      .map((f, index) => ({
+        ...f,
+        fixes: machines[index]!.map((machine) => ({ ...budget, machine })),
+      }));
+  const lines = (machines: string[][]) =>
+    agentPrompt(hidden(machines), report)
+      .split("\n")
+      .filter((line) => line.startsWith("   Recommended fix: "));
+  const set = "Set env.SLASH_COMMAND_TOOL_CHAR_BUDGET: 71181 in ~/.claude/settings.json";
+  expect(lines([["laptop", "server"], ["laptop"]])).toEqual([
+    `   Recommended fix: [A1] On laptop: ${set}`,
+    `   Recommended fix: On server: ${set}`,
+    "   Recommended fix: Same action as [A1] under finding 1.",
+  ]);
+  expect(
+    lines([
+      ["laptop", "server"],
+      ["laptop", "server"],
+    ]),
+  ).toEqual([
+    `   Recommended fix: [A1] On laptop and server: ${set}`,
+    "   Recommended fix: Same action as [A1] under finding 1.",
+  ]);
 });
 
 describe("the fix for a long skill description", () => {
@@ -206,7 +251,7 @@ describe("the fix for a long skill description", () => {
   });
 });
 
-describe("the one prompt for the whole report", () => {
+describe("the one prompt for the selected agent's report", () => {
   const report = parseReport(example);
   const fixable = report.findings.filter((f) => f.fixes.length);
   const prompt = agentPrompt(fixable, report);
@@ -218,8 +263,11 @@ describe("the one prompt for the whole report", () => {
     const steps = head.split("\n").filter((line) => /^\d\. /u.test(line));
     expect(steps).toHaveLength(4);
     expect(steps[1]).toContain("recommend");
+    expect(steps[1]).toContain("every action and its target");
+    expect(steps[1]).toContain("dependent edits");
     expect(steps[2]).toMatch(/keep, skip or change/u);
     expect(steps[3]).toMatch(/Apply only what I accepted/u);
+    expect(steps[3]).toContain("approval");
   });
 
   it("lists every finding with its what, why and recommended fix", () => {
@@ -253,13 +301,90 @@ describe("the one prompt for the whole report", () => {
       machine,
       run: `fix-${machine}`,
     }));
-    expect(agentPrompt([{ ...unused, fixes }], report)).toContain(
-      "Recommended fix: On laptop and server: fix-laptop",
-    );
+    const prompt = agentPrompt([{ ...unused, fixes }], report);
+    expect(prompt).toContain("Recommended fix: On laptop: fix-laptop\n");
+    expect(prompt).toContain("Recommended fix: On server: fix-server");
+  });
+
+  it("keeps both cache settings on the only machine that needs them", () => {
+    const path = "~/.claude/settings.json";
+    const finding: Finding = {
+      id: "cache-ttl:claude-code:cli",
+      rule: "cache-ttl",
+      level: "fix",
+      where: ["laptop", "server"].map((machine) => ({ machine, harness: "claude-code" })),
+      evidence: {},
+      fixes: [
+        {
+          action: "set",
+          path,
+          machine: "laptop",
+          set: { key: "env.FORCE_PROMPT_CACHING_5M", value: "0" },
+        },
+        { action: "set", path, machine: "laptop", set: { key: "promptCacheTtl", value: "1h" } },
+      ],
+    };
+    const actions = (fixes: Fix[]) =>
+      agentPrompt([{ ...finding, fixes }], report)
+        .split("\n")
+        .filter((line) => line.startsWith("   Recommended fix: "));
+    const [first, second] = [
+      `   Recommended fix: On laptop: Set env.FORCE_PROMPT_CACHING_5M: 0 in ${path}`,
+      `   Recommended fix: On laptop: Set promptCacheTtl: 1h in ${path}`,
+    ];
+    expect(actions(finding.fixes)).toEqual([first, second]);
+    expect(actions(finding.fixes.slice(1))).toEqual([second]);
   });
 
   it("leaves out a finding with no fix", () => {
     const unused = fixable[0]!;
     expect(agentPrompt([{ ...unused, fixes: [] }], report)).toContain("0 fixes");
+  });
+});
+
+describe("findings without exact edits", () => {
+  const report = parseReport(example);
+  it("shows invalid YAML as a manual fix, never as an edit in the agent prompt", () => {
+    const finding = {
+      ...report.findings.find((f) => f.rule === "unparsed-frontmatter")!,
+      level: "fix" as const,
+      evidence: { files: 1, invalid: 1 },
+      frontmatterFiles: [
+        {
+          machine: "laptop",
+          harness: "codex",
+          path: "~/.codex/skills/broken",
+          status: "invalid" as const,
+        },
+      ],
+    };
+    const broken = { ...report, findings: [finding] };
+    expect(fixesOn(broken, finding.where[0]!.harness)).toEqual([finding]);
+    expect(findingName(finding)).toBe(finding.item!.slice("skill:".length));
+    expect(evidence(finding, broken)).toContain("Correct the YAML");
+    expect(evidence(finding, broken)).toContain(
+      "~/.codex/skills/broken (Codex on laptop; invalid YAML)",
+    );
+    expect(fixViews(finding, broken)).toEqual([]);
+    expect(agentPrompt([finding], broken)).not.toContain(findingName(finding));
+    expect(agentPrompt([finding], broken)).not.toContain("~/.codex/skills/broken");
+  });
+
+  it("lists unobserved override names in the notes without proposing removal", () => {
+    const finding = report.findings.find((f) => f.rule === "dead-override")!;
+    expect(hasOverrideNotes(report, "claude-code")).toBe(true);
+    expect(coverage(report).join("\n")).toContain("loadsheet did not see pr-reviewer.");
+    const fleetFinding = {
+      ...finding,
+      where: [
+        { machine: "laptop", harness: "claude-code" },
+        { machine: "desktop", harness: "claude-code" },
+      ],
+    };
+    expect(coverage({ ...report, findings: [fleetFinding] }).join("\n")).toContain(
+      "Claude Code on laptop and desktop: loadsheet did not see pr-reviewer.",
+    );
+    expect(fixesOn(report, "claude-code")).not.toContain(finding);
+    expect(agentPrompt([finding], report)).not.toContain("pr-reviewer");
   });
 });

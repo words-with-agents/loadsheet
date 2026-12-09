@@ -66,6 +66,12 @@ describe("Wrapped's names", () => {
     expect(modelName("")).toBe("");
   });
 
+  it("drop the release date from a Claude id", () => {
+    expect(modelName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(modelName("claude-sonnet-4-20250514")).toBe("Sonnet 4");
+    expect(modelName("claude-opus-4-1-20250805")).toBe("Opus 4.1");
+  });
+
   it("find the provider of every family and of none", () => {
     expect(provider("o3-mini")).toBe("openai");
     expect(provider("gemini-2.5-pro")).toBe("google");
@@ -83,10 +89,6 @@ describe("Wrapped's names", () => {
     expect(fmtSpan(24 * 30.44, words)).toBe("1 month");
     expect(fmtSpan(24 * 30.44 * 12, words)).toBe("1 year");
     expect(fmtSpan(24 * 30.44 * 24, words)).toBe("2 years");
-  });
-
-  it("keeps Windsurf's short label for the card, apart from the report's", () => {
-    expect(HARNESS_NAMES.windsurf).toBe("Windsurf");
   });
 });
 

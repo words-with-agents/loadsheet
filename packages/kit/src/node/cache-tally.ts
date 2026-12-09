@@ -31,16 +31,13 @@
 //                  first, last, requests, tokens, context, since, ... one tuple per run
 //   firsts:        day, harness, via, project, id, at, tokens, ...
 //   wakes:         day, harness, via, project, id, kind, wakes, ...
-//   openers:       harness, id, agent, parent, ... the subagents another subagent opened; an
-//                  entry written before they were read has no such part, and reads as none
+//   openers:       harness, id, agent, parent, ... the subagents another subagent opened
 //   threadTokens:  day, harness, id, agent ("" for the main conversation), via, project, model,
 //                  requests, input, output, reasoning, cacheRead, cacheWrite, cacheWrite5m,
 //                  cacheWrite1h, unsplit, activeSeconds, first, last, ...
 //   threadTools:   day, harness, id, agent ("" for the main conversation), tool, calls, errors, ...
 //   threadCompactions: day, harness, id, agent ("" if unknown or main), compactions,
 //                  manual, subagent (0 or 1), ...
-//                  an entry written before `openers`, `threadTokens`, `threadTools` or
-//                  `threadCompactions` has no such part, and reads as none
 //   usagePulls:    day, harness, via, project, model, then PULL_COUNTERS in order, ...
 // Within each tuple the strings come first. `SECTIONS` holds every part but `cells`, in order.
 import type { Cell, Day } from "@loadsheet/schema";
@@ -133,16 +130,12 @@ const checkPart = (section: Section, raw: unknown, decoder: Decoder): Part => {
 
 /** Throws Malformed unless `raw` is an encoded tally. */
 export const checkTally = (raw: unknown, decoder: Decoder): EncodedTally => {
-  if (!Array.isArray(raw) || ![19, 20, 22, 23, 2 + LATER.length].includes(raw.length))
-    throw new Malformed();
+  if (!Array.isArray(raw) || raw.length !== 2 + LATER.length) throw new Malformed();
   const [first, cells, ...rest] = raw;
   return {
     sessions: checkPart(sessions, first, decoder),
     cells: checkCells(cells, decoder),
-    // `openers`, `threadTokens`, `threadTools` and `threadCompactions` came last: an entry written before them has none.
-    later: LATER.map((section, index) =>
-      checkPart(section, index < rest.length ? rest[index] : [], decoder),
-    ),
+    later: LATER.map((section, index) => checkPart(section, rest[index], decoder)),
   };
 };
 

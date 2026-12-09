@@ -7,7 +7,8 @@ import { mcpToolName } from "./claude-code-machine.ts";
 import { baseOf, dirOf, envDir, normalPath, trimSlash } from "./dirs.ts";
 import { jsonObject } from "./json.ts";
 import { readManagers, type Manager } from "./managed.ts";
-import { readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
+import { datedPrompt } from "./dated-prompt.ts";
+import { frontmatterOf, readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
 
 /** The grades of a harness loadsheet reads no transcripts of: it can tell what is installed, not what is used. */
 export const NO_USAGE: Record<Signal, Grade> = {
@@ -276,6 +277,8 @@ export const skillItem = async (
     digest: await sha256(found.source),
     chars: { listed: chars.listed, body: found.skill.bodyChars },
     modelInvocable: chars.modelInvocable,
+    ...datedPrompt(found.source),
+    ...frontmatterOf(found.skill),
   };
 };
 
@@ -299,6 +302,7 @@ export const instructionItem = async (
   digest: await sha256(entry.source),
   chars,
   modelInvocable,
+  ...datedPrompt(entry.source),
 });
 
 /**

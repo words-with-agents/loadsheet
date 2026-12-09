@@ -23,8 +23,6 @@ const PARALLEL = 4;
 const COMMITS = 40;
 /** Commits read per query, further back, from a pull request with more than `COMMITS`. */
 const PAGE = 100;
-/** The most commits GitHub lists of one pull request, whatever `totalCount` says. */
-const LISTED = 250;
 const HOUR_MS = 3_600_000;
 /** How long a pull request GitHub did not find is not asked about again. */
 const GONE_MS = 7 * 24 * HOUR_MS;
@@ -33,21 +31,13 @@ const REPOSITORY = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/u;
 
 /**
  * A pull request GitHub answered for but whose commits it did not all date, as when it has more
- * than GitHub lists: its state and dates count, its commits are unknown. `recount` marks one an
- * older file counted from only some of its commits, to ask about again.
+ * than GitHub lists: its state and dates count, its commits are unknown.
  */
-type Undated = Omit<GithubPull, "commits" | "after"> & { readonly recount?: true };
+type Undated = Omit<GithubPull, "commits" | "after">;
 /** A kept answer, or a pull request GitHub did not find. */
 type Kept = GithubPull | Undated | GithubGone;
 interface Cache {
-  readonly version: 1;
-  /**
-   * Every count dates all of a pull request's commits. Files written before kept counts from only
-   * some of them: without `complete`, the last 40; with `complete: true`, at most the 250 GitHub
-   * lists. Their pull requests with more commits than that keep their state and dates, lose their
-   * counts, and are asked about again.
-   */
-  readonly complete: 2;
+  readonly version: 2;
   pulls: Record<string, Kept>;
 }
 
@@ -78,27 +68,16 @@ export const readCache = async (path: string): Promise<Cache> => {
   try {
     const doc = fieldsOf(JSON.parse(await readFile(path, "utf8")));
     const listed = fieldsOf(doc?.pulls);
-    if (doc?.version === 1 && listed) {
-      const read = doc.complete === 2 ? Infinity : doc.complete === true ? LISTED : COMMITS;
-      for (const [key, value] of Object.entries(listed)) {
-        const kept = fieldsOf(value);
-        if (!kept) {
-          delete listed[key];
-          continue;
-        }
-        // Counted from only some of its commits: it counts more than the file's writer read.
-        if (typeof kept.commits !== "number" || kept.commits <= read) continue;
-        const { commits: _commits, after: _after, ...undated } = kept;
-        listed[key] = { ...undated, recount: true };
-      }
-      // The remaining objects in a version 1 file are the answers loadsheet kept.
+    if (doc?.version === 2 && listed) {
+      for (const [key, value] of Object.entries(listed)) if (!fieldsOf(value)) delete listed[key];
+      // The remaining objects in a version 2 file are the answers loadsheet kept.
       const pulls = listed as Record<string, Kept>;
-      return { version: 1, complete: 2, pulls };
+      return { version: 2, pulls };
     }
   } catch {
     // No file yet, or one that isn't JSON: start from an empty cache.
   }
-  return { version: 1, complete: 2, pulls: {} };
+  return { version: 2, pulls: {} };
 };
 
 const writeCache = async (path: string, cache: Cache) => {
@@ -111,7 +90,7 @@ const writeCache = async (path: string, cache: Cache) => {
 
 /**
  * Whether a pull request needs asking about at `now`: never asked, open an hour ago, gone a week
- * ago, counted from only some of its commits, or seen by T3 in another state since GitHub was asked.
+ * ago, or seen by T3 in another state since GitHub was asked.
  * @internal
  */
 export const stale = (kept: Kept | undefined, now: number, t3?: PullKey["t3"]): boolean => {
@@ -119,7 +98,6 @@ export const stale = (kept: Kept | undefined, now: number, t3?: PullKey["t3"]): 
   const age = now - Date.parse(kept.checkedAt);
   if (!Number.isFinite(age)) return true;
   if ("gone" in kept) return age > GONE_MS;
-  if ("recount" in kept) return true;
   if (t3 && t3.state !== kept.state && Date.parse(t3.syncedAt) > Date.parse(kept.checkedAt)) {
     return true;
   }

@@ -250,6 +250,22 @@
               "required": ["enabled", "maxChars"],
               "description": "An instruction file larger than it should be."
             },
+            "dated-prompt": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                },
+                "minPressure": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Least pressure signals in one file, default 3; one scaffold or fossil is enough."
+                }
+              },
+              "required": ["enabled", "minPressure"],
+              "description": "A skill or instruction file with prompt patterns written for older models."
+            },
             "idle-mcp": {
               "type": "object",
               "properties": {
@@ -318,10 +334,7 @@
                 }
               },
               "required": ["enabled"],
-              "description": "Claude Code's prompt cache kept 5 minutes on recent days.",
-              "default": {
-                "enabled": true
-              }
+              "description": "Claude Code's prompt cache kept 5 minutes on recent days."
             },
             "cache-off": {
               "type": "object",
@@ -332,10 +345,7 @@
                 }
               },
               "required": ["enabled"],
-              "description": "No request read the prompt cache.",
-              "default": {
-                "enabled": true
-              }
+              "description": "No request read the prompt cache."
             },
             "heavy-memory": {
               "type": "object",
@@ -356,12 +366,7 @@
                 }
               },
               "required": ["enabled", "maxLines", "maxChars"],
-              "description": "An auto memory index longer than it should be.",
-              "default": {
-                "enabled": true,
-                "maxLines": 30,
-                "maxChars": 4000
-              }
+              "description": "An auto memory index longer than it should be."
             },
             "stale-memory": {
               "type": "object",
@@ -377,11 +382,7 @@
                 }
               },
               "required": ["enabled", "minFiles"],
-              "description": "Memories that look like dated state and have not changed in 30 days.",
-              "default": {
-                "enabled": true,
-                "minFiles": 1
-              }
+              "description": "Memories that look like dated state and have not changed in 30 days."
             },
             "heavy-skill": {
               "type": "object",
@@ -402,12 +403,7 @@
                 }
               },
               "required": ["enabled", "maxChars", "minLoads"],
-              "description": "A skill whose body is long and loaded often.",
-              "default": {
-                "enabled": true,
-                "maxChars": 6000,
-                "minLoads": 20
-              }
+              "description": "A skill whose body is long and loaded often."
             },
             "oversized-subagent": {
               "type": "object",
@@ -428,12 +424,7 @@
                 }
               },
               "required": ["enabled", "maxContext", "minRequests"],
-              "description": "A subagent type whose requests carry a large context on one model.",
-              "default": {
-                "enabled": true,
-                "maxContext": 100000,
-                "minRequests": 500
-              }
+              "description": "A subagent type whose requests carry a large context on one model."
             },
             "pull-waiting": {
               "type": "object",
@@ -454,12 +445,29 @@
                 }
               },
               "required": ["enabled", "maxWakes", "minThreads"],
-              "description": "Threads that pull-request notifications keep waking.",
-              "default": {
-                "enabled": true,
-                "maxWakes": 8,
-                "minThreads": 10
-              }
+              "description": "Threads that pull-request notifications keep waking."
+            },
+            "unparsed-frontmatter": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A skill or subagent whose frontmatter is not valid YAML."
+            },
+            "dead-override": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A Claude Code skillOverrides entry for a skill not observed on its machine."
             }
           },
           "required": [
@@ -470,10 +478,20 @@
             "dead-pack",
             "duplicate",
             "heavy-instructions",
+            "dated-prompt",
             "idle-mcp",
             "harness-mismatch",
             "drift",
-            "short-history"
+            "short-history",
+            "cache-ttl",
+            "cache-off",
+            "heavy-memory",
+            "stale-memory",
+            "heavy-skill",
+            "oversized-subagent",
+            "pull-waiting",
+            "unparsed-frontmatter",
+            "dead-override"
           ],
           "description": "Each rule, whether it runs, and its thresholds."
         }
@@ -558,41 +576,48 @@
               "usage": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "cacheTtl": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "turns": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "hours": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "tools": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               },
               "limits": {
                 "enum": ["exact", "inferred", "none"],
                 "type": "string",
-                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all.",
-                "default": "none"
+                "description": "How well a harness provides a signal: read directly, inferred from indirect evidence, or not at all."
               }
             },
-            "required": ["listing", "modelUse", "userUse", "instructions", "mcp", "tokens"],
+            "required": [
+              "listing",
+              "modelUse",
+              "userUse",
+              "instructions",
+              "mcp",
+              "tokens",
+              "usage",
+              "cacheTtl",
+              "turns",
+              "hours",
+              "tools",
+              "limits"
+            ],
             "description": "How well each signal is provided."
           },
           "contextWindow": {
@@ -651,6 +676,14 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "The context size in tokens at which the harness compacts on its own."
+              },
+              "skillOverrides": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none."
               }
             },
             "required": [],
@@ -984,6 +1017,37 @@
               "description": "A machine and harness."
             },
             "description": "Where it applies; empty in pack mode."
+          },
+          "frontmatterFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The affected machine; absent in pack mode."
+                },
+                "harness": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The harness id."
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?!(?:(?:\\/(?:\\.{1,2}(?=\\/))?)+(?:home|Users|var(?:\\/(?:\\.{1,2}(?=\\/))?)+home)(?:\\/(?:\\.{1,2}(?=\\/))?)+|(?:\\/(?:\\.{1,2}(?=\\/))?)+root(?:\\/|$)|[A-Za-z]:(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+(?:[uU][sS][eE][rR][sS]|[dD][oO][cC][uU][mM][eE][nN][tT][sS] [aA][nN][dD] [sS][eE][tT][tT][iI][nN][gG][sS])(?:[\\\\/](?:\\.{1,2}(?=[\\\\/]))?)+))",
+                  "description": "The affected file or skill folder."
+                },
+                "status": {
+                  "enum": ["lenient", "invalid"],
+                  "type": "string",
+                  "description": "Whether the lenient parser could read this copy."
+                }
+              },
+              "required": ["harness", "path", "status"]
+            },
+            "description": "Local frontmatter diagnostics, not edits. Omitted from shared reports."
           },
           "evidence": {
             "type": "object",

@@ -450,101 +450,89 @@ describe("readTranscript", () => {
     expect(saved).toEqual({ count: 1 });
   });
 
-  it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
-    "reads a .jsonl.zst file in full each time",
-    async () => {
-      const plainPath = NodePath.join(dir, "t.jsonl");
-      const path = NodePath.join(dir, "t.jsonl.zst");
-      const content = line(1) + line(2, "日本") + line(3).trimEnd();
-      await NodeFSP.writeFile(plainPath, content);
-      await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(content));
-      const plain = await read(plainPath);
-      const first = await read(path);
-      expect(first.records).toEqual(plain.records);
-      expect(first.tail).toEqual(plain.tail);
-      expect(first.resumed).toBe(false);
-      expect(first.position.offset).toBe(0);
+  it("reads a .jsonl.zst file in full each time", async () => {
+    const plainPath = NodePath.join(dir, "t.jsonl");
+    const path = NodePath.join(dir, "t.jsonl.zst");
+    const content = line(1) + line(2, "日本") + line(3).trimEnd();
+    await NodeFSP.writeFile(plainPath, content);
+    await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(content));
+    const plain = await read(plainPath);
+    const first = await read(path);
+    expect(first.records).toEqual(plain.records);
+    expect(first.tail).toEqual(plain.tail);
+    expect(first.resumed).toBe(false);
+    expect(first.position.offset).toBe(0);
 
-      await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(content + "\n" + line(4)));
-      const second = await read(path, plain.position);
-      expect(second.resumed).toBe(false);
-      expect(second.records.map((entry) => entry.n)).toEqual([1, 2, 3, 4]);
-    },
-  );
+    await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(content + "\n" + line(4)));
+    const second = await read(path, plain.position);
+    expect(second.resumed).toBe(false);
+    expect(second.records.map((entry) => entry.n)).toEqual([1, 2, 3, 4]);
+  });
 
-  it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
-    "reads every frame of a .jsonl.zst file, wherever a chunk ends",
-    async () => {
-      const path = NodePath.join(dir, "t.jsonl.zst");
-      const frames = [line(1) + line(2), line(3, "日本"), line(4) + line(5)];
-      const file = Buffer.concat(frames.map((frame) => NodeZlib.zstdCompressSync(frame)));
-      await NodeFSP.writeFile(path, file);
-      for (const chunkBytes of [file.length, 7, 1]) {
+  it("reads every frame of a .jsonl.zst file, wherever a chunk ends", async () => {
+    const path = NodePath.join(dir, "t.jsonl.zst");
+    const frames = [line(1) + line(2), line(3, "日本"), line(4) + line(5)];
+    const file = Buffer.concat(frames.map((frame) => NodeZlib.zstdCompressSync(frame)));
+    await NodeFSP.writeFile(path, file);
+    for (const chunkBytes of [file.length, 7, 1]) {
+      const result = await readTranscript(path, counting, undefined, { chunkBytes });
+      expect(result!.records.map((entry) => entry.n)).toEqual([1, 2, 3, 4, 5]);
+    }
+
+    for (const broken of [file.subarray(0, -3), Buffer.concat([file, Buffer.from("junk")])]) {
+      await NodeFSP.writeFile(path, broken);
+      expect(await readTranscript(path, counting)).toBeNull();
+      expect(await readTranscript(path, counting, undefined, { chunkBytes: 7 })).toBeNull();
+    }
+  });
+
+  it("reads a .jsonl.zst file cut anywhere only when the cut is where a frame ends", async () => {
+    const path = NodePath.join(dir, "t.jsonl.zst");
+    const frames = [line(1) + line(2), line(3), line(4) + line(5)].map((frame) =>
+      NodeZlib.zstdCompressSync(frame),
+    );
+    const file = Buffer.concat(frames);
+    const ends = new Map([
+      [frames[0]!.length, [1, 2]],
+      [frames[0]!.length + frames[1]!.length, [1, 2, 3]],
+    ]);
+    for (let cut = 0; cut < file.length; cut += 1) {
+      await NodeFSP.writeFile(path, file.subarray(0, cut));
+      for (const chunkBytes of [file.length, 5]) {
         const result = await readTranscript(path, counting, undefined, { chunkBytes });
-        expect(result!.records.map((entry) => entry.n)).toEqual([1, 2, 3, 4, 5]);
+        expect(result?.records.map((entry) => entry.n) ?? null, `cut at ${cut}`).toEqual(
+          ends.get(cut) ?? null,
+        );
       }
+    }
+  });
 
-      for (const broken of [file.subarray(0, -3), Buffer.concat([file, Buffer.from("junk")])]) {
-        await NodeFSP.writeFile(path, broken);
-        expect(await readTranscript(path, counting)).toBeNull();
-        expect(await readTranscript(path, counting, undefined, { chunkBytes: 7 })).toBeNull();
-      }
-    },
-  );
+  it("follows the blocks, checksum and skippable frames of a .jsonl.zst file", async () => {
+    const path = NodePath.join(dir, "t.jsonl.zst");
+    // Past zstd's 128 KiB block size: several compressed blocks, then run-length ones.
+    let body = line(1);
+    for (const record of generate(7, 6000, 40).toString().split(/\r?\n/u)) body += record + "\n";
+    body += JSON.stringify({ k: "noise", text: "a".repeat(400_000) }) + "\n" + line(2);
+    const checked = NodeZlib.zstdCompressSync(body, {
+      params: { [NodeZlib.constants.ZSTD_c_checksumFlag]: 1 },
+    });
+    const skippable = Buffer.from([0x53, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]);
+    const file = Buffer.concat([skippable, checked, NodeZlib.zstdCompressSync(line(3))]);
 
-  it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
-    "reads a .jsonl.zst file cut anywhere only when the cut is where a frame ends",
-    async () => {
-      const path = NodePath.join(dir, "t.jsonl.zst");
-      const frames = [line(1) + line(2), line(3), line(4) + line(5)].map((frame) =>
-        NodeZlib.zstdCompressSync(frame),
-      );
-      const file = Buffer.concat(frames);
-      const ends = new Map([
-        [frames[0]!.length, [1, 2]],
-        [frames[0]!.length + frames[1]!.length, [1, 2, 3]],
-      ]);
-      for (let cut = 0; cut < file.length; cut += 1) {
-        await NodeFSP.writeFile(path, file.subarray(0, cut));
-        for (const chunkBytes of [file.length, 5]) {
-          const result = await readTranscript(path, counting, undefined, { chunkBytes });
-          expect(result?.records.map((entry) => entry.n) ?? null, `cut at ${cut}`).toEqual(
-            ends.get(cut) ?? null,
-          );
-        }
-      }
-    },
-  );
+    await NodeFSP.writeFile(path, file);
+    const whole = await readTranscript(path, counting);
+    expect(whole!.records.at(0)!.n).toBe(1);
+    expect(whole!.records.slice(-2).map((entry) => entry.n)).toEqual([2, 3]);
 
-  it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
-    "follows the blocks, checksum and skippable frames of a .jsonl.zst file",
-    async () => {
-      const path = NodePath.join(dir, "t.jsonl.zst");
-      // Past zstd's 128 KiB block size: several compressed blocks, then run-length ones.
-      let body = line(1);
-      for (const record of generate(7, 6000, 40).toString().split(/\r?\n/u)) body += record + "\n";
-      body += JSON.stringify({ k: "noise", text: "a".repeat(400_000) }) + "\n" + line(2);
-      const checked = NodeZlib.zstdCompressSync(body, {
-        params: { [NodeZlib.constants.ZSTD_c_checksumFlag]: 1 },
-      });
-      const skippable = Buffer.from([0x53, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]);
-      const file = Buffer.concat([skippable, checked, NodeZlib.zstdCompressSync(line(3))]);
+    await NodeFSP.writeFile(path, file.subarray(0, skippable.length + checked.length));
+    const first = await readTranscript(path, counting);
+    expect(first!.records.at(-1)!.n).toBe(2);
 
-      await NodeFSP.writeFile(path, file);
-      const whole = await readTranscript(path, counting);
-      expect(whole!.records.at(0)!.n).toBe(1);
-      expect(whole!.records.slice(-2).map((entry) => entry.n)).toEqual([2, 3]);
-
-      await NodeFSP.writeFile(path, file.subarray(0, skippable.length + checked.length));
-      const first = await readTranscript(path, counting);
-      expect(first!.records.at(-1)!.n).toBe(2);
-
-      for (const cut of [skippable.length - 1, skippable.length + checked.length - 1]) {
-        await NodeFSP.writeFile(path, file.subarray(0, cut));
-        expect(await readTranscript(path, counting), `cut at ${cut}`).toBeNull();
-      }
-    },
-  );
+    for (const cut of [skippable.length - 1, skippable.length + checked.length - 1]) {
+      await NodeFSP.writeFile(path, file.subarray(0, cut));
+      expect(await readTranscript(path, counting), `cut at ${cut}`).toBeNull();
+    }
+  });
 
   it("returns null for a corrupt .zst file", async () => {
     const path = NodePath.join(dir, "t.jsonl.zst");
@@ -601,16 +589,13 @@ describe("readTranscript", () => {
       expect((await readTranscript(path, parent, position))!.names).toBeUndefined();
     });
 
-    it.runIf(typeof NodeZlib.zstdCompressSync === "function")(
-      "collects names from a .zst file",
-      async () => {
-        const path = NodePath.join(dir, "parent.jsonl.zst");
-        await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(`${names("a")}\n${names("b")}`));
-        const read = await readTranscript(path, parent, undefined, options);
-        expect(read!.names).toEqual(["a", "b"]);
-        expect(read!.position.names).toEqual(["a"]);
-      },
-    );
+    it("collects names from a .zst file", async () => {
+      const path = NodePath.join(dir, "parent.jsonl.zst");
+      await NodeFSP.writeFile(path, NodeZlib.zstdCompressSync(`${names("a")}\n${names("b")}`));
+      const read = await readTranscript(path, parent, undefined, options);
+      expect(read!.names).toEqual(["a", "b"]);
+      expect(read!.position.names).toEqual(["a"]);
+    });
   });
 });
 

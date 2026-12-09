@@ -163,6 +163,17 @@ describe("the views on a server", () => {
     expect(fixes).toContain("Shorten the memory index");
     expect(fixes).not.toContain("No sessions found");
   });
+
+  it("keeps prose readable while marking script-backed fixes for a compact preview", async () => {
+    const fixes = await render("/report/fixes?h=claude-code", undefined, exampleReport);
+    expect(fixes).toMatch(
+      /<div class="cmd" data-type="ask"><span>On laptop and server: Shorten the description of the api-designer skill/,
+    );
+    expect(fixes).toMatch(
+      /<div class="cmd" data-type="ask" data-compact="true"><span>Shorten the memory index/,
+    );
+    expect(fixes).toMatch(/<div class="cmd" data-type="cmd" data-compact="true"><code>/);
+  });
   it("renders usage and its navigation when there are no setup sheets", async () => {
     const report = {
       ...exampleReport,

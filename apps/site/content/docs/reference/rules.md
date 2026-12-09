@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The eighteen rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The twenty-one rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -19,6 +19,7 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `harness-mismatch`      | fix   | A skill installed only for harnesses you do not use.                                                                                      | `minSessions` 1                        |
 | `drift`                 | fix   | The same skill with different contents on two machines. Fleet reports only.                                                               | none                                   |
 | `heavy-instructions`    | info  | An instruction file longer than it should be. Every session that loads it pays for all of it.                                             | `maxChars` 12000                       |
+| `dated-prompt`          | info  | A skill or instruction file with prompt patterns written for older models: pressure language, reasoning scaffolds, fossils.               | `minPressure` 3                        |
 | `heavy-memory`          | fix   | A project's on-disk `MEMORY.md` index over its line or character limit. The rule does not verify session loads.                           | `maxLines` 30, `maxChars` 4000         |
 | `stale-memory`          | cut   | Memories that name a pull request, a branch or a date and have not changed in 30 days. The fix archives them; it never deletes one.       | `minFiles` 1                           |
 | `idle-mcp`              | info  | An MCP server listed and never called.                                                                                                    | `minSessions` 20                       |
@@ -28,6 +29,8 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `heavy-skill`           | info  | A skill whose body is long and loaded often. Every load puts the whole body in context.                                                   | `maxChars` 6000, `minLoads` 20         |
 | `oversized-subagent`    | info  | A subagent type whose requests on one model send a large context on average.                                                              | `maxContext` 100000, `minRequests` 500 |
 | `pull-waiting`          | info  | Threads that pull request updates woke many times each, turns that run while nobody asked.                                                | `maxWakes` 8, `minThreads` 10          |
+| `unparsed-frontmatter`  | fix   | A skill or subagent whose frontmatter is not valid YAML. It is info when the lenient retry Claude Code and Codex use still reads it.      | none                                   |
+| `dead-override`         | info  | A Claude Code `skillOverrides` entry for a skill loadsheet did not see.                                                                   | none                                   |
 
 `minSessions` counts the sessions that listed the item. `minDays` counts days of history. For `harness-mismatch`, a harness with fewer than `minSessions` sessions in the window counts as unused.
 
@@ -53,8 +56,24 @@ These three rules judge what [`loadsheet usage query`](/docs/reference#usage-que
 
 `pull-waiting` counts the turns a pull request update started, as `wakes` does, and the threads they woke. More than `maxWakes` wakes per woken thread, over at least `minThreads` threads, is reported once per harness. Its evidence adds the tokens spent after a pull request's link, from the pull requests the store joined to a thread; a store names the thread of only some of them, so that number is never the threshold. Reports omit a harness's spend evidence when filtered by entrypoint or when the report window narrows a scan with pull spend for that harness. A thread's total can include runs from other entrypoints or from a different day than the pull opened.
 
+## Dated prompts
+
+Older models needed louder prompts than current ones, which over-apply what such text asks for. `dated-prompt` counts, in each skill and instruction file outside code blocks and inline code, the patterns of group 1 of Claude Code's prompt audit:
+
+- pressure: `MUST`, `NEVER`, `ALWAYS`, `CRITICAL` or `IMPORTANT` in capitals, `!!`, "you tend to", "don't be too", "be extra careful", "a demanding reader";
+- scaffolds: "think step by step", "take a deep breath", "show your reasoning", `<scratchpad>`, `<thinking>` or `<brainstorm>` tags, "don't overthink", "every 5 tool calls", "at most 50 words";
+- fossils: retired model names such as `claude-3`, "don't narrate", "no interim updates", "before each tool call", "never use bullets", "fan out", delegating "by default", "double-check", "re-verify", "you have 10 minutes", "running out of context".
+
+A file is reported with at least `minPressure` pressure signals, or any scaffold or fossil. The scan counts them where it reads the file; the finding holds the three counts and the file's name, never the text that matched. Which lines to rewrite is your call, so it has no fix.
+
+## Frontmatter and overrides
+
+`unparsed-frontmatter` parses each skill's and subagent's frontmatter as strict YAML. When that fails, Claude Code (2.1.340) and Codex (0.174.0) both retry it with every value that holds `: ` quoted, so `description: Use for X: Y` still reads whole there; a strict parser, such as the skills CLI's, skips the file. That case is `info`. When the retry fails too, Claude Code drops the frontmatter and lists the skill by its folder name and the first line of its body, and Codex leaves the skill out; that case is `fix`. A machine scan reports the rejected Codex skill by its folder without listing it as installed. The local finding shows each affected path, machine and harness, never the frontmatter. Shared reports omit these locations. To fix it, correct the YAML, often by quoting the value.
+
+`dead-override` reads the skill names in Claude Code's user `skillOverrides` and flags those that do not match an installed skill, a plugin skill, or a skill seen in a session. A plugin skill counts by its `plugin:name` and by its bare name. Claude Code's bundled skills and built-in commands, such as `simplify` and `verify`, always count, even with `disableBundledSkills` on. A project skill that an override turns off may never appear in a session. Treat the findings as candidates to check, not instructions to remove the entries.
+
 ## When a rule does not run
 
 A rule needs signals from the transcripts, such as which skills a session listed or which ones the model invoked. When a harness does not log one, the rule skips that harness, and the report lists it under "Rules not run" with the missing signal. A rule also skips a harness with too few sessions to judge.
 
-A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate` and `heavy-instructions` run on it.
+A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions` and `dated-prompt` run on it.

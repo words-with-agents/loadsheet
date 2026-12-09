@@ -44,6 +44,10 @@
         "enabled": true,
         "maxChars": 12000
       },
+      "dated-prompt": {
+        "enabled": true,
+        "minPressure": 3
+      },
       "heavy-memory": {
         "enabled": true,
         "maxLines": 30,
@@ -67,6 +71,33 @@
       "short-history": {
         "enabled": true,
         "minDays": 30
+      },
+      "cache-ttl": {
+        "enabled": true
+      },
+      "cache-off": {
+        "enabled": true
+      },
+      "heavy-skill": {
+        "enabled": true,
+        "maxChars": 6000,
+        "minLoads": 20
+      },
+      "oversized-subagent": {
+        "enabled": true,
+        "maxContext": 100000,
+        "minRequests": 500
+      },
+      "pull-waiting": {
+        "enabled": true,
+        "maxWakes": 8,
+        "minThreads": 10
+      },
+      "unparsed-frontmatter": {
+        "enabled": true
+      },
+      "dead-override": {
+        "enabled": true
       }
     }
   },

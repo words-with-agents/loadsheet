@@ -4,7 +4,8 @@ import type { Item, Kind } from "@loadsheet/schema";
 import { baseOf, dirOf } from "./dirs.ts";
 import { plainListedChars } from "./inventory.ts";
 import { jsonRecord } from "./json.ts";
-import { readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
+import { datedPrompt } from "./dated-prompt.ts";
+import { frontmatterOf, readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
 
 /** How a harness lists one entry, which decides what it costs every session. */
 export interface PackListing {
@@ -98,6 +99,8 @@ export const packInventory = async (
       digest: await sha256(source),
       chars: { listed, body: skill.bodyChars },
       modelInvocable: entry?.modelInvocable ?? !skill.disableModelInvocation,
+      ...(kind === "skill" ? datedPrompt(source) : {}),
+      ...frontmatterOf(skill),
     };
     if (pack) item.pack = pack;
     const description = listing.description ? listing.description(skill) : skill.description;
