@@ -14,7 +14,7 @@ const fnv = (s: string) => {
 };
 
 const data = wrappedData(exampleReport, { icons: ICONS })!;
-// the example has no prices, times, limits or tone; this one has every slide
+// the example prices only Haiku and has no times, limits or tone; this one has every slide
 const days = data.perDay.map((d) => d.day);
 const rich: WrappedData = {
   ...data,
@@ -202,7 +202,7 @@ async function walk(d: WrappedData) {
 describe("the Wrapped story", () => {
   it("has a slide for everything the example holds", async () => {
     const { story } = await start(data);
-    expect(story.api.count).toMatchInlineSnapshot(`9`);
+    expect(story.api.count).toMatchInlineSnapshot(`10`);
     expect(document.title).toMatchInlineSnapshot(`"loadsheet Wrapped — your last 3 days"`);
     story.destroy();
     expect(document.title).toBe("");
@@ -211,23 +211,25 @@ describe("the Wrapped story", () => {
   it("renders and moves every slide the same, forwards and back", async () => {
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "4c6baf20 811c9dc5",
-        "2 2": "1f2b0e98 e57963ba",
-        "3 3": "a1078bc7 b0fbcd67",
-        "4 4": "a377cd91 f2b1c908",
-        "5 5": "3438da87 efa1d801",
-        "6 6": "ab8a4be7 cefd3930",
-        "7 7": "dfbaa493 bf1c4f60",
-        "8 8": "9c402e38 eeccf1ff",
-        "9 9": "cc1430ed af271428",
-        "back 1": "036441a9 9ad17eee",
-        "back 2": "58d44fea 0cb4453c",
-        "back 3": "e0b00e90 91cab7fc",
-        "back 4": "9e7561f9 f4bbd857",
-        "back 5": "a15b19de 50f9f96f",
-        "back 6": "696ae7e8 9af4b234",
-        "back 7": "5fbcb6a1 9c1dd971",
-        "back 8": "96913628 48aa9e67",
+        "1 1": "8398140c 811c9dc5",
+        "10 10": "d7163494 a167abae",
+        "2 2": "84d472fc e57963ba",
+        "3 3": "c5f37bf3 b0fbcd67",
+        "4 4": "0c839f84 b95b29fb",
+        "5 5": "d96bbebd fc818da9",
+        "6 6": "da1a93d3 18cb0e0c",
+        "7 7": "97d77593 cefd3930",
+        "8 8": "dc7c8327 80181cf7",
+        "9 9": "86803372 9af7dcba",
+        "back 1": "510ab00d 225994ea",
+        "back 2": "83d0d3bb f21c4cfa",
+        "back 3": "4666f178 81a99325",
+        "back 4": "6b81db24 d4528bc5",
+        "back 5": "446720f1 d5036f80",
+        "back 6": "11234a70 50f9f96f",
+        "back 7": "e54dcba0 98c2f473",
+        "back 8": "d2641fbd 94f00410",
+        "back 9": "8159ff70 9d584a9f",
       }
     `);
   });
@@ -236,23 +238,25 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "81ab1a92 811c9dc5",
-        "2 2": "e0bfdcc7 18cd6bc2",
-        "3 3": "6d7b5e1b 18cd6bc2",
-        "4 4": "4d9edb3a 18cd6bc2",
-        "5 5": "95087512 18cd6bc2",
-        "6 6": "7d7888fa 18cd6bc2",
-        "7 7": "423f346d 18cd6bc2",
-        "8 8": "253a35ac 18cd6bc2",
-        "9 9": "194ae3bf 18cd6bc2",
-        "back 1": "1065eca4 18cd6bc2",
-        "back 2": "621739a1 18cd6bc2",
-        "back 3": "de8935b0 18cd6bc2",
-        "back 4": "6cb5b674 18cd6bc2",
-        "back 5": "6192081a 18cd6bc2",
-        "back 6": "54ef8224 18cd6bc2",
-        "back 7": "6c91f3c2 18cd6bc2",
-        "back 8": "bb95ef25 18cd6bc2",
+        "1 1": "f91e9fce 811c9dc5",
+        "10 10": "bca85d2e 18cd6bc2",
+        "2 2": "d5c70cf3 18cd6bc2",
+        "3 3": "8e0b633f 18cd6bc2",
+        "4 4": "4d798314 18cd6bc2",
+        "5 5": "f0c97ec7 18cd6bc2",
+        "6 6": "875f6209 18cd6bc2",
+        "7 7": "04bd47ff 18cd6bc2",
+        "8 8": "3d296584 18cd6bc2",
+        "9 9": "ec1c6109 18cd6bc2",
+        "back 1": "29ce7d34 18cd6bc2",
+        "back 2": "7e404bf2 18cd6bc2",
+        "back 3": "01d275e0 18cd6bc2",
+        "back 4": "78c22dc9 18cd6bc2",
+        "back 5": "d4092391 18cd6bc2",
+        "back 6": "ceb48761 18cd6bc2",
+        "back 7": "f2704a89 18cd6bc2",
+        "back 8": "0430d4f9 18cd6bc2",
+        "back 9": "66074f5e 18cd6bc2",
       }
     `);
   });
@@ -345,21 +349,23 @@ describe("the Wrapped story", () => {
     };
     expect(await walk(sparse)).toMatchInlineSnapshot(`
       {
-        "1 1": "c7bf68fc 811c9dc5",
-        "2 2": "8f2f579c e57963ba",
-        "3 3": "67380783 b0fbcd67",
-        "4 4": "79ac2fd2 20372c55",
-        "5 5": "9951791f cefd3930",
-        "6 6": "ec98e551 db97f83b",
-        "7 7": "622b011a 44fbe5f0",
-        "8 8": "292476af 4bbd9dee",
-        "back 1": "1c5abbdb 9ad17eee",
-        "back 2": "356800fc 0cb4453c",
-        "back 3": "d198a320 38cdd6c7",
-        "back 4": "3716d988 50f9f96f",
-        "back 5": "adf246a1 de59c4a9",
-        "back 6": "1c2e4588 83331b82",
-        "back 7": "204daa0a 82af229f",
+        "1 1": "4c6baf20 811c9dc5",
+        "2 2": "1f2b0e98 e57963ba",
+        "3 3": "a1078bc7 b0fbcd67",
+        "4 4": "a5925be0 b95b29fb",
+        "5 5": "7f23449e 88046aef",
+        "6 6": "8dfeb82f cefd3930",
+        "7 7": "e8a32307 bf1c4f60",
+        "8 8": "78eee712 eeccf1ff",
+        "9 9": "6a449c68 af271428",
+        "back 1": "c34bb6a6 225994ea",
+        "back 2": "c46741de f21c4cfa",
+        "back 3": "5245412d 8b0d5f68",
+        "back 4": "635b4cd1 d44442a1",
+        "back 5": "c1e97042 50f9f96f",
+        "back 6": "c0fdb805 9af4b234",
+        "back 7": "c1ae87dc 9c1dd971",
+        "back 8": "fbf16794 48aa9e67",
       }
     `);
   });
@@ -439,14 +445,14 @@ describe("the Wrapped story", () => {
     const afterWheel = story.api.slide;
     expect([atEnd, atHome, afterWheel]).toMatchInlineSnapshot(`
       [
-        9,
+        10,
         1,
         2,
       ]
     `);
     story.openShare(true);
     await vi.advanceTimersByTimeAsync(500);
-    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"db9233ee"`);
+    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"3390a813"`);
     expect(story.api.fixPrompt()).toMatchInlineSnapshot(`
       "Apply these loadsheet fixes to my Claude Code setup. Run \`npx loadsheet --json\` to get the exact edits.
       - Shorten 1 long descriptions (saves 110 tokens per chat)

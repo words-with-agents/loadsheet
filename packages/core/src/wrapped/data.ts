@@ -32,6 +32,7 @@ import {
   agentTimeOf,
   CAVEATS,
   cellUsd,
+  modelKey,
   groupBy,
   limitsOf,
   pct,
@@ -498,7 +499,7 @@ export const wrappedData = (
   report: Report,
   options: WrappedOptions = {},
 ): WrappedData | undefined => {
-  const tokenCells = report.usage?.tokens ?? [];
+  const tokenCells = (report.usage?.tokens ?? []).map((c) => ({ ...c, model: modelKey(c.model) }));
   const sum = sumTokens(tokenCells);
   // rows that add up to no tokens have nothing to tell; the page shows its empty state
   if (!sum.tokens) return undefined;

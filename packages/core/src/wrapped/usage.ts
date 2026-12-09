@@ -59,7 +59,7 @@ export const PRICES: PriceTable = {
       ...anthropic(0.1, 0.125, 0.2, 0.01, 0.5),
       note: "prompts <=100K tokens tier; >100K costs 5x",
     },
-    "claude-haiku-4-5-20251001": anthropic(1, 1.25, 2, 0.1, 5),
+    "claude-haiku-4-5": anthropic(1, 1.25, 2, 0.1, 5),
     "gpt-6.2-astra": openai(8, 0.4, 40),
     "gpt-6.2-sol": openai(2, 0.1, 10),
     "gpt-6.1-sol": openai(2, 0.1, 10),
@@ -114,6 +114,10 @@ export const sumTokens = (cells: UsageTokenCell[]): WrappedTokens => {
   return out;
 };
 
+/** A model id without the release date Claude Code adds: claude-haiku-4-5-20251001 is claude-haiku-4-5. */
+export const modelKey = (id: string) =>
+  id.replace(/^(claude-[a-z]+-\d+(?:-\d{1,2})?)-\d{8}$/, "$1");
+
 /** A cell's tokens at list prices, unsplit cache writes at the 5-minute rate; undefined with no price. */
 export const cellUsd = (
   cell: Pick<
@@ -122,7 +126,7 @@ export const cellUsd = (
   >,
   prices: PriceTable = PRICES,
 ): number | undefined => {
-  const price = prices.models[cell.model];
+  const price = prices.models[modelKey(cell.model)];
   if (!price) return undefined;
   const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
   return (

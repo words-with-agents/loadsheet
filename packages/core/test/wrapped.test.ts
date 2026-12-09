@@ -170,6 +170,22 @@ describe("wrappedData", () => {
     expect(data.harnesses.map((h) => h.harness)).toEqual(["claude-code", "codex", "grok"]);
   });
 
+  it("counts a dated Claude id and its alias as one model, priced", () => {
+    const both = wrappedData({
+      ...report,
+      usage: {
+        ...report.usage!,
+        tokens: [
+          tokens({ model: "claude-haiku-4-5-20251001", output: 1_000_000 }),
+          tokens({ model: "claude-haiku-4-5", output: 1_000_000 }),
+        ],
+      },
+    })!;
+    expect(both.models).toHaveLength(1);
+    expect(both.models[0]).toMatchObject({ model: "claude-haiku-4-5", share: 1, usd: 10 });
+    expect(both.dayMix["2026-11-20"]?.m).toEqual([["claude-haiku-4-5", 2_000_000]]);
+  });
+
   it("finds the busiest day and each day's top harnesses and models", () => {
     expect(data.busiestDay.byTokens).toEqual({
       day: "2026-11-20",
