@@ -41,6 +41,10 @@ export default defineNuxtConfig({
   },
   docs: {
     site: { name: "loadsheet", url: "https://loadsheet.dev" },
+    // The Markdown copies the docs serve at a page's URL plus `.md`, which the link checker finds no file for.
+    linkChecker: {
+      excludeLinks: ["/docs/agent.md", "/docs/reference/rules.md", "/docs/reference/schemas.md"],
+    },
     // The app's pages, next to every docs page. The pack pages are the ones the home page links to; the skill pages are
     // the reviewed packs in app/skills/packs.json.
     sitemap: [

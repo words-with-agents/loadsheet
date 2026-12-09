@@ -21,7 +21,7 @@ installed files ──inventory──▶ Items ───────────
 | `Report` | `schema/src/types.ts` | One `Sheet` per harness (a `Line` per item, summed over machines), the `Finding`s the rules made, each with its `Fix`es, the rules that were `Skipped`, and `usage` summed over machines.                                |
 | `Config` | `schema/src/types.ts` | The user's config file. `resolveConfig` fills in the defaults and returns a `ResolvedConfig`.                                                                                                                            |
 
-`Scan`, `Report` and `Config` are the public contract, at schema version 1. `@loadsheet/schema` holds both the valibot schemas and the TypeScript types. The JSON Schemas in `schema/schema/*.json` are generated from them and served at `loadsheet.dev/schema/`. The prompt in `apps/site/content/docs/guide/fixes.md` is written against the Report's fields, so a field change has to update it too.
+`Scan`, `Report` and `Config` are the public contract, at schema version 1. `@loadsheet/schema` holds both the valibot schemas and the TypeScript types. The JSON Schemas in `schema/schema/*.json` are generated from them and served at `loadsheet.dev/schema/`. The page in `apps/site/content/docs/agent.md`, which the prompt in the fixes guide fetches, is written against the Report's fields, so a field change has to update it too.
 
 A pack (a skills folder or repository, read without any sessions) skips transcript processing and the Scan. `Files` go into `harness.inventory`, and `packReport` turns the resulting `Item`s into a Report. Only the rules that need no usage data run on it.
 

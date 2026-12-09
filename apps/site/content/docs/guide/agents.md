@@ -4,7 +4,7 @@ description: Paste one prompt into Claude Code, Codex or another agent so it rea
 navigation.order: 7
 ---
 
-loadsheet has no skill and no MCP server. Your agent runs the CLI and reads its JSON. Use the home page prompt to see what costs the most context and what goes unused. To apply fixes and verify the results, copy the prompt from [Apply fixes with your agent](/docs/guide/fixes#the-prompt). Paste either prompt into Claude Code, Codex or OpenCode on the machine you want to clean up.
+loadsheet has no skill and no MCP server. Your agent runs the CLI and reads its JSON. Use the home page prompt to see what costs the most context and what goes unused. To apply fixes and verify the results, copy the prompt from [Apply fixes with your agent](/docs/guide/fixes#the-prompt), one line that fetches [`/docs/agent.md`](/docs/agent.md). Paste either prompt into Claude Code, Codex or OpenCode on the machine you want to clean up.
 
 With the fixes prompt, the agent runs `npx loadsheet --json`, shows you the findings ranked by the tokens each would save, and changes nothing until you accept a fix. After applying your fixes, it runs loadsheet again to check which findings are gone.
 

@@ -9,6 +9,9 @@ import { compare, daysBetween, num, plural } from "./common.ts";
 /** Where the prompt a person pastes into their agent lives. */
 export const PROMPT_DOC = "https://loadsheet.dev/docs/guide/fixes";
 
+/** The page an agent fetches to follow the fix checks. */
+export const AGENT_DOC = "https://loadsheet.dev/docs/agent.md";
+
 /** Lines shown per sheet: the heaviest, with one line for the rest. */
 const SHEET_ROWS = 10;
 

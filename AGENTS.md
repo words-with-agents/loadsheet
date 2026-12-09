@@ -38,6 +38,7 @@
 - Real transcripts are private. Read them a few lines at a time. Make a fixture with `pnpm --filter @loadsheet/fixtures sanitize`, and read its output before you commit it: the repository is public.
 - Every public package shares one version, because the release runs in lockstep.
 - A merge into `main` opens a `release/v*` pull request; merging it publishes to npm through trusted publishing. CI on that bot pull request waits for approval: `gh api -X POST repos/words-with-agents/loadsheet/actions/runs/<id>/approve`.
+- A change to `apps/site/content/docs/agent.md` bumps its version and date in the header, and its path never moves, because people have saved prompts with the URL.
 - A new public package needs its npm name claimed with a trusted publisher before its first release.
 
 ## Quick checks
