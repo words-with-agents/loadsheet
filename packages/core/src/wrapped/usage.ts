@@ -118,6 +118,9 @@ export const sumTokens = (cells: UsageTokenCell[]): WrappedTokens => {
 export const modelKey = (id: string) =>
   id.replace(/^(claude-[a-z]+-\d+(?:-\d{1,2})?)-\d{8}$/, "$1");
 
+export const priceOf = (model: string, prices: PriceTable): ModelPrice | undefined =>
+  prices.models[model] ?? prices.models[modelKey(model)];
+
 /** A cell's tokens at list prices, unsplit cache writes at the 5-minute rate; undefined with no price. */
 export const cellUsd = (
   cell: Pick<
@@ -126,7 +129,7 @@ export const cellUsd = (
   >,
   prices: PriceTable = PRICES,
 ): number | undefined => {
-  const price = prices.models[modelKey(cell.model)];
+  const price = priceOf(cell.model, prices);
   if (!price) return undefined;
   const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
   return (
