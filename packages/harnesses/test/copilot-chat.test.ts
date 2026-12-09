@@ -214,10 +214,26 @@ describe("VS Code chat sessions", () => {
     });
   });
 
+  it("counts no session for a chat VS Code opened that never got a request", () => {
+    expect(parseAll([opening()]).facts).toEqual([]);
+    const later = Date.parse("2026-12-03T09:00:00.000Z");
+    const { facts } = parseAll([
+      opening(),
+      entry({ kind: 2, k: ["requests"], v: [request("r1", later)] }),
+    ]);
+    expect(ofType(facts, "session")).toEqual([
+      { type: "session", day: "2026-12-03", via: "vscode" },
+    ]);
+    expect(ofType(facts, "usage-session").map((fact) => fact.day)).toEqual(["2026-12-03"]);
+  });
+
   it("redacts the home in a Windows working-directory URI", () => {
     const { facts, state } = parseAll(
       [
-        opening({ workingDirectory: "file:///c%3A/Users/Synthetic/my%20app" }),
+        opening({
+          workingDirectory: "file:///c%3A/Users/Synthetic/my%20app",
+          requests: [request("r1", T0 + 1000)],
+        }),
         entry({ kind: 1, k: ["workingDirectory"], v: "file:///C:/Users/Synthetic/other" }),
       ],
       { home: "C:\\Users\\Synthetic", env: {} },
@@ -440,7 +456,7 @@ describe("VS Code chat sessions", () => {
       await NodeFSP.copyFile(FIXTURE, NodePath.join(workspace, `${SESSION_ID}.jsonl`));
       await NodeFSP.writeFile(
         NodePath.join(empty, "other.jsonl"),
-        `${opening({ sessionId: "secret-other" })}\n`,
+        `${opening({ sessionId: "secret-other", requests: [request("r1", T0 + 1000)] })}\n`,
       );
       // Another extension's log beside them counts nothing.
       await NodeFSP.writeFile(
