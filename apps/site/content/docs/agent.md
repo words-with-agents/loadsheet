@@ -4,7 +4,7 @@ description: Hosted instructions for coding agents that apply the loadsheet fixe
 navigation: false
 ---
 
-Version 1, 2026-12-06, for Report schema 1. Always latest: https://loadsheet.dev/docs/agent.md
+Version 2, 2026-12-09, for Report schema 1. Always latest: https://loadsheet.dev/docs/agent.md
 
 Use loadsheet to find the context the user's coding agents pay for and don't use, then apply only the fixes the user accepts.
 
@@ -18,23 +18,24 @@ Use loadsheet to find the context the user's coding agents pay for and don't use
 
 ## Steps
 
-1. Scan. Run `npx loadsheet --json` and keep stdout, the Report. A first scan can take a few minutes. If it exits non-zero or stdout has no Report, show stdout and stderr and stop. Exit code 2 means a bad flag or config file; exit code 1 means it could not read this machine. If `schema` is not 1, tell the user this page is for schema 1 and stop. Done when you hold a Report whose `schema` is 1.
-2. Present and ask. Present `findings` in plain words, grouped by `rule` and ranked by `savesTokens.value` (tokens saved per session; findings without it last). Per finding, name the item (or harness and `via` entrypoint when it has none), what `evidence` means, what it saves, what each fix changes, and whether it can be undone. Add one line for rules that did not run (`skipped`). Finding with no fixes: tell the user and change nothing. No findings: say so and jump to step 5. Ask which to apply. Done when the user names the fixes to apply, or none.
+1. Get the Report. If the user already supplied a Report, use it as-is; do not rescan before presenting its findings. Otherwise, run `npx loadsheet --json` and keep stdout. If the command fails or gives no Report, show stdout and stderr and stop. Exit code 2 means a bad flag or config file; exit code 1 means it could not read this machine. If `schema` is not 1, tell the user this page is for schema 1 and stop. Done when you hold a Report whose `schema` is 1.
+2. Present and ask. Present `findings` in plain words, grouped by `rule` and ranked by `savesTokens.value` (tokens saved per session; findings without it last). Per finding, name the item (or harness and `via` entrypoint when it has none), what `evidence` means, what it saves, what each fix changes, and whether it can be undone. Add one line for rules that did not run (`skipped`). For `unparsed-frontmatter`, show the paths, machines, and parse statuses in `frontmatterFiles` for manual repair only. Finding with no fixes: tell the user and change nothing. No findings: say so and jump to step 5. Ask which to apply. Done when the user names the fixes to apply, or none.
 3. Apply accepted fixes one at a time, per "Applying a fix" below:
    - Reading files and running loadsheet: no question.
-   - `set`, `hide-from-model`: the user's answer in step 2 is the yes. Before writing, note the previous value (or that the key was absent); after, show the changed lines and that old value so the user can put it back.
+   - `set`, `hide-from-model`: the user's answer in step 2 is enough to proceed. Before writing, note the previous value (or that the key was absent); after, show the changed lines and that old value so the user can put it back.
    - `shorten`: show the new text and wait for approval.
    - `remove`, `dedupe`: show the exact `run` command, say whether it deletes or moves and that a delete cannot be undone, and get a fresh yes for that command alone; the answer in step 2 does not count.
 
    Done when every accepted fix is applied, or named with why it was not.
 
-4. Check. Rerun `npx loadsheet --json` and check each applied fix in the new Report:
+4. Check. If no fixes were applied, jump to step 5. Run `npx loadsheet --json` again after applying fixes and verify the outcome using the new Report, the changed files, or the command output as appropriate:
    - Hidden or turned off: its finding no longer offers that fix for that copy on this machine.
-   - Removed or deduped: the item's line in `sheet[].lines` has no `path`.
+   - Deleted: check that the approved target at `fix.path` is gone on the named machine (or in the pack for a pack Report). For `dedupe`, a surviving copy on the item's sheet line is expected.
+   - Archived by `stale-memory`: check that each note reported as `Archived:` is in `archive/` under the resolved memory folder and no longer at its original path. Report skipped notes separately; do not expect the folder itself to disappear.
    - Shortened: the finding is gone, or its `evidence` is under the limit.
    - Any other `set`: reread the changed lines.
 
-   If a check fails, reread the fix, correct the edit, and rerun until it passes or you can say why it cannot. Findings about past use can stay until new sessions run without the item; report them as waiting, not failed. Done when every applied fix passes or is named as waiting.
+   If a check fails, report what failed. If correcting it requires another edit or command, follow the approval rules in step 3. Findings about past use can stay until new sessions run without the item; report them as waiting, not failed.
 
 5. Report only what you checked: fixes in place, findings gone, findings that remain and why, fixes not applied, and what each session saves.
 
@@ -46,7 +47,7 @@ Each finding lists its fixes in `fixes`.
 
 - `machine`: act only when it names the machine you run on. `machines` lists the machines read; a local Report holds one, this machine. In a fleet Report, yours matches `hostname`; if none does, ask the user. List other machines' fixes for the user to run there. A fix with no `machine` (a pack Report) targets the pack's own files.
 - `path`: a memory path is a display label, not a target. On the named machine, `shorten`'s `run` prints the real path without editing it; `remove` resolves it before moving anything. Other paths are absolute, home-relative, or relative to the pack folder in a pack Report.
-- `harnesses`: lists which harnesses the edit applies to. If omitted (as in older or pack Reports), identify the harness from the target and installation when needed.
+- `harnesses`: lists which harnesses the edit applies to. If omitted, identify the harness from the target and installation when needed.
 - `run`: show the exact command first, then run it as written. Never alter it.
 - `set`: write `key` = `value` at `path`, keeping the JSON type (the string `"24000"` stays a string). `key` is a dotted path in the file's own format:
   - `settings.json` (JSON): `skillOverrides.<name>` is the `<name>` entry of `skillOverrides`; `env.NAME`, such as `env.SLASH_COMMAND_TOOL_CHAR_BUDGET`, is a key of `env`; `promptCacheTtl` and `cleanupPeriodDays` are top-level keys.

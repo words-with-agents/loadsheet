@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inflateRawSync } from "node:zlib";
 import { parseReport } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -48,8 +49,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** What the page shows once its script has run: the text of `#app`, without scripts and styles. */
-const shown = (file: string, route = "") => {
+const rendered = (file: string, route = "") => {
   const dom = spawnSync(
     browser!,
     [
@@ -63,7 +63,13 @@ const shown = (file: string, route = "") => {
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   expect(dom.status).toBe(0);
-  const app = dom.stdout.slice(dom.stdout.indexOf('<div id="app"'));
+  return dom.stdout;
+};
+
+/** What the page shows once its script has run: the text of `#app`, without scripts and styles. */
+const shown = (file: string, route = "") => {
+  const html = rendered(file, route);
+  const app = html.slice(html.indexOf('<div id="app"'));
   return app.replace(/<(script|style)[\s\S]*?<\/\1>/gu, "").replace(/<[^>]+>/gu, " ");
 };
 
@@ -134,5 +140,42 @@ describe.skipIf(!browser)("the web UI on a page loadsheet build wrote", { timeou
     const path = join(reports, name!);
     expect(shown(path)).toContain("Nothing to count yet");
     expect(shown(path, "#/report/skills")).toContain("brew-notes");
+  });
+
+  it("shares the built report at the site's report path", () => {
+    const out = join(root, "share-site");
+    build([], out);
+    const file = join(out, "index.html");
+    const page = readFileSync(file, "utf8");
+    writeFileSync(
+      file,
+      page.replace(
+        "</head>",
+        `<script>
+          const shareObserver = new MutationObserver(() => {
+            const button = document.querySelector("button.share");
+            if (!button) return;
+            shareObserver.disconnect();
+            button.click();
+          });
+          shareObserver.observe(document.documentElement, { childList: true, subtree: true });
+        </script></head>`,
+      ),
+    );
+    const html = rendered(file, "#/report?h=claude-code");
+    const link = /<input\b(?=[^>]*aria-label="Share link")[^>]*\bvalue="([^"]+)"/u.exec(html)?.[1];
+    expect(link).toBeDefined();
+    const url = new URL(link!);
+    expect(url.origin).toBe("https://loadsheet.dev");
+    expect(url.pathname).toBe("/report");
+    expect(url.searchParams.get("h")).toBe("claude-code");
+    const code = new URLSearchParams(url.hash.slice(1)).get("r");
+    expect(code).toBeTruthy();
+    const report = parseReport(
+      JSON.parse(inflateRawSync(Buffer.from(code!, "base64url")).toString()),
+    );
+    expect(report.sheet.flatMap((sheet) => sheet.lines).map((line) => line.item)).toContain(
+      "skill:brew-notes",
+    );
   });
 });

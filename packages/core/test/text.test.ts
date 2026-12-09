@@ -132,6 +132,23 @@ describe("renderText on the fleet example", () => {
     );
   });
 
+  it("identifies unobserved overrides without an exact removal or a zero-count row", () => {
+    expect(text).toContain("dead-override (info), 1");
+    expect(text).toContain("skill:pr-reviewer");
+    expect(text).toMatch(/Check whether it belongs to a project before changing\s+its override\./u);
+    expect(text).not.toContain("remove 0 skillOverrides entries");
+    const finding = fleet.findings.find((finding) => finding.rule === "dead-override")!;
+    const fleetFinding = {
+      ...finding,
+      where: [...finding.where, { machine: "desktop", harness: "claude-code" }],
+      evidence: { overrides: 2 },
+    };
+    expect(renderText({ ...fleet, findings: [fleetFinding] })).toContain(
+      "2 entries on laptop, desktop",
+    );
+    expect(text).not.toContain("unset ~/.claude/settings.json");
+  });
+
   it("has one coverage row per machine and harness, a grade per signal", () => {
     const rows = text.split("\n").filter((row) => /^ {2}(laptop|server) {3}\S/u.test(row));
     expect(rows).toHaveLength(fleet.coverage.length);
@@ -168,6 +185,7 @@ describe("renderText on the fleet example", () => {
       "No fix: its skills come with a plugin. Turning the plugin off in /plugin",
     );
     expect(text).toContain("No fix: the sessions that listed the server never called it;");
+    expect(text).toContain("No fix: Claude Code and Codex read it after quoting the values");
     expect(text).toContain(
       "No fix: the harness kept too little history for the usage rules to judge.",
     );

@@ -1,5 +1,5 @@
 import { defineHarness, sha256, type Files, type Place } from "@loadsheet/kit";
-import type { Item, Settings } from "@loadsheet/schema";
+import type { Id, Item, Settings } from "@loadsheet/schema";
 import { parse } from "tinyaml";
 import { codexNames, codexStateDb } from "./codex-state.ts";
 import { readCodexConfig, type SkillRule } from "./codex-toml.ts";
@@ -12,13 +12,15 @@ import {
 import { baseOf, dirOf, singleLine } from "./inventory.ts";
 import { agentLocations } from "./locations.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
-import { readSkillMd, type SkillMd } from "./skill-md.ts";
+import { datedPrompt } from "./dated-prompt.ts";
+import { frontmatterOf, readSkillMd, type SkillMd } from "./skill-md.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 
 /** Codex cuts a listed description to this many characters, the last three being `...`. */
 const DESCRIPTION_CAP = 1024;
 
 const PLUGIN_MANIFESTS = [".codex-plugin/plugin.json", ".claude-plugin/plugin.json"];
+type RejectSkill = (item: Id, path: string) => void;
 
 const yaml = (source: string): Record<string, unknown> => {
   try {
@@ -100,16 +102,20 @@ const skillItem = async (
   manager: Manager,
   pack: string | undefined,
   disabled: Disabled,
+  rejectSkill?: RejectSkill,
 ): Promise<Item | undefined> => {
   const source = await files.text(entry.file);
   if (source === undefined) return undefined;
   const skill = readSkillMd(source);
   const description = codexDescription(skill);
-  if (description === undefined) return undefined;
   const dir = dirOf(entry.file);
   const folder = baseOf(dir) || baseOf(pack ?? "") || "skill";
   const own = skill.name ? singleLine(skill.name) : folder;
   const name = entry.plugin ? `${entry.plugin}:${own}` : own;
+  if (description === undefined) {
+    if (skill.frontmatter === "invalid") rejectSkill?.(`skill:${name}`, dir || entry.file);
+    return undefined;
+  }
   const hidden =
     disabled(name, entry.file) || hiddenByPolicy(await files.text(`${dir}/agents/openai.yaml`));
   const rel = entry.root ? entry.file.slice(entry.root.length + 1) : entry.file;
@@ -126,6 +132,8 @@ const skillItem = async (
       body: skill.bodyChars,
     },
     modelInvocable: !hidden,
+    ...datedPrompt(source),
+    ...frontmatterOf(skill),
   };
   item.description = description;
   if (pack) item.pack = pack;
@@ -161,6 +169,7 @@ const skillItems = async (
   entries: SkillEntry[],
   pack?: string,
   disabled: Disabled = () => false,
+  rejectSkill?: RejectSkill,
 ) => {
   const aliases = new Map<string, string>();
   const managers = new Map<string, (name: string) => Manager>();
@@ -176,7 +185,15 @@ const skillItems = async (
       }
       manager = managers.get(entry.root)!(entry.file.slice(entry.root.length + 1).split("/")[0]!);
     }
-    const item = await skillItem(files, entry, aliases.get(entry.root)!, manager, pack, disabled);
+    const item = await skillItem(
+      files,
+      entry,
+      aliases.get(entry.root)!,
+      manager,
+      pack,
+      disabled,
+      rejectSkill,
+    );
     if (item) items.push(item);
   }
   return items;
@@ -279,7 +296,11 @@ const topFile = (files: Files, name: string) =>
  * and the MCP servers `config.toml` names. Of `config.toml` only table names, `enabled` and the
  * `[[skills.config]]` selectors are read.
  */
-const machineInventory = async (files: Files, place?: Place): Promise<Item[]> => {
+const machineInventory = async (
+  files: Files,
+  place?: Place,
+  rejectSkill?: RejectSkill,
+): Promise<Item[]> => {
   const configPath = topFile(files, "config.toml")[0];
   const configText = configPath === undefined ? undefined : await files.text(configPath);
   const config = readCodexConfig(configText ?? "");
@@ -298,6 +319,7 @@ const machineInventory = async (files: Files, place?: Place): Promise<Item[]> =>
     [...roots, ...plugins],
     undefined,
     disabledBy(config.skills, place?.home),
+    rejectSkill,
   );
 
   const instructionPaths = [
@@ -319,6 +341,7 @@ const machineInventory = async (files: Files, place?: Place): Promise<Item[]> =>
       digest: await sha256(source),
       chars: { listed: text.length, body: 0 },
       modelInvocable: true,
+      ...datedPrompt(source),
     });
     break;
   }

@@ -1,6 +1,6 @@
 {
   "name": "loadsheet",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Inspect, weigh and diagnose your coding agents' context: which skills, instruction files and MCP servers cost context without being used.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",

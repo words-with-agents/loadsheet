@@ -16,7 +16,7 @@ npx loadsheet wrapped [--port <n>] [options]    # serve it open at Wrapped
 npx loadsheet build [--out <folder>] [options]  # write the report as a web page
 ```
 
-`npx loadsheet --help` prints the same list. `loadsheet fleet` moved to [fleetrc](https://github.com/words-with-agents/fleetrc): it prints the `npx fleetrc` command to run with the same arguments and exits 2.
+`npx loadsheet --help` prints the same list.
 
 `loadsheet usage` reads the same transcripts and takes the same options, except `--all` and `--full`. `--json` and `--scan` print the same Report and Scan as without it. A folder named `usage` is weighed as a pack with `./usage`.
 
@@ -101,17 +101,17 @@ npx loadsheet usage thread "Improve Undroid" --since 2026-12-03
 | `-v`, `--version`          | Print the version.                                                                                                                              |
 | `-h`, `--help`             | Print the help.                                                                                                                                 |
 
-The harness ids are `claude-code`, `codex`, `grok`, `copilot` (the Copilot CLI), `copilot-chat` (Copilot Chat in VS Code), `pi`, `opencode`, `cursor`, `gemini`, `kiro` and `windsurf` (legacy Cascade inventory only, not Devin Local).
+The harness ids are `claude-code`, `codex`, `grok`, `copilot` (the Copilot CLI), `copilot-chat` (Copilot Chat in VS Code), `pi`, `opencode`, `cursor`, `gemini`, `kiro` and `windsurf` (Windsurf's own configuration, inventory only, not Devin Local).
 
 Flags override the config file. `--ignore` adds to the file's list; every other flag replaces the file's value.
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                 |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | It printed a report, whatever it found.                                                                                                 |
-| `1`  | It could not read this machine, or could not serve or write the page.                                                                   |
-| `2`  | A bad flag, a bad config file, a `build` folder that holds files loadsheet did not write, or `loadsheet fleet`, which moved to fleetrc. |
+| Code | Meaning                                                                                      |
+| ---- | -------------------------------------------------------------------------------------------- |
+| `0`  | It printed a report, whatever it found.                                                      |
+| `1`  | It could not read this machine, or could not serve or write the page.                        |
+| `2`  | A bad flag, a bad config file, or a `build` folder that holds files loadsheet did not write. |
 
 ## Environment
 

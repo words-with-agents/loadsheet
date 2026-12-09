@@ -602,7 +602,6 @@ describe("Kiro", () => {
 describe("Windsurf", () => {
   // Laid out as Windsurf 3.15.14's bundle reads them, under `~/.codeium/windsurf`.
   const rules = "Answer in English.\n";
-  const deploy = skillMd({ description: "Ships it." }, "Run the deploy.\n");
   const record = {
     ...SHARED,
     "~/.codeium/windsurf/skills/lint/SKILL.md": skillMd(
@@ -615,8 +614,6 @@ describe("Windsurf", () => {
     "~/.codeium/windsurf/memories/global_rules.md": rules,
     // What Cascade remembers for itself is its own, private text.
     "~/.codeium/windsurf/memories/auto-memory.pb": "CANARY-LS",
-    "~/.codeium/windsurf/global_workflows/deploy.md": deploy,
-    "~/.codeium/windsurf/global_workflows/notes.txt": "not a workflow",
     "~/.codeium/windsurf/mcp_config.json": JSON.stringify({
       mcpServers: {
         kettle: { command: "k", env: { TOKEN: "sk-windsurf-secret" } },
@@ -626,15 +623,10 @@ describe("Windsurf", () => {
     }),
   };
 
-  it("reads its skills, global rules, global workflows and enabled MCP servers", async () => {
+  it("reads its skills, global rules and enabled MCP servers", async () => {
     const items = await inventoryOf(windsurf, record);
-    const workflow = "~/.codeium/windsurf/global_workflows/deploy.md";
     const rulesPath = "~/.codeium/windsurf/memories/global_rules.md";
     expect(summary(items)).toEqual([
-      {
-        ...hand("windsurf", `instructions:${workflow}`, workflow, 0, "Run the deploy.\n".length),
-        modelInvocable: false,
-      },
       hand("windsurf", `instructions:${rulesPath}`, rulesPath, rules.length),
       mcp("windsurf", "kettle", "~/.codeium/windsurf/mcp_config.json"),
       mcp("windsurf", "remote", "~/.codeium/windsurf/mcp_config.json"),
@@ -664,7 +656,7 @@ describe("Windsurf", () => {
     const claude = (items: Item[]) => items.some((item) => item.id === "skill:review");
     expect(claude(await off({ "devin.cascade.readClaudeCodeConfig": false }))).toBe(false);
     expect(claude(await off({ "windsurf.cascade.readClaudeCodeConfig": false }))).toBe(false);
-    // The `devin.` key wins over the older `windsurf.` one.
+    // The `devin.` key wins over the `windsurf.` one.
     expect(
       claude(
         await off({
@@ -723,7 +715,6 @@ describe("an inventory-only scan of a machine", () => {
         skillMd({ name: "Same Display", description: "Checks." }, "Check.\n"),
       );
     }
-    await write(".codeium/windsurf/global_workflows/deploy.md", "Deploy.\n");
     await write(".config/devin/mcp_config.json", '{"mcpServers":{"native":{}}}');
     const scan = await scanMachine({
       harnesses: harnesses as readonly Harness[],
@@ -743,9 +734,8 @@ describe("an inventory-only scan of a machine", () => {
         reaches: [],
       }),
     ]);
-    const legacy = scan.items.filter((item) => item.harnesses.includes("windsurf"));
-    expect(legacy.map(({ id, chars }) => [id, chars.listed])).toEqual([
-      ["instructions:~/.codeium/windsurf/global_workflows/deploy.md", 0],
+    const windsurfItems = scan.items.filter((item) => item.harnesses.includes("windsurf"));
+    expect(windsurfItems.map(({ id, chars }) => [id, chars.listed])).toEqual([
       ["skill:format", plain("format", "Checks.")],
       ["skill:lint", plain("lint", "Checks.")],
       ["skill:manual", 0],

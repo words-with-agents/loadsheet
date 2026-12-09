@@ -52,7 +52,7 @@
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   --ui-text: var(--foreground);
-  --ui-text-dimmed: #9a9a94;
+  --ui-text-dimmed: #74746e;
   --ui-border-accented: var(--input);
   --ui-font-size: 0.875rem;
   --ui-error: #b91c1c;
@@ -127,7 +127,7 @@
   --border: #2c2c2a;
   --input: #3a3a37;
   --ring: #2dd4bf;
-  --ui-text-dimmed: #76766f;
+  --ui-text-dimmed: #8a8a84;
   --ui-error: #f87171;
   --vh-text-error: #f87171;
   --ui-info: #2dd4bf;

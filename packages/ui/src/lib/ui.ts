@@ -32,9 +32,12 @@ export function tipBeside(e: Event, html: string) {
   showTip({ clientX: at.right, clientY: at.bottom }, html);
 }
 
-/** Enter or Space on a focusable element that isn't a button does what a click does. */
+/**
+  Enter or Space on a focusable element that isn't a button does what a click does. A key pressed on a link or button
+  inside it stays that control's.
+*/
 export function onKey(e: KeyboardEvent, go: () => void) {
-  if (e.key !== "Enter" && e.key !== " ") return;
+  if ((e.key !== "Enter" && e.key !== " ") || e.target !== e.currentTarget) return;
   e.preventDefault();
   go();
 }

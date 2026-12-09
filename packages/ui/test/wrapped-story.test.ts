@@ -14,7 +14,7 @@ const fnv = (s: string) => {
 };
 
 const data = wrappedData(exampleReport, { icons: ICONS })!;
-// the example has no prices, times, limits or tone; this one has every slide
+// the example prices only Haiku and has no times, limits or tone; this one has every slide
 const days = data.perDay.map((d) => d.day);
 const rich: WrappedData = {
   ...data,
@@ -202,7 +202,7 @@ async function walk(d: WrappedData) {
 describe("the Wrapped story", () => {
   it("has a slide for everything the example holds", async () => {
     const { story } = await start(data);
-    expect(story.api.count).toMatchInlineSnapshot(`9`);
+    expect(story.api.count).toMatchInlineSnapshot(`10`);
     expect(document.title).toMatchInlineSnapshot(`"loadsheet Wrapped — your last 3 days"`);
     story.destroy();
     expect(document.title).toBe("");
@@ -211,23 +211,25 @@ describe("the Wrapped story", () => {
   it("renders and moves every slide the same, forwards and back", async () => {
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "2db7def6 811c9dc5",
-        "2 2": "400b7f0c 407c9561",
-        "3 3": "d23a185d 0267f735",
-        "4 4": "b5225c39 f2b1c908",
-        "5 5": "0e746c89 efa1d801",
-        "6 6": "c7833337 cefd3930",
-        "7 7": "80ef60fb bf1c4f60",
-        "8 8": "709915f6 eeccf1ff",
-        "9 9": "a025a95f af271428",
-        "back 1": "14bd8880 39585146",
-        "back 2": "26c97357 593533c7",
-        "back 3": "9a5e1bd0 91cab7fc",
-        "back 4": "59ff035b f4bbd857",
-        "back 5": "ec7411ee 50f9f96f",
-        "back 6": "9a715c48 9af4b234",
-        "back 7": "3d077a47 9c1dd971",
-        "back 8": "18edcec0 48aa9e67",
+        "1 1": "86ae812f 811c9dc5",
+        "10 10": "afb2b98f a167abae",
+        "2 2": "0fae07ff e57963ba",
+        "3 3": "652e399e b0fbcd67",
+        "4 4": "05f65b41 732198a7",
+        "5 5": "7bcd56c4 65cdb44b",
+        "6 6": "461d46d6 18cb0e0c",
+        "7 7": "acf23a80 cefd3930",
+        "8 8": "e4665432 80181cf7",
+        "9 9": "6f61e535 9af7dcba",
+        "back 1": "b8a5ccc4 225994ea",
+        "back 2": "0996b6c4 f21c4cfa",
+        "back 3": "93b21867 eddcda69",
+        "back 4": "c63ec98f b477e935",
+        "back 5": "06516b56 d5036f80",
+        "back 6": "571bbbf3 50f9f96f",
+        "back 7": "62773807 98c2f473",
+        "back 8": "676863f2 94f00410",
+        "back 9": "29e6679f 9d584a9f",
       }
     `);
   });
@@ -236,23 +238,25 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "bd372efc 811c9dc5",
-        "2 2": "14926a04 18cd6bc2",
-        "3 3": "0742c925 18cd6bc2",
-        "4 4": "2a87faa9 18cd6bc2",
-        "5 5": "dad966e8 18cd6bc2",
-        "6 6": "cb09bdf5 18cd6bc2",
-        "7 7": "4c90599b 18cd6bc2",
-        "8 8": "dff3b93b 18cd6bc2",
-        "9 9": "a1c5746b 18cd6bc2",
-        "back 1": "8affda16 18cd6bc2",
-        "back 2": "c92f95ce 18cd6bc2",
-        "back 3": "74fd242e 18cd6bc2",
-        "back 4": "727c6ba3 18cd6bc2",
-        "back 5": "42153522 18cd6bc2",
-        "back 6": "ae46222d 18cd6bc2",
-        "back 7": "69cc5382 18cd6bc2",
-        "back 8": "905a0c36 18cd6bc2",
+        "1 1": "e07ce135 811c9dc5",
+        "10 10": "88468d72 18cd6bc2",
+        "2 2": "8a43983f 18cd6bc2",
+        "3 3": "e0094892 18cd6bc2",
+        "4 4": "4e1d3324 18cd6bc2",
+        "5 5": "cd40a520 18cd6bc2",
+        "6 6": "6ff8f323 18cd6bc2",
+        "7 7": "9ff0233e 18cd6bc2",
+        "8 8": "9a0a0d24 18cd6bc2",
+        "9 9": "63798f14 18cd6bc2",
+        "back 1": "d1e84677 18cd6bc2",
+        "back 2": "1d5137a4 18cd6bc2",
+        "back 3": "c35afc53 18cd6bc2",
+        "back 4": "73dc952d 18cd6bc2",
+        "back 5": "2ffab8f6 18cd6bc2",
+        "back 6": "f41a3891 18cd6bc2",
+        "back 7": "b344c274 18cd6bc2",
+        "back 8": "3665227f 18cd6bc2",
+        "back 9": "26dd30bb 18cd6bc2",
       }
     `);
   });
@@ -263,35 +267,35 @@ describe("the Wrapped story", () => {
     story.destroy();
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "fb4c9739 811c9dc5",
-        "10 10": "62a399ca 8b01a1bc",
-        "11 11": "b2543232 2a6e4b61",
-        "12 12": "1577d7f2 9d6f0c0f",
-        "13 13": "2f5b9c2d 9841d61e",
-        "14 14": "16c16cb7 fd570d52",
-        "15 15": "783a689f bf70568f",
-        "2 2": "0b689093 407c9561",
-        "3 3": "7bc5e5dc 0267f735",
-        "4 4": "4a31127c 6822e4e7",
-        "5 5": "a105cccc 93a9615f",
-        "6 6": "03823a17 f6bc75f1",
-        "7 7": "b1f885b8 5c27a2ed",
-        "8 8": "c5c880ea 2efc2c55",
-        "9 9": "5e4eed78 fc755156",
-        "back 1": "31fe56dd 34698e42",
-        "back 10": "a69ef606 cc59f04b",
-        "back 11": "8dad1a3d cb2577e6",
-        "back 12": "80fc0a1a 3df8d03d",
-        "back 13": "85171b52 94f00410",
-        "back 14": "7ee524aa 9d584a9f",
-        "back 2": "3cdf9359 2b84c3f1",
-        "back 3": "0dfac738 3df0fff0",
-        "back 4": "02c06650 7c4bba29",
-        "back 5": "5062b67d 374d4c50",
-        "back 6": "ae1d904a d3232d55",
-        "back 7": "fea4e1f0 5e9ab918",
-        "back 8": "76ae074d 0466ae8a",
-        "back 9": "53752215 e7402680",
+        "1 1": "1839c1be 811c9dc5",
+        "10 10": "2db70c18 fd3f5222",
+        "11 11": "890659aa 2a6e4b61",
+        "12 12": "833ab654 9d6f0c0f",
+        "13 13": "f1be2f40 9841d61e",
+        "14 14": "be9056be fd570d52",
+        "15 15": "48bfa93b bf70568f",
+        "2 2": "07a9bdc6 e57963ba",
+        "3 3": "8c228a55 b0fbcd67",
+        "4 4": "20b13c91 cf523285",
+        "5 5": "aff59f7d 5519e465",
+        "6 6": "44806f74 69af0a85",
+        "7 7": "edf3c7f4 1b7f73ca",
+        "8 8": "7564c5d1 37306cf3",
+        "9 9": "7caa0688 3d0e2df5",
+        "back 1": "c623a232 225994ea",
+        "back 10": "46a41c1d cc59f04b",
+        "back 11": "aec3e8f2 cb2577e6",
+        "back 12": "127af7b7 3df8d03d",
+        "back 13": "5e9c111d 94f00410",
+        "back 14": "72b0526b 9d584a9f",
+        "back 2": "723008ec f21c4cfa",
+        "back 3": "3d60ed62 602f2667",
+        "back 4": "121d59cc a34a1d7f",
+        "back 5": "adb6c960 374d4c50",
+        "back 6": "a2d6a8d1 d3232d55",
+        "back 7": "cfee4c16 5e9ab918",
+        "back 8": "b9070f88 0466ae8a",
+        "back 9": "84417867 e7402680",
       }
     `);
   });
@@ -300,35 +304,35 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "68dd8393 811c9dc5",
-        "10 10": "143d4422 18cd6bc2",
-        "11 11": "38042009 18cd6bc2",
-        "12 12": "699a54a4 18cd6bc2",
-        "13 13": "a020faac 18cd6bc2",
-        "14 14": "22ecc672 18cd6bc2",
-        "15 15": "6d055322 18cd6bc2",
-        "2 2": "c613ba0b 18cd6bc2",
-        "3 3": "c2efa684 18cd6bc2",
-        "4 4": "f0e37887 18cd6bc2",
-        "5 5": "f9b8a6f5 18cd6bc2",
-        "6 6": "c705240f 18cd6bc2",
-        "7 7": "12bd59f7 18cd6bc2",
-        "8 8": "a1f6a810 18cd6bc2",
-        "9 9": "1b1ce1a0 18cd6bc2",
-        "back 1": "c46ba393 18cd6bc2",
-        "back 10": "29b7e30c 18cd6bc2",
-        "back 11": "7279ec8b 18cd6bc2",
-        "back 12": "59ebe03e 18cd6bc2",
-        "back 13": "ace473c7 18cd6bc2",
-        "back 14": "420902af 18cd6bc2",
-        "back 2": "ea384448 18cd6bc2",
-        "back 3": "a7d568c7 18cd6bc2",
-        "back 4": "493f206b 18cd6bc2",
-        "back 5": "93ca41a1 18cd6bc2",
-        "back 6": "32fedd9c 18cd6bc2",
-        "back 7": "d5f06ce6 18cd6bc2",
-        "back 8": "0ee8527c 18cd6bc2",
-        "back 9": "1d9c37ef 18cd6bc2",
+        "1 1": "50b64198 811c9dc5",
+        "10 10": "616b32c5 18cd6bc2",
+        "11 11": "1d2486be 18cd6bc2",
+        "12 12": "bf750023 18cd6bc2",
+        "13 13": "f8ad8d81 18cd6bc2",
+        "14 14": "4f0099d9 18cd6bc2",
+        "15 15": "b147de43 18cd6bc2",
+        "2 2": "fe96bf86 18cd6bc2",
+        "3 3": "3eaaab69 18cd6bc2",
+        "4 4": "5133acd0 18cd6bc2",
+        "5 5": "b6843b66 18cd6bc2",
+        "6 6": "dacfbd9e 18cd6bc2",
+        "7 7": "d276bfc0 18cd6bc2",
+        "8 8": "4d126b9f 18cd6bc2",
+        "9 9": "4d8aa2a1 18cd6bc2",
+        "back 1": "85522a24 18cd6bc2",
+        "back 10": "bfdc32ab 18cd6bc2",
+        "back 11": "88e7d3e8 18cd6bc2",
+        "back 12": "a575b199 18cd6bc2",
+        "back 13": "110827bc 18cd6bc2",
+        "back 14": "d7b13eb2 18cd6bc2",
+        "back 2": "c68f6a49 18cd6bc2",
+        "back 3": "a8069782 18cd6bc2",
+        "back 4": "5252cfae 18cd6bc2",
+        "back 5": "c684f13e 18cd6bc2",
+        "back 6": "a6c7c0bf 18cd6bc2",
+        "back 7": "656272ab 18cd6bc2",
+        "back 8": "97a9353f 18cd6bc2",
+        "back 9": "cb1aaa68 18cd6bc2",
       }
     `);
   });
@@ -345,23 +349,85 @@ describe("the Wrapped story", () => {
     };
     expect(await walk(sparse)).toMatchInlineSnapshot(`
       {
-        "1 1": "8d256fda 811c9dc5",
-        "2 2": "277b1ac8 407c9561",
-        "3 3": "56455369 0267f735",
-        "4 4": "e3b1f200 20372c55",
-        "5 5": "7dfaf4f9 cefd3930",
-        "6 6": "52f8ad37 db97f83b",
-        "7 7": "10bfc3f6 44fbe5f0",
-        "8 8": "107b9dfb 4bbd9dee",
-        "back 1": "de010b4a 39585146",
-        "back 2": "e4249705 593533c7",
-        "back 3": "43488a38 38cdd6c7",
-        "back 4": "e73d27fa 50f9f96f",
-        "back 5": "ae6e9701 de59c4a9",
-        "back 6": "ca7c8272 83331b82",
-        "back 7": "f939a03c 82af229f",
+        "1 1": "1242d983 811c9dc5",
+        "2 2": "2b2e87db e57963ba",
+        "3 3": "00ecaa9a b0fbcd67",
+        "4 4": "9603ca65 732198a7",
+        "5 5": "aff14de3 245701e9",
+        "6 6": "ebdd392e cefd3930",
+        "7 7": "c3e4dcf8 bf1c4f60",
+        "8 8": "87551be3 eeccf1ff",
+        "9 9": "837eb9ed af271428",
+        "back 1": "fa418de7 225994ea",
+        "back 2": "e5cb0035 f21c4cfa",
+        "back 3": "cec29a9e 178264e4",
+        "back 4": "a63f0b06 2f32ce01",
+        "back 5": "65e9d533 50f9f96f",
+        "back 6": "58f069ce 9af4b234",
+        "back 7": "92ed756b 9c1dd971",
+        "back 8": "4a62da8d 48aa9e67",
       }
     `);
+  });
+
+  it("names the models after the podium on its plinth, one under each column", async () => {
+    const base = rich.models[0]!;
+    const ids = [
+      "claude-opus-4-5",
+      "claude-sonnet-4-5",
+      "claude-haiku-4-5",
+      "qwen3-coder-480b-a35b-instruct",
+      "claude-opus-4-1",
+      "kimi-k2",
+      "glm-4-6",
+    ];
+    const usd = [1000, 500, 300, 200, 50, 30, 20];
+    const { host, story } = await start({
+      ...rich,
+      models: ids.map((model, i) => ({ ...base, model, priced: true, usd: usd[i] })),
+      dollars: { ...rich.dollars, usd: usd.reduce((a, b) => a + b, 0) },
+    });
+    story.api.go(4);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect([...host.querySelectorAll(".t.ctr")].map((el) => el.textContent)).toMatchInlineSnapshot(`
+      [
+        "4 Qwen3 Coder 480b A35b Instruct$200",
+        "5 Opus 4.1$50",
+        "2 more$50",
+      ]
+    `);
+    story.destroy();
+  });
+
+  it("raises the busiest day's bars from the floor after the podium, not out of it", async () => {
+    const base = rich.models[0]!;
+    const { host, story } = await start({
+      ...rich,
+      limits: undefined,
+      models: [900, 500, 300, 200].map((usd, i) => ({
+        ...base,
+        model: `claude-opus-4-${i}`,
+        priced: true,
+        usd,
+      })),
+      dollars: { ...rich.dollars, usd: 1900 },
+    });
+    story.api.go(4);
+    await vi.advanceTimersByTimeAsync(4000);
+    const animate = vi.spyOn(Element.prototype, "animate");
+    story.api.go(5);
+    await vi.advanceTimersByTimeAsync(4000);
+    const bar = host.querySelector('.blk[data-id="f"]')!;
+    const frames = animate.mock.calls.find((_, i) => animate.mock.contexts[i] === bar)?.[0];
+    expect(Array.isArray(frames) && frames[0]).toMatchInlineSnapshot(`
+      {
+        "clipPath": "inset(0px round 3.00px / 3000.00px)",
+        "offset": 0,
+        "opacity": 1,
+        "transform": "translate(0.00px,55.96px) scale(1.00000,0.00100)",
+      }
+    `);
+    story.destroy();
   });
 
   it("advances and goes back when tapping the story", async () => {
@@ -439,14 +505,14 @@ describe("the Wrapped story", () => {
     const afterWheel = story.api.slide;
     expect([atEnd, atHome, afterWheel]).toMatchInlineSnapshot(`
       [
-        9,
+        10,
         1,
         2,
       ]
     `);
     story.openShare(true);
     await vi.advanceTimersByTimeAsync(500);
-    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"671db4fb"`);
+    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"be12fa50"`);
     expect(story.api.fixPrompt()).toMatchInlineSnapshot(`
       "Apply these loadsheet fixes to my Claude Code setup. Run \`npx loadsheet --json\` to get the exact edits.
       - Shorten 1 long descriptions (saves 110 tokens per chat)

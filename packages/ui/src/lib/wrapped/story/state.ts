@@ -16,7 +16,25 @@ const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "U
 
 const dt = (s: string) => new Date(s + "T12:00:00Z");
 
-export const dayN = (s: string) => Math.round(dt(s).getTime() / 864e5);
+/** The dollars slide's second and third columns and its plinth: no other slide draws them, so they leave instead of turning into day bars. */
+export const PODIUM_IDS = ["podium2", "podium3", "plinth"] as const;
+
+const dayN = (s: string) => Math.round(dt(s).getTime() / 864e5);
+
+/** One run of consecutive days: its first, in days from the window's first, and how many. */
+type DayRun = [start: number, length: number];
+
+/** `days` as runs of consecutive days counted from `d0`. */
+const dayRuns = (days: readonly string[], d0: number): DayRun[] => {
+  const runs: DayRun[] = [];
+  for (const day of days) {
+    const at = dayN(day) - d0,
+      last = runs.at(-1);
+    if (last && at === last[0] + last[1]) last[1] += 1;
+    else runs.push([at, 1]);
+  }
+  return runs;
+};
 
 // a day chart's axis: first and last day dimmed, the marked day bright under its bar. An end label the
 // marked one would overlap, or that names the same date, gives way, and a marked day near the right edge
@@ -133,12 +151,32 @@ export function createContext(D: WrappedData, COPY: WrappedCopy) {
     HD = HH ? D.derived.perHarness[HH] : undefined,
     HNAME = HH ? HARNESS[HH] || HH : "";
   const BACK = HD?.contextBack;
-  /* ---------- block pool: 48 lettered ids, plus 168 for the rhythm grid (more when the window has more days) ---------- */
+  // the harnesses with days on disk, most active days first; the welcome dots and the days strips share ids and colours
+  const d0 = dayN(W0.firstDay);
+  const HARNESS_ROWS = D.harnesses
+    .flatMap(({ harness: h }, i) => {
+      const days = W0.perHarness[h];
+      if (!days?.length) return [];
+      const runs = dayRuns(days, d0);
+      return [
+        {
+          h,
+          n: days.length,
+          span: dayN(days.at(-1)!) - dayN(days[0]!) + 1,
+          runs,
+          // a block for each run after the first, which takes the harness's own block
+          more: runs.slice(1).map((_, k) => `r${i}-${k}`),
+        },
+      ];
+    })
+    .sort((a, b) => b.n - a.n);
+  /* ---------- block pool: 48 lettered ids, plus 168 for the rhythm grid (more when the window has more days), plus the days strips' runs ---------- */
   const extra = Math.max(168, D.perDay.length);
-  const IDS = [
+  const BASE_IDS = [
     ..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV".split(""),
     ...Array.from({ length: extra }, (_, i) => "x" + i),
   ];
+  const IDS = [...BASE_IDS, ...PODIUM_IDS, ...HARNESS_ROWS.flatMap((r) => r.more)];
   // the dollars slide's column becomes its orange bar, and that bar becomes the rhythm grid's orange peak cell
   const BUSY_I = Math.max(
     0,
@@ -149,17 +187,10 @@ export function createContext(D: WrappedData, COPY: WrappedCopy) {
     "g",
     "h",
     "i",
-    ...IDS.slice(0, 48).filter((i) => !"efghi".includes(i)),
-    ...IDS.slice(48),
+    ...BASE_IDS.slice(0, 48).filter((i) => !"efghi".includes(i)),
+    ...BASE_IDS.slice(48),
   ].slice(0, Math.max(48, D.perDay.length) - 1);
   DAY_IDS.splice(BUSY_I, 0, "e");
-  // the harnesses with days on disk, most days first; the welcome dots and the days strips share ids and colours
-  const HARNESS_ROWS = D.harnesses
-    .flatMap(({ harness: h }) => {
-      const s = W0.perHarness[h];
-      return s ? [{ h, s, n: dayN(s.lastDay) - dayN(s.firstDay) + 1 }] : [];
-    })
-    .sort((a, b) => b.n - a.n);
   const H_COLOR: Record<string, string> = {
     "claude-code": "skill",
     codex: "ink",

@@ -44,6 +44,7 @@ const kindOf = (f: Finding) =>
   f.rule === "dead-pack" ? `Plugin · ${plural(f.evidence.skills ?? 0, "skill")}` : KIND[prefix(f)];
 const sq = (f: Finding) => `k-${f.level === "cut" ? "dead" : (SQ[prefix(f)] ?? "skill")}`;
 const notes = computed(() => coverage(report.value));
+const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
 </script>
 
 <template>
@@ -51,7 +52,11 @@ const notes = computed(() => coverage(report.value));
     <template v-if="h.fixes.value.length">
       <RouterLink
         class="back"
-        :to="{ name: 'report', query: { h: $route.query.h, r: $route.query.r }, hash: $route.hash }"
+        :to="{
+          name: 'report',
+          query: { h: $route.query.h, r: $route.query.r, view: $route.query.view },
+          hash: $route.hash,
+        }"
         >← Report</RouterLink
       >
       <div class="ph">
@@ -65,11 +70,12 @@ const notes = computed(() => coverage(report.value));
           <p class="sub">loadsheet never edits your files.</p>
         </div>
         <button
+          v-if="exactFixes.length"
           type="button"
           data-slot="button"
           data-variant="solid"
           data-size="lg"
-          @click="copy(agentPrompt(h.fixes.value, report), 'Copied. Paste it into your agent')"
+          @click="copy(agentPrompt(exactFixes, report), 'Copied. Paste it into your agent')"
         >
           Copy all for your agent
         </button>
@@ -107,7 +113,7 @@ const notes = computed(() => coverage(report.value));
         >
       </template>
     </StateBox>
-    <details v-if="notes.length" class="cov">
+    <details v-if="notes.length" class="cov" :open="h.overrideNotes.value && !h.fixes.value.length">
       <summary>What loadsheet checked</summary>
       <ul>
         <li v-for="n in notes" :key="n">{{ n }}</li>

@@ -252,58 +252,8 @@ describe("--github", () => {
     const kept = { gone: true, checkedAt: NOW.toISOString() };
     const pulls = { "acme/app#1": null, "acme/app#2": kept, "acme/app#3": false };
     await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
-    await NodeFSP.writeFile(path, JSON.stringify({ version: 1, pulls }));
+    await NodeFSP.writeFile(path, JSON.stringify({ version: 2, pulls }));
     expect((await readCache(path)).pulls).toEqual({ "acme/app#2": kept });
-  });
-
-  it("asks again about pull requests an older file kept from only some of their commits", async () => {
-    const merged = { state: "merged", createdAt: "x", checkedAt: NOW.toISOString() };
-    const pulls = {
-      "acme/app#1": { ...merged, commits: 85, after: 40 },
-      "acme/app#2": { ...merged, commits: 3, after: 1 },
-      "acme/app#3": { gone: true, checkedAt: NOW.toISOString() },
-    };
-    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
-    await NodeFSP.writeFile(path, JSON.stringify({ version: 1, pulls }));
-    const recount = { ...merged, recount: true };
-    const later = NOW.getTime();
-    // Its state and dates stay, its counts go, and it is asked about again.
-    expect((await readCache(path)).pulls).toEqual({ ...pulls, "acme/app#1": recount });
-    expect(stale(recount as never, later)).toBe(true);
-    expect(stale(pulls["acme/app#2"] as never, later)).toBe(false);
-    // Written when counts could stop at the 250 commits GitHub lists.
-    const listed = { ...pulls, "acme/app#4": { ...merged, commits: 1244, after: 250 } };
-    await NodeFSP.writeFile(path, JSON.stringify({ version: 1, complete: true, pulls: listed }));
-    expect((await readCache(path)).pulls).toEqual({ ...listed, "acme/app#4": recount });
-    await NodeFSP.writeFile(path, JSON.stringify({ version: 1, complete: 2, pulls: listed }));
-    expect((await readCache(path)).pulls).toEqual(listed);
-  });
-
-  it("keeps the state of a pull request to count again while its answer fails", async () => {
-    const merged = { state: "merged", createdAt: "x", checkedAt: NOW.toISOString() };
-    const pulls = { "acme/app#0": { ...merged, commits: 1244, after: 250 } };
-    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
-    await NodeFSP.writeFile(path, JSON.stringify({ version: 1, complete: true, pulls }));
-    const queries: string[] = [];
-    const ask = async (query: string) => {
-      queries.push(query);
-      return {
-        data: { p0: null, p1: { pullRequest: pull("2026-11-24T10:00:00Z", []) } },
-        errors: [{ type: "SERVICE_UNAVAILABLE", path: ["p0"], message: "Something went wrong" }],
-      };
-    };
-    const keys = [0, 1].map((number) => ({ repo: "acme/app", number }));
-    expect(await refreshPulls(keys, path, { ask, now: () => NOW })).toEqual({
-      asked: 2,
-      answered: 1,
-      retry: 1,
-    });
-    // Asked once in the run, not again after it failed.
-    expect(queries).toHaveLength(1);
-    // The other answer rewrote the file; the failed one keeps its state, without counts.
-    const cache = await readCache(path);
-    expect(cache.pulls["acme/app#0"]).toEqual({ ...merged, recount: true });
-    expect(cache.pulls["acme/app#1"]).toMatchObject({ state: "merged", commits: 0 });
   });
 
   it("asks again when T3 has since seen a pull request in another state", async () => {

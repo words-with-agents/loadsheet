@@ -49,8 +49,10 @@ function pick(s: Segment) {
     </div>
     <ul class="ckey" aria-label="Key">
       <li v-for="b in bars" :key="b.s.id">
-        <span class="sw" :style="{ '--k': KVAR[b.s.id] }" />{{ name(b.s)
-        }}<small class="num">{{ tok(b.s.tokens) }}</small>
+        <button type="button" :aria-pressed="st.sel === b.s.id" @click="pick(b.s)">
+          <span class="sw" :style="{ '--k': KVAR[b.s.id] }" />{{ name(b.s)
+          }}<small class="num">{{ tok(b.s.tokens) }}</small>
+        </button>
       </li>
       <li class="free">
         <span class="sw free" />Free for your chat<small class="num">{{

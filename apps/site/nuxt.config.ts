@@ -106,9 +106,6 @@ export default defineNuxtConfig({
   // @loadsheet/ui ships Vue source, not a build.
   build: { transpile: ["@loadsheet/ui"] },
   routeRules: {
-    "/docs/reference/mcp": {
-      redirect: { to: "https://ismcpok.dev/docs/reference/mcp", statusCode: 301 },
-    },
     // A shared Report lives in the URL fragment, so these pages render only in the browser.
     "/report": { ssr: false },
     "/report/**": { ssr: false },

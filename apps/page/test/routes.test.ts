@@ -15,15 +15,6 @@ describe("the page's routes", () => {
     expect(r.resolve({ name: "pack", params: { slug: ["a", "b"] } }).fullPath).toBe("/pack/a/b");
   });
 
-  it("send older report links to the report, keeping the query", async () => {
-    const old = router();
-    await old.push("/report/overview?h=codex");
-    expect(old.currentRoute.value.fullPath).toBe("/report?h=codex");
-    await old.push("/report/list?h=codex");
-    expect(old.currentRoute.value.name).toBe("report");
-    expect(old.currentRoute.value.query).toEqual({ h: "codex", view: "table" });
-  });
-
   it("open a page the CLI wrote on its own report", async () => {
     const cli = router({ name: "pack", params: { slug: ["owner", "repo"] } });
     await cli.push("/");

@@ -1353,6 +1353,88 @@ describe("heavy-instructions", () => {
   });
 });
 
+describe("dated-prompt", () => {
+  const dated = (pressure: number, scaffolds = 0, fossils = 0) => ({
+    dated: { pressure, scaffolds, fossils },
+  });
+  const loaded = (item: string) => ({ ...cell("x", 30, { chars: 30 * 900 }), item });
+
+  it("counts each group in an instruction file or skill, with no fix", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [
+            instructions("CLAUDE.md", 900, dated(5, 2, 3)),
+            skill("old", dated(0, 0, 1)),
+            instructions("rules/calm.md", 900, dated(2)),
+            instructions("rules/clean.md", 900),
+          ],
+          cells: [
+            loaded("instructions:CLAUDE.md"),
+            loaded("instructions:rules/calm.md"),
+            loaded("instructions:rules/clean.md"),
+            cell("old", 30),
+          ],
+        }),
+      ],
+      "dated-prompt",
+    );
+    expect(findings).toEqual([
+      {
+        id: "dated-prompt:instructions:CLAUDE.md",
+        rule: "dated-prompt",
+        level: "info",
+        item: "instructions:CLAUDE.md",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { pressure: 5, scaffolds: 2, fossils: 3, sessions: 30 },
+        fixes: [],
+      },
+      {
+        id: "dated-prompt:skill:old",
+        rule: "dated-prompt",
+        level: "info",
+        item: "skill:old",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { pressure: 0, scaffolds: 0, fossils: 1, sessions: 30 },
+        fixes: [],
+      },
+    ]);
+  });
+
+  it("takes minPressure from the config", () => {
+    const { items } = findingsOf(
+      [
+        scan("laptop", {
+          items: [instructions("CLAUDE.md", 900, dated(2))],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+      ],
+      "dated-prompt",
+      { rules: { "dated-prompt": { minPressure: 2 } } },
+    );
+    expect(items).toEqual(["instructions:CLAUDE.md"]);
+  });
+
+  it("names only the machines whose copy is dated", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [instructions("CLAUDE.md", 900, dated(0, 1))],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+        scan("server", {
+          items: [instructions("CLAUDE.md", 900)],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+      ],
+      "dated-prompt",
+    );
+    expect(findings.map((f) => [f.where, f.evidence])).toEqual([
+      [[{ machine: "laptop", harness: "claude-code" }], { pressure: 0, scaffolds: 1, fossils: 0 }],
+    ]);
+  });
+});
+
 /** A project's MEMORY.md index of `lines` lines and `chars` characters, `stale` of its memories dated state. */
 const memoryIndex = (name: string, lines: number, chars: number, stale = 0): Item => ({
   ...skill(name, { path: `~/.claude/projects/${name}/memory/MEMORY.md` }),
@@ -1924,6 +2006,109 @@ describe("short-history", () => {
         },
       ],
     });
+  });
+});
+
+describe("unparsed-frontmatter", () => {
+  const scanOf = (items: Item[]) => scan("laptop", { items });
+
+  it("asks for a fix when nothing parses it, tells when only the lenient retry does, and passes valid YAML", () => {
+    const { findings } = findingsOf(
+      [
+        scanOf([
+          skill("broken", { frontmatter: "invalid" }),
+          skill("colon", { frontmatter: "lenient" }),
+          skill("valid"),
+        ]),
+      ],
+      "unparsed-frontmatter",
+    );
+    expect(findings).toEqual([
+      {
+        id: "unparsed-frontmatter:skill:broken",
+        rule: "unparsed-frontmatter",
+        level: "fix",
+        item: "skill:broken",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/broken",
+            status: "invalid",
+          },
+        ],
+        evidence: { files: 1, invalid: 1 },
+        fixes: [],
+      },
+      {
+        id: "unparsed-frontmatter:skill:colon",
+        rule: "unparsed-frontmatter",
+        level: "info",
+        item: "skill:colon",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        frontmatterFiles: [
+          {
+            machine: "laptop",
+            harness: "claude-code",
+            path: "~/.claude/skills/colon",
+            status: "lenient",
+          },
+        ],
+        evidence: { files: 1, invalid: 0 },
+        fixes: [],
+      },
+    ]);
+  });
+
+  it("leaves an ignored skill alone", () => {
+    expect(
+      findingsOf([scanOf([skill("broken", { frontmatter: "invalid" })])], "unparsed-frontmatter", {
+        ignore: ["skill:broken"],
+      }).findings,
+    ).toEqual([]);
+  });
+});
+
+describe("dead-override", () => {
+  const plugin = skill("tool:helper", {
+    scope: "plugin",
+    managedBy: "plugin",
+    pack: "tool",
+    path: "~/.claude/plugins/cache/market/tool/1.0.0/skills/helper",
+  });
+  const overriding = (skillOverrides: string[], extra: Partial<Scan> = {}) =>
+    scan("laptop", {
+      coverage: [
+        coverage("laptop", "claude-code", {
+          settings: { settingsPath: "~/.claude/settings.json", skillOverrides },
+        }),
+      ],
+      items: [skill("live"), plugin],
+      cells: [cell("seen", 3)],
+      ...extra,
+    });
+
+  it("reports unobserved skill names without offering to remove their overrides", () => {
+    const names = ["gone", "live", "tool:helper", "helper", "seen", "simplify", "old:helper"];
+    expect(findingsOf([overriding(names)], "dead-override").findings).toEqual(
+      ["gone", "old:helper"].map((name) => ({
+        id: `dead-override:skill:${name}`,
+        rule: "dead-override",
+        level: "info",
+        item: `skill:${name}`,
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { overrides: 1 },
+        fixes: [],
+      })),
+    );
+  });
+
+  it("holds when every entry names a skill, and keeps one an ignore list hides", () => {
+    expect(findingsOf([overriding(["live", "seen"])], "dead-override").findings).toEqual([]);
+    expect(
+      findingsOf([overriding(["live"])], "dead-override", { ignore: ["skill:live"] }).findings,
+    ).toEqual([]);
   });
 });
 

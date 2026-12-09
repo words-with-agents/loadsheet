@@ -98,7 +98,7 @@ const HARNESS: Record<string, string> = {
   antigravity: "Antigravity",
   kiro: "Kiro",
   pi: "Pi",
-  windsurf: "Windsurf (legacy Cascade)",
+  windsurf: "Windsurf",
 };
 export const harnessName = (h: string) => HARNESS[h] ?? h;
 
@@ -202,6 +202,7 @@ const RULE: Record<string, string> = {
   "dead-pack": "Unused pack",
   duplicate: "Installed twice",
   "heavy-instructions": "Long instructions",
+  "dated-prompt": "Prompt written for older models",
   "heavy-memory": "Long memory index",
   "stale-memory": "Stale memories",
   "heavy-skill": "Long skill loaded often",
@@ -213,6 +214,8 @@ const RULE: Record<string, string> = {
   "short-history": "Short history",
   "cache-ttl": "Prompt cache lasts 5 minutes",
   "cache-off": "Prompt cache unused",
+  "unparsed-frontmatter": "Frontmatter is not valid YAML",
+  "dead-override": "Overrides for unobserved skills",
 };
 /** A rule a newer loadsheet added still reads as words. */
 const ruleName = (rule: string) =>
@@ -234,6 +237,8 @@ export function evidence(f: Finding, r: Report): string {
       return `Listed in ${n("sessions")} sessions. Never used, by the model or by you.`;
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
+    case "dated-prompt":
+      return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;
     case "heavy-memory":
       if (e.oversizedBytes !== undefined)
         return `Up to ${n("oversizedBytes")} bytes on disk. Lines and characters were not measured for indexes over the read cap. Session loads are not verified.`;
@@ -269,6 +274,18 @@ export function evidence(f: Finding, r: Report): string {
       return `${Math.round(((e.cacheWrite5m ?? 0) / (e.cacheWrite || 1)) * 100)}% of cache writes lasted 5 minutes${f.via ? ` in ${f.via} sessions` : ""}. An estimated ${n("cacheRewrite")} tokens had a chance of reuse with a longer cache.`;
     case "cache-off":
       return `${n("sessions")} sessions sent ${n("tokens")} tokens, and no request read the prompt cache.`;
+    case "unparsed-frontmatter": {
+      const guidance = e.invalid
+        ? "Invalid YAML frontmatter. Correct the YAML in the Markdown file, quoting values that contain a colon followed by a space."
+        : "Claude Code and Codex read its frontmatter only after quoting values that hold `: `; strict parsers skip it.";
+      const locations = (f.frontmatterFiles ?? []).map(({ path, machine, harness, status }) => {
+        const where = machine ? `${harnessName(harness)} on ${machine}` : harnessName(harness);
+        return `${path} (${where}; ${status === "invalid" ? "invalid YAML" : "needs lenient parsing"})`;
+      });
+      return [guidance, ...locations].join(" ");
+    }
+    case "dead-override":
+      return `loadsheet did not see ${findingName(f)}. Check whether it belongs to a project before changing its skillOverrides entry.`;
     default:
       return Object.entries(e)
         .map(([k, v]) => `${k} ${fmt(v)}`)
@@ -283,7 +300,8 @@ export function evidence(f: Finding, r: Report): string {
 export type FixView =
   | { type: "cmd"; text: string }
   | { type: "set"; text: string; file: string }
-  | { type: "ask"; text: string };
+  | { type: "ask"; text: string; hasCommand?: boolean };
+/** @internal */
 export function fixView(
   f: Finding,
   r: Report,
@@ -293,6 +311,7 @@ export function fixView(
   if (f.rule === "stale-memory" && x.action === "shorten")
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index by removing only references to notes the archive command reports as moved. To locate it, run: ${x.run}`
         : `Shorten ${x.path} by removing only references to notes the archive command reports as moved`,
@@ -325,6 +344,7 @@ export function fixView(
         : `${fmt(maxLines)} lines and ${fmt(maxChars)} characters`;
     return {
       type: "ask",
+      hasCommand: !!x.run,
       text: x.run
         ? `Shorten the memory index to under ${limits}. To locate it, run: ${x.run}`
         : `Shorten ${x.path} to under ${limits}`,
@@ -377,32 +397,50 @@ function fixLine(f: Finding, r: Report, fix: Fix | undefined = f.fixes[0]) {
   return view.type === "set" ? `Set ${view.text} in ${fix.path}` : view.text;
 }
 
+/** One numbered line per change: findings that ask for the same change, such as one setting, share a line. */
 export function agentPrompt(fs: Finding[], r: Report): string {
-  const acts = fs
-    .filter((finding) => finding.fixes.length)
-    .flatMap((finding) => {
-      const name = findingName(finding);
-      if (finding.rule === "expensive-description")
-        return fixViews(finding, r).map((view) => `${name}: ${view.text}`);
-      if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
-        return finding.fixes.map(
-          (fix) =>
-            `${name}${fix.machine ? ` (on ${fix.machine})` : ""}: ${fixLine(finding, r, fix)}`,
-        );
-      const machines = list(finding.fixes.flatMap((fix) => (fix.machine ? [fix.machine] : [])));
-      return [
-        `${name}: ${fixLine(finding, r)}${finding.fixes.length > 1 ? ` (on ${machines})` : ""}`,
-      ];
-    });
+  // Each change on each machine, such as a budget sized to that machine's skills, with the findings that ask for it.
+  const changes = new Map<string, { line: string; machine?: string; names: string[] }>();
+  const act = (name: string, line: string, machine?: string) => {
+    const key = JSON.stringify([line, machine]);
+    const change = changes.get(key) ?? { line, machine, names: [] };
+    if (!change.names.includes(name)) change.names.push(name);
+    changes.set(key, change);
+  };
+  for (const finding of fs.filter((f) => f.fixes.length)) {
+    const name = findingName(finding);
+    if (finding.rule === "expensive-description")
+      for (const view of fixViews(finding, r)) act(name, view.text);
+    else if (finding.rule === "heavy-memory" || finding.rule === "stale-memory")
+      for (const fix of finding.fixes)
+        act(`${name}${fix.machine ? ` (on ${fix.machine})` : ""}`, fixLine(finding, r, fix));
+    else for (const fix of finding.fixes) act(name, fixLine(finding, r, fix), fix.machine);
+  }
+  // Machines that need one change for the same findings share its line.
+  const shared = new Map<string, { of: string; line: string; on: string[] }>();
+  for (const { line, machine, names } of changes.values()) {
+    const of = list(names);
+    const key = JSON.stringify([of, line]);
+    const entry = shared.get(key) ?? { of, line, on: [] };
+    if (machine) entry.on.push(machine);
+    shared.set(key, entry);
+  }
+  const acts = [...shared.values()].map(
+    ({ of, line, on }) => `${of}: ${on.length ? `On ${list(on)}: ` : ""}${line}`,
+  );
   return (
     `loadsheet found ${plural(acts.length, "fix", "fixes")} in my agent setup. Show me the list, apply the ones I approve one at a time, and tell me what changed:\n` +
-    acts.map((act, index) => `${index + 1}. ${act}`).join("\n")
+    acts.map((line, index) => `${index + 1}. ${line}`).join("\n")
   );
 }
 
 /** Findings about one harness: those that name it, and those that name none. */
 const findingsOn = (r: Report, harness: string) =>
   r.findings.filter((f) => !f.where.length || f.where.some((w) => w.harness === harness));
+export const isFix = (f: Finding) =>
+  f.level !== "info" && (f.fixes.length > 0 || f.rule === "unparsed-frontmatter");
+export const hasOverrideNotes = (r: Report, harness: string) =>
+  findingsOn(r, harness).some((f) => f.rule === "dead-override");
 /** What a person can act on in one harness, biggest saving first. */
 export const fixesOn = (r: Report, harness: string) =>
   findingsOn(r, harness)
@@ -416,7 +454,7 @@ export const fixesOn = (r: Report, harness: string) =>
           }
         : finding,
     )
-    .filter((f) => f.level !== "info" && f.fixes.length)
+    .filter(isFix)
     .sort((a, b) => saved(b) - saved(a));
 export const saved = (f: Finding) => f.savesTokens?.value ?? 0;
 export const saves = (fs: Finding[]) => fs.reduce((n, f) => n + saved(f), 0);
@@ -448,9 +486,13 @@ export function coverage(r: Report): string[] {
           : "not enough sessions yet."
       }`,
     );
-  for (const f of r.findings.filter((f) => f.level === "info"))
-    out.push(
-      `${f.where[0] ? `${harnessName(f.where[0].harness)} on ${f.where[0].machine}: ` : ""}${evidence(f, r)}`,
-    );
+  for (const f of r.findings.filter((f) => f.level === "info")) {
+    const first = f.where[0];
+    const machines =
+      f.rule === "dead-override" ? list(f.where.map((where) => where.machine)) : first?.machine;
+    const prefix =
+      first && !f.frontmatterFiles?.length ? `${harnessName(first.harness)} on ${machines}: ` : "";
+    out.push(`${prefix}${evidence(f, r)}`);
+  }
   return out;
 }

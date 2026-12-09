@@ -13,7 +13,7 @@ import {
   useView,
 } from "../lib/context";
 import { squarify } from "../lib/squarify";
-import { esc, hideTip, showTip } from "../lib/ui";
+import { esc, hideTip, onKey, showTip } from "../lib/ui";
 
 /**
   The window's used part as a treemap: one box per segment, its items inside. The harness can't be trimmed, so it
@@ -50,6 +50,8 @@ interface Tile {
   open?: "corner" | "mid";
   tip: string;
   click?: () => void;
+  /** What a keyboard or screen reader gets for a tile that opens the table. */
+  label?: string;
 }
 interface Box {
   seg: Segment;
@@ -159,6 +161,7 @@ function inner(s: Segment, w: number, h: number): Tile[] {
         open: corner ? "corner" : center ? "mid" : undefined,
         tip: `<b>${esc(n.name)}</b> · ${count(n.rest.length, s.id)} · ${tokens}<br><span class="dim">${top5}${n.rest.length > 5 ? "<br>…" : ""}</span>`,
         click: () => view.reveal(s.id, many ? { group: n.group } : { more: true }),
+        label: `${n.name}, ${count(n.rest.length, s.id)}, ${tokens}`,
       };
     }
     const i = n.item;
@@ -178,6 +181,7 @@ function inner(s: Segment, w: number, h: number): Tile[] {
           : undefined,
       tip: `<b>${esc(i.name)}</b> · ${tok(i.tokens)}${i.project ? "<br>from this project" : ""}`,
       click: jumps ? () => view.reveal(s.id, { group: i.group, item: i.id }) : undefined,
+      label: `${i.name}, ${tok(i.tokens)}`,
     };
   });
 }
@@ -234,12 +238,14 @@ const boxes = computed<Box[]>(() => {
 /** Names break after - : / _ . so a long skill name wraps at its parts. */
 const breakable = (n: string) => esc(n).replace(/([-:/_.])/g, "$1<wbr>");
 const pick = (s: Segment) => (st.sel = st.sel === s.id ? null : s.id);
-function go(e: MouseEvent, t: Tile) {
+function go(e: Event, t: Tile) {
   if (!t.click) return;
   e.stopPropagation();
   hideTip();
   t.click();
 }
+/** A tile that opens the table and has no "Open table" button of its own is the button. */
+const pressable = (t: Tile) => !!t.click && !t.open;
 const harnessTip = computed(() => {
   const s = harness.value;
   if (!s) return "";
@@ -263,7 +269,7 @@ watch(
 </script>
 
 <template>
-  <div ref="el" class="cmap" role="img" :aria-label="`Map of what loads before you type`">
+  <div ref="el" class="cmap" role="group" aria-label="Map of what loads before you type">
     <div
       v-for="b in boxes"
       :key="b.seg.id"
@@ -294,10 +300,14 @@ watch(
         class="tile"
         :class="t.cls"
         :style="{ left: `${t.x}px`, top: `${t.y}px`, width: `${t.w}px`, height: `${t.h}px` }"
+        :tabindex="pressable(t) ? 0 : undefined"
+        :role="pressable(t) ? 'button' : undefined"
+        :aria-label="pressable(t) ? t.label : undefined"
         @mouseenter="showTip($event, t.tip)"
         @mousemove="showTip($event, t.tip)"
         @mouseleave="hideTip"
         @click="go($event, t)"
+        @keydown="pressable(t) && onKey($event, () => go($event, t))"
       >
         <template v-if="t.cls.solo">
           <span v-if="t.name" class="tn"><span v-if="b.w >= 80" class="sw" />{{ t.name }}</span>
@@ -316,7 +326,7 @@ watch(
             type="button"
             class="open-t"
             :class="{ mid: t.open === 'mid' }"
-            :aria-label="`Open ${t.name ?? 'this group'} in the table`"
+            :aria-label="`Open ${t.label} in the table`"
             @click.stop="go($event, t)"
           >
             Open table

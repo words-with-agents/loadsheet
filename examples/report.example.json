@@ -59,6 +59,10 @@
         "enabled": true,
         "maxChars": 12000
       },
+      "dated-prompt": {
+        "enabled": true,
+        "minPressure": 3
+      },
       "heavy-memory": {
         "enabled": true,
         "maxLines": 30,
@@ -103,6 +107,12 @@
         "enabled": true,
         "maxWakes": 8,
         "minThreads": 10
+      },
+      "unparsed-frontmatter": {
+        "enabled": true
+      },
+      "dead-override": {
+        "enabled": true
       }
     }
   },
@@ -135,7 +145,8 @@
         "cacheTtlFrom": "default",
         "caching": "on",
         "retentionDays": 30,
-        "autoCompact": true
+        "autoCompact": true,
+        "skillOverrides": ["commit-style", "pr-reviewer"]
       }
     },
     {
@@ -1683,6 +1694,25 @@
       "fixes": []
     },
     {
+      "id": "dated-prompt:instructions:monorepo/CLAUDE.md",
+      "rule": "dated-prompt",
+      "level": "info",
+      "item": "instructions:monorepo/CLAUDE.md",
+      "where": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code"
+        }
+      ],
+      "evidence": {
+        "pressure": 7,
+        "scaffolds": 1,
+        "fossils": 2,
+        "sessions": 169
+      },
+      "fixes": []
+    },
+    {
       "id": "heavy-memory:memory:~-work-monorepo",
       "rule": "heavy-memory",
       "level": "fix",
@@ -1840,6 +1870,47 @@
           }
         }
       ]
+    },
+    {
+      "id": "unparsed-frontmatter:skill:pdf-forms",
+      "rule": "unparsed-frontmatter",
+      "level": "info",
+      "item": "skill:pdf-forms",
+      "where": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code"
+        }
+      ],
+      "frontmatterFiles": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code",
+          "path": "~/.claude/skills/pdf-forms",
+          "status": "lenient"
+        }
+      ],
+      "evidence": {
+        "files": 1,
+        "invalid": 0
+      },
+      "fixes": []
+    },
+    {
+      "id": "dead-override:skill:pr-reviewer",
+      "rule": "dead-override",
+      "level": "info",
+      "item": "skill:pr-reviewer",
+      "where": [
+        {
+          "machine": "laptop",
+          "harness": "claude-code"
+        }
+      ],
+      "evidence": {
+        "overrides": 1
+      },
+      "fixes": []
     },
     {
       "id": "cache-off:claude-code",

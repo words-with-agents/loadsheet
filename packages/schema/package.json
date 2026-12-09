@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/schema",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Types and JSON Schema for loadsheet's Scan, Report and Config.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
@@ -39,6 +39,6 @@
     "ajv-formats": "catalog:"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.20.0"
   }
 }

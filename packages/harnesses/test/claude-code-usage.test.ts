@@ -1446,6 +1446,18 @@ describe("Claude Code settings", () => {
     expect((await read({ autoCompactWindow: -1 }))?.autoCompactWindow).toBeUndefined();
   });
 
+  it("names the skills skillOverrides sets, and none when one value is unknown", async () => {
+    const overrides = { zeta: "off", alpha: "user-invocable-only", "kit:helper": "name-only" };
+    expect((await read({ skillOverrides: overrides }))?.skillOverrides).toEqual([
+      "alpha",
+      "kit:helper",
+      "zeta",
+    ]);
+    expect(await read({ skillOverrides: { ...overrides, beta: "hidden" } })).not.toHaveProperty(
+      "skillOverrides",
+    );
+  });
+
   it("follows CLAUDE_CONFIG_DIR to its settings.json", async () => {
     const files = settingsFiles({ promptCacheTtl: "1h" }, "/srv/claude");
     const place = { home: "/home/jo", env: { CLAUDE_CONFIG_DIR: "/srv/claude" } };

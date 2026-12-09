@@ -77,8 +77,25 @@ export interface Item {
   modelInvocable: boolean;
   /** A skill's or subagent's description, the text the harness lists for it; absent for other kinds. */
   description?: string;
+  /** A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing. */
+  frontmatter?: "lenient" | "invalid";
   /** A memory index's size and its folder's, as counts; absent for other kinds. */
   memory?: MemoryStats;
+  /** A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds. */
+  dated?: DatedPrompt;
+}
+
+/**
+ * Prompt patterns written for older models in a skill's or instruction file's text, outside code,
+ * as counts per group of the Claude Code prompt audit: never the text that matched.
+ */
+export interface DatedPrompt {
+  /** Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful". */
+  pressure: number;
+  /** Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps. */
+  scaffolds: number;
+  /** Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits. */
+  fossils: number;
 }
 
 /** An auto memory folder as counts, read on the machine: never a memory's text or file name. */
@@ -205,6 +222,8 @@ export interface Settings {
   autoCompact?: boolean;
   /** The context size in tokens at which the harness compacts on its own. */
   autoCompactWindow?: number;
+  /** The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none. */
+  skillOverrides?: string[];
 }
 
 /** Which conversation of a session a usage counter is about: the main one, or a subagent's. */
@@ -590,6 +609,15 @@ export interface Scan {
   coverage: Coverage[];
   /** Installed pieces of context. */
   items: Item[];
+  /** Skills rejected for invalid YAML, separate from the installed inventory. */
+  rejectedSkills?: {
+    /** The harness id. */
+    harness: string;
+    /** The skill's id, named by its folder. */
+    item: Id;
+    /** The skill folder. */
+    path: string;
+  }[];
   /** Session totals. */
   sessions: SessionCell[];
   /** Usage counters. */
@@ -607,6 +635,7 @@ export type RuleId =
   | "dead-pack"
   | "duplicate"
   | "heavy-instructions"
+  | "dated-prompt"
   | "idle-mcp"
   | "harness-mismatch"
   | "drift"
@@ -617,7 +646,9 @@ export type RuleId =
   | "stale-memory"
   | "heavy-skill"
   | "oversized-subagent"
-  | "pull-waiting";
+  | "pull-waiting"
+  | "unparsed-frontmatter"
+  | "dead-override";
 
 /** How strongly a finding asks for action: cut it, fix it, or know it. */
 export type Level = "cut" | "fix" | "info";
@@ -681,6 +712,11 @@ export interface RuleOptions {
     /** Most characters, default 12000. */
     maxChars: number;
   };
+  /** A skill or instruction file with prompt patterns written for older models. */
+  "dated-prompt": {
+    /** Least pressure signals in one file, default 3; one scaffold or fossil is enough. */
+    minPressure: number;
+  };
   /** An MCP server listed and never called. */
   "idle-mcp": {
     /** Least sessions that listed it, default 20. */
@@ -735,6 +771,10 @@ export interface RuleOptions {
     /** Least woken threads in the window, default 10. */
     minThreads: number;
   };
+  /** A skill or subagent whose frontmatter is not valid YAML. */
+  "unparsed-frontmatter": {};
+  /** A Claude Code skillOverrides entry for a skill not observed on its machine. */
+  "dead-override": {};
 }
 
 /** Config with every default applied; this is what a Report carries. */
@@ -878,6 +918,17 @@ export interface Finding {
   via?: string;
   /** Where it applies; empty in pack mode. */
   where: Where[];
+  /** Local frontmatter diagnostics, not edits. Omitted from shared reports. */
+  frontmatterFiles?: {
+    /** The affected machine; absent in pack mode. */
+    machine?: string;
+    /** The harness id. */
+    harness: string;
+    /** The affected file or skill folder. */
+    path: string;
+    /** Whether the lenient parser could read this copy. */
+    status: "lenient" | "invalid";
+  }[];
   /** The numbers the rule judged on. */
   evidence: Record<string, number>;
   /** Tokens it would save per session. */

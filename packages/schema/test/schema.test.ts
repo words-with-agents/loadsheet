@@ -203,26 +203,17 @@ describe("parsing", () => {
     ]);
   });
 
-  it("reads a Scan and a Report written before usage: no usage, and neither signal graded", () => {
+  it("reads a Scan and a Report without usage or settings", () => {
     const scan = clone(example("scan.example.json")) as Scan;
     const report = fleet();
     for (const doc of [scan, report]) {
       delete doc.usage;
-      for (const row of doc.coverage) {
-        const signals = row.signals as Partial<typeof row.signals>;
-        delete signals.usage;
-        delete signals.cacheTtl;
-        delete row.settings;
-      }
+      for (const row of doc.coverage) delete row.settings;
     }
     expect(validators.get("scan.v1.json")!(scan)).toBe(true);
     expect(validators.get("report.v1.json")!(report)).toBe(true);
-    for (const parsed of [parseScan(scan), parseReport(report)]) {
+    for (const parsed of [parseScan(scan), parseReport(report)])
       expect("usage" in parsed).toBe(false);
-      for (const row of parsed.coverage) {
-        expect(row.signals).toMatchObject({ usage: "none", cacheTtl: "none" });
-      }
-    }
   });
 
   it("reads usage and settings as the examples write them", () => {
@@ -541,16 +532,18 @@ describe("examples/report.example.json is coherent", () => {
     expect(report.config).toEqual(defaultConfig);
   });
 
-  it("has a finding for every rule, each about an item on some sheet", () => {
+  it("has a finding for every rule, with item references where expected", () => {
     expect(new Set(report.findings.map((finding) => finding.rule))).toEqual(new Set(RULES));
     for (const finding of report.findings) {
       expect(RULES).toContain(finding.rule);
       // A project's memory is no line: it loads only in that project's sessions. Nor is a
-      // subagent type a harness builds in, such as general-purpose.
+      // subagent type a harness builds in, an unobserved skill, or a rejected skill.
       if (
         finding.item &&
         !finding.item.startsWith("memory:") &&
-        finding.rule !== "oversized-subagent"
+        finding.rule !== "oversized-subagent" &&
+        finding.rule !== "dead-override" &&
+        !(finding.rule === "unparsed-frontmatter" && finding.evidence.invalid)
       )
         expect(lines.map((line) => line.item)).toContain(finding.item);
       if (finding.pack) expect(lines.map((line) => line.pack)).toContain(finding.pack);

@@ -249,6 +249,7 @@ const DEFAULT_RULES: ResolvedConfig["rules"] = {
   "dead-pack": { enabled: true, minSkills: 5 },
   duplicate: { enabled: true },
   "heavy-instructions": { enabled: true, maxChars: 12000 },
+  "dated-prompt": { enabled: true, minPressure: 3 },
   "idle-mcp": { enabled: true, minSessions: 20 },
   "harness-mismatch": { enabled: true, minSessions: 1 },
   drift: { enabled: true },
@@ -260,6 +261,8 @@ const DEFAULT_RULES: ResolvedConfig["rules"] = {
   "heavy-skill": { enabled: true, maxChars: 6000, minLoads: 20 },
   "oversized-subagent": { enabled: true, maxContext: 100000, minRequests: 500 },
   "pull-waiting": { enabled: true, maxWakes: 8, minThreads: 10 },
+  "unparsed-frontmatter": { enabled: true },
+  "dead-override": { enabled: true },
 };
 
 /** Applies every default to a config. The result shares no objects with its input or the defaults. */
@@ -324,7 +327,7 @@ export const shareableReport = (report: Report): Report => {
       .filter(
         (finding) => finding.rule !== "oversized-subagent" && !finding.item?.startsWith("memory:"),
       )
-      .map((finding) => {
+      .map(({ frontmatterFiles: _frontmatterFiles, ...finding }) => {
         const fixes = finding.fixes.filter((fix) => !isCustomSettingsPath(fix.path));
         return fixes.length === finding.fixes.length
           ? finding
