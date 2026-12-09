@@ -77,6 +77,8 @@ export interface Item {
   modelInvocable: boolean;
   /** A skill's or subagent's description, the text the harness lists for it; absent for other kinds. */
   description?: string;
+  /** A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing. */
+  frontmatter?: "lenient" | "invalid";
   /** A memory index's size and its folder's, as counts; absent for other kinds. */
   memory?: MemoryStats;
   /** A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds. */
@@ -220,6 +222,8 @@ export interface Settings {
   autoCompact?: boolean;
   /** The context size in tokens at which the harness compacts on its own. */
   autoCompactWindow?: number;
+  /** The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none. */
+  skillOverrides?: string[];
 }
 
 /** Which conversation of a session a usage counter is about: the main one, or a subagent's. */
@@ -633,7 +637,9 @@ export type RuleId =
   | "stale-memory"
   | "heavy-skill"
   | "oversized-subagent"
-  | "pull-waiting";
+  | "pull-waiting"
+  | "unparsed-frontmatter"
+  | "dead-override";
 
 /** How strongly a finding asks for action: cut it, fix it, or know it. */
 export type Level = "cut" | "fix" | "info";
@@ -756,6 +762,10 @@ export interface RuleOptions {
     /** Least woken threads in the window, default 10. */
     minThreads: number;
   };
+  /** A skill or subagent whose frontmatter is not valid YAML. */
+  "unparsed-frontmatter": {};
+  /** A Claude Code skillOverrides entry that names no skill. */
+  "dead-override": {};
 }
 
 /** Config with every default applied; this is what a Report carries. */
@@ -865,7 +875,7 @@ export interface Fix {
   /** Harnesses this edit applies to, when recorded per edit rather than only on the finding. */
   harnesses?: string[];
   /** What to do. */
-  action: "remove" | "hide-from-model" | "shorten" | "dedupe" | "set";
+  action: "remove" | "hide-from-model" | "shorten" | "dedupe" | "set" | "unset";
   /** The file or folder to change, relative to the home directory or the project. */
   path: string;
   /** The exact command, when one exists. */
@@ -880,6 +890,11 @@ export interface Fix {
     key: string;
     /** The value to set it to. */
     value: string | number | boolean;
+  };
+  /** The key to remove from the file, for unset. */
+  unset?: {
+    /** The key to remove. */
+    key: string;
   };
 }
 

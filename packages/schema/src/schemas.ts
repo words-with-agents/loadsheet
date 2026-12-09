@@ -58,6 +58,8 @@ export const RULES = [
   "heavy-skill",
   "oversized-subagent",
   "pull-waiting",
+  "unparsed-frontmatter",
+  "dead-override",
 ] as const satisfies readonly RuleId[];
 
 /** The signals a harness can provide. */
@@ -344,6 +346,12 @@ const ItemSchema = v.pipe(
         "A skill's or subagent's description, the text the harness lists for it; absent for other kinds.",
       ),
     ),
+    frontmatter: v.optional(
+      describe(
+        v.picklist(["lenient", "invalid"]),
+        "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing.",
+      ),
+    ),
     memory: v.optional(
       describe(
         MemoryStatsSchema,
@@ -467,6 +475,12 @@ const SettingsSchema = v.pipe(
     ),
     autoCompactWindow: v.optional(
       count("The context size in tokens at which the harness compacts on its own."),
+    ),
+    skillOverrides: v.optional(
+      describe(
+        v.array(v.pipe(v.string(), v.minLength(1))),
+        "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none.",
+      ),
     ),
   }),
   v.description(
@@ -1189,6 +1203,8 @@ const ruleEntries = {
     maxWakes: count("Most pull-request wakes per woken thread, default 8."),
     minThreads: count("Least woken threads in the window, default 10."),
   },
+  "unparsed-frontmatter": {},
+  "dead-override": {},
 } as const satisfies Record<RuleId, v.ObjectEntries>;
 
 const ruleDocs: Record<RuleId, string> = {
@@ -1211,6 +1227,8 @@ const ruleDocs: Record<RuleId, string> = {
   "heavy-skill": "A skill whose body is long and loaded often.",
   "oversized-subagent": "A subagent type whose requests carry a large context on one model.",
   "pull-waiting": "Threads that pull-request notifications keep waking.",
+  "unparsed-frontmatter": "A skill or subagent whose frontmatter is not valid YAML.",
+  "dead-override": "A Claude Code skillOverrides entry that names no skill.",
 };
 
 const configRule = <E extends v.ObjectEntries>(entries: E, doc: string) =>
@@ -1281,6 +1299,11 @@ const configSchema = v.pipe(
             ruleDocs["oversized-subagent"],
           ),
           "pull-waiting": configRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+          "unparsed-frontmatter": configRule(
+            ruleEntries["unparsed-frontmatter"],
+            ruleDocs["unparsed-frontmatter"],
+          ),
+          "dead-override": configRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
         }),
         v.description("Per rule: false turns it off, an object overrides its thresholds."),
       ),
@@ -1347,6 +1370,11 @@ const ResolvedConfigSchema = v.pipe(
           ruleDocs["oversized-subagent"],
         ),
         "pull-waiting": resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
+        "unparsed-frontmatter": resolvedRule(
+          ruleEntries["unparsed-frontmatter"],
+          ruleDocs["unparsed-frontmatter"],
+        ),
+        "dead-override": resolvedRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
       }),
       v.description("Each rule, whether it runs, and its thresholds."),
     ),
@@ -1476,7 +1504,7 @@ const FixSchema = v.pipe(
       ),
     ),
     action: describe(
-      v.picklist(["remove", "hide-from-model", "shorten", "dedupe", "set"]),
+      v.picklist(["remove", "hide-from-model", "shorten", "dedupe", "set", "unset"]),
       "What to do.",
     ),
     path: inventoryPath(
@@ -1506,6 +1534,12 @@ const FixSchema = v.pipe(
         v.description("The key and value to set, for set and hide-from-model."),
       ),
     ),
+    unset: v.optional(
+      v.pipe(
+        v.looseObject({ key: nonEmpty("The key to remove.") }),
+        v.description("The key to remove from the file, for unset."),
+      ),
+    ),
   }),
   v.check(
     (fix) =>
@@ -1514,6 +1548,7 @@ const FixSchema = v.pipe(
       fix.run !== undefined,
     "set and hide-from-model need set or run",
   ),
+  v.check((fix) => fix.action !== "unset" || fix.unset !== undefined, "unset needs unset"),
   v.description("One change the user's agent should make."),
 );
 

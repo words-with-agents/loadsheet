@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The nineteen rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The twenty-one rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -29,6 +29,8 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `heavy-skill`           | info  | A skill whose body is long and loaded often. Every load puts the whole body in context.                                                   | `maxChars` 6000, `minLoads` 20         |
 | `oversized-subagent`    | info  | A subagent type whose requests on one model send a large context on average.                                                              | `maxContext` 100000, `minRequests` 500 |
 | `pull-waiting`          | info  | Threads that pull request updates woke many times each, turns that run while nobody asked.                                                | `maxWakes` 8, `minThreads` 10          |
+| `unparsed-frontmatter`  | fix   | A skill or subagent whose frontmatter is not valid YAML. It is info when the lenient retry Claude Code and Codex use still reads it.      | none                                   |
+| `dead-override`         | fix   | A Claude Code `skillOverrides` entry that names no skill. The fix removes the entry.                                                      | none                                   |
 
 `minSessions` counts the sessions that listed the item. `minDays` counts days of history. For `harness-mismatch`, a harness with fewer than `minSessions` sessions in the window counts as unused.
 
@@ -63,6 +65,12 @@ Older models needed louder prompts than current ones, which over-apply what such
 - fossils: retired model names such as `claude-3`, "don't narrate", "no interim updates", "before each tool call", "never use bullets", "fan out", delegating "by default", "double-check", "re-verify", "you have 10 minutes", "running out of context".
 
 A file is reported with at least `minPressure` pressure signals, or any scaffold or fossil. The scan counts them where it reads the file; the finding holds the three counts and the file's name, never the text that matched. Which lines to rewrite is your call, so it has no fix.
+
+## Frontmatter and overrides
+
+`unparsed-frontmatter` parses each skill's and subagent's frontmatter as strict YAML. When that fails, Claude Code (2.1.340) and Codex (0.174.0) both retry it with every value that holds `: ` quoted, so `description: Use for X: Y` still reads whole there; a strict parser, such as the skills CLI's, skips the file. That case is `info`. When the retry fails too, Claude Code drops the frontmatter and lists the skill by its folder name and the first line of its body, and Codex leaves the skill out; that case is `fix`. loadsheet does not list a Codex skill it cannot parse, so these findings name the copies other harnesses read. The finding keeps the file count, never the frontmatter. It has no fix: correct the YAML, often by quoting the value.
+
+`dead-override` reads the skill names in Claude Code's user `skillOverrides` and flags those no installed skill, plugin skill or skill a session listed carries. A plugin skill counts by its `plugin:name` and by its bare name. Claude Code's bundled skills and built-in commands, such as `simplify` and `verify`, always count, even with `disableBundledSkills` on. A project skill shows up only when a session in the window listed it or loadsheet read the project, so an override for a skill of a project you have not opened lately is flagged too: check before you accept. The fix removes each key from `settings.json`.
 
 ## When a rule does not run
 

@@ -261,6 +261,8 @@ const DEFAULT_RULES: ResolvedConfig["rules"] = {
   "heavy-skill": { enabled: true, maxChars: 6000, minLoads: 20 },
   "oversized-subagent": { enabled: true, maxContext: 100000, minRequests: 500 },
   "pull-waiting": { enabled: true, maxWakes: 8, minThreads: 10 },
+  "unparsed-frontmatter": { enabled: true },
+  "dead-override": { enabled: true },
 };
 
 /** Applies every default to a config. The result shares no objects with its input or the defaults. */

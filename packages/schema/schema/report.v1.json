@@ -446,6 +446,28 @@
               },
               "required": ["enabled", "maxWakes", "minThreads"],
               "description": "Threads that pull-request notifications keep waking."
+            },
+            "unparsed-frontmatter": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A skill or subagent whose frontmatter is not valid YAML."
+            },
+            "dead-override": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A Claude Code skillOverrides entry that names no skill."
             }
           },
           "required": [
@@ -467,7 +489,9 @@
             "stale-memory",
             "heavy-skill",
             "oversized-subagent",
-            "pull-waiting"
+            "pull-waiting",
+            "unparsed-frontmatter",
+            "dead-override"
           ],
           "description": "Each rule, whether it runs, and its thresholds."
         }
@@ -652,6 +676,14 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "The context size in tokens at which the harness compacts on its own."
+              },
+              "skillOverrides": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The skill names Claude Code's `skillOverrides` sets, sorted; absent when it sets none."
               }
             },
             "required": [],
@@ -1032,7 +1064,7 @@
                   "description": "Harnesses this edit applies to, when recorded per edit rather than only on the finding."
                 },
                 "action": {
-                  "enum": ["remove", "hide-from-model", "shorten", "dedupe", "set"],
+                  "enum": ["remove", "hide-from-model", "shorten", "dedupe", "set", "unset"],
                   "type": "string",
                   "description": "What to do."
                 },
@@ -1083,6 +1115,18 @@
                   },
                   "required": ["key", "value"],
                   "description": "The key and value to set, for set and hide-from-model."
+                },
+                "unset": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "The key to remove."
+                    }
+                  },
+                  "required": ["key"],
+                  "description": "The key to remove from the file, for unset."
                 }
               },
               "required": ["action", "path"],

@@ -54,6 +54,7 @@ const NOUN: Record<string, (n: number, report: Report, brief?: boolean) => strin
   "invisible-skill": (n) => `${plural(n, "skill")} listed without a description`,
   "cache-ttl": () => "the prompt cache 1 hour",
   "cache-off": () => "prompt caching",
+  "dead-override": (n) => plural(n, "skillOverrides entry", "skillOverrides entries"),
   "short-history": () => "transcripts a year",
 };
 
@@ -74,6 +75,7 @@ const VERB: Record<string, string> = {
   "invisible-skill": "make room for",
   "cache-ttl": "keep",
   "cache-off": "turn on",
+  "dead-override": "remove",
   "short-history": "keep",
 };
 
@@ -84,6 +86,7 @@ const ACTION: Record<Fix["action"], string> = {
   shorten: "shorten",
   dedupe: "remove",
   set: "change",
+  unset: "remove",
 };
 
 /** A fix's file and change with the item's name replaced by `<name>`. */
@@ -97,7 +100,7 @@ const placeOf = (fix: Fix, names: string[]) => {
     ? `$ ${fix.run}`
     : fix.set
       ? `${fix.set.key} = ${JSON.stringify(fix.set.value)}`
-      : "";
+      : (fix.unset?.key ?? "");
   let text = `${fix.path}${detail ? `  ${detail}` : ""}`;
   for (const name of names) if (name) text = text.split(name).join("<name>");
   return visible(text);

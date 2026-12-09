@@ -40,7 +40,7 @@ import { agentLocations } from "./locations.ts";
 import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { normalPath } from "./path.ts";
-import { readSkillMd } from "./skill-md.ts";
+import { frontmatterOf, readSkillMd } from "./skill-md.ts";
 
 const HARNESS = "copilot";
 
@@ -159,6 +159,7 @@ export const agentItems = async (
       chars: { listed: plainListedChars(name, md.description), body: md.bodyChars },
       modelInvocable: true,
       ...(md.description ? { description: md.description } : {}),
+      ...frontmatterOf(md),
     });
   }
   return items;

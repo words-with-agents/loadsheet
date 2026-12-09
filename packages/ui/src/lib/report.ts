@@ -214,6 +214,8 @@ const RULE: Record<string, string> = {
   "short-history": "Short history",
   "cache-ttl": "Prompt cache lasts 5 minutes",
   "cache-off": "Prompt cache unused",
+  "unparsed-frontmatter": "Frontmatter is not valid YAML",
+  "dead-override": "Overrides for missing skills",
 };
 /** A rule a newer loadsheet added still reads as words. */
 const ruleName = (rule: string) =>
@@ -272,6 +274,14 @@ export function evidence(f: Finding, r: Report): string {
       return `${Math.round(((e.cacheWrite5m ?? 0) / (e.cacheWrite || 1)) * 100)}% of cache writes lasted 5 minutes${f.via ? ` in ${f.via} sessions` : ""}. An estimated ${n("cacheRewrite")} tokens had a chance of reuse with a longer cache.`;
     case "cache-off":
       return `${n("sessions")} sessions sent ${n("tokens")} tokens, and no request read the prompt cache.`;
+    case "unparsed-frontmatter":
+      return e.invalid
+        ? "No parser reads its frontmatter: Claude Code drops it, and Codex skips the skill."
+        : "Claude Code and Codex read its frontmatter only after quoting values that hold `: `; strict parsers skip it.";
+    case "dead-override":
+      return e.overrides === 1
+        ? "1 skillOverrides entry in settings.json names a skill that is not installed."
+        : `${n("overrides")} skillOverrides entries in settings.json name skills that are not installed.`;
     default:
       return Object.entries(e)
         .map(([k, v]) => `${k} ${fmt(v)}`)
@@ -309,6 +319,13 @@ export function fixView(
   if (x.set) {
     const text = `${x.set.key}: ${String(x.set.value)}`;
     return { type: "set", text, file: lastSegment(x.path) };
+  }
+  if (x.unset) {
+    // One request per file names every key to take out of it.
+    const keys = f.fixes
+      .filter((other) => other.unset && other.machine === x.machine && other.path === x.path)
+      .map((other) => other.unset!.key);
+    return { type: "ask", text: `Remove ${list(keys)} from ${x.path}` };
   }
   if (f.rule === "heavy-instructions")
     return {
@@ -356,7 +373,7 @@ export function fixView(
 }
 
 export function fixViews(finding: Finding, report: Report): FixView[] {
-  if (finding.rule !== "expensive-description") {
+  if (finding.rule !== "expensive-description" && finding.rule !== "dead-override") {
     const view = fixView(finding, report);
     return view ? [view] : [];
   }

@@ -235,6 +235,8 @@ const RULE_TITLE: Record<string, string> = {
   "short-history": "too little history to judge",
   "cache-ttl": "the prompt cache lasted 5 minutes",
   "cache-off": "no request read the prompt cache",
+  "unparsed-frontmatter": "its frontmatter is not valid YAML",
+  "dead-override": "skillOverrides entries that name no skill",
 };
 
 const LEVEL_RANK: Record<string, number> = { cut: 0, fix: 1, info: 2 };
@@ -344,6 +346,13 @@ const evidenceOf = (finding: Finding): string => {
       if (has("sessions", "tokens"))
         return `${plural(e.sessions!, "session")}, ${num(e.tokens!)} tokens sent, none read from the cache`;
       break;
+    case "unparsed-frontmatter":
+      if (has("files", "invalid"))
+        return `${plural(e.files!, "file")}; ${e.invalid ? "no harness reads it" : "only a lenient parser reads it"}`;
+      break;
+    case "dead-override":
+      if (has("overrides")) return plural(e.overrides!, "entry", "entries");
+      break;
   }
   return Object.entries(e)
     .map(([key, value]) => `${visible(key)} ${num(value)}`)
@@ -365,6 +374,7 @@ const bodyKey = (fix: Omit<Fix, "machine">) =>
     fix.run,
     fix.set?.key,
     fix.set?.value,
+    fix.unset?.key,
     fix.managedBy,
     fix.pack,
   ]);
@@ -390,7 +400,9 @@ const fixLines = (entry: FixEntry, showMachine: boolean, indent: string): string
     ? `$ ${fix.run}`
     : fix.set
       ? `${fix.set.key} = ${visible(JSON.stringify(fix.set.value))}`
-      : undefined;
+      : fix.unset
+        ? visible(fix.unset.key)
+        : undefined;
   const managed = fix.action === "shorten" ? managedSource(fix) : undefined;
   if (managed) {
     const ask = managed.upstream ? ", or ask its author" : "";
@@ -458,6 +470,10 @@ const noFixReason = (report: Report, finding: Finding): string => {
       return "every session that loads the file pays for all of it; trim what the agent does not need.";
     case "dated-prompt":
       return "current models over-apply emphasis and reasoning scaffolds written for older ones; say each rule once, at normal volume, with its reason, and drop workarounds for retired models.";
+    case "unparsed-frontmatter":
+      return finding.evidence.invalid
+        ? "nothing parses the frontmatter: Claude Code drops it and goes by the folder name and first body line, and Codex skips the skill. Fix the YAML, quoting any value that holds `: `."
+        : "Claude Code and Codex read it after quoting the values that hold `: `, but a strict parser, such as the skills CLI's, skips the file. Quote those values.";
     case "heavy-memory":
       return "this is the index on disk, not a confirmed session load. Keep one line per memory there and move details into each memory's own file.";
     case "stale-memory":

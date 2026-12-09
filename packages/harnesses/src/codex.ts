@@ -13,7 +13,7 @@ import { baseOf, dirOf, singleLine } from "./inventory.ts";
 import { agentLocations } from "./locations.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { datedPrompt } from "./dated-prompt.ts";
-import { readSkillMd, type SkillMd } from "./skill-md.ts";
+import { frontmatterOf, readSkillMd, type SkillMd } from "./skill-md.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 
 /** Codex cuts a listed description to this many characters, the last three being `...`. */
@@ -128,6 +128,7 @@ const skillItem = async (
     },
     modelInvocable: !hidden,
     ...datedPrompt(source),
+    ...frontmatterOf(skill),
   };
   item.description = description;
   if (pack) item.pack = pack;

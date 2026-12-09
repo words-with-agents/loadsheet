@@ -122,6 +122,7 @@ describe("renderText on the fleet example", () => {
         expect(text).toContain(`${fix.action} ${fix.path}`);
         if (fix.run) expect(text).toContain(`$ ${fix.run}`);
         if (fix.set) expect(text).toContain(`${fix.set.key} = ${JSON.stringify(fix.set.value)}`);
+        if (fix.unset) expect(text).toContain(`  ${fix.unset.key}`);
       }
     }
     expect(text).toContain(
@@ -130,6 +131,7 @@ describe("renderText on the fleet example", () => {
     expect(text).toContain(
       "on laptop: hide-from-model ~/.claude/skills/release-checklist/SKILL.md\n      disable-model-invocation = true",
     );
+    expect(text).toContain("on laptop: unset ~/.claude/settings.json  skillOverrides.pr-reviewer");
   });
 
   it("has one coverage row per machine and harness, a grade per signal", () => {
@@ -168,6 +170,7 @@ describe("renderText on the fleet example", () => {
       "No fix: its skills come with a plugin. Turning the plugin off in /plugin",
     );
     expect(text).toContain("No fix: the sessions that listed the server never called it;");
+    expect(text).toContain("No fix: Claude Code and Codex read it after quoting the values");
     expect(text).toContain(
       "No fix: the harness kept too little history for the usage rules to judge.",
     );

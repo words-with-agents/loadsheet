@@ -233,3 +233,34 @@ describe("the fix for a long skill description", () => {
     );
   });
 });
+
+describe("the fix for skill overrides that name no skill", () => {
+  const report = parseReport(example);
+  const finding = report.findings.find((f) => f.rule === "dead-override")!;
+  const unset = (key: string): Fix => ({ ...finding.fixes[0]!, unset: { key } });
+
+  it("asks to remove every key from the same settings file in one line", () => {
+    const fleet = {
+      ...finding,
+      fixes: [unset("skillOverrides.a"), unset("skillOverrides.b")],
+      evidence: { overrides: 2 },
+    };
+    const views = fixViews(fleet, report);
+    expect(views.map((view) => view.text)).toEqual([
+      "On laptop: Remove skillOverrides.a and skillOverrides.b from ~/.claude/settings.json",
+    ]);
+    expect(views[0]!.type).toBe("ask");
+    expect(agentPrompt([fleet], report)).toContain(
+      "Remove skillOverrides.a and skillOverrides.b from ~/.claude/settings.json",
+    );
+  });
+
+  it("counts the entries", () => {
+    expect(evidence(finding, report)).toBe(
+      "1 skillOverrides entry in settings.json names a skill that is not installed.",
+    );
+    expect(evidence({ ...finding, evidence: { overrides: 3 } }, report)).toBe(
+      "3 skillOverrides entries in settings.json name skills that are not installed.",
+    );
+  });
+});

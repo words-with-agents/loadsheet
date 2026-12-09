@@ -2,6 +2,7 @@ import type { RuleId } from "@loadsheet/schema";
 import { cacheOff } from "./cache-off.ts";
 import { cacheTtl } from "./cache-ttl.ts";
 import { datedPrompt } from "./dated-prompt.ts";
+import { deadOverride } from "./dead-override.ts";
 import { deadPack } from "./dead-pack.ts";
 import { deadSkill } from "./dead-skill.ts";
 import { drift } from "./drift.ts";
@@ -19,6 +20,7 @@ import { pullWaiting } from "./pull-waiting.ts";
 import type { Rule } from "./rule.ts";
 import { shortHistory } from "./short-history.ts";
 import { staleMemory } from "./stale-memory.ts";
+import { unparsedFrontmatter } from "./unparsed-frontmatter.ts";
 
 /** The rules that run, by id. Adding one is a file in this folder and a line here. */
 export const rules: { [R in RuleId]: Rule<R> } = {
@@ -41,4 +43,6 @@ export const rules: { [R in RuleId]: Rule<R> } = {
   "heavy-skill": heavySkill,
   "oversized-subagent": oversizedSubagent,
   "pull-waiting": pullWaiting,
+  "unparsed-frontmatter": unparsedFrontmatter,
+  "dead-override": deadOverride,
 };

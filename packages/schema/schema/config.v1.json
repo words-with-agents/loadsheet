@@ -443,6 +443,34 @@
             }
           ],
           "description": "Threads that pull-request notifications keep waking."
+        },
+        "unparsed-frontmatter": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            }
+          ],
+          "description": "A skill or subagent whose frontmatter is not valid YAML."
+        },
+        "dead-override": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            }
+          ],
+          "description": "A Claude Code skillOverrides entry that names no skill."
         }
       },
       "required": [],
