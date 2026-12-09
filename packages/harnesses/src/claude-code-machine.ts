@@ -17,7 +17,7 @@ import { packInventory } from "./pack.ts";
 import { trimSlash } from "./dirs.ts";
 import { agentLocations } from "./locations.ts";
 import { filesKey, isAbsolute, normalPath } from "./path.ts";
-import { datedPrompt } from "./dated-prompt.ts";
+import { promptScan } from "./prompt-scan.ts";
 import { readSkillMd, SKILL_NAME } from "./skill-md.ts";
 
 const HARNESS = "claude-code";
@@ -204,7 +204,7 @@ const fileItem = async (
     chars: { listed, body: md.bodyChars },
     modelInvocable: kind === "subagent" || (!hidden && !md.disableModelInvocation),
     ...(description ? { description } : {}),
-    ...(kind === "skill" ? datedPrompt(source) : {}),
+    ...(kind === "skill" ? await promptScan(files, file, source) : {}),
   };
 };
 
@@ -215,6 +215,7 @@ const subFiles = (files: Files, prefix: string, name: string): Files => ({
     .filter((path) => path.startsWith(`${prefix}/`))
     .map((path) => path.slice(prefix.length + 1)),
   text: (path) => files.text(`${prefix}/${path}`),
+  exists: (path) => files.exists(`${prefix}/${path}`),
 });
 
 /**
@@ -333,7 +334,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
         digest: await sha256(text),
         chars: { listed: text.length, body: 0 },
         modelInvocable: true,
-        ...datedPrompt(text),
+        ...(await promptScan(files, file, text)),
       });
     }
 

@@ -140,7 +140,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     const description = skill.skill.description;
     const listed =
       description && autoinvoke(skill) ? plainListedChars(skill.folder, description) : 0;
-    items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: listed > 0 }));
+    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: listed > 0 }));
   }
 
   // Instructions: the config folder's AGENTS.md, or without one `~/.claude/CLAUDE.md`.
@@ -152,7 +152,8 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   ] as const) {
     if (path === claude && (noClaudePrompt || files.paths.includes(agents))) continue;
     const source = await files.text(path);
-    if (source !== undefined) items.push(await instructionItem(HARNESS, { name, path, source }));
+    if (source !== undefined)
+      items.push(await instructionItem(files, HARNESS, { name, path, source }));
   }
 
   const configs = agentLocations(HARNESS, place).mcp!.files;

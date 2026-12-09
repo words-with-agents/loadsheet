@@ -7,7 +7,7 @@ import { mcpToolName } from "./claude-code-machine.ts";
 import { baseOf, dirOf, envDir, normalPath, trimSlash } from "./dirs.ts";
 import { jsonObject } from "./json.ts";
 import { readManagers, type Manager } from "./managed.ts";
-import { datedPrompt } from "./dated-prompt.ts";
+import { promptScan } from "./prompt-scan.ts";
 import { readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
 
 /** The grades of a harness loadsheet reads no transcripts of: it can tell what is installed, not what is used. */
@@ -260,6 +260,7 @@ export const oneByKey = <T>(
 
 /** A found skill's Item. `listed` is 0 for one the harness keeps out of its listing. */
 export const skillItem = async (
+  files: Files,
   harness: string,
   found: FoundSkill,
   chars: { listed: number; modelInvocable: boolean },
@@ -277,7 +278,7 @@ export const skillItem = async (
     digest: await sha256(found.source),
     chars: { listed: chars.listed, body: found.skill.bodyChars },
     modelInvocable: chars.modelInvocable,
-    ...datedPrompt(found.source),
+    ...(await promptScan(files, found.file, found.source)),
   };
 };
 
@@ -286,6 +287,7 @@ export const skillItem = async (
  * for a file that loads only on a match or on request.
  */
 export const instructionItem = async (
+  files: Files,
   harness: string,
   entry: { name: string; path: string; source: string; scope?: Scope; pack?: string },
   chars: { listed: number; body: number } = { listed: entry.source.length, body: 0 },
@@ -301,7 +303,7 @@ export const instructionItem = async (
   digest: await sha256(entry.source),
   chars,
   modelInvocable,
-  ...datedPrompt(entry.source),
+  ...(await promptScan(files, entry.path, entry.source)),
 });
 
 /**

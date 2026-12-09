@@ -65,7 +65,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     if (skill.skill.name !== skill.folder || !skill.skill.description) continue;
     const hidden = skill.skill.disableModelInvocation;
     const listed = hidden ? 0 : plainListedChars(skill.folder, skill.skill.description);
-    items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: !hidden }));
+    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
   }
 
   // Steering: the `.md` files directly in `~/.kiro/steering`.
@@ -74,7 +74,9 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     if (source === undefined) continue;
     const { chars, modelInvocable } = steeringChars(path, source);
     const name = `~/.kiro/steering/${rest}`;
-    items.push(await instructionItem(HARNESS, { name, path, source }, chars, modelInvocable));
+    items.push(
+      await instructionItem(files, HARNESS, { name, path, source }, chars, modelInvocable),
+    );
   }
 
   // MCP servers: `settings/mcp.json`'s, but those set `disabled: true`.

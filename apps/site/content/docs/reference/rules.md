@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The nineteen rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The twenty rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -20,6 +20,7 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `drift`                 | fix   | The same skill with different contents on two machines. Fleet reports only.                                                               | none                                   |
 | `heavy-instructions`    | info  | An instruction file longer than it should be. Every session that loads it pays for all of it.                                             | `maxChars` 12000                       |
 | `dated-prompt`          | info  | A skill or instruction file with prompt patterns written for older models: pressure language, reasoning scaffolds, fossils.               | `minPressure` 3                        |
+| `missing-reference`     | fix   | A skill or instruction file that links to, or names in inline code, a relative path that is not there.                                    | none                                   |
 | `heavy-memory`          | fix   | A project's on-disk `MEMORY.md` index over its line or character limit. The rule does not verify session loads.                           | `maxLines` 30, `maxChars` 4000         |
 | `stale-memory`          | cut   | Memories that name a pull request, a branch or a date and have not changed in 30 days. The fix archives them; it never deletes one.       | `minFiles` 1                           |
 | `idle-mcp`              | info  | An MCP server listed and never called.                                                                                                    | `minSessions` 20                       |
@@ -64,8 +65,17 @@ Older models needed louder prompts than current ones, which over-apply what such
 
 A file is reported with at least `minPressure` pressure signals, or any scaffold or fossil. The scan counts them where it reads the file; the finding holds the three counts and the file's name, never the text that matched. Which lines to rewrite is your call, so it has no fix.
 
+## Missing references
+
+A skill or instruction file that points at a file that moved or was deleted sends the agent looking for it. `missing-reference` counts, outside code blocks, the relative paths a file names that are not there:
+
+- link and image targets such as `[guide](references/guide.md)`, from the file's folder;
+- inline code such as `` `scripts/run.sh` ``, when the path's first folder is next to the file; otherwise it may be a path in your project, and it is not judged.
+
+URLs, anchors, absolute and `~` paths, globs, placeholders such as `<name>` or `{name}`, and paths that leave the file's root are left out. The finding holds the count and the file's name, never the paths or the text around them. Which reference to fix or drop is your call, so it has no fix.
+
 ## When a rule does not run
 
 A rule needs signals from the transcripts, such as which skills a session listed or which ones the model invoked. When a harness does not log one, the rule skips that harness, and the report lists it under "Rules not run" with the missing signal. A rule also skips a harness with too few sessions to judge.
 
-A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions` and `dated-prompt` run on it.
+A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions`, `dated-prompt` and `missing-reference` run on it.

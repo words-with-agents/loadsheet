@@ -203,6 +203,7 @@ const RULE: Record<string, string> = {
   duplicate: "Installed twice",
   "heavy-instructions": "Long instructions",
   "dated-prompt": "Prompt written for older models",
+  "missing-reference": "Names missing files",
   "heavy-memory": "Long memory index",
   "stale-memory": "Stale memories",
   "heavy-skill": "Long skill loaded often",
@@ -235,6 +236,8 @@ export function evidence(f: Finding, r: Report): string {
       return `Listed in ${n("sessions")} sessions. Never used, by the model or by you.`;
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
+    case "missing-reference":
+      return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.missing ?? 0, "relative path")} it names ${e.missing === 1 ? "is" : "are"} not there.`;
     case "dated-prompt":
       return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;
     case "heavy-memory":

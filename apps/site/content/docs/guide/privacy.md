@@ -17,7 +17,7 @@ It reads settings too, such as Claude Code's `settings.json` and `~/.codex/confi
 These stay out of every Report and Scan:
 
 - transcript text other than thread titles and subagent types, and the input and output of every tool call
-- the bodies of skills and instruction files, of which it keeps sizes and how many dated prompt patterns each holds, and the text and file names of Claude Code's project memories, of which it keeps counts alone
+- the bodies of skills and instruction files, of which it keeps sizes, how many dated prompt patterns each holds and how many relative paths it names that are missing, and the text and file names of Claude Code's project memories, of which it keeps counts alone
 - session ids: a thread is known by a hash of its id
 - environment variables
 - absolute paths under your home folder, which become `~/...`

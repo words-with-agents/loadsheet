@@ -105,7 +105,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   for (const root of roots) {
     for (const skill of await findSkills(files, root)) {
       const entry = skillEntry(skill.folder, skill.skill, skill.source);
-      items.push(await skillItem(HARNESS, { ...skill, name: entry.name }, entry));
+      items.push(await skillItem(files, HARNESS, { ...skill, name: entry.name }, entry));
     }
   }
 
@@ -114,7 +114,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   const rules = await files.text(rulesPath);
   if (rules !== undefined) {
     const name = "~/.codeium/windsurf/memories/global_rules.md";
-    items.push(await instructionItem(HARNESS, { name, path: rulesPath, source: rules }));
+    items.push(await instructionItem(files, HARNESS, { name, path: rulesPath, source: rules }));
   }
 
   // MCP servers: `mcp_config.json`'s, but those set `disabled: true`.

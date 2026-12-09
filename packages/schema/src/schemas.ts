@@ -47,6 +47,7 @@ export const RULES = [
   "duplicate",
   "heavy-instructions",
   "dated-prompt",
+  "missing-reference",
   "idle-mcp",
   "harness-mismatch",
   "drift",
@@ -354,6 +355,11 @@ const ItemSchema = v.pipe(
       describe(
         DatedPromptSchema,
         "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds.",
+      ),
+    ),
+    missingReferences: v.optional(
+      count(
+        "How many relative paths a skill's or instruction file's text names that are not there, outside code blocks; absent when none and for other kinds.",
       ),
     ),
   }),
@@ -1164,6 +1170,7 @@ const ruleEntries = {
       "Least pressure signals in one file, default 3; one scaffold or fossil is enough.",
     ),
   },
+  "missing-reference": {},
   "idle-mcp": { minSessions: count("Least sessions that listed it, default 20.") },
   "harness-mismatch": {
     minSessions: count("A harness with fewer sessions in the window counts as unused, default 1."),
@@ -1200,6 +1207,7 @@ const ruleDocs: Record<RuleId, string> = {
   duplicate: "The same piece of context installed more than once.",
   "heavy-instructions": "An instruction file larger than it should be.",
   "dated-prompt": "A skill or instruction file with prompt patterns written for older models.",
+  "missing-reference": "A skill or instruction file that names files that are not there.",
   "idle-mcp": "An MCP server listed and never called.",
   "harness-mismatch": "Context installed for a harness that is not used.",
   drift: "The same piece of context differs between machines.",
@@ -1264,6 +1272,10 @@ const configSchema = v.pipe(
             ruleDocs["heavy-instructions"],
           ),
           "dated-prompt": configRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
+          "missing-reference": configRule(
+            ruleEntries["missing-reference"],
+            ruleDocs["missing-reference"],
+          ),
           "idle-mcp": configRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
           "harness-mismatch": configRule(
             ruleEntries["harness-mismatch"],
@@ -1330,6 +1342,10 @@ const ResolvedConfigSchema = v.pipe(
           ruleDocs["heavy-instructions"],
         ),
         "dated-prompt": resolvedRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
+        "missing-reference": resolvedRule(
+          ruleEntries["missing-reference"],
+          ruleDocs["missing-reference"],
+        ),
         "idle-mcp": resolvedRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
         "harness-mismatch": resolvedRule(
           ruleEntries["harness-mismatch"],

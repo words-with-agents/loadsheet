@@ -12,7 +12,7 @@ import {
 import { baseOf, dirOf, singleLine } from "./inventory.ts";
 import { agentLocations } from "./locations.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
-import { datedPrompt } from "./dated-prompt.ts";
+import { promptScan } from "./prompt-scan.ts";
 import { readSkillMd, type SkillMd } from "./skill-md.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 
@@ -127,7 +127,7 @@ const skillItem = async (
       body: skill.bodyChars,
     },
     modelInvocable: !hidden,
-    ...datedPrompt(source),
+    ...(await promptScan(files, entry.file, source)),
   };
   item.description = description;
   if (pack) item.pack = pack;
@@ -321,7 +321,7 @@ const machineInventory = async (files: Files, place?: Place): Promise<Item[]> =>
       digest: await sha256(source),
       chars: { listed: text.length, body: 0 },
       modelInvocable: true,
-      ...datedPrompt(source),
+      ...(await promptScan(files, path, source)),
     });
     break;
   }

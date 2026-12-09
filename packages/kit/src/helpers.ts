@@ -10,6 +10,8 @@ export const memoryFiles = (record: Record<string, string>, name?: string): File
     ...(name === undefined ? {} : { name }),
     paths: [...files.keys()].sort(),
     text: async (path) => files.get(path),
+    exists: async (path) =>
+      files.has(path) || [...files.keys()].some((key) => key.startsWith(`${path}/`)),
   };
 };
 

@@ -1435,6 +1435,69 @@ describe("dated-prompt", () => {
   });
 });
 
+describe("missing-reference", () => {
+  const loaded = (item: string) => ({ ...cell("x", 30, { chars: 30 * 900 }), item });
+
+  it("reports a skill or instruction file naming missing files, as a count with no fix", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [
+            instructions("CLAUDE.md", 900, { missingReferences: 1 }),
+            skill("refs", { missingReferences: 3 }),
+            instructions("rules/clean.md", 900),
+          ],
+          cells: [
+            loaded("instructions:CLAUDE.md"),
+            loaded("instructions:rules/clean.md"),
+            cell("refs", 30),
+          ],
+        }),
+      ],
+      "missing-reference",
+    );
+    expect(findings).toEqual([
+      {
+        id: "missing-reference:skill:refs",
+        rule: "missing-reference",
+        level: "fix",
+        item: "skill:refs",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { missing: 3, sessions: 30 },
+        fixes: [],
+      },
+      {
+        id: "missing-reference:instructions:CLAUDE.md",
+        rule: "missing-reference",
+        level: "fix",
+        item: "instructions:CLAUDE.md",
+        where: [{ machine: "laptop", harness: "claude-code" }],
+        evidence: { missing: 1, sessions: 30 },
+        fixes: [],
+      },
+    ]);
+  });
+
+  it("names only the machines whose copy names a missing file", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [instructions("CLAUDE.md", 900, { missingReferences: 2 })],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+        scan("server", {
+          items: [instructions("CLAUDE.md", 900)],
+          cells: [loaded("instructions:CLAUDE.md")],
+        }),
+      ],
+      "missing-reference",
+    );
+    expect(findings.map((f) => [f.where, f.evidence])).toEqual([
+      [[{ machine: "laptop", harness: "claude-code" }], { missing: 2 }],
+    ]);
+  });
+});
+
 /** A project's MEMORY.md index of `lines` lines and `chars` characters, `stale` of its memories dated state. */
 const memoryIndex = (name: string, lines: number, chars: number, stale = 0): Item => ({
   ...skill(name, { path: `~/.claude/projects/${name}/memory/MEMORY.md` }),

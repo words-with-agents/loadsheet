@@ -213,6 +213,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     const listed = off ? 0 : copilotListedChars(skill.name, skill.skill.description, location);
     items.push(
       await skillItem(
+        files,
         HARNESS,
         skill,
         { listed, modelInvocable: !off },
@@ -244,7 +245,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   for (const path of instructionFiles) {
     const source = await files.text(path);
     if (source === undefined) continue;
-    items.push(await instructionItem(HARNESS, { name: path, path, source }));
+    items.push(await instructionItem(files, HARNESS, { name: path, path, source }));
   }
 
   // MCP servers: `mcp-config.json`, then the plugins in load order. The last definition wins.

@@ -37,6 +37,11 @@ export interface Files {
   readonly paths: readonly string[];
   /** A file's text; undefined when it is not in the set or is too large to read. */
   text(path: string): Promise<string | undefined>;
+  /**
+   * Whether a file or folder is at `path`: on disk for files read from it, even outside the set,
+   * and in the set for files held in memory.
+   */
+  exists(path: string): Promise<boolean>;
   /** On-disk size, including for files too large to read. */
   size?(path: string): Promise<number | undefined>;
   /**

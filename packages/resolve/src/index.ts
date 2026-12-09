@@ -313,10 +313,14 @@ export const resolvePack = async (
     const skillPaths = skills.map((skill) => skill.path ?? ".");
     const inSkill = (path: string) =>
       skillPaths.some((skillPath) => skillPath === "." || path.startsWith(`${skillPath}/`));
-    const kept = memoryFiles(
-      Object.fromEntries(Object.entries(record).filter(([path]) => inSkill(path))),
-      files.name,
-    );
+    // A skill may name a file of the repository outside its folder.
+    const kept = {
+      ...memoryFiles(
+        Object.fromEntries(Object.entries(record).filter(([path]) => inSkill(path))),
+        files.name,
+      ),
+      exists: (path: string) => files.exists(path),
+    };
     const itemPaths = new Set(skillPaths.map(itemPathOf));
     const items = (await harness.inventory(kept)).filter((item) => itemPaths.has(item.path));
     if (items.length === 0) throw new ResolveError("no-skills", `${label} has no skills`);

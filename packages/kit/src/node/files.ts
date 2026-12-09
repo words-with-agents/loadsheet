@@ -7,6 +7,13 @@ export { MAX_FILE_BYTES };
 
 const SKIPPED_DIRS = new Set([".git", "node_modules"]);
 
+/** Whether anything is at an absolute path. */
+export const onDisk = (path: string) =>
+  stat(path).then(
+    () => true,
+    () => false,
+  );
+
 /**
  * A directory as Files, named after the directory. Paths are listed up front; text is read on demand.
  * Symlinks are followed; a link back into a folder being walked is skipped. Throws when the directory cannot be read.
@@ -57,6 +64,7 @@ export const dirFiles = async (
     },
     modified: async (path) =>
       known.has(path) ? (await stat(join(root, path))).mtimeMs : undefined,
+    exists: (path) => onDisk(join(root, path)),
     size: async (path) => {
       const info = known.has(path) ? await stat(join(root, path)) : undefined;
       return info?.isFile() ? info.size : undefined;

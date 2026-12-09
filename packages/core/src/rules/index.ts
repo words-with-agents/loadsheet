@@ -14,6 +14,7 @@ import { heavySkill } from "./heavy-skill.ts";
 import { idleMcp } from "./idle-mcp.ts";
 import { invisibleSkill } from "./invisible-skill.ts";
 import { manualOnly } from "./manual-only.ts";
+import { missingReference } from "./missing-reference.ts";
 import { oversizedSubagent } from "./oversized-subagent.ts";
 import { pullWaiting } from "./pull-waiting.ts";
 import type { Rule } from "./rule.ts";
@@ -30,6 +31,7 @@ export const rules: { [R in RuleId]: Rule<R> } = {
   duplicate,
   "heavy-instructions": heavyInstructions,
   "dated-prompt": datedPrompt,
+  "missing-reference": missingReference,
   "heavy-memory": heavyMemory,
   "stale-memory": staleMemory,
   "idle-mcp": idleMcp,

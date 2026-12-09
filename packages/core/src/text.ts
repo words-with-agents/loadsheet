@@ -224,6 +224,7 @@ const RULE_TITLE: Record<string, string> = {
   duplicate: "installed more than once",
   "heavy-instructions": "an instruction file larger than it should be",
   "dated-prompt": "prompt patterns written for older models",
+  "missing-reference": "names files that are not there",
   "heavy-memory": "a memory index larger than an index needs to be",
   "stale-memory": "memories that look like dated state and have not changed in a month",
   "heavy-skill": "a long skill body loaded often",
@@ -286,6 +287,12 @@ const evidenceOf = (finding: Finding): string => {
     case "dated-prompt":
       if (has("pressure", "scaffolds", "fossils"))
         return `${plural(e.pressure!, "pressure word")}, ${plural(e.scaffolds!, "reasoning scaffold")}, ${plural(e.fossils!, "fossil")}`;
+      break;
+    case "missing-reference":
+      if (has("missing")) {
+        const head = `names ${plural(e.missing!, "missing file")}`;
+        return has("sessions") ? `${head}; loaded in ${plural(e.sessions!, "session")}` : head;
+      }
       break;
     case "heavy-memory":
       if (has("oversizedBytes"))
@@ -456,6 +463,8 @@ const noFixReason = (report: Report, finding: Finding): string => {
       return "no setting loadsheet reads turns caching off. A gateway or proxy between the harness and the API may drop it; ask its provider whether it passes prompt caching through.";
     case "heavy-instructions":
       return "every session that loads the file pays for all of it; trim what the agent does not need.";
+    case "missing-reference":
+      return "the agent goes looking for a file that moved or was deleted; point each relative link or path at where the file is now, or drop it.";
     case "dated-prompt":
       return "current models over-apply emphasis and reasoning scaffolds written for older ones; say each rule once, at normal volume, with its reason, and drop workarounds for retired models.";
     case "heavy-memory":
