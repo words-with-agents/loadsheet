@@ -51,8 +51,9 @@ export const CSS = `
 #story .t.m{font-family:var(--mono);font-weight:500;font-size:calc(var(--u)*14);line-height:1.3;font-variant-numeric:tabular-nums}
 #story .t.m b{font-weight:500;opacity:.66;margin-left:.6em}
 #story .t.m.stack b{display:block;margin-left:0}
-#story .t.m.ctr{text-align:center;white-space:normal;text-wrap:balance}
-#story .t.m.ctr .nm{white-space:normal}
+#story .t.m.wrap{white-space:normal;text-wrap:balance}
+#story .t.m.wrap .nm{white-space:normal}
+#story .t.m.ctr{text-align:center}
 #story .t.m.pile span{display:flex;gap:.6em;line-height:1.45}
 #story .t.m.pile span.hd{opacity:.6}
 #story .t.m.pile i{font-style:normal;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

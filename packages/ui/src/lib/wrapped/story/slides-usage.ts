@@ -339,9 +339,10 @@ export function dollarsSlide(st: Ctx): Slide {
     text.push({
       k: "m",
       s: 17,
-      cls: "stack",
+      cls: "stack wrap",
       x: x + 0.14,
       y: top + ((lp + 50) * U) / CH,
+      w: cw - 0.28,
       c: "skill",
       fit: cw - 0.28,
       html: `${nm(modelName(m.model))}<b>${fUsd(m.usd)}</b>`,
@@ -371,7 +372,7 @@ export function dollarsSlide(st: Ctx): Slide {
       text.push({
         k: "m",
         s: 16,
-        cls: "stack ctr",
+        cls: "stack wrap ctr",
         x: x0 + i * step + 0.1,
         y: py + 0.13,
         w: cw - 0.2,
