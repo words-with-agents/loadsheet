@@ -99,14 +99,19 @@ const windowOf = ({
   sessionCells,
   harnessIds,
 }: WrappedState): WrappedWindow => {
-  const allDays = [...tokenCells, ...sessionCells].map((c) => c.day).sort();
+  // a day counts once a harness used tokens, started a session or started a turn: a turn cancelled
+  // before its first token still shows the day was worked. Turns count only for a harness with a row.
+  const used = [
+    ...tokenCells,
+    ...sessionCells,
+    ...(report.usage?.turns ?? []).filter((c) => c.turns > 0 && harnessIds.includes(c.harness)),
+  ];
+  const allDays = used.map((c) => c.day).sort();
   const perHarness: WrappedWindow["perHarness"] = {};
   for (const harness of harnessIds) {
-    const days = [...tokenCells, ...sessionCells]
-      .filter((c) => c.harness === harness)
-      .map((c) => c.day)
-      .sort();
-    perHarness[harness] = { firstDay: days[0]!, lastDay: days.at(-1)! };
+    perHarness[harness] = [
+      ...new Set(used.filter((c) => c.harness === harness).map((c) => c.day)),
+    ].sort();
   }
   return {
     report: report.window,
