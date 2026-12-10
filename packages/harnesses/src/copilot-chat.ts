@@ -42,7 +42,7 @@ import { agentLocations, vscodeDataDirs } from "./locations.ts";
 import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { filesKey } from "./path.ts";
-import { datedPrompt } from "./dated-prompt.ts";
+import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd } from "./skill-md.ts";
 
 const HARNESS = "copilot-chat";
@@ -114,7 +114,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
         description && !skill.skill.disableModelInvocation
           ? copilotChatListedChars(skill.name, description, absoluteOf(skill.file, place))
           : 0;
-      items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: listed > 0 }));
+      items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: listed > 0 }));
     }
   }
 
@@ -134,7 +134,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       digest: await sha256(source),
       chars: { listed: 0, body: md.bodyChars },
       modelInvocable: false,
-      ...datedPrompt(source),
+      ...(await promptScan(files, path, source)),
       ...frontmatterOf(md),
     });
   }
@@ -170,7 +170,9 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   for (const path of instructionFiles) {
     const source = await files.text(path);
     if (source === undefined) continue;
-    items.push(await instructionItem(HARNESS, { name: instructionName(path), path, source }));
+    items.push(
+      await instructionItem(files, HARNESS, { name: instructionName(path), path, source }),
+    );
   }
 
   // MCP servers: the profile's `mcp.json`, the `mcp` setting, then the Copilot CLI's

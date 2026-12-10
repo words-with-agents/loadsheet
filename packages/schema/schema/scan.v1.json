@@ -468,6 +468,11 @@
             },
             "required": ["pressure", "scaffolds", "fossils"],
             "description": "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds."
+          },
+          "missingReferences": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many relative paths a skill's or instruction file's text names that are not there, outside code blocks; absent when none and for other kinds."
           }
         },
         "required": [

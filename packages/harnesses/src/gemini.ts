@@ -129,7 +129,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       ? 0
       : xmlListedChars(name, skill.skill.description!, absoluteOf(skill.file, place), false);
     const owner = extension ? { scope: "plugin" as const, pack: extension.name } : undefined;
-    items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: !off }, owner));
+    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !off }, owner));
   }
 
   // Context: the global files `context.fileName` names (default GEMINI.md), then each
@@ -141,7 +141,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     const path = `${home}/${name}`;
     const source = await files.text(path);
     if (source === undefined) continue;
-    items.push(await instructionItem(HARNESS, { name: `~/.gemini/${name}`, path, source }));
+    items.push(await instructionItem(files, HARNESS, { name: `~/.gemini/${name}`, path, source }));
   }
   for (const extension of installed) {
     const declared = extension.manifest.contextFileName;
@@ -151,7 +151,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       const source = await files.text(path);
       if (source === undefined) continue;
       items.push(
-        await instructionItem(HARNESS, {
+        await instructionItem(files, HARNESS, {
           name: `${extension.name}:${name}`,
           path,
           source,

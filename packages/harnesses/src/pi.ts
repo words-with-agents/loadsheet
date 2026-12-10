@@ -81,7 +81,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
           absoluteOf(skill.file, place),
           true,
         );
-    items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: !hidden }));
+    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
   }
 
   // Instructions: the first context file, then SYSTEM.md and APPEND_SYSTEM.md.
@@ -96,7 +96,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     const source = await files.text(path);
     if (source === undefined) continue;
     const name = `~/.pi/agent/${baseOf(path)}`;
-    items.push(await instructionItem(HARNESS, { name, path, source }));
+    items.push(await instructionItem(files, HARNESS, { name, path, source }));
   }
 
   // MCP servers: `mcp.json`'s `mcpServers`, but those set `enabled: false`.

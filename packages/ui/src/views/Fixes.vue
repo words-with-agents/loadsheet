@@ -19,13 +19,13 @@ import { copy } from "../lib/ui";
 
 const h = useHarness();
 const { report } = useLoadsheet();
+const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
 const groups = computed(() =>
   [
-    { level: "cut", name: "Cut" },
-    { level: "fix", name: "Fix" },
-  ]
-    .map((g) => ({ ...g, fixes: h.fixes.value.filter((f) => f.level === g.level) }))
-    .filter((g) => g.fixes.length),
+    { name: "Cut", fixes: exactFixes.value.filter((finding) => finding.level === "cut") },
+    { name: "Fix", fixes: exactFixes.value.filter((finding) => finding.level === "fix") },
+    { name: "Manual review", fixes: h.fixes.value.filter((finding) => !finding.fixes.length) },
+  ].filter((g) => g.fixes.length),
 );
 const KIND: Record<string, string> = {
   skill: "Skill",
@@ -44,7 +44,6 @@ const kindOf = (f: Finding) =>
   f.rule === "dead-pack" ? `Plugin · ${plural(f.evidence.skills ?? 0, "skill")}` : KIND[prefix(f)];
 const sq = (f: Finding) => `k-${f.level === "cut" ? "dead" : (SQ[prefix(f)] ?? "skill")}`;
 const notes = computed(() => coverage(report.value));
-const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
 </script>
 
 <template>
@@ -80,7 +79,7 @@ const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixe
           Copy prompt for your agent
         </button>
       </div>
-      <section v-for="g in groups" :key="g.level" class="fxg">
+      <section v-for="g in groups" :key="g.name" class="fxg">
         <h2>{{ g.name }}</h2>
         <ul>
           <li v-for="f in g.fixes" :key="f.id" class="fx">
@@ -89,7 +88,7 @@ const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixe
               <div>
                 <b class="mono">{{ findingName(f) }}</b><span class="muted">{{ kindOf(f) }}</span>
               </div>
-              <p>{{ evidence(f, report) }}</p>
+              <p>{{ evidence(f, report, h.current.value) }}</p>
             </div>
             <div class="fx-cmds">
               <Cmd v-for="(view, index) in fixViews(f, report)" :key="index" :fix="view" />

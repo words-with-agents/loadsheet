@@ -266,6 +266,17 @@
               "required": ["enabled", "minPressure"],
               "description": "A skill or instruction file with prompt patterns written for older models."
             },
+            "missing-reference": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the rule runs."
+                }
+              },
+              "required": ["enabled"],
+              "description": "A skill or instruction file that names files that are not there."
+            },
             "idle-mcp": {
               "type": "object",
               "properties": {
@@ -479,6 +490,7 @@
             "duplicate",
             "heavy-instructions",
             "dated-prompt",
+            "missing-reference",
             "idle-mcp",
             "harness-mismatch",
             "drift",

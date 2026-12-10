@@ -164,6 +164,32 @@ describe("the views on a server", () => {
     expect(fixes).not.toContain("No sessions found");
   });
 
+  it("shows missing references as manual review without a copy action", async () => {
+    const report: ReportData = {
+      ...exampleReport,
+      findings: [
+        {
+          id: "missing-reference:instructions:CLAUDE.md",
+          rule: "missing-reference",
+          level: "fix",
+          item: "instructions:CLAUDE.md",
+          where: [
+            { harness: "claude-code", machine: "laptop" },
+            { harness: "codex", machine: "server" },
+          ],
+          evidence: { missing: 2 },
+          fixes: [],
+        },
+      ],
+    };
+    const html = await render("/report/fixes?h=claude-code", undefined, report);
+    expect(html).toContain("Manual review");
+    expect(html).toContain("CLAUDE.md: Up to 2 relative paths missing per copy.");
+    expect(html).toContain("Affected machines: laptop");
+    expect(html).not.toContain("Affected machines: server");
+    expect(html).not.toContain("Copy prompt for your agent");
+  });
+
   it("keeps prose readable while marking script-backed fixes for a compact preview", async () => {
     const fixes = await render("/report/fixes?h=claude-code", undefined, exampleReport);
     expect(fixes).toMatch(

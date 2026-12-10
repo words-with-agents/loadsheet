@@ -203,6 +203,7 @@ const RULE: Record<string, string> = {
   duplicate: "Installed twice",
   "heavy-instructions": "Long instructions",
   "dated-prompt": "Prompt written for older models",
+  "missing-reference": "Names missing files",
   "heavy-memory": "Long memory index",
   "stale-memory": "Stale memories",
   "heavy-skill": "Long skill loaded often",
@@ -225,7 +226,7 @@ const limit = (r: Report, rule: "heavy-instructions" | "expensive-description") 
 const machinesOf = (f: Finding) => list([...new Set(f.where.map((w) => w.machine))]);
 
 /** The one-line reason under a fix, against the limits in `r`'s config. */
-export function evidence(f: Finding, r: Report): string {
+export function evidence(f: Finding, r: Report, harness?: string): string {
   const e = f.evidence;
   const n = (k: string) => fmt(e[k] ?? 0);
   switch (f.rule) {
@@ -237,6 +238,19 @@ export function evidence(f: Finding, r: Report): string {
       return `Listed in ${n("sessions")} sessions. Never used, by the model or by you.`;
     case "heavy-instructions":
       return `${n("chars")} characters, read in ${n("sessions")} sessions.`;
+    case "missing-reference": {
+      const machines = new Set<string>();
+      if (r.mode === "fleet")
+        for (const where of f.where)
+          if (!harness || where.harness === harness) machines.add(where.machine);
+      const locations = machines.size ? ` Affected machines: ${list([...machines])}.` : "";
+      const count = plural(e.missing ?? 0, "relative path");
+      const reason =
+        r.mode === "fleet" && f.where.length > 1
+          ? `Up to ${count} missing per copy.`
+          : `${count} it names ${e.missing === 1 ? "is" : "are"} not there.`;
+      return `${f.item ? `${findingName(f)}: ` : ""}${reason}${locations}`;
+    }
     case "dated-prompt":
       return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;
     case "heavy-memory":
@@ -504,7 +518,8 @@ export function agentPrompt(fs: Finding[], r: Report): string {
 const findingsOn = (r: Report, harness: string) =>
   r.findings.filter((f) => !f.where.length || f.where.some((w) => w.harness === harness));
 export const isFix = (f: Finding) =>
-  f.level !== "info" && (f.fixes.length > 0 || f.rule === "unparsed-frontmatter");
+  f.level !== "info" &&
+  (f.fixes.length > 0 || f.rule === "unparsed-frontmatter" || f.rule === "missing-reference");
 export const hasOverrideNotes = (r: Report, harness: string) =>
   findingsOn(r, harness).some((f) => f.rule === "dead-override");
 /** What a person can act on in one harness, biggest saving first. */

@@ -49,7 +49,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       const hidden = skill.skill.disableModelInvocation;
       // Cursor names a skill after the folder that holds its SKILL.md.
       const listed = hidden ? 0 : plainListedChars(skill.folder, skill.skill.description);
-      items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: !hidden }));
+      items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
     }
   }
   const mcpPath = keyOf(mcpFile(place), place);

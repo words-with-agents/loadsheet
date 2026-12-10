@@ -48,6 +48,9 @@
         "enabled": true,
         "minPressure": 3
       },
+      "missing-reference": {
+        "enabled": true
+      },
       "heavy-memory": {
         "enabled": true,
         "maxLines": 30,

@@ -40,9 +40,11 @@ const SIGNALS: Record<keyof DatedPrompt, RegExp[]> = {
 };
 
 /** Use Markdown's code boundaries but keep the other source verbatim (including prompt tags). */
-const prose = (source: string) => {
+type Root = ReturnType<typeof fromMarkdown>;
+
+const prose = (source: string, tree: Root) => {
   const kept: string[] = [];
-  const pending = [...fromMarkdown(source).children].reverse();
+  const pending = [...tree.children].reverse();
   let cursor = 0;
   while (pending.length) {
     const node = pending.pop()!;
@@ -62,8 +64,11 @@ const prose = (source: string) => {
 };
 
 /** A skill's or instruction file's dated prompt patterns, as counts; none when nothing matched. */
-export const datedPrompt = (source: string): { dated?: DatedPrompt } => {
-  const text = prose(source);
+export const datedPrompt = (
+  source: string,
+  tree: Root = fromMarkdown(source),
+): { dated?: DatedPrompt } => {
+  const text = prose(source, tree);
   const count = (patterns: RegExp[]) =>
     patterns.reduce((sum, pattern) => sum + (text.match(pattern)?.length ?? 0), 0);
   const dated = {

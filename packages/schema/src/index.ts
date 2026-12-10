@@ -250,6 +250,7 @@ const DEFAULT_RULES: ResolvedConfig["rules"] = {
   duplicate: { enabled: true },
   "heavy-instructions": { enabled: true, maxChars: 12000 },
   "dated-prompt": { enabled: true, minPressure: 3 },
+  "missing-reference": { enabled: true },
   "idle-mcp": { enabled: true, minSessions: 20 },
   "harness-mismatch": { enabled: true, minSessions: 1 },
   drift: { enabled: true },

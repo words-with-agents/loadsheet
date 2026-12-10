@@ -83,6 +83,8 @@ export interface Item {
   memory?: MemoryStats;
   /** A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds. */
   dated?: DatedPrompt;
+  /** How many relative paths a skill's or instruction file's text names that are not there, outside code blocks; absent when none and for other kinds. */
+  missingReferences?: number;
 }
 
 /**
@@ -636,6 +638,7 @@ export type RuleId =
   | "duplicate"
   | "heavy-instructions"
   | "dated-prompt"
+  | "missing-reference"
   | "idle-mcp"
   | "harness-mismatch"
   | "drift"
@@ -717,6 +720,8 @@ export interface RuleOptions {
     /** Least pressure signals in one file, default 3; one scaffold or fossil is enough. */
     minPressure: number;
   };
+  /** A skill or instruction file that names files that are not there. */
+  "missing-reference": {};
   /** An MCP server listed and never called. */
   "idle-mcp": {
     /** Least sessions that listed it, default 20. */

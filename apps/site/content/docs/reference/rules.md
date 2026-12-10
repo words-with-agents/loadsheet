@@ -1,6 +1,6 @@
 ---
 title: Rules
-description: The twenty-one rules loadsheet runs, what each one checks, and the thresholds you can change.
+description: The twenty-two rules loadsheet runs, what each one checks, and the thresholds you can change.
 navigation.order: 1
 ---
 
@@ -20,6 +20,7 @@ Change a threshold with `--rule <id>.<option>=<n>` or in the [config file](/docs
 | `drift`                 | fix   | The same skill with different contents on two machines. Fleet reports only.                                                               | none                                   |
 | `heavy-instructions`    | info  | An instruction file longer than it should be. Every session that loads it pays for all of it.                                             | `maxChars` 12000                       |
 | `dated-prompt`          | info  | A skill or instruction file with prompt patterns written for older models: pressure language, reasoning scaffolds, fossils.               | `minPressure` 3                        |
+| `missing-reference`     | fix   | A skill or instruction file with a Markdown link or image pointing to a relative path that is not there.                                  | none                                   |
 | `heavy-memory`          | fix   | A project's on-disk `MEMORY.md` index over its line or character limit. The rule does not verify session loads.                           | `maxLines` 30, `maxChars` 4000         |
 | `stale-memory`          | cut   | Memories that name a pull request, a branch or a date and have not changed in 30 days. The fix archives them; it never deletes one.       | `minFiles` 1                           |
 | `idle-mcp`              | info  | An MCP server listed and never called.                                                                                                    | `minSessions` 20                       |
@@ -66,6 +67,12 @@ Older models needed louder prompts than current ones, which over-apply what such
 
 A file is reported with at least `minPressure` pressure signals, or any scaffold or fossil. The scan counts them where it reads the file; the finding holds the three counts and the file's name, never the text that matched. Which lines to rewrite is your call, so it has no fix.
 
+## Missing references
+
+A skill or instruction file that points at a file that moved or was deleted sends the agent looking for it. `missing-reference` counts missing relative Markdown link and image targets such as `[guide](references/guide.md)`, from the file's folder. Reference links and images use the first definition for their label. Inline code is not checked: it may name examples or paths in your project.
+
+URLs, anchors, absolute and `~` paths, globs, placeholders such as `<name>` or `{name}`, and paths that leave the file's root are left out. The finding holds the count and the file's name, never the paths or the text around them. The local HTML report lists it under Manual review: which reference to fix or drop is your call.
+
 ## Frontmatter and overrides
 
 `unparsed-frontmatter` parses each skill's and subagent's frontmatter as strict YAML. When that fails, Claude Code (2.1.340) and Codex (0.174.0) both retry it with every value that holds `: ` quoted, so `description: Use for X: Y` still reads whole there; a strict parser, such as the skills CLI's, skips the file. That case is `info`. When the retry fails too, Claude Code drops the frontmatter and lists the skill by its folder name and the first line of its body, and Codex leaves the skill out; that case is `fix`. A machine scan reports the rejected Codex skill by its folder without listing it as installed. The local finding shows each affected path, machine and harness, never the frontmatter. Shared reports omit these locations. To fix it, correct the YAML, often by quoting the value.
@@ -76,4 +83,4 @@ A file is reported with at least `minPressure` pressure signals, or any scaffold
 
 A rule needs signals from the transcripts, such as which skills a session listed or which ones the model invoked. When a harness does not log one, the rule skips that harness, and the report lists it under "Rules not run" with the missing signal. A rule also skips a harness with too few sessions to judge.
 
-A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions` and `dated-prompt` run on it.
+A [skill pack](/docs/guide/packs) has no sessions, so only `expensive-description`, `duplicate`, `heavy-instructions`, `dated-prompt` and `missing-reference` run on it.

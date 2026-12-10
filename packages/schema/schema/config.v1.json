@@ -222,6 +222,20 @@
           ],
           "description": "A skill or instruction file with prompt patterns written for older models."
         },
+        "missing-reference": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            }
+          ],
+          "description": "A skill or instruction file that names files that are not there."
+        },
         "idle-mcp": {
           "anyOf": [
             {

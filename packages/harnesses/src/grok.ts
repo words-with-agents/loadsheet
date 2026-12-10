@@ -138,7 +138,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       disabled.has(grokName(skill)) ||
       skill.skill.disableModelInvocation;
     const listed = off ? 0 : plainListedChars(grokName(skill), grokDescription(skill));
-    items.push(await skillItem(HARNESS, skill, { listed, modelInvocable: !off }));
+    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !off }));
   }
 
   // Instructions: the named files and `rules/*.md` of Grok's home, then of `~/.claude` and
@@ -172,7 +172,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       const source = await files.text(path);
       if (source === undefined) continue;
       const name = instructionName(`${display}${path.slice(dir.length)}`);
-      items.push(await instructionItem(HARNESS, { name, path, source }));
+      items.push(await instructionItem(files, HARNESS, { name, path, source }));
     }
   }
 

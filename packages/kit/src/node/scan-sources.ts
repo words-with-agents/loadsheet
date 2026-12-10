@@ -2,7 +2,7 @@
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type { Files, MachineReader, Place } from "../index.ts";
-import { dirFiles } from "./files.ts";
+import { dirFiles, onDisk } from "./files.ts";
 
 /** `path` by its spelling alone, without a trailing `/`, as the adapters' `normalPath` spells it. */
 const normal = (path: string) => posix.normalize(path).replace(/(?<=.)\/+$/u, "");
@@ -104,14 +104,10 @@ const sourceFiles = async (sources: readonly string[], home: string): Promise<Fi
     size: async (path) => readers.get(path)?.size(),
     modified: async (path) => readers.get(path)?.modified(),
     isDirect: async (path) => readers.get(path)?.isDirect?.(),
+    exists: (path) =>
+      onDisk(path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path),
   };
 };
-
-const exists = (path: string) =>
-  stat(path).then(
-    () => true,
-    () => false,
-  );
 
 /**
  * Whether a harness is installed here, and the files of its sources. A harness with explicit
@@ -121,8 +117,8 @@ const exists = (path: string) =>
 export const harnessFiles = async (machine: MachineReader<unknown>, place: Place) => {
   const roots = machine.installRoots?.(place);
   const installed = roots
-    ? (await Promise.all(roots.map(exists))).some(Boolean)
-    : await exists(machine.home(place));
+    ? (await Promise.all(roots.map(onDisk))).some(Boolean)
+    : await onDisk(machine.home(place));
   const files =
     installed || (roots === undefined && machine.transcripts)
       ? await sourceFiles(machine.sources(place), place.home)
