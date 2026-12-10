@@ -244,7 +244,12 @@ export function evidence(f: Finding, r: Report, harness?: string): string {
         for (const where of f.where)
           if (!harness || where.harness === harness) machines.add(where.machine);
       const locations = machines.size ? ` Affected machines: ${list([...machines])}.` : "";
-      return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.missing ?? 0, "relative path")} it names ${e.missing === 1 ? "is" : "are"} not there.${locations}`;
+      const count = plural(e.missing ?? 0, "relative path");
+      const reason =
+        r.mode === "fleet" && f.where.length > 1
+          ? `Up to ${count} missing per copy.`
+          : `${count} it names ${e.missing === 1 ? "is" : "are"} not there.`;
+      return `${f.item ? `${findingName(f)}: ` : ""}${reason}${locations}`;
     }
     case "dated-prompt":
       return `${f.item ? `${findingName(f)}: ` : ""}${plural(e.pressure ?? 0, "pressure signal")}, ${plural(e.scaffolds ?? 0, "reasoning scaffold")} and ${plural(e.fossils ?? 0, "fossil")} outside code.`;

@@ -184,10 +184,10 @@ describe("the views on a server", () => {
     };
     const html = await render("/report/fixes?h=claude-code", undefined, report);
     expect(html).toContain("Manual review");
-    expect(html).toContain("CLAUDE.md: 2 relative paths it names are not there.");
+    expect(html).toContain("CLAUDE.md: Up to 2 relative paths missing per copy.");
     expect(html).toContain("Affected machines: laptop");
     expect(html).not.toContain("Affected machines: server");
-    expect(html).not.toContain("Copy all for your agent");
+    expect(html).not.toContain("Copy prompt for your agent");
   });
 
   it("keeps prose readable while marking script-backed fixes for a compact preview", async () => {

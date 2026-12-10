@@ -303,7 +303,7 @@ describe("the usage page", () => {
     expect(own).toContain('href="/report/usage"');
     expect(own).toContain("See your </span>Wrapped");
     const shared = await render("/report", shareableReport(exampleReport), true);
-    expect(shared).toContain("5 fixes");
+    expect(shared).toContain('href="/report/fixes"');
     expect(shared).not.toContain('href="/report/usage"');
     expect(shared).not.toContain("Wrapped");
   });
