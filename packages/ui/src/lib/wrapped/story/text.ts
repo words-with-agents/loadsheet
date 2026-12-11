@@ -133,9 +133,18 @@ function layoutText(st: Story, rows: TextRow[]) {
   for (const { it, el } of rows) {
     if (it.fit) {
       const max = it.fit * st.CW,
-        w = Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+        // a centred child wider than the box spills to the left too, where scrollWidth misses it
+        w = Math.max(
+          el.getBoundingClientRect().width,
+          el.scrollWidth,
+          ...[...el.children].map((c) => c.getBoundingClientRect().width),
+        );
       if (w > max) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * max) / w + "px";
     }
+    // wrapped text gets shorter by more than its font does, so step down until it fits
+    if (it.fitH)
+      for (let step = 0; step < 12 && el.getBoundingClientRect().height > it.fitH * st.CH; step++)
+        el.style.fontSize = parseFloat(getComputedStyle(el).fontSize) * 0.92 + "px";
     if (it.below) {
       const r = elOf(it.below).getBoundingClientRect();
       el.style.top = Math.max((it.y ?? 0) * st.CH, r.bottom + (it.gap ?? 0) * st.U) + "px";
@@ -409,16 +418,25 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
       if (count !== undefined) el.dataset.counted = "1";
       continue;
     }
+    if (it.fall) {
+      fall(st, el, delay);
+      continue;
+    }
     const shut = it.k === "num" ? SHUT_B : SHUT_L;
     const rise = /^(num|h|p|btn)$/.test(it.k) ? 16 * st.U : 0,
       d = it.k === "num" ? 640 : isLabel(it) ? 420 : 520;
     el.animate(
-      rise
+      it.fade
         ? [
-            { clipPath: shut, transform: `translateY(${rise.toFixed(1)}px)` },
-            { clipPath: OPEN, transform: "translateY(0px)" },
+            { opacity: 0, transform: `translateY(${rise.toFixed(1)}px)` },
+            { opacity: 1, transform: "translateY(0px)" },
           ]
-        : [{ clipPath: shut }, { clipPath: OPEN }],
+        : rise
+          ? [
+              { clipPath: shut, transform: `translateY(${rise.toFixed(1)}px)` },
+              { clipPath: OPEN, transform: "translateY(0px)" },
+            ]
+          : [{ clipPath: shut }, { clipPath: OPEN }],
       { duration: d, delay, easing: T_SET, fill: "backwards" },
     );
     setTimeout(() => {
@@ -427,6 +445,39 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
     if (it.k === "num" && count !== undefined) countUp(st, el, it, count, delay);
   }
   enterHits(st, S);
+}
+
+// each word drops from above the item and fades in over a soft band added on top of its box; the box's own edge
+// cuts off anything above that band, so no word crosses the labels over it. The biggest land first
+const FALL_EZ = "cubic-bezier(.32,.72,0,1)";
+function fall(st: Story, el: HTMLElement, at: number) {
+  const edge = 48 * st.U,
+    first = el.firstElementChild!,
+    was = first.getBoundingClientRect().top;
+  // grow the box up by the band and down for descenders, then move it back so the words stay where layout put them
+  el.style.padding = `${edge.toFixed(1)}px 0 ${(edge / 2).toFixed(1)}px`;
+  el.style.marginTop = `${(was - first.getBoundingClientRect().top).toFixed(1)}px`;
+  el.style.maskImage = `linear-gradient(transparent, #000 ${edge.toFixed(1)}px)`;
+  const top = el.getBoundingClientRect().top;
+  for (const word of el.querySelectorAll<HTMLElement>(".drop")) {
+    const lift = word.getBoundingClientRect().bottom - top;
+    word.animate(
+      [
+        { transform: `translateY(${(-lift).toFixed(1)}px)`, opacity: 0 },
+        { opacity: 1, offset: 0.3 },
+        { transform: "translateY(0px)", opacity: 1 },
+      ],
+      {
+        duration: 820,
+        delay: at + Number(word.dataset.rank) * 50,
+        easing: FALL_EZ,
+        fill: "backwards",
+      },
+    );
+  }
+  setTimeout(() => {
+    el.dataset.shown = "1";
+  }, at);
 }
 
 function brandTarget(st: Story, S: Slide) {

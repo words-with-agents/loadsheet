@@ -131,7 +131,21 @@ export const COPY = {
       calmNever: "You never yelled at {harness}, not once in {sessions} chats.",
       same: "Every harness heard you yell about as often.",
       sameNever: "None of these harnesses heard you yell.",
-      thanks: "You also said please or thanks in {thanks} {thanks|prompt|prompts}.",
+    },
+    toneWords: {
+      head: "How you talk\nto machines",
+      // under the big counts: the swears, then the polite words, each summed over the words of loadsheet's list
+      darkLabel: "{n|swear|swears}",
+      lightLabel: "{n|polite word|polite words}",
+      compare:
+        "You were polite in {politePrompts} of {prompts} prompts and swore in {swearPrompts}.",
+      compareNoSwears:
+        "You were polite in {politePrompts} of {prompts} prompts and never swore once.",
+      compareNoPolite:
+        "You swore in {swearPrompts} of {prompts} prompts and never said please or thanks.",
+      noSwears: "Not one swear",
+      noPolite: "Not one please",
+      privacy: "Counted per word on loadsheet's list. Prompts are never kept.",
     },
     compactions: {
       head: "{n|time|times} a chat\ncompacted",

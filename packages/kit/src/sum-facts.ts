@@ -1,5 +1,5 @@
 // What each Fact adds to the counters: the one place a Fact turns into cells.
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { TONE_KEYS, TONE_WORDS, TURN_LENGTH_SECONDS } from "@loadsheet/schema";
 import type { Fact } from "./index.ts";
 import { addTone } from "./sum-cells.ts";
 import type { Accumulator } from "./sum.ts";
@@ -174,6 +174,12 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
         for (const index of fact.longer) longer[index]! += 1;
       }
       addTone(cell, fact);
+      for (const key of TONE_KEYS) {
+        const matched = fact[key];
+        if (!matched?.length) continue;
+        const counts = (cell[key] ??= TONE_WORDS[key].map(() => 0));
+        for (const index of matched) counts[index]! += 1;
+      }
       return;
     }
     case "usage-hour": {

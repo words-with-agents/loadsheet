@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import {
   parseReport,
   type Report,
+  POLITE_WORDS,
+  SWEAR_WORDS,
   type UsageHourCell,
   type UsageSessionCell,
   type UsageTokenCell,
@@ -556,6 +558,9 @@ describe("wrappedData", () => {
       withSubagents: 0,
       ...cell,
     });
+    // a cell's swears array, from the entries it names
+    const swears = (by: Record<string, number>) => SWEAR_WORDS.map((w) => by[w] ?? 0);
+    const polite = (by: Record<string, number>) => POLITE_WORDS.map((w) => by[w] ?? 0);
     const hour = (
       day: string,
       at: number,
@@ -600,15 +605,35 @@ describe("wrappedData", () => {
               timed: 40,
               longer: [40, 20, 10, 0, 0, 0, 0, 0, 0, 0],
             }),
-            turn({ harness: "codex", spoke: 10, yelled: 6, swore: 3, thanked: 5 }),
+            turn({
+              harness: "codex",
+              spoke: 10,
+              yelled: 6,
+              swore: 3,
+              thanked: 5,
+              swears: swears({ fuck: 2, wtf: 1, joder: 1 }),
+              polite: polite({ please: 4, thanks: 2 }),
+            }),
+            turn({ harness: "codex", day: "2026-11-21", swore: 0, swears: swears({}) }),
             // a subagent's turns are no turn of yours, nor are another harness's prompts read for tone
             turn({
               thread: "subagent",
               turns: 500,
               timed: 500,
               longer: [500, 500, 0, 0, 0, 0, 0, 0, 0, 0],
+              swore: 4,
+              thanked: 3,
+              swears: swears({ shit: 4 }),
+              polite: polite({ please: 3 }),
             }),
-            turn({ harness: "grok", turns: 900 }),
+            turn({
+              harness: "grok",
+              turns: 900,
+              swore: 5,
+              thanked: 2,
+              swears: swears({ damn: 5 }),
+              polite: polite({ gracias: 2 }),
+            }),
           ],
           hours: [
             hour("2026-11-20", 9, 3600 * 2),
@@ -654,6 +679,9 @@ describe("wrappedData", () => {
         shouted: 1,
         swore: 3,
         thanked: 5,
+        // keyed by the list's entry, without the entries no prompt matched
+        swears: { fuck: 2, wtf: 1, joder: 1 },
+        polite: { please: 4, thanks: 2 },
         sessions: 40 + 8,
         sessionsYelled: 5,
         // codex's 8 sessions count in the total but are too few for a row of their own

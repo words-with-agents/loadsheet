@@ -1,7 +1,13 @@
 // Usage counters summed over machines. core cannot import kit's Accumulator, so this sums the
 // cells a Scan already holds; the cells are additive, so summing them is all a Report needs, but
 // for the limits, a gauge that keeps the latest reading.
-import { joinRuns, mergeUsageLimit, retainUsageAgents, titleKey } from "@loadsheet/schema";
+import {
+  joinRuns,
+  mergeUsageLimit,
+  retainUsageAgents,
+  titleKey,
+  TONE_KEYS,
+} from "@loadsheet/schema";
 import type {
   Usage,
   UsageActivityCell,
@@ -97,6 +103,11 @@ const PULL_COUNTS = [
 const sorted = <T>(cells: Map<string, T>): T[] =>
   [...cells.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, cell]) => cell);
 
+/** The arrays of counts a cell may hold, each summed entry by entry: a turn cell's lengths and word counts. */
+const COUNT_ARRAYS = ["longer", ...TONE_KEYS] as const;
+// Only a turn cell has them; any other reads as having none.
+const arraysOf = (cell: object) => cell as { [K in (typeof COUNT_ARRAYS)[number]]?: number[] };
+
 /**
  * Adds `cells` that `keep` keeps into `into`, summing `counts` of cells with the same key, and
  * the optional `extras`, which are written only when some are counted.
@@ -115,8 +126,11 @@ const sumInto = <T extends object, C extends keyof T, E extends keyof T>(
     const known = into.get(id);
     if (!known) {
       const copy = { ...cell };
-      // `longer` is the one array a cell holds; the sum must not change the Scan's.
-      if ("longer" in copy && Array.isArray(copy.longer)) copy.longer = [...copy.longer];
+      // the sum must not change the Scan's arrays
+      for (const name of COUNT_ARRAYS) {
+        const from = arraysOf(cell)[name];
+        if (from) arraysOf(copy)[name] = [...from];
+      }
       into.set(id, copy);
       continue;
     }
@@ -126,11 +140,11 @@ const sumInto = <T extends object, C extends keyof T, E extends keyof T>(
       const n = cell[extra] as number | undefined;
       if (n) (known[extra] as number) = ((known[extra] as number | undefined) ?? 0) + n;
     }
-    if ("longer" in cell && Array.isArray(cell.longer)) {
-      // `longer` is the counts of the longer turns, numbers on every cell, and its copy, that has it.
-      const from = cell.longer as number[];
-      const longer = ((known as { longer?: number[] }).longer ??= from.map(() => 0));
-      from.forEach((n, index) => (longer[index]! += n));
+    for (const name of COUNT_ARRAYS) {
+      const from = arraysOf(cell)[name];
+      if (!from) continue;
+      const sum = (arraysOf(known)[name] ??= from.map(() => 0));
+      from.forEach((n, index) => (sum[index]! += n));
     }
   }
 };

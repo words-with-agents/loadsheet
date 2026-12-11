@@ -879,10 +879,30 @@
                 "minimum": 0,
                 "description": "Of the yelled prompts, how many had a swear word or an insult. Absent means 0."
               },
+              "swears": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "minItems": 45,
+                "maxItems": 45,
+                "description": "Of the prompts that swore, entry i counts those that matched the swear-lexicon entry `SWEAR_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one."
+              },
               "thanked": {
                 "type": "integer",
                 "minimum": 0,
                 "description": "Of those turns, how many began with a prompt that said please or thanks. Absent means 0."
+              },
+              "polite": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "minItems": 5,
+                "maxItems": 5,
+                "description": "Of the prompts that said please or thanks, entry i counts those that matched the polite-word entry `POLITE_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one."
               }
             },
             "required": [

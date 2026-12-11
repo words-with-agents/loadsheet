@@ -1,10 +1,14 @@
 import * as v from "valibot";
 import {
   ConfigSchema,
+  POLITE_WORDS,
   ReportSchema,
   RULES,
   SIGNALS,
   ScanSchema,
+  SWEAR_WORDS,
+  TONE_KEYS,
+  TONE_WORDS,
   TURN_LENGTH_SECONDS,
 } from "./schemas.ts";
 import type {
@@ -79,7 +83,18 @@ export const joinRuns = (...lists: readonly (readonly number[])[]): number[] => 
   }
   return joined.flat();
 };
-export { ConfigSchema, ReportSchema, RULES, SIGNALS, ScanSchema, TURN_LENGTH_SECONDS };
+export {
+  ConfigSchema,
+  POLITE_WORDS,
+  ReportSchema,
+  RULES,
+  SIGNALS,
+  ScanSchema,
+  SWEAR_WORDS,
+  TONE_KEYS,
+  TONE_WORDS,
+  TURN_LENGTH_SECONDS,
+};
 export { isProjectKey, isRepositoryKey } from "./schemas.ts";
 
 /** Retain metadata for the active lanes and close the tree over their known openers. */

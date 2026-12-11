@@ -329,8 +329,12 @@ export interface UsageTurnCell {
   shouted?: number;
   /** Of the yelled prompts, how many had a swear word or an insult. Absent means 0. */
   swore?: number;
+  /** Of the prompts that swore, entry i counts those that matched the swear-lexicon entry `SWEAR_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one. */
+  swears?: number[];
   /** Of those turns, how many began with a prompt that said please or thanks. Absent means 0. */
   thanked?: number;
+  /** Of the prompts that said please or thanks, entry i counts those that matched the polite-word entry `POLITE_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one. */
+  polite?: number[];
 }
 
 /** Additive activity counters for one harness, day, hour and thread. */
