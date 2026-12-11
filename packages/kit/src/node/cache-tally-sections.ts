@@ -1,5 +1,5 @@
 // The sections of an encoded Tally, each with its fields, its encoder and how it adds up; the layout is in cache-tally.ts.
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { SWEAR_WORDS, TURN_LENGTH_SECONDS } from "@loadsheet/schema";
 import type { Day, Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS } from "../fold.ts";
@@ -8,7 +8,7 @@ import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed } from "./cache-table.ts";
 
 /** What one entry of a tuple holds: a string's index (`day`, `text`, `thread`) or a number. */
-export type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
+export type Field = "day" | "text" | "thread" | "count" | "hour" | "swear" | "gauge" | "since";
 
 export const checkField = (field: Field, value: unknown, decoder: Decoder): void => {
   switch (field) {
@@ -26,6 +26,9 @@ export const checkField = (field: Field, value: unknown, decoder: Decoder): void
       return;
     case "hour":
       if (decoder.count(value) > 23) throw new Malformed();
+      return;
+    case "swear":
+      if (decoder.count(value) >= SWEAR_WORDS.length) throw new Malformed();
       return;
     case "gauge":
       decoder.gauge(value);
@@ -290,6 +293,40 @@ const usageTurns: Section = {
         longer[entry] = longer[entry]! + count;
       }
     }
+  },
+};
+
+// One tuple per turn cell and swear-lexicon entry it counted, so a cell with no swear costs nothing.
+const usageSwears: Section = {
+  fields: tupleFields(["day", "text", "text", "text", "thread"], 0, ["swear", "count"]),
+  encode: (tally, ref) =>
+    (tally.usage?.turns ?? []).flatMap((cell) =>
+      (cell.swears ?? []).flatMap((prompts, entry) =>
+        prompts
+          ? [
+              ref(cell.day),
+              ref(cell.harness),
+              ref(cell.via),
+              ref(cell.project),
+              ref(cell.thread),
+              entry,
+              prompts,
+            ]
+          : [],
+      ),
+    ),
+  add(sum, tuple) {
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usageTurn({
+      day,
+      harness: tuple.text(1),
+      via: tuple.text(2),
+      project: tuple.text(3),
+      thread: tuple.thread(4),
+    });
+    const swears = (cell.swears ??= SWEAR_WORDS.map(() => 0));
+    swears[tuple.at(5)]! += tuple.at(6);
   },
 };
 
@@ -683,6 +720,7 @@ export const LATER: readonly Section[] = [
   usageSessions,
   usageTokens,
   usageTurns,
+  usageSwears,
   usageHours,
   usageTools,
   usageLimits,

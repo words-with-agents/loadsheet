@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { exampleReport } from "../src/index";
 import { COPY } from "../src/lib/wrapped/copy";
 import { ICONS } from "../src/lib/wrapped/icons";
+import { shareInputFromWrapped } from "../src/lib/wrapped/share-input";
 import { mountWrapped } from "../src/lib/wrapped/story";
 
 // FNV-1a over the text: enough to tell two renders apart
@@ -84,6 +85,7 @@ const rich: WrappedData = {
     shouted: 9,
     swore: 12,
     thanked: 80,
+    swears: { joder: 2, fuck: 7, "you're useless": 1, wtf: 4 },
     perHarness: {
       "claude-code": { prompts: 700, yelled: 25, sessions: 90, sessionsYelled: 12 },
       codex: { prompts: 200, yelled: 2, sessions: 30, sessionsYelled: 2 },
@@ -274,39 +276,41 @@ describe("the Wrapped story", () => {
 
   it("renders and moves every slide of a full year the same", async () => {
     const { story } = await start(rich);
-    expect(story.api.count).toMatchInlineSnapshot(`15`);
+    expect(story.api.count).toMatchInlineSnapshot(`16`);
     story.destroy();
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "1839c1be 811c9dc5",
-        "10 10": "b932ece2 fd3f5222",
-        "11 11": "6074e5f9 2a6e4b61",
-        "12 12": "b65974f1 9d6f0c0f",
-        "13 13": "a645fabf 9841d61e",
-        "14 14": "772a05e1 fd570d52",
-        "15 15": "af24a70a bf70568f",
-        "2 2": "07a9bdc6 e57963ba",
-        "3 3": "8c228a55 b0fbcd67",
-        "4 4": "20b13c91 cf523285",
-        "5 5": "aff59f7d 5519e465",
-        "6 6": "44806f74 69af0a85",
-        "7 7": "edf3c7f4 1b7f73ca",
-        "8 8": "7564c5d1 37306cf3",
-        "9 9": "c8c70e81 3d0e2df5",
-        "back 1": "cc1f074a 225994ea",
-        "back 10": "45fb838c cc59f04b",
-        "back 11": "be9a0c5b cb2577e6",
-        "back 12": "cde0ffca 3df8d03d",
-        "back 13": "ee3f28f6 94f00410",
-        "back 14": "ed2ebc1e 9d584a9f",
-        "back 2": "02139694 f21c4cfa",
-        "back 3": "9798f31a 602f2667",
-        "back 4": "d5e293a4 a34a1d7f",
-        "back 5": "71543768 374d4c50",
-        "back 6": "70faad71 d3232d55",
-        "back 7": "7638c296 5e9ab918",
-        "back 8": "56548868 0466ae8a",
-        "back 9": "2dbd120f e7402680",
+        "1 1": "24bb5462 811c9dc5",
+        "10 10": "6bbb88d6 fd3f5222",
+        "11 11": "9309267d 2a6e4b61",
+        "12 12": "4689bef8 9d6f0c0f",
+        "13 13": "acd48fec 01559fb7",
+        "14 14": "8f8d945d b4ed860d",
+        "15 15": "4d1fdfa4 f21dc89f",
+        "16 16": "05ae5111 bf70568f",
+        "2 2": "a9f38d22 e57963ba",
+        "3 3": "1581e9d1 b0fbcd67",
+        "4 4": "dd190fd5 cf523285",
+        "5 5": "2c4e12f9 5519e465",
+        "6 6": "3636ba48 69af0a85",
+        "7 7": "1cf692c8 1b7f73ca",
+        "8 8": "453a0415 37306cf3",
+        "9 9": "f569ffe5 3d0e2df5",
+        "back 1": "1f7ad467 225994ea",
+        "back 10": "1f27c7c3 f7dcdff8",
+        "back 11": "5f7b8389 cb53dea1",
+        "back 12": "45ec3e96 f30e50bc",
+        "back 13": "1c4bd5c5 4166446a",
+        "back 14": "864c8d32 94f00410",
+        "back 15": "96701393 9d584a9f",
+        "back 2": "8597c9f3 f21c4cfa",
+        "back 3": "82bfa211 602f2667",
+        "back 4": "0837a197 a34a1d7f",
+        "back 5": "f1bcf9df 374d4c50",
+        "back 6": "292ddc2c d3232d55",
+        "back 7": "6b6cb171 2698918d",
+        "back 8": "50e11c98 2b5eea57",
+        "back 9": "99d21d98 85e6dce4",
       }
     `);
   });
@@ -315,37 +319,58 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "50b64198 811c9dc5",
-        "10 10": "f8171add 18cd6bc2",
-        "11 11": "b3fb5400 18cd6bc2",
-        "12 12": "b82f8e15 18cd6bc2",
-        "13 13": "6fefdb4d 18cd6bc2",
-        "14 14": "4efd9ab3 18cd6bc2",
-        "15 15": "2d5ebed7 18cd6bc2",
-        "2 2": "fe96bf86 18cd6bc2",
-        "3 3": "3eaaab69 18cd6bc2",
-        "4 4": "5133acd0 18cd6bc2",
-        "5 5": "b6843b66 18cd6bc2",
-        "6 6": "dacfbd9e 18cd6bc2",
-        "7 7": "d276bfc0 18cd6bc2",
-        "8 8": "4d126b9f 18cd6bc2",
-        "9 9": "39cf253a 18cd6bc2",
-        "back 1": "94b03662 18cd6bc2",
-        "back 10": "de26aa2c 18cd6bc2",
-        "back 11": "ab32d852 18cd6bc2",
-        "back 12": "e6273b5b 18cd6bc2",
-        "back 13": "d1737ad6 18cd6bc2",
-        "back 14": "dd1068ce 18cd6bc2",
-        "back 2": "da59e3ab 18cd6bc2",
-        "back 3": "dc5ff7b0 18cd6bc2",
-        "back 4": "ce41ce28 18cd6bc2",
-        "back 5": "43f35b3c 18cd6bc2",
-        "back 6": "c988e2c5 18cd6bc2",
-        "back 7": "fc6c3af5 18cd6bc2",
-        "back 8": "d45f90ed 18cd6bc2",
-        "back 9": "b6936d8e 18cd6bc2",
+        "1 1": "66b16de4 811c9dc5",
+        "10 10": "f1b3ae99 18cd6bc2",
+        "11 11": "71f1c1fc 18cd6bc2",
+        "12 12": "ff93bd84 18cd6bc2",
+        "13 13": "fe044d38 18cd6bc2",
+        "14 14": "01db7dba 18cd6bc2",
+        "15 15": "8692c59e 18cd6bc2",
+        "16 16": "4f1bb878 18cd6bc2",
+        "2 2": "dc5c32e2 18cd6bc2",
+        "3 3": "3d2f82cd 18cd6bc2",
+        "4 4": "af79c8ec 18cd6bc2",
+        "5 5": "ee9e9f02 18cd6bc2",
+        "6 6": "de47989a 18cd6bc2",
+        "7 7": "789822bc 18cd6bc2",
+        "8 8": "25aa5c4b 18cd6bc2",
+        "9 9": "fd0563ce 18cd6bc2",
+        "back 1": "21eb6aff 18cd6bc2",
+        "back 10": "43a3bc7b 18cd6bc2",
+        "back 11": "0cb166f1 18cd6bc2",
+        "back 12": "65eaa240 18cd6bc2",
+        "back 13": "422b49f0 18cd6bc2",
+        "back 14": "3a6e544b 18cd6bc2",
+        "back 15": "6f37d609 18cd6bc2",
+        "back 2": "63dd0720 18cd6bc2",
+        "back 3": "a8d01b4f 18cd6bc2",
+        "back 4": "e491219f 18cd6bc2",
+        "back 5": "934641a3 18cd6bc2",
+        "back 6": "12e53d4a 18cd6bc2",
+        "back 7": "e9edb36a 18cd6bc2",
+        "back 8": "5407462a 18cd6bc2",
+        "back 9": "21edee3d 18cd6bc2",
       }
     `);
+  });
+
+  it("shows the swears as a cloud with the most typed in red, and puts none in the share card", async () => {
+    const { host, story } = await start(rich);
+    let cloud: HTMLElement | null = null;
+    for (let n = 1; n <= story.api.count && !cloud; n++) {
+      story.api.go(n);
+      await vi.advanceTimersByTimeAsync(4000);
+      cloud = host.querySelector<HTMLElement>("#story .t.cloud");
+    }
+    const words = [...cloud!.querySelectorAll<HTMLElement>("span")];
+    // biggest in the middle, the rest out from it
+    expect(words.map((w) => w.textContent)).toEqual(["joder", "fuck", "wtf", "you're useless"]);
+    expect(words[1]!.style.color).toBe("#f87171");
+    expect(words.filter((w) => w.style.color === "#f87171")).toHaveLength(1);
+    expect(host.querySelector("#text")!.textContent).toContain("14swears at");
+    story.destroy();
+    const shared = JSON.stringify(shareInputFromWrapped(rich));
+    for (const word of Object.keys(rich.tone!.swears!)) expect(shared).not.toContain(word);
   });
 
   it("renders the slides a sparse window leaves", async () => {

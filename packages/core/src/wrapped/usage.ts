@@ -1,4 +1,5 @@
 import {
+  SWEAR_WORDS,
   TURN_LENGTH_SECONDS,
   type Day,
   type Report,
@@ -303,6 +304,7 @@ export const toneOf = (
 ): WrappedTone | undefined => {
   const counts = new Map<string, WrappedToneCount>();
   const kinds = new Map<string, { shouted: number; swore: number; thanked: number }>();
+  const swears = SWEAR_WORDS.map(() => 0);
   const countOf = (harness: string) => {
     const count = counts.get(harness) ?? { prompts: 0, yelled: 0, sessions: 0, sessionsYelled: 0 };
     counts.set(harness, count);
@@ -318,6 +320,7 @@ export const toneOf = (
     kind.swore += cell.swore ?? 0;
     kind.thanked += cell.thanked ?? 0;
     kinds.set(cell.harness, kind);
+    cell.swears?.forEach((n, index) => (swears[index]! += n));
   }
   for (const cell of sessions) {
     if (cell.thread !== "main" || !TONE_HARNESSES.includes(cell.harness)) continue;
@@ -342,7 +345,17 @@ export const toneOf = (
   }
   if (total.prompts < TONE_PROMPTS || !total.yelled || !Object.keys(perHarness).length)
     return undefined;
-  return { ...total, shouted, swore, thanked, perHarness };
+  const sworn = Object.fromEntries(
+    SWEAR_WORDS.flatMap((word, index) => (swears[index] ? [[word, swears[index]]] : [])),
+  );
+  return {
+    ...total,
+    shouted,
+    swore,
+    thanked,
+    ...(Object.keys(sworn).length ? { swears: sworn } : {}),
+    perHarness,
+  };
 };
 
 export const agentTimeOf = (cells: UsageTokenCell[]): WrappedAgentTime | undefined => {

@@ -1,15 +1,26 @@
 // What the Claude Code and Codex transcript readers count alike: a prompt's tone, a request's
 // active time and its place on the timeline, and the bytes their JSON scanners look for.
-import { activeGap, type PromptTone } from "@loadsheet/kit";
+import { activeGap, promptSwears, promptTone } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
 
-/** A turn's tone counters: one for each flag the prompt's tone raised. */
-export const toneCounts = (tone: PromptTone | undefined) => ({
-  ...(tone?.yelled ? { yelled: 1 } : {}),
-  ...(tone?.shouted ? { shouted: 1 } : {}),
-  ...(tone?.swore ? { swore: 1 } : {}),
-  ...(tone?.thanked ? { thanked: 1 } : {}),
-});
+/**
+ * A prompt's tone, and its turn's tone counters: one for each flag the tone raised, and the
+ * swear-lexicon entries it matched when it swore.
+ */
+export const toneOfPrompt = (text: string) => {
+  const tone = promptTone(text);
+  const swears = tone.swore ? promptSwears(text) : [];
+  return {
+    tone,
+    counts: {
+      ...(tone.yelled ? { yelled: 1 } : {}),
+      ...(tone.shouted ? { shouted: 1 } : {}),
+      ...(tone.swore ? { swore: 1 } : {}),
+      ...(tone.thanked ? { thanked: 1 } : {}),
+      ...(swears.length ? { swears } : {}),
+    },
+  };
+};
 
 /**
  * The seconds of work between the conversation's latest request and one at `time`, in epoch ms,

@@ -133,9 +133,18 @@ function layoutText(st: Story, rows: TextRow[]) {
   for (const { it, el } of rows) {
     if (it.fit) {
       const max = it.fit * st.CW,
-        w = Math.max(el.getBoundingClientRect().width, el.scrollWidth);
+        // a centred child wider than the box spills to the left too, where scrollWidth misses it
+        w = Math.max(
+          el.getBoundingClientRect().width,
+          el.scrollWidth,
+          ...[...el.children].map((c) => c.getBoundingClientRect().width),
+        );
       if (w > max) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * max) / w + "px";
     }
+    // wrapped text gets shorter by more than its font does, so step down until it fits
+    if (it.fitH)
+      for (let step = 0; step < 12 && el.getBoundingClientRect().height > it.fitH * st.CH; step++)
+        el.style.fontSize = parseFloat(getComputedStyle(el).fontSize) * 0.92 + "px";
     if (it.below) {
       const r = elOf(it.below).getBoundingClientRect();
       el.style.top = Math.max((it.y ?? 0) * st.CH, r.bottom + (it.gap ?? 0) * st.U) + "px";

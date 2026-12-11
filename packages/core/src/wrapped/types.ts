@@ -288,6 +288,12 @@ export interface WrappedTone extends WrappedToneCount {
   swore: number;
   /** Prompts with please or thanks. */
   thanked: number;
+  /**
+   * For each swear-lexicon entry (`SWEAR_WORDS`) your prompts matched, how many of them did, each
+   * prompt once per entry. Keyed by the entry, never by the words as typed: "fucking" counts under
+   * "fuck". Absent when none matched.
+   */
+  swears?: Record<string, number>;
   /** Per harness with enough prompts and sessions to give a rate. */
   perHarness: Record<string, WrappedToneCount>;
 }

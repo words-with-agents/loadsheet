@@ -18,7 +18,7 @@ import {
   tokensSlide,
   welcomeSlide,
 } from "./story/slides-usage.ts";
-import { modelsSlide, projectsSlide, toneSlide } from "./story/slides-work.ts";
+import { modelsSlide, projectsSlide, swearsSlide, toneSlide } from "./story/slides-work.ts";
 import {
   clamp,
   createContext,
@@ -87,6 +87,7 @@ const SLIDES: [string, (st: Ctx) => Slide][] = [
   ["projects", projectsSlide],
   ["models", modelsSlide],
   ["tone", toneSlide],
+  ["swears", swearsSlide],
   ["compactions", compactionsSlide],
   ["quadrant", quadrantSlide],
   ["doctor", doctorSlide],

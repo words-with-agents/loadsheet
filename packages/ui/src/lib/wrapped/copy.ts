@@ -133,6 +133,12 @@ export const COPY = {
       sameNever: "None of these harnesses heard you yell.",
       thanks: "You also said please or thanks in {thanks} {thanks|prompt|prompts}.",
     },
+    swears: {
+      // under the count of swears, summed over the words of loadsheet's list
+      head: "{n|swear|swears} at\nyour agents",
+      body: "In {swore} of the {prompts} prompts you typed.",
+      note: "Counted per word on loadsheet's list. Your prompts were never kept.",
+    },
     compactions: {
       head: "{n|time|times} a chat\ncompacted",
       body: "Compacting swaps a chat’s history for a summary. It happened in {compacted} of your {sessions} chats.",

@@ -61,7 +61,8 @@ type SideOf = { side?: undefined; right?: undefined } | { side: string; right: n
 
 /**
  * What an item shares: `x`, `y` and `s` (a font size in U) in grid units. Layout helpers resolve in order once the text
- * is on the page. fit: max width, shrinks the font; below: id + gap (U px) stacks under it, y as the floor;
+ * is on the page. fit: max width, shrinks the font; fitH: max height, shrinks it further; below: id + gap (U px)
+ * stacks under it, y as the floor;
  * side: id, sits right of a number with its last baseline on the number's baseline, up to `right`;
  * after: id, starts right of it at the same top; baseOn: id, its last baseline on that one's last baseline.
  */
@@ -78,6 +79,7 @@ interface TextBase {
   /** ms its wipe waits, a chart label among the others. */
   wait?: number;
   fit?: number;
+  fitH?: number;
   below?: string;
   gap?: number;
   baseOn?: string;

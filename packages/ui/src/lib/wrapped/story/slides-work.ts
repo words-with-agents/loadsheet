@@ -334,7 +334,9 @@ export function toneSlide(st: Ctx): Slide {
     best = need(hs[0]),
     top = Math.max(best.rate, 0.25),
     rate = T.sessions ? T.sessionsYelled / T.sessions : 0,
-    pct = rate * 100;
+    pct = rate * 100,
+    // the swears slide that follows counts them
+    swore = st.has.swears ? 0 : T.swore;
   const blocks: Record<string, BlockSpec> = {},
     text: TextItem[] = [];
   hs.forEach(({ h, rate }, i) => {
@@ -398,11 +400,11 @@ export function toneSlide(st: Ctx): Slide {
         // name only the kinds of yelling that happened
         esc(
           fill(
-            T.shouted && T.swore
+            T.shouted && swore
               ? C.body
               : T.shouted
                 ? C.bodyShouted
-                : T.swore
+                : swore
                   ? C.bodySwore
                   : C.bodyPlain,
             {
@@ -447,5 +449,75 @@ export function toneSlide(st: Ctx): Slide {
     stagger: 0,
     blocks,
     text,
+  };
+}
+
+// the cloud shows this many words at most; the count above it sums them all
+const CLOUD_WORDS = 14;
+// the cloud's smallest and biggest word, in U
+const CLOUD_MIN = 28,
+  CLOUD_MAX = 156;
+
+// 8c — swears: the count of swear words, then the words themselves as a cloud, each sized by the root of its count
+export function swearsSlide(st: Ctx): Slide {
+  const { D, COPY } = st;
+  const C = COPY.slides.swears,
+    T = need(D.tone),
+    ranked = Object.entries(need(T.swears))
+      .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))
+      .slice(0, CLOUD_WORDS),
+    total = Object.values(need(T.swears)).reduce((a, b) => a + b, 0),
+    max = need(ranked[0])[1];
+  // the biggest words in the middle of the run, so they land on its middle rows
+  const order: number[] = [];
+  ranked.forEach((_, rank) => (rank % 2 ? order.push(rank) : order.unshift(rank)));
+  const cloud = order
+    .map((rank) => {
+      const [word, n] = need(ranked[rank]),
+        size = (CLOUD_MIN + (CLOUD_MAX - CLOUD_MIN) * Math.sqrt(n / max)) / CLOUD_MAX,
+        // the top word red, the next three in full, the rest dimmer
+        c =
+          rank === 0
+            ? col("dead2")
+            : rank < 4
+              ? col("paper")
+              : `color-mix(in srgb,${col("paper")} ${rank < 8 ? 72 : 50}%,transparent)`;
+      return `<span style="font-size:${size.toFixed(3)}em;color:${c}">${esc(word)}</span>`;
+    })
+    .join("");
+  return {
+    name: "swears",
+    bg: "ink",
+    fg: "paper",
+    verb: "split",
+    stagger: 0,
+    blocks: {},
+    text: [
+      { id: "n", k: "num", x: 0.8, y: 0.9, s: 170, count: total, sep: true, fit: 4.4 },
+      { id: "h", k: "h", x: 0.8, below: "n", gap: 30, t: fill(C.head, { n: total }), fit: 4.6 },
+      {
+        id: "b",
+        k: "p",
+        x: 0.8,
+        below: "h",
+        gap: 40,
+        w: 4.4,
+        t: fill(C.body, { swore: comma(T.swore), prompts: comma(T.prompts) }),
+      },
+      { id: "note", k: "p", x: 0.8, below: "b", gap: 22, w: 4.4, c: "dead2", t: C.note },
+      // centred on the cloud's band, rows 0.8 to 7.4; fit and fitH shrink it into the band
+      {
+        id: "cloud",
+        k: "p",
+        cls: "cloud vc",
+        x: 5.8,
+        y: 4.1,
+        w: 5.9,
+        s: CLOUD_MAX,
+        fit: 5.9,
+        fitH: 6.6,
+        html: cloud,
+      },
+    ],
   };
 }

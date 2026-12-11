@@ -19,6 +19,7 @@ export {
 
 export {
   byAgent,
+  promptSwears,
   promptTone,
   viaT3,
   WAKE_KINDS,
@@ -251,6 +252,8 @@ export interface UsageTurnFact extends FactOfThread {
   readonly shouted?: number;
   readonly swore?: number;
   readonly thanked?: number;
+  /** Set with `swore`: the indexes into `SWEAR_WORDS` of the entries the prompt matched, as `promptSwears` gives them. */
+  readonly swears?: readonly number[];
 }
 
 /** A conversation's first prompt the user wrote, not an agent. At most once per conversation, keyed by the day its session started. */

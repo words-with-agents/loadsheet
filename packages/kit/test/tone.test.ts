@@ -1,7 +1,9 @@
+import { SWEAR_WORDS } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   byAgent,
   lengthsPassed,
+  promptSwears,
   promptTone,
   viaT3,
   wakeKind,
@@ -78,6 +80,34 @@ describe("promptTone", () => {
       swore: false,
       thanked: true,
     });
+  });
+});
+
+describe("promptSwears", () => {
+  const words = (text: string) => promptSwears(text).map((i) => SWEAR_WORDS[i]);
+
+  it("names each list entry a prompt matched once, however often or in whatever form it was typed", () => {
+    expect(words("fuck this, fucking hell, FUCK")).toEqual(["fuck"]);
+    expect(words("wtf, this is shit")).toEqual(["wtf", "shit"]);
+    expect(words("you're fucking useless, joder")).toEqual(["fuck", "you're useless", "joder"]);
+  });
+
+  it("hears no swear the user quoted, and keeps a slur out of the list while it still counts as one", () => {
+    expect(words("why does the log say `wtf`?")).toEqual([]);
+    expect(promptTone("you're retarded").swore).toBe(true);
+    expect(words("you're retarded")).toEqual([]);
+  });
+
+  it("matches an entry exactly when promptTone hears a swear, outside slurs", () => {
+    for (const text of [
+      "this is bullshit",
+      "joder, otra vez lo mismo",
+      "eres un inútil",
+      "you are so useless",
+      "please fix the build",
+      "come on, read the file",
+    ])
+      expect(promptSwears(text).length > 0).toBe(promptTone(text).swore);
   });
 });
 

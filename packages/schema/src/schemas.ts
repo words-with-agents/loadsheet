@@ -680,6 +680,60 @@ const UsageTokenCellSchema = v.pipe(
  */
 export const TURN_LENGTH_SECONDS = [0, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200] as const;
 
+/**
+ * The swear lexicon's entries, as Wrapped shows them: a turn cell's `swears` counts, for entry i,
+ * the prompts that matched `SWEAR_WORDS[i]`. Each entry stands for its variants ("fucking" counts
+ * under "fuck"); kit's `promptSwears` holds the patterns. Counts are keyed by this list alone, never
+ * by the words as typed.
+ */
+export const SWEAR_WORDS = [
+  "fuck",
+  "wtf",
+  "wth",
+  "stfu",
+  "ffs",
+  "omfg",
+  "fml",
+  "shit",
+  "bullshit",
+  "crap",
+  "damn",
+  "dammit",
+  "goddamn",
+  "stupid",
+  "idiot",
+  "moron",
+  "dumbass",
+  "asshole",
+  "bitch",
+  "pissed",
+  "jesus christ",
+  "you're useless",
+  "you're dumb",
+  "you're incompetent",
+  "you're worthless",
+  "pathetic",
+  "this is garbage",
+  "mierda",
+  "joder",
+  "jódete",
+  "jodido",
+  "coño",
+  "puta",
+  "hostia",
+  "cabrón",
+  "gilipollas",
+  "imbécil",
+  "estúpido",
+  "pendejo",
+  "carajo",
+  "cojones",
+  "capullo",
+  "pelotudo",
+  "me cago",
+  "eres un inútil",
+] as const;
+
 const UsageTurnCellSchema = v.pipe(
   v.looseObject({
     day: day("The day the turns started."),
@@ -725,6 +779,15 @@ const UsageTurnCellSchema = v.pipe(
     swore: v.optional(
       count("Of the yelled prompts, how many had a swear word or an insult. Absent means 0."),
     ),
+    swears: v.optional(
+      v.pipe(
+        v.array(v.pipe(v.number(), v.integer(), v.minValue(0))),
+        v.length(SWEAR_WORDS.length, `must have ${SWEAR_WORDS.length} entries`),
+        v.description(
+          "Of the prompts that swore, entry i counts those that matched the swear-lexicon entry `SWEAR_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one.",
+        ),
+      ),
+    ),
     thanked: v.optional(
       count(
         "Of those turns, how many began with a prompt that said please or thanks. Absent means 0.",
@@ -737,6 +800,10 @@ const UsageTurnCellSchema = v.pipe(
   v.check(
     (cell) => Math.max(cell.shouted ?? 0, cell.swore ?? 0) <= (cell.yelled ?? 0),
     "shouted and swore must not exceed yelled",
+  ),
+  v.check(
+    (cell) => (cell.swears ?? []).every((n) => n <= (cell.swore ?? 0)),
+    "each swears entry must not exceed swore",
   ),
   v.check((cell) => (cell.thanked ?? 0) <= cell.turns, "thanked must not exceed turns"),
   v.description(

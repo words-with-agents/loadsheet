@@ -3,7 +3,6 @@ import {
   isRecord,
   requestHours,
   lengthsPassed,
-  promptTone,
   toolName,
   viaT3,
   writtenBy,
@@ -13,7 +12,7 @@ import type { Day, Id, Thread } from "@loadsheet/schema";
 import { NAME } from "../claude-code-machine.ts";
 import { stringList } from "../json.ts";
 import { SKILL_NAME } from "../skill-md.ts";
-import { toneCounts } from "../transcript-usage.ts";
+import { toneOfPrompt } from "../transcript-usage.ts";
 import type { ClaudeState, OpenTurn } from "../claude-code-transcripts.ts";
 import { agentType, openedAgents, toolResults, unlistedCall, usageTokens } from "./agents.ts";
 import {
@@ -257,7 +256,8 @@ export const readUser = (read: LineRead) => {
     // from its file, and a delegated task's brief from the agent that sent it.
     const spoke =
       !expansion && thread === "main" && text !== undefined && text !== "" && author?.by === "user";
-    const tone = spoke ? promptTone(text) : undefined;
+    const said = spoke ? toneOfPrompt(text) : undefined;
+    const tone = said?.tone;
     // A turn the user started, with or without text, as an image alone: its time bounds the
     // spend after a pull request. A notification's or another agent's does not.
     const human = thread === "main" && (author === undefined || author.by === "user");
@@ -266,7 +266,7 @@ export const readUser = (read: LineRead) => {
     turnFact(read, turn, {
       turns: 1,
       ...(spoke ? { spoke: 1 } : {}),
-      ...toneCounts(tone),
+      ...said?.counts,
     });
     // A session's tone counts only for the thread the file was counted as a session of.
     const counted = state.session === thread;

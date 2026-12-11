@@ -1,5 +1,6 @@
-// How a prompt reads, in four flags, and who wrote it. The text is read once, where the prompt is
-// parsed, and never kept.
+// How a prompt reads, in four flags and the swear-lexicon entries it matched, and who wrote it. The
+// text is read where the prompt is parsed, and never kept.
+import { SWEAR_WORDS } from "@loadsheet/schema";
 
 /** What a prompt's tone says; `yelled` is true whenever `shouted` or `swore` is, or the prompt is plainly fed up. */
 export interface PromptTone {
@@ -9,20 +10,67 @@ export interface PromptTone {
   readonly thanked: boolean;
 }
 
-// Swear words and insults in English and Spanish. Each one is an obvious sign the user is angry;
-// words with a technical sense ("dumb component", "garbage collection", "useless re-render") count
-// only aimed at the agent.
+// Swear words and insults in English and Spanish, one pattern per entry of `SWEAR_WORDS`, its
+// variants folded into it. Each one is an obvious sign the user is angry; words with a technical
+// sense ("dumb component", "garbage collection", "useless re-render") count only aimed at the agent.
+const AT_YOU = String.raw`you(?:'re| are|r)? (?:so |such an? |fucking |really |completely |totally )?`;
+const AT_IT = String.raw`(?:this|that|it)(?:'s| is) (?:so |fucking |total |complete |absolute )?`;
+const SWEAR_PATTERNS: Readonly<Record<(typeof SWEAR_WORDS)[number], string>> = {
+  fuck: String.raw`fuck\w*|f+u+c+k+\w*|fck\w*`,
+  wtf: "wtf+",
+  wth: "wth",
+  stfu: "stfu",
+  ffs: "ffs",
+  omfg: "omfg",
+  fml: "fml",
+  shit: String.raw`shit\w*`,
+  bullshit: "bullshit",
+  crap: "crap(?:py)?",
+  damn: "damn",
+  dammit: "damnit|dammit",
+  goddamn: String.raw`goddamn\w*`,
+  // "you're so stupid", "such an idiot" and "a moron" count here, not as an entry aimed at you.
+  stupid: "stupid",
+  // "idiota" too.
+  idiot: String.raw`idiot\w*`,
+  moron: String.raw`moron\w*`,
+  dumbass: "dumbass",
+  asshole: "asshole",
+  bitch: String.raw`bitch\w*`,
+  pissed: "pissed",
+  "jesus christ": "jesus christ",
+  "you're useless": `${AT_YOU}useless`,
+  "you're dumb": `${AT_YOU}dumb`,
+  "you're incompetent": `${AT_YOU}incompetent`,
+  "you're worthless": `${AT_YOU}worthless`,
+  pathetic: `${AT_YOU}pathetic|${AT_IT}pathetic`,
+  "this is garbage": `${AT_YOU}(?:garbage|trash)|${AT_IT}(?:garbage|trash)`,
+  mierda: String.raw`mierda\w*`,
+  joder: "joder|jodas",
+  jódete: "j[oó]dete",
+  jodido: "jodid[oa]s?",
+  coño: "coño",
+  puta: "put[oa]s?",
+  hostia: "hostias?",
+  cabrón: String.raw`cabr[oó]n\w*`,
+  gilipollas: "gilipollas",
+  imbécil: String.raw`imb[ée]cil\w*`,
+  estúpido: "est[úu]pid[oa]s?",
+  pendejo: "pendej[oa]s?",
+  carajo: "carajo",
+  cojones: "cojones",
+  capullo: "capull[oa]s?",
+  pelotudo: "pelotud[oa]s?",
+  "me cago": "me cago",
+  // "inútil" is plain Spanish for "useless", so it counts only aimed at someone.
+  "eres un inútil": String.raw`(?:eres|sois|es|qu[ée]) (?:un[ao]? |tan |muy )?in[úu]til(?:es)?`,
+};
+const whole = (pattern: string) => String.raw`\b(?:${pattern})\b`;
+// Slurs: a prompt with one swore, but no entry names them, so no slide shows one.
+const SLUR = [`${AT_YOU}retarded`, String.raw`subnormal\w*`].map(whole);
+const SWEAR_ENTRIES = SWEAR_WORDS.map((word) => new RegExp(whole(SWEAR_PATTERNS[word]), "iu"));
 const SWEAR = new RegExp(
-  [
-    String.raw`\b(?:fuck\w*|f+u+c+k+\w*|fck\w*|wtf+|wth|stfu|ffs|omfg|fml)\b`,
-    String.raw`\b(?:shit\w*|bullshit|crap(?:py)?|damn(?:it)?|goddamn\w*|dammit)\b`,
-    String.raw`\b(?:stupid|idiot\w*|moron\w*|dumbass|asshole|bitch\w*|pissed|jesus christ)\b`,
-    String.raw`\byou(?:'re| are|r)? (?:so |such an? |fucking |really |completely |totally )?(?:useless|dumb|stupid|an idiot|an? moron|incompetent|garbage|trash|pathetic|worthless|retarded)\b`,
-    String.raw`\b(?:this|that|it)(?:'s| is) (?:so |fucking |total |complete |absolute )?(?:garbage|trash|bullshit|pathetic)\b`,
-    String.raw`\b(?:mierda\w*|joder|j[oó]dete|jodid[oa]s?|jodas|coño|put[oa]s?|hostias?|cabr[oó]n\w*|gilipollas|idiotas?|imb[ée]cil\w*|est[úu]pid[oa]s?|pendej[oa]s?|carajo|cojones|capull[oa]s?|subnormal\w*|pelotud[oa]s?|me cago)\b`,
-    // "inútil" is plain Spanish for "useless", so it counts only aimed at someone.
-    String.raw`\b(?:eres|sois|es|qu[ée]) (?:un[ao]? |tan |muy )?in[úu]til(?:es)?\b`,
-  ].join("|"),
+  [...SWEAR_WORDS.map((word) => whole(SWEAR_PATTERNS[word])), ...SLUR].join("|"),
   "iu",
 );
 
@@ -177,4 +225,14 @@ export const promptTone = (text: string): PromptTone => {
     swore,
     thanked: THANKS.test(own),
   };
+};
+
+/**
+ * The indexes into `SWEAR_WORDS` of the entries a prompt the user wrote matched, each once however
+ * often it appears: "fuck this, fucking hell" is [fuck], "wtf, this is shit" is [wtf, shit]. Empty
+ * when `promptTone` says it did not swear, or when it swore with a slur alone, which no entry names.
+ */
+export const promptSwears = (text: string): number[] => {
+  const own = voice(text);
+  return SWEAR_ENTRIES.flatMap((entry, index) => (entry.test(own) ? [index] : []));
 };

@@ -5,6 +5,7 @@ import {
   RULES,
   SIGNALS,
   ScanSchema,
+  SWEAR_WORDS,
   TURN_LENGTH_SECONDS,
 } from "./schemas.ts";
 import type {
@@ -79,7 +80,7 @@ export const joinRuns = (...lists: readonly (readonly number[])[]): number[] => 
   }
   return joined.flat();
 };
-export { ConfigSchema, ReportSchema, RULES, SIGNALS, ScanSchema, TURN_LENGTH_SECONDS };
+export { ConfigSchema, ReportSchema, RULES, SIGNALS, ScanSchema, SWEAR_WORDS, TURN_LENGTH_SECONDS };
 export { isProjectKey, isRepositoryKey } from "./schemas.ts";
 
 /** Retain metadata for the active lanes and close the tree over their known openers. */

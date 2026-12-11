@@ -1,6 +1,12 @@
 // Counters summed by key: what folding Facts, summing tallies and merging Scans share. Kept out of
 // kit's exports; the scan cache sums its encoded tallies into it without building a Tally first.
-import { joinRuns, mergeUsageLimit, titleKey, TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import {
+  joinRuns,
+  mergeUsageLimit,
+  SWEAR_WORDS,
+  titleKey,
+  TURN_LENGTH_SECONDS,
+} from "@loadsheet/schema";
 import type {
   Cell,
   Day,
@@ -786,13 +792,17 @@ export class Accumulator {
   }
 }
 
-/** Adds a turn cell's optional counters into `cell`: its lengths and its tone. */
+/** Adds a turn cell's optional counters into `cell`: its lengths, its tone and its swears. */
 const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
   if (from.longer) {
     const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
     from.longer.forEach((n, index) => (longer[index]! += n));
   }
   addTone(cell, from);
+  if (from.swears) {
+    const swears = (cell.swears ??= SWEAR_WORDS.map(() => 0));
+    from.swears.forEach((n, index) => (swears[index]! += n));
+  }
 };
 
 /** The counters of a pull-request cell, which sum. */
