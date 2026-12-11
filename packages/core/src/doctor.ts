@@ -8,7 +8,8 @@ import {
   type Skipped,
 } from "@loadsheet/schema";
 import { rules } from "./rules/index.ts";
-import { concerns, unionSavings } from "./summary/savings.ts";
+import { exactSavings } from "./summary/rows.ts";
+import { concerns, fixesFor } from "./summary/savings.ts";
 
 const LEVELS = ["cut", "fix", "info"] as const satisfies readonly Level[];
 const ACTIONS = [
@@ -93,7 +94,14 @@ export const doctorSummary = (
   for (const finding of findings)
     for (const fix of finding.fixes) {
       references++;
-      const key = JSON.stringify([fix.machine, fix.action, fix.path, fix.run, fix.set]);
+      const key = JSON.stringify([
+        fix.machine,
+        fix.action,
+        fix.path,
+        fix.run,
+        fix.set?.key,
+        fix.set?.value,
+      ]);
       if (edits.has(key)) continue;
       edits.add(key);
       if (isKnown(ACTIONS, fix.action)) byAction[fix.action]++;
@@ -121,12 +129,13 @@ export const doctorSummary = (
 
   const tokensPerChat = Math.max(
     0,
-    ...sheet.map(
-      (one) =>
-        unionSavings(
-          findings.filter((finding) => concerns(finding, one)),
-          one,
-        ).tokensPerChat,
+    ...sheet.map((one) =>
+      exactSavings(
+        findings.filter(
+          (finding) => concerns(finding, one) && fixesFor(finding, one.harness).length > 0,
+        ),
+        one,
+      ),
     ),
   );
 
@@ -139,7 +148,7 @@ export const doctorSummary = (
         read: machines.filter((machine) => machine.reachable).length,
         unread: machines.filter((machine) => !machine.reachable).length,
       },
-      harnesses: new Set(coverage.map((row) => row.harness)).size,
+      harnesses: new Set(sheet.map((row) => row.harness)).size,
       signals,
     },
     skipped: { byReason, byRule: skippedByRule, unknownRules: skippedUnknown },

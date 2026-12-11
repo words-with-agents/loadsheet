@@ -128,7 +128,6 @@ graph TD
 - Owns the public types and their validation. `parseScan`, `parseReport` and `parseConfig` throw a `SchemaError` that lists each issue with its JSON path.
 - `RULES` and `SIGNALS` list every rule id and every signal. The default rule thresholds live in `DEFAULT_RULES` in `src/index.ts`.
 - `shareableReport` drops descriptions, `usage`, coverage `backfill`, `oversized-subagent` findings and subagent ignore entries (which can carry transcript-derived labels), local `frontmatterFiles` diagnostics, and custom settings paths and their exact edits before a Report goes into a share link.
-- `doctorSummary` (core) is the opt-in summary for sharing a diagnosis without `shareableReport`'s fix paths and commands: counts only, keyed by the rule registry's ids, the levels, fix actions, signals, grades and skip reasons; rules and actions it does not know are one count each. Savings count each item once, and the same edit listed by several findings counts once.
 - `orgOf` names the organisation of a usage project, for core and the web alike.
 
 ### `@loadsheet/kit` (`packages/kit`)
@@ -182,6 +181,7 @@ For a custom Windows `Place` whose home and working directory use forward-slash 
 
 - `buildReport` (`report.ts`) takes one Scan per machine and the resolved config. It filters by harness and entrypoint, sums lines over machines, and runs the rules. Lines retain machine-local listing measurements for the terminal's monthly projections; shared links omit them. The `ignore` list filters the lines the rules see, not the lines or costs in the Report.
 - `packReport` (`pack.ts`) does the same for a pack, with `NO_SIGNALS`.
+- `doctorSummary` from `@loadsheet/core/doctor` shares a diagnosis as counts keyed by registered rule ids, levels, fix actions, signals, grades and skip reasons. Unknown rules and actions have separate counts. Savings count each item once, and the same edit listed by several findings counts once. The summary omits the fix paths and commands that `shareableReport` keeps.
 - `engine.ts` (`runRules`) runs each enabled rule on the sheets that can answer it. A sheet without a required signal is skipped as `missing-signal`, and one with too little history as `not-enough-data`. It also drops a fix that a cut finding already covers.
 - `rules/` has one file per rule. A rule declares the signals it needs and returns findings. `cache-ttl` and `cache-off` read a machine's usage and settings through `sheet.usageOn` and `sheet.settingsOn`; `prompt-cache.ts` turns usage into the cache's lifetime day by day, for the rule and for the views. `short-history` also offers a fix when Claude Code's `cleanupPeriodDays` deletes transcripts the window needs.
 - `dated-prompt` (info) reads each skill's and instruction file's `Item.dated`, which the harness adapters count with `datedPrompt` (`harnesses/src/dated-prompt.ts`) from the file's text outside code: the Claude Code prompt audit's group 1 signals as three counts, `pressure`, `scaffolds` and `fossils`, never the text. A file with at least `minPressure` (3) pressure signals, or any scaffold or fossil, is reported, with no fix.

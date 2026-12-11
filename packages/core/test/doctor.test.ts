@@ -6,7 +6,7 @@ import {
   type Report,
 } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
-import { doctorSummary } from "../src/index.ts";
+import { doctorSummary } from "../src/doctor.ts";
 
 const SECRET = "SENTINEL-acme-private";
 
@@ -96,7 +96,9 @@ const report = (): Report => ({
     // Two rules whose fixes share one edit, and one item both save: counted once.
     finding("dead-skill", "skill:a", [fix(project)]),
     finding("manual-only", "skill:a", [fix(project)]),
-    finding("dead-skill", "skill:b", [fix(`/work/${SECRET}/b`, { action: "hide-from-model" })]),
+    finding("dead-skill", "skill:b", [
+      fix(`${line("b").path}/SKILL.md`, { action: "hide-from-model" }),
+    ]),
     finding("heavy-instructions", "instructions:x", [], { level: "fix", savesTokens: undefined }),
     finding(
       `${SECRET}-rule`,
@@ -172,12 +174,36 @@ describe("doctorSummary", () => {
       expect(text).not.toContain(leak);
   });
 
-  it("counts a finding with no fixes and savings a harness's items once", () => {
+  it("does not claim savings on every machine for a single removal", () => {
+    const input = report();
+    input.sheet[0]!.lines[0]!.machines.push("second");
+    input.findings = [finding("harness-mismatch", "skill:a", [fix(project)])];
+    expect(doctorSummary(input).savings.tokensPerChat).toBe(0);
+  });
+
+  it("counts installed harnesses separately from coverage of missing ones", () => {
+    const input = report();
+    input.coverage.push({ ...input.coverage[0]!, harness: "codex", installed: false });
+    const { coverage } = doctorSummary(input);
+    expect(coverage.harnesses).toBe(1);
+    expect(coverage.signals.listing.exact).toBe(2);
+  });
+
+  it("counts the same setting once regardless of key order", () => {
+    const fixes = [
+      fix(project, { action: "set", set: { key: "key", value: false } }),
+      fix(project, { action: "set", set: { value: false, key: "key" } }),
+    ];
+    const summary = doctorSummary({ findings: [finding("cache-off", "skill:a", fixes)] });
+    expect(summary.fixes.distinct).toBe(1);
+  });
+
+  it("counts a finding with no fixes without claiming savings", () => {
     const input = report();
     input.findings = input.findings.filter((f) => f.fixes.length === 0);
     expect(doctorSummary(input).fixes).toMatchObject({ references: 0, distinct: 0 });
     input.findings = [finding("dead-skill", "skill:a", []), finding("manual-only", "skill:a", [])];
-    expect(doctorSummary(input).savings.tokensPerChat).toBe(100);
+    expect(doctorSummary(input).savings.tokensPerChat).toBe(0);
   });
 
   it("summarises empty and partial input without throwing", () => {
