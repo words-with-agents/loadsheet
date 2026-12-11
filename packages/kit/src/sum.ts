@@ -3,7 +3,8 @@
 import {
   joinRuns,
   mergeUsageLimit,
-  SWEAR_WORDS,
+  TONE_KEYS,
+  TONE_WORDS,
   titleKey,
   TURN_LENGTH_SECONDS,
 } from "@loadsheet/schema";
@@ -792,16 +793,18 @@ export class Accumulator {
   }
 }
 
-/** Adds a turn cell's optional counters into `cell`: its lengths, its tone and its swears. */
+/** Adds a turn cell's optional counters into `cell`: its lengths, its tone and its word counts. */
 const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
   if (from.longer) {
     const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
     from.longer.forEach((n, index) => (longer[index]! += n));
   }
   addTone(cell, from);
-  if (from.swears) {
-    const swears = (cell.swears ??= SWEAR_WORDS.map(() => 0));
-    from.swears.forEach((n, index) => (swears[index]! += n));
+  for (const key of TONE_KEYS) {
+    const counts = from[key];
+    if (!counts) continue;
+    const sum = (cell[key] ??= TONE_WORDS[key].map(() => 0));
+    counts.forEach((n, index) => (sum[index]! += n));
   }
 };
 

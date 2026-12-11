@@ -105,8 +105,8 @@ export const CSS = `
 #story .cc .label{font:500 14px var(--mono);font-variant-numeric:tabular-nums;transition:opacity .2s}
 #story .cc .label .s{opacity:.66}
 #story .t.mid{transform:translate(-50%,-50%);text-align:center}
-#story .t.p.cloud{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;column-gap:.14em;row-gap:.03em;text-wrap:initial}
-#story .t.p.cloud span{font-weight:700;letter-spacing:-.04em;line-height:.95;white-space:nowrap}
+#story .t.p.rain{display:flex;flex-wrap:wrap;justify-content:center;align-items:baseline;column-gap:.14em;row-gap:.03em;text-wrap:initial}
+#story .t.p.rain span{font-weight:700;letter-spacing:-.04em;line-height:.95;white-space:nowrap}
 #story .hit.round,#story .hit.round::after{border-radius:50%}
 #story .hit.dot{border-radius:0}
 #story .hit.dot::after{inset:var(--di);border-radius:50%}

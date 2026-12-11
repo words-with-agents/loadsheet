@@ -734,6 +734,21 @@ export const SWEAR_WORDS = [
   "eres un inútil",
 ] as const;
 
+/**
+ * The polite words' entries, as Wrapped shows them: a turn cell's `polite` counts, for entry i, the
+ * prompts that matched `POLITE_WORDS[i]`. Each entry stands for its spellings ("thx" counts under
+ * "thanks", "porfa" under "por favor"); kit's `promptPolite` holds the patterns. Counts are keyed by
+ * this list alone, never by the words as typed.
+ */
+export const POLITE_WORDS = ["thanks", "thank you", "please", "gracias", "por favor"] as const;
+
+/** A turn cell's word counts, by the cell's key: the list whose entries its array counts. */
+export const TONE_WORDS = { swears: SWEAR_WORDS, polite: POLITE_WORDS } as const;
+export const TONE_KEYS = [
+  "swears",
+  "polite",
+] as const satisfies readonly (keyof typeof TONE_WORDS)[];
+
 const UsageTurnCellSchema = v.pipe(
   v.looseObject({
     day: day("The day the turns started."),
@@ -793,6 +808,15 @@ const UsageTurnCellSchema = v.pipe(
         "Of those turns, how many began with a prompt that said please or thanks. Absent means 0.",
       ),
     ),
+    polite: v.optional(
+      v.pipe(
+        v.array(v.pipe(v.number(), v.integer(), v.minValue(0))),
+        v.length(POLITE_WORDS.length, `must have ${POLITE_WORDS.length} entries`),
+        v.description(
+          "Of the prompts that said please or thanks, entry i counts those that matched the polite-word entry `POLITE_WORDS[i]`, once per prompt however often it appears. A prompt that matched two entries counts in both. Absent when no prompt matched one.",
+        ),
+      ),
+    ),
   }),
   v.check((cell) => (cell.longer?.[0] ?? 0) <= cell.timed, "longer[0] must not exceed timed"),
   v.check((cell) => (cell.spoke ?? 0) <= cell.turns, "spoke must not exceed turns"),
@@ -806,6 +830,10 @@ const UsageTurnCellSchema = v.pipe(
     "each swears entry must not exceed swore",
   ),
   v.check((cell) => (cell.thanked ?? 0) <= cell.turns, "thanked must not exceed turns"),
+  v.check(
+    (cell) => (cell.polite ?? []).every((n) => n <= (cell.thanked ?? 0)),
+    "each polite entry must not exceed thanked",
+  ),
   v.description(
     "Additive turn counters for one project, harness, day, entrypoint and thread. A turn is one prompt and the work the agent did for it.",
   ),

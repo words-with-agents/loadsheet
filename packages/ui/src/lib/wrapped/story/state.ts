@@ -233,7 +233,7 @@ export function createContext(D: WrappedData, COPY: WrappedCopy) {
       !!together && together.avgPeak >= 1 && D.perDay.some((d) => d.day === together.peakDay),
     turns: !!D.turnLengths,
     tone: !!D.tone,
-    swears: !!D.tone?.swears,
+    toneWords: !!(D.tone?.swears || D.tone?.polite),
   };
   // the share of tokens that were cache reads, of everything the models read
   const readTokens = D.totals.input + D.totals.cacheRead + D.totals.cacheWrite,

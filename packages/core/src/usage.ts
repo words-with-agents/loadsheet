@@ -1,7 +1,13 @@
 // Usage counters summed over machines. core cannot import kit's Accumulator, so this sums the
 // cells a Scan already holds; the cells are additive, so summing them is all a Report needs, but
 // for the limits, a gauge that keeps the latest reading.
-import { joinRuns, mergeUsageLimit, retainUsageAgents, titleKey } from "@loadsheet/schema";
+import {
+  joinRuns,
+  mergeUsageLimit,
+  retainUsageAgents,
+  titleKey,
+  TONE_KEYS,
+} from "@loadsheet/schema";
 import type {
   Usage,
   UsageActivityCell,
@@ -97,8 +103,8 @@ const PULL_COUNTS = [
 const sorted = <T>(cells: Map<string, T>): T[] =>
   [...cells.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, cell]) => cell);
 
-/** The arrays of counts a cell may hold, each summed entry by entry: a turn cell's lengths and swears. */
-const COUNT_ARRAYS = ["longer", "swears"] as const;
+/** The arrays of counts a cell may hold, each summed entry by entry: a turn cell's lengths and word counts. */
+const COUNT_ARRAYS = ["longer", ...TONE_KEYS] as const;
 // Only a turn cell has them; any other reads as having none.
 const arraysOf = (cell: object) => cell as { [K in (typeof COUNT_ARRAYS)[number]]?: number[] };
 

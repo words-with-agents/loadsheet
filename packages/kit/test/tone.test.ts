@@ -1,8 +1,9 @@
-import { SWEAR_WORDS } from "@loadsheet/schema";
+import { POLITE_WORDS, SWEAR_WORDS } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   byAgent,
   lengthsPassed,
+  promptPolite,
   promptSwears,
   promptTone,
   viaT3,
@@ -108,6 +109,28 @@ describe("promptSwears", () => {
       "come on, read the file",
     ])
       expect(promptSwears(text).length > 0).toBe(promptTone(text).swore);
+  });
+});
+
+describe("promptPolite", () => {
+  const words = (text: string) => promptPolite(text).map((i) => POLITE_WORDS[i]);
+
+  it("names each entry a prompt matched once, its short spellings folded in", () => {
+    expect(words("thx, thanks!")).toEqual(["thanks"]);
+    expect(words("please fix it, thank you")).toEqual(["thank you", "please"]);
+    expect(words("pls and plz")).toEqual(["please"]);
+    expect(words("porfa, arréglalo. gracias")).toEqual(["gracias", "por favor"]);
+  });
+
+  it("matches an entry exactly when promptTone hears a thank-you", () => {
+    for (const text of [
+      "thanks",
+      "por favor",
+      "fix the build",
+      "thankless work",
+      "the `please` flag",
+    ])
+      expect(promptPolite(text).length > 0).toBe(promptTone(text).thanked);
   });
 });
 

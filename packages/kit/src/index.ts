@@ -19,6 +19,7 @@ export {
 
 export {
   byAgent,
+  promptPolite,
   promptSwears,
   promptTone,
   viaT3,
@@ -254,6 +255,8 @@ export interface UsageTurnFact extends FactOfThread {
   readonly thanked?: number;
   /** Set with `swore`: the indexes into `SWEAR_WORDS` of the entries the prompt matched, as `promptSwears` gives them. */
   readonly swears?: readonly number[];
+  /** Set with `thanked`: the indexes into `POLITE_WORDS` of the entries the prompt matched, as `promptPolite` gives them. */
+  readonly polite?: readonly number[];
 }
 
 /** A conversation's first prompt the user wrote, not an agent. At most once per conversation, keyed by the day its session started. */

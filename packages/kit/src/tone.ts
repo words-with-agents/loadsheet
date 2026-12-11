@@ -1,6 +1,6 @@
-// How a prompt reads, in four flags and the swear-lexicon entries it matched, and who wrote it. The
+// How a prompt reads, in four flags and the swear and polite words it matched, and who wrote it. The
 // text is read where the prompt is parsed, and never kept.
-import { SWEAR_WORDS } from "@loadsheet/schema";
+import { POLITE_WORDS, SWEAR_WORDS } from "@loadsheet/schema";
 
 /** What a prompt's tone says; `yelled` is true whenever `shouted` or `swore` is, or the prompt is plainly fed up. */
 export interface PromptTone {
@@ -89,7 +89,17 @@ const FED_UP = new RegExp(
   "iu",
 );
 
-const THANKS = /\b(?:thanks|thank you|thx|please|pls|plz|gracias|por favor|porfa)\b/iu;
+// Please and thanks in English and Spanish, one pattern per entry of `POLITE_WORDS`, its spellings
+// folded into it.
+const POLITE_PATTERNS: Readonly<Record<(typeof POLITE_WORDS)[number], string>> = {
+  thanks: "thanks|thx",
+  "thank you": "thank you",
+  please: "please|pls|plz",
+  gracias: "gracias",
+  "por favor": "por favor|porfa",
+};
+const POLITE_ENTRIES = POLITE_WORDS.map((word) => new RegExp(whole(POLITE_PATTERNS[word]), "iu"));
+const THANKS = new RegExp(POLITE_WORDS.map((word) => whole(POLITE_PATTERNS[word])).join("|"), "iu");
 
 /** Characters of a prompt read for its tone; what follows them is pasted, not the user's voice. */
 const READ = 4000;
@@ -227,12 +237,24 @@ export const promptTone = (text: string): PromptTone => {
   };
 };
 
+// The indexes of the entries a prompt the user wrote matched, each once however often it appears.
+const matched =
+  (entries: readonly RegExp[]) =>
+  (text: string): number[] => {
+    const own = voice(text);
+    return entries.flatMap((entry, index) => (entry.test(own) ? [index] : []));
+  };
+
 /**
  * The indexes into `SWEAR_WORDS` of the entries a prompt the user wrote matched, each once however
  * often it appears: "fuck this, fucking hell" is [fuck], "wtf, this is shit" is [wtf, shit]. Empty
  * when `promptTone` says it did not swear, or when it swore with a slur alone, which no entry names.
  */
-export const promptSwears = (text: string): number[] => {
-  const own = voice(text);
-  return SWEAR_ENTRIES.flatMap((entry, index) => (entry.test(own) ? [index] : []));
-};
+export const promptSwears = matched(SWEAR_ENTRIES);
+
+/**
+ * The indexes into `POLITE_WORDS` of the entries a prompt the user wrote matched, each once however
+ * often it appears: "thx, thanks!" is [thanks], "please fix it, thank you" is [thank you, please].
+ * Empty exactly when `promptTone` says it did not thank.
+ */
+export const promptPolite = matched(POLITE_ENTRIES);

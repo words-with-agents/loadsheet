@@ -86,6 +86,7 @@ const rich: WrappedData = {
     swore: 12,
     thanked: 80,
     swears: { joder: 2, fuck: 7, "you're useless": 1, wtf: 4 },
+    polite: { please: 9, thanks: 6, gracias: 2 },
     perHarness: {
       "claude-code": { prompts: 700, yelled: 25, sessions: 90, sessionsYelled: 12 },
       codex: { prompts: 200, yelled: 2, sessions: 30, sessionsYelled: 2 },
@@ -283,11 +284,11 @@ describe("the Wrapped story", () => {
         "1 1": "24bb5462 811c9dc5",
         "10 10": "6bbb88d6 fd3f5222",
         "11 11": "9309267d 2a6e4b61",
-        "12 12": "4689bef8 9d6f0c0f",
-        "13 13": "acd48fec 01559fb7",
-        "14 14": "8f8d945d b4ed860d",
-        "15 15": "4d1fdfa4 f21dc89f",
-        "16 16": "05ae5111 bf70568f",
+        "12 12": "f2cd36e6 9d6f0c0f",
+        "13 13": "5ea44b2e f0af2964",
+        "14 14": "b84a1e96 a2be6b49",
+        "15 15": "6dfae450 99960d6a",
+        "16 16": "ca220f12 76fb1208",
         "2 2": "a9f38d22 e57963ba",
         "3 3": "1581e9d1 b0fbcd67",
         "4 4": "dd190fd5 cf523285",
@@ -296,21 +297,21 @@ describe("the Wrapped story", () => {
         "7 7": "1cf692c8 1b7f73ca",
         "8 8": "453a0415 37306cf3",
         "9 9": "f569ffe5 3d0e2df5",
-        "back 1": "1f7ad467 225994ea",
-        "back 10": "1f27c7c3 f7dcdff8",
-        "back 11": "5f7b8389 cb53dea1",
-        "back 12": "45ec3e96 f30e50bc",
-        "back 13": "1c4bd5c5 4166446a",
-        "back 14": "864c8d32 94f00410",
-        "back 15": "96701393 9d584a9f",
-        "back 2": "8597c9f3 f21c4cfa",
-        "back 3": "82bfa211 602f2667",
-        "back 4": "0837a197 a34a1d7f",
-        "back 5": "f1bcf9df 374d4c50",
-        "back 6": "292ddc2c d3232d55",
-        "back 7": "6b6cb171 2698918d",
-        "back 8": "50e11c98 2b5eea57",
-        "back 9": "99d21d98 85e6dce4",
+        "back 1": "e6abca88 225994ea",
+        "back 10": "97dc4e69 33dc82c3",
+        "back 11": "c0b253c9 dd5973eb",
+        "back 12": "dc710478 b3c6079c",
+        "back 13": "c2cc6d64 fc139441",
+        "back 14": "81a559c9 76035557",
+        "back 15": "efcb0295 85911ee2",
+        "back 2": "45438616 f21c4cfa",
+        "back 3": "bc419e48 602f2667",
+        "back 4": "aed76aa6 a34a1d7f",
+        "back 5": "09b3c1a6 374d4c50",
+        "back 6": "56c3bedf d3232d55",
+        "back 7": "a2873678 88611497",
+        "back 8": "00fe858e b08b3cf1",
+        "back 9": "5a4610e7 2eed4be6",
       }
     `);
   });
@@ -322,11 +323,11 @@ describe("the Wrapped story", () => {
         "1 1": "66b16de4 811c9dc5",
         "10 10": "f1b3ae99 18cd6bc2",
         "11 11": "71f1c1fc 18cd6bc2",
-        "12 12": "ff93bd84 18cd6bc2",
-        "13 13": "fe044d38 18cd6bc2",
-        "14 14": "01db7dba 18cd6bc2",
-        "15 15": "8692c59e 18cd6bc2",
-        "16 16": "4f1bb878 18cd6bc2",
+        "12 12": "b0ffeb5a 18cd6bc2",
+        "13 13": "95618aef 18cd6bc2",
+        "14 14": "3626081b 18cd6bc2",
+        "15 15": "d6d28fe3 18cd6bc2",
+        "16 16": "f4a85e37 18cd6bc2",
         "2 2": "dc5c32e2 18cd6bc2",
         "3 3": "3d2f82cd 18cd6bc2",
         "4 4": "af79c8ec 18cd6bc2",
@@ -335,42 +336,74 @@ describe("the Wrapped story", () => {
         "7 7": "789822bc 18cd6bc2",
         "8 8": "25aa5c4b 18cd6bc2",
         "9 9": "fd0563ce 18cd6bc2",
-        "back 1": "21eb6aff 18cd6bc2",
-        "back 10": "43a3bc7b 18cd6bc2",
-        "back 11": "0cb166f1 18cd6bc2",
-        "back 12": "65eaa240 18cd6bc2",
-        "back 13": "422b49f0 18cd6bc2",
-        "back 14": "3a6e544b 18cd6bc2",
-        "back 15": "6f37d609 18cd6bc2",
-        "back 2": "63dd0720 18cd6bc2",
-        "back 3": "a8d01b4f 18cd6bc2",
-        "back 4": "e491219f 18cd6bc2",
-        "back 5": "934641a3 18cd6bc2",
-        "back 6": "12e53d4a 18cd6bc2",
-        "back 7": "e9edb36a 18cd6bc2",
-        "back 8": "5407462a 18cd6bc2",
-        "back 9": "21edee3d 18cd6bc2",
+        "back 1": "a7f0ce7b 18cd6bc2",
+        "back 10": "150e7906 18cd6bc2",
+        "back 11": "f88bd4aa 18cd6bc2",
+        "back 12": "b152e239 18cd6bc2",
+        "back 13": "bbca9891 18cd6bc2",
+        "back 14": "c7d8c01c 18cd6bc2",
+        "back 15": "c6bd4b9c 18cd6bc2",
+        "back 2": "67056fb8 18cd6bc2",
+        "back 3": "2283131b 18cd6bc2",
+        "back 4": "d7620c5b 18cd6bc2",
+        "back 5": "5d478e3f 18cd6bc2",
+        "back 6": "38fd0906 18cd6bc2",
+        "back 7": "fcdc0df6 18cd6bc2",
+        "back 8": "c70c0286 18cd6bc2",
+        "back 9": "b679d381 18cd6bc2",
       }
     `);
   });
 
-  it("shows the swears as a cloud with the most typed in red, and puts none in the share card", async () => {
-    const { host, story } = await start(rich);
-    let cloud: HTMLElement | null = null;
-    for (let n = 1; n <= story.api.count && !cloud; n++) {
+  // walks the story to the slide with the two rains, returning its text and each half's words
+  async function toneWords(D: WrappedData) {
+    const { host, story } = await start(D);
+    for (let n = 1; n <= story.api.count; n++) {
       story.api.go(n);
       await vi.advanceTimersByTimeAsync(4000);
-      cloud = host.querySelector<HTMLElement>("#story .t.cloud");
+      if (host.querySelector("#story .t.rain")) {
+        const half = (tid: string) => [
+          ...host.querySelectorAll<HTMLElement>(`#story .t.rain[data-tid=${tid}] .drop`),
+        ];
+        const seen = {
+          text: host.querySelector("#text")!.textContent,
+          swears: half("dr"),
+          polite: half("lr"),
+        };
+        story.destroy();
+        return seen;
+      }
     }
-    const words = [...cloud!.querySelectorAll<HTMLElement>("span")];
-    // biggest in the middle, the rest out from it
-    expect(words.map((w) => w.textContent)).toEqual(["joder", "fuck", "wtf", "you're useless"]);
-    expect(words[1]!.style.color).toBe("#f87171");
-    expect(words.filter((w) => w.style.color === "#f87171")).toHaveLength(1);
-    expect(host.querySelector("#text")!.textContent).toContain("14swears at");
-    story.destroy();
+    throw new Error("no tone words slide");
+  }
+
+  it("rains the swears on the dark half, the most typed last and red, and the polite words on the light one", async () => {
+    const { text, swears, polite } = await toneWords(rich);
+    // biggest last, so it lands on the bottom row
+    expect(swears.map((w) => w.textContent)).toEqual(["you're useless", "joder", "wtf", "fuck"]);
+    expect(swears.at(-1)!.style.color).toBe("#f87171");
+    expect(swears.filter((w) => w.style.color === "#f87171")).toHaveLength(1);
+    expect(polite.map((w) => w.textContent)).toEqual(["gracias", "thanks", "please"]);
+    expect(polite.every((w) => w.style.color !== "#f87171")).toBe(true);
+    expect(text).toContain("14swears");
+    expect(text).toContain("17polite words");
+    expect(text).toContain("You were polite in 80 of 900 prompts and swore in 12.");
     const shared = JSON.stringify(shareInputFromWrapped(rich));
-    for (const word of Object.keys(rich.tone!.swears!)) expect(shared).not.toContain(word);
+    for (const word of [...Object.keys(rich.tone!.swears!), ...Object.keys(rich.tone!.polite!)])
+      expect(shared).not.toContain(word);
+  });
+
+  it("leaves a half without rain when its list never came up", async () => {
+    const { swears: _s, ...polite } = rich.tone!;
+    const never = await toneWords({ ...rich, tone: { ...polite, swore: 0 } });
+    expect(never.swears).toEqual([]);
+    expect(never.text).toContain("Not one swear");
+    expect(never.text).toContain("You were polite in 80 of 900 prompts and never swore once.");
+    const { polite: _p, ...swears } = rich.tone!;
+    const rude = await toneWords({ ...rich, tone: { ...swears, thanked: 0 } });
+    expect(rude.polite).toEqual([]);
+    expect(rude.text).toContain("Not one please");
+    expect(rude.text).toContain("You swore in 12 of 900 prompts and never said please or thanks.");
   });
 
   it("renders the slides a sparse window leaves", async () => {

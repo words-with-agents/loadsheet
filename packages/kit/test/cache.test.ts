@@ -2,7 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { SWEAR_WORDS } from "@loadsheet/schema";
+import { POLITE_WORDS, SWEAR_WORDS } from "@loadsheet/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies, type Fact, type TranscriptFormat } from "../src/index.ts";
 import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
@@ -172,6 +172,7 @@ const cachedFile = (seed: number): CachedFile => ({
           swore: 2,
           swears: SWEAR_WORDS.map((w) => (w === "fuck" ? 2 : w === "joder" ? 1 : 0)),
           thanked: 1 + seed,
+          polite: POLITE_WORDS.map((w) => (w === "please" ? 1 : 0)),
         },
       ],
       hours: [
@@ -903,10 +904,10 @@ describe("the scan cache file", () => {
   it("opens empty a file saved in another layout", async () => {
     await fill(1);
     const all = await lines();
-    expect(all[0]![1]).toBe("27");
+    expect(all[0]![1]).toBe("28");
     await writeLines(all);
     expect((await open()).get("f1")).toEqual(cachedFile(1));
-    for (const layout of ["25", "26", "28", "2"]) {
+    for (const layout of ["26", "27", "29", "2"]) {
       await writeLines([[all[0]![0]!, layout, all[0]![2]!], ...all.slice(1)]);
       expect((await open()).get("f1")).toBeUndefined();
     }
@@ -974,7 +975,7 @@ describe("the scan cache file", () => {
     const all = await lines();
     const entry = entryOf(all, "one");
     // The first hour cell's hour.
-    entry.tally[8]![3] = 24;
+    entry.tally[9]![3] = 24;
     setEntry(all, "one", entry);
     await writeLines(all);
     expect((await open()).get("one")).toBeUndefined();

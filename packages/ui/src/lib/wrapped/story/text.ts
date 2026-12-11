@@ -418,6 +418,10 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
       if (count !== undefined) el.dataset.counted = "1";
       continue;
     }
+    if (it.fall) {
+      fall(st, el, delay);
+      continue;
+    }
     const shut = it.k === "num" ? SHUT_B : SHUT_L;
     const rise = /^(num|h|p|btn)$/.test(it.k) ? 16 * st.U : 0,
       d = it.k === "num" ? 640 : isLabel(it) ? 420 : 520;
@@ -436,6 +440,32 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
     if (it.k === "num" && count !== undefined) countUp(st, el, it, count, delay);
   }
   enterHits(st, S);
+}
+
+// each word drops in from the item's top edge, clipped there so it never crosses the labels above, the biggest first
+const FALL_EZ = "cubic-bezier(.32,.72,0,1)";
+function fall(st: Story, el: HTMLElement, at: number) {
+  el.style.clipPath = "inset(-.06em -8% -35%)";
+  const top = el.getBoundingClientRect().top;
+  for (const word of el.querySelectorAll<HTMLElement>(".drop")) {
+    const lift = word.getBoundingClientRect().bottom - top + 8 * st.U;
+    word.animate(
+      [
+        { transform: `translateY(${(-lift).toFixed(1)}px)`, opacity: 0 },
+        { opacity: 1, offset: 0.3 },
+        { transform: "translateY(0px)", opacity: 1 },
+      ],
+      {
+        duration: 820,
+        delay: at + Number(word.dataset.rank) * 50,
+        easing: FALL_EZ,
+        fill: "backwards",
+      },
+    );
+  }
+  setTimeout(() => {
+    el.dataset.shown = "1";
+  }, at);
 }
 
 function brandTarget(st: Story, S: Slide) {

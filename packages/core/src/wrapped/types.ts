@@ -294,6 +294,11 @@ export interface WrappedTone extends WrappedToneCount {
    * "fuck". Absent when none matched.
    */
   swears?: Record<string, number>;
+  /**
+   * For each polite-word entry (`POLITE_WORDS`) your prompts matched, how many of them did, each
+   * prompt once per entry. Keyed by the entry: "thx" counts under "thanks". Absent when none matched.
+   */
+  polite?: Record<string, number>;
   /** Per harness with enough prompts and sessions to give a rate. */
   perHarness: Record<string, WrappedToneCount>;
 }
