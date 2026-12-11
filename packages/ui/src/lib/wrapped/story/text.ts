@@ -426,12 +426,17 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
     const rise = /^(num|h|p|btn)$/.test(it.k) ? 16 * st.U : 0,
       d = it.k === "num" ? 640 : isLabel(it) ? 420 : 520;
     el.animate(
-      rise
+      it.fade
         ? [
-            { clipPath: shut, transform: `translateY(${rise.toFixed(1)}px)` },
-            { clipPath: OPEN, transform: "translateY(0px)" },
+            { opacity: 0, transform: `translateY(${rise.toFixed(1)}px)` },
+            { opacity: 1, transform: "translateY(0px)" },
           ]
-        : [{ clipPath: shut }, { clipPath: OPEN }],
+        : rise
+          ? [
+              { clipPath: shut, transform: `translateY(${rise.toFixed(1)}px)` },
+              { clipPath: OPEN, transform: "translateY(0px)" },
+            ]
+          : [{ clipPath: shut }, { clipPath: OPEN }],
       { duration: d, delay, easing: T_SET, fill: "backwards" },
     );
     setTimeout(() => {
@@ -442,13 +447,20 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
   enterHits(st, S);
 }
 
-// each word drops in from the item's top edge, clipped there so it never crosses the labels above, the biggest first
+// each word drops from above the item and fades in over a soft band added on top of its box; the box's own edge
+// cuts off anything above that band, so no word crosses the labels over it. The biggest land first
 const FALL_EZ = "cubic-bezier(.32,.72,0,1)";
 function fall(st: Story, el: HTMLElement, at: number) {
-  el.style.clipPath = "inset(-.06em -8% -35%)";
+  const edge = 48 * st.U,
+    first = el.firstElementChild!,
+    was = first.getBoundingClientRect().top;
+  // grow the box up by the band and down for descenders, then move it back so the words stay where layout put them
+  el.style.padding = `${edge.toFixed(1)}px 0 ${(edge / 2).toFixed(1)}px`;
+  el.style.marginTop = `${(was - first.getBoundingClientRect().top).toFixed(1)}px`;
+  el.style.maskImage = `linear-gradient(transparent, #000 ${edge.toFixed(1)}px)`;
   const top = el.getBoundingClientRect().top;
   for (const word of el.querySelectorAll<HTMLElement>(".drop")) {
-    const lift = word.getBoundingClientRect().bottom - top + 8 * st.U;
+    const lift = word.getBoundingClientRect().bottom - top;
     word.animate(
       [
         { transform: `translateY(${(-lift).toFixed(1)}px)`, opacity: 0 },

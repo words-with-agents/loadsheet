@@ -551,7 +551,17 @@ export function toneWordsSlide(st: Ctx): Slide {
   ];
   if (swearTotal)
     text.push(
-      { id: "dn", k: "num", x: 0.7, y: at.dn, s: 120, count: swearTotal, sep: true, fit: at.fit },
+      {
+        id: "dn",
+        k: "num",
+        x: 0.7,
+        y: at.dn,
+        s: 120,
+        count: swearTotal,
+        sep: true,
+        fit: at.fit,
+        fade: true,
+      },
       {
         id: "dl",
         k: "p",
@@ -559,6 +569,7 @@ export function toneWordsSlide(st: Ctx): Slide {
         below: "dn",
         gap: 10,
         s: 26,
+        fade: true,
         t: fill(C.darkLabel, { n: swearTotal }),
       },
       // the dark half's band under the sentence, clear of the light head's bulge
@@ -584,6 +595,7 @@ export function toneWordsSlide(st: Ctx): Slide {
         c: "ink",
         count: politeTotal,
         sep: true,
+        fade: true,
       },
       {
         id: "ll",
@@ -594,6 +606,7 @@ export function toneWordsSlide(st: Ctx): Slide {
         gap: 10,
         s: 26,
         c: "ink",
+        fade: true,
         t: fill(C.lightLabel, { n: politeTotal }),
       },
       // the light half's band clear of the dark head's bulge

@@ -66,6 +66,7 @@ type SideOf = { side?: undefined; right?: undefined } | { side: string; right: n
  * side: id, sits right of a number with its last baseline on the number's baseline, up to `right`;
  * after: id, starts right of it at the same top; baseOn: id, its last baseline on that one's last baseline.
  * fall: its `.drop` words fall into place one by one, by their `data-rank`, instead of the item wiping in.
+ * fade: it rises and fades in instead of wiping in, so it is never cut, as words fall beside it.
  */
 interface TextBase {
   id?: string;
@@ -86,6 +87,7 @@ interface TextBase {
   baseOn?: string;
   after?: string;
   fall?: boolean;
+  fade?: boolean;
 }
 
 /** A number that counts up from zero. */
