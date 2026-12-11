@@ -128,6 +128,7 @@ graph TD
 - Owns the public types and their validation. `parseScan`, `parseReport` and `parseConfig` throw a `SchemaError` that lists each issue with its JSON path.
 - `RULES` and `SIGNALS` list every rule id and every signal. The default rule thresholds live in `DEFAULT_RULES` in `src/index.ts`.
 - `shareableReport` drops descriptions, `usage`, coverage `backfill`, `oversized-subagent` findings and subagent ignore entries (which can carry transcript-derived labels), local `frontmatterFiles` diagnostics, and custom settings paths and their exact edits before a Report goes into a share link.
+- `doctorSummary` (core) is the opt-in summary for sharing a diagnosis without `shareableReport`'s fix paths and commands: counts only, keyed by the rule registry's ids, the levels, fix actions, signals, grades and skip reasons; rules and actions it does not know are one count each. Savings count each item once, and the same edit listed by several findings counts once.
 - `orgOf` names the organisation of a usage project, for core and the web alike.
 
 ### `@loadsheet/kit` (`packages/kit`)

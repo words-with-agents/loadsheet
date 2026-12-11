@@ -26,6 +26,7 @@ export {
   setupBudget,
   setupTokens,
 } from "./setup.ts";
+export { doctorSummary, type DoctorSummary } from "./doctor.ts";
 export { harnessName, renderSummary, type SummaryOptions } from "./summary.ts";
 export { pad } from "./common.ts";
 export type { Format, Style } from "./common.ts";
