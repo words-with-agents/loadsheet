@@ -613,6 +613,17 @@ describe("one thread's stats", () => {
     pulls: [{ ...pull, state: "merged", id: "aaaaaaaaaaaaaaaa", linkedAt: t0 }],
   });
 
+  it("builds token, run and thread rows with every column in order", () => {
+    const rows = [tables.tokens[0], threadTables.runs.at(-1), threads.threadTokens[1]];
+    expect(rows.map((row) => JSON.stringify(row))).toMatchInlineSnapshot(`
+      [
+        "{"day":"2026-11-10","harness":"claude-code","via":"cli","project":"~/work/site","thread":"main","model":"claude-opus-5-5","requests":1,"input":0,"output":1000000,"reasoning":0,"cacheRead":0,"cacheWrite":0,"cacheWrite5m":0,"cacheWrite1h":0,"unsplit":0,"activeSeconds":0,"usd":20}",
+        "{"day":"2026-11-21","harness":"claude-code","via":"t3-code","project":"brewery","thread":"subagent","id":"t1","agent":"a1","agentType":"Explore","parent":null,"model":"claude-opus-5-5","first":1795255500,"last":1795255500,"requests":1,"tokens":2000,"context":1500,"since":null}",
+        "{"day":"2026-11-21","harness":"claude-code","via":"t3-code","project":"brewery","thread":"subagent","id":"aaaaaaaaaaaaaaaa","agent":"w1","agentType":"Explore","parent":null,"model":"claude-opus-5-5","requests":2,"input":10,"output":1000,"reasoning":0,"cacheRead":100000,"cacheWrite":0,"cacheWrite5m":0,"cacheWrite1h":0,"unsplit":0,"activeSeconds":60,"first":1795255210,"last":1795255290,"usd":0.04004}",
+      ]
+    `);
+  });
+
   it("rolls the T3 threads a thread opened, and theirs, into its delegates", () => {
     const codex: TallyPart = {
       harness: "codex",
