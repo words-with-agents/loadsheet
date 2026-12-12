@@ -1498,6 +1498,53 @@ describe("missing-reference", () => {
   });
 });
 
+it("places heavy-instructions, dated-prompt and missing-reference by the copies that match", () => {
+  const rules = ["heavy-instructions", "dated-prompt", "missing-reference"];
+  const harnesses = ["claude-code", "codex"];
+  const flagged = (name: string) =>
+    instructions(name, 20000, {
+      harnesses,
+      dated: { pressure: 0, scaffolds: 1, fossils: 0 },
+      missingReferences: 2,
+    });
+  const machine = (name: string, everywhere: boolean, somewhere: boolean) =>
+    scan(name, {
+      coverage: harnesses.map((harness) => coverage(name, harness)),
+      sessions: harnesses.flatMap((harness) => sessions(30, {}, harness)),
+      items: [
+        everywhere ? flagged("AGENTS.md") : instructions("AGENTS.md", 900, { harnesses }),
+        somewhere ? flagged("rules/some.md") : instructions("rules/some.md", 900, { harnesses }),
+      ],
+      cells: harnesses.flatMap((harness) =>
+        ["AGENTS.md", "rules/some.md"].map((file) => ({
+          ...cell("x", 10, { harness, chars: 10 * 900 }),
+          item: `instructions:${file}`,
+        })),
+      ),
+    });
+  const built = report(
+    [machine("laptop", true, true), machine("server", true, false), machine("mini", true, true)],
+    {
+      rules: Object.fromEntries(RULES.filter((id) => !rules.includes(id)).map((id) => [id, false])),
+    },
+  );
+  const rows = built.findings.map(({ id, where, evidence }) =>
+    [id, where.map((w) => `${w.harness}@${w.machine}`).join(" "), JSON.stringify(evidence)].join(
+      " | ",
+    ),
+  );
+  expect(rows).toMatchInlineSnapshot(`
+    [
+      "heavy-instructions:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"chars":20000,"maxChars":12000,"sessions":60}",
+      "heavy-instructions:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"chars":20000,"maxChars":12000}",
+      "dated-prompt:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"pressure":0,"scaffolds":1,"fossils":0,"sessions":60}",
+      "dated-prompt:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"pressure":0,"scaffolds":1,"fossils":0}",
+      "missing-reference:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"missing":2,"sessions":60}",
+      "missing-reference:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"missing":2}",
+    ]
+  `);
+});
+
 /** A project's MEMORY.md index of `lines` lines and `chars` characters, `stale` of its memories dated state. */
 const memoryIndex = (name: string, lines: number, chars: number, stale = 0): Item => ({
   ...skill(name, { path: `~/.claude/projects/${name}/memory/MEMORY.md` }),
