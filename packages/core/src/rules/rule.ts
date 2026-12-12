@@ -12,6 +12,7 @@ import type {
   Signal,
   Usage,
 } from "@loadsheet/schema";
+import { installsOf } from "../fixes.ts";
 
 /** One machine's install of an item: the Item a Scan of that machine holds. */
 export interface Install {
@@ -161,14 +162,21 @@ export interface InstallHit extends Hit {
   installs: Install[];
 }
 
-const machinesOf = ({ line, installs }: InstallHit) =>
-  installs.length ? [...new Set(installs.map(({ machine }) => machine))] : line.machines;
-
-/** Every machine and harness a group holds for: its installs' machines, or a line's own when it has none. */
-export const whereOfInstalls = (group: InstallHit[]) =>
-  group.flatMap((hit) =>
-    machinesOf(hit).map((machine) => ({ machine, harness: hit.sheet.harness })),
-  );
+/** Group the installs over the limit, using the line's own size when it has no install. */
+export const overListedLimit = (
+  sheets: RuleSheet[],
+  kind: "instructions" | "skill",
+  maxChars: number,
+) =>
+  groupByItem(sheets, (sheet, line) => {
+    if (line.ref.kind !== kind) return;
+    const all = installsOf(sheet, line);
+    const installs = all.filter(({ item }) => item.chars.listed > maxChars);
+    const listed = all.length
+      ? Math.max(0, ...installs.map(({ item }) => item.chars.listed))
+      : line.chars.listed;
+    return listed > maxChars ? { sheet, line, installs, listed } : undefined;
+  });
 
 /**
  * Names where a finding holds, outside pack mode. A line's sessions are over all its machines, so
@@ -180,8 +188,13 @@ export const placeByInstalls = (
   group: InstallHit[],
 ) => {
   if (mode === "pack") return;
-  finding.where = whereOfInstalls(group);
-  if (group.every((hit) => machinesOf(hit).length === hit.line.machines.length))
+  finding.where = group.flatMap(({ line, sheet, installs }) => {
+    const machines = installs.length
+      ? [...new Set(installs.map(({ machine }) => machine))]
+      : line.machines;
+    return machines.map((machine) => ({ machine, harness: sheet.harness }));
+  });
+  if (finding.where.length === sum(group, ({ line }) => line.machines.length))
     finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
 };
 

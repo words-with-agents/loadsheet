@@ -835,7 +835,7 @@ describe("expensive-description", () => {
           }),
         ],
         "expensive-description",
-      ).findings.map((f) => [f.where, f.evidence.listedChars, f.fixes]);
+      ).findings.map((f) => [f.where, f.evidence, f.fixes]);
     for (const [short, long] of [
       ["laptop", "server"],
       ["server", "laptop"],
@@ -843,7 +843,7 @@ describe("expensive-description", () => {
       expect(copies(short, long)).toEqual([
         [
           [{ machine: long, harness: "claude-code" }],
-          400,
+          { listedChars: 400, maxChars: 300 },
           [
             {
               machine: long,

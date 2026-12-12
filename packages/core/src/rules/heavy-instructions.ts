@@ -1,6 +1,5 @@
 import type { Finding } from "@loadsheet/schema";
-import { installsOf } from "../fixes.ts";
-import { byEvidence, defineRule, groupByItem, placeByInstalls } from "./rule.ts";
+import { byEvidence, defineRule, overListedLimit, placeByInstalls } from "./rule.ts";
 
 /**
  * An instruction file longer than maxChars characters: every session that loads it pays for all of
@@ -10,16 +9,7 @@ export const heavyInstructions = defineRule({
   id: "heavy-instructions",
   needs: [],
   run: ({ mode, sheets, options }) => {
-    const hits = groupByItem(sheets, (sheet, line) => {
-      if (line.ref.kind !== "instructions") return;
-      const all = installsOf(sheet, line);
-      const installs = all.filter(({ item }) => item.chars.listed > options.maxChars);
-      // A line installed nowhere loadsheet reads is judged by its own characters.
-      const chars = all.length
-        ? Math.max(0, ...installs.map(({ item }) => item.chars.listed))
-        : line.chars.listed;
-      return chars > options.maxChars ? { sheet, line, installs, chars } : undefined;
-    });
+    const hits = overListedLimit(sheets, "instructions", options.maxChars);
     const findings: Finding[] = [];
     for (const [item, group] of hits) {
       const finding: Finding = {
@@ -28,7 +18,10 @@ export const heavyInstructions = defineRule({
         level: "info",
         item,
         where: [],
-        evidence: { chars: Math.max(...group.map((hit) => hit.chars)), maxChars: options.maxChars },
+        evidence: {
+          chars: Math.max(...group.map((hit) => hit.listed)),
+          maxChars: options.maxChars,
+        },
         fixes: [],
       };
       placeByInstalls(mode, finding, group);

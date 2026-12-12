@@ -1,10 +1,11 @@
-import type { Finding, Id } from "@loadsheet/schema";
-import { bareEntry, installsOf, shortenFixes } from "../fixes.ts";
+import type { Finding } from "@loadsheet/schema";
+import { bareEntry, shortenFixes } from "../fixes.ts";
 import {
   defineRule,
   estimateTokens,
   sum,
-  whereOfInstalls,
+  overListedLimit,
+  placeByInstalls,
   type Hit,
   type InstallHit,
 } from "./rule.ts";
@@ -24,14 +25,14 @@ interface Over extends InstallHit {
  * bare, `- name`, over the times it was invoked (at least one), so a long description nobody
  * invokes comes first.
  */
-const tokensPerUse = (hits: Over[]) => {
+const tokensPerUse = (hits: Over[], uses: number) => {
   let paid = 0;
   for (const { line, listed } of hits) {
     const { sessions, bare } = line.exposure;
     const bareChars = Math.min(bareEntry(line.ref.name), listed);
     paid += estimateTokens(listed) * (sessions - bare) + estimateTokens(bareChars) * bare;
   }
-  return Math.round(paid / Math.max(1, usesOf(hits)));
+  return Math.round(paid / Math.max(1, uses));
 };
 
 /** A skill whose listing entry is longer than maxChars; shortening it saves the excess in every session. */
@@ -39,20 +40,8 @@ export const expensiveDescription = defineRule({
   id: "expensive-description",
   needs: [],
   run: ({ mode, sheets, options }) => {
-    const hits = new Map<Id, Over[]>();
-    for (const sheet of sheets) {
-      for (const line of sheet.lines) {
-        if (line.ref.kind !== "skill") continue;
-        const all = installsOf(sheet, line);
-        const installs = all.filter(({ item }) => item.chars.listed > options.maxChars);
-        const listed = all.length
-          ? Math.max(0, ...installs.map(({ item }) => item.chars.listed))
-          : line.chars.listed;
-        if (listed <= options.maxChars) continue;
-        hits.set(line.item, [...(hits.get(line.item) ?? []), { sheet, line, installs, listed }]);
-      }
-    }
-    const found: { finding: Finding; cost: number }[] = [];
+    const hits = overListedLimit(sheets, "skill", options.maxChars);
+    const found: Finding[] = [];
     for (const [item, group] of hits) {
       const listedChars = Math.max(...group.map(({ listed }) => listed));
       const finding: Finding = {
@@ -74,16 +63,16 @@ export const expensiveDescription = defineRule({
           ];
         }
       } else {
-        // Only the installs over maxChars are where it applies; a line with none holds everywhere.
-        finding.where = whereOfInstalls(group);
-        finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
-        finding.evidence.uses = usesOf(group);
-        finding.evidence.tokensPerUse = tokensPerUse(group);
+        placeByInstalls(mode, finding, group);
+        if (finding.evidence.sessions !== undefined) {
+          finding.evidence.uses = usesOf(group);
+          finding.evidence.tokensPerUse = tokensPerUse(group, finding.evidence.uses);
+        }
         finding.fixes = shortenFixes(group);
       }
-      found.push({ finding, cost: mode === "pack" ? 0 : tokensPerUse(group) });
+      found.push(finding);
     }
     // Sorting is stable, so pack mode keeps the sheet's order, heaviest first.
-    return found.sort((a, b) => b.cost - a.cost).map(({ finding }) => finding);
+    return found.sort((a, b) => (b.evidence.tokensPerUse ?? 0) - (a.evidence.tokensPerUse ?? 0));
   },
 });
