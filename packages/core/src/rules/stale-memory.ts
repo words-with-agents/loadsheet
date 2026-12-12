@@ -1,7 +1,7 @@
 import { STALE_MEMORY_DAYS, type Finding } from "@loadsheet/schema";
 import { staleMemoryFixes } from "../fixes.ts";
-import { byEvidence, memoryFinding, memoryInstalls } from "./memory.ts";
-import { defineRule } from "./rule.ts";
+import { memoryFinding, memoryInstalls } from "./memory.ts";
+import { byEvidence, defineRule } from "./rule.ts";
 
 /**
  * A project's memory folder with at least minFiles memories that look like dated state, a pull

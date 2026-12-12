@@ -1,6 +1,13 @@
 import type { Finding, Id } from "@loadsheet/schema";
 import { bareEntry, installsOf, shortenFixes } from "../fixes.ts";
-import { defineRule, estimateTokens, sum, type Hit, type Install } from "./rule.ts";
+import {
+  defineRule,
+  estimateTokens,
+  sum,
+  whereOfInstalls,
+  type Hit,
+  type InstallHit,
+} from "./rule.ts";
 
 const usesOf = (hits: Hit[]) => sum(hits, ({ line }) => line.use.byModel + line.use.byUser);
 
@@ -8,8 +15,7 @@ const usesOf = (hits: Hit[]) => sum(hits, ({ line }) => line.use.byModel + line.
  * A line of a sheet over maxChars: its installs over it, and the largest of their listing entries.
  * A line with no install, such as one in pack mode, is judged by the line's own characters.
  */
-interface Over extends Hit {
-  installs: Install[];
+interface Over extends InstallHit {
   listed: number;
 }
 
@@ -69,12 +75,7 @@ export const expensiveDescription = defineRule({
         }
       } else {
         // Only the installs over maxChars are where it applies; a line with none holds everywhere.
-        finding.where = group.flatMap(({ sheet, line, installs }) =>
-          (installs.length
-            ? [...new Set(installs.map(({ machine }) => machine))]
-            : line.machines
-          ).map((machine) => ({ machine, harness: sheet.harness })),
-        );
+        finding.where = whereOfInstalls(group);
         finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
         finding.evidence.uses = usesOf(group);
         finding.evidence.tokensPerUse = tokensPerUse(group);

@@ -131,22 +131,24 @@ export interface Hit {
   line: Line;
 }
 
-/** The lines that match, grouped by item id across sheets, in first-seen order. */
-export const hitsByItem = (
+/** The hits a rule judged, grouped by item id across sheets, in first-seen order. */
+export const groupByItem = <H extends Hit>(
   sheets: RuleSheet[],
-  match: (line: Line, sheet: RuleSheet) => boolean,
+  judge: (sheet: RuleSheet, line: Line) => H | undefined,
 ) => {
-  const hits = new Map<Id, Hit[]>();
+  const hits = new Map<Id, H[]>();
   for (const sheet of sheets) {
     for (const line of sheet.lines) {
-      if (!match(line, sheet)) continue;
-      const list = hits.get(line.item) ?? [];
-      list.push({ sheet, line });
-      hits.set(line.item, list);
+      const hit = judge(sheet, line);
+      if (hit) hits.set(line.item, [...(hits.get(line.item) ?? []), hit]);
     }
   }
   return hits;
 };
+
+/** The lines that match, grouped by item id across sheets, in first-seen order. */
+export const hitsByItem = (sheets: RuleSheet[], match: (line: Line, sheet: RuleSheet) => boolean) =>
+  groupByItem(sheets, (sheet, line) => (match(line, sheet) ? { sheet, line } : undefined));
 
 /** Every machine and harness a group of hits holds for. */
 export const whereOf = (hits: Hit[]) =>
@@ -154,16 +156,53 @@ export const whereOf = (hits: Hit[]) =>
     line.machines.map((machine) => ({ machine, harness: sheet.harness })),
   );
 
+/** A line and the installs of it a rule judged; none for a line installed nowhere loadsheet reads. */
+export interface InstallHit extends Hit {
+  installs: Install[];
+}
+
+const machinesOf = ({ line, installs }: InstallHit) =>
+  installs.length ? [...new Set(installs.map(({ machine }) => machine))] : line.machines;
+
+/** Every machine and harness a group holds for: its installs' machines, or a line's own when it has none. */
+export const whereOfInstalls = (group: InstallHit[]) =>
+  group.flatMap((hit) =>
+    machinesOf(hit).map((machine) => ({ machine, harness: hit.sheet.harness })),
+  );
+
+/**
+ * Names where a finding holds, outside pack mode. A line's sessions are over all its machines, so
+ * they are the finding's only when it holds on every one of them.
+ */
+export const placeByInstalls = (
+  mode: RuleContext["mode"],
+  finding: Finding,
+  group: InstallHit[],
+) => {
+  if (mode === "pack") return;
+  finding.where = whereOfInstalls(group);
+  if (group.every((hit) => machinesOf(hit).length === hit.line.machines.length))
+    finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
+};
+
 /** A sum over hits. */
 export const sum = (hits: Hit[], value: (hit: Hit) => number) =>
   hits.reduce((total, hit) => total + value(hit), 0);
+
+/** Findings by id, the tie-break of every rule's order. */
+export const byId = (a: Finding, b: Finding) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Findings by one number of their evidence, most first, then by id. */
+export const byEvidence =
+  (key: string) =>
+  (a: Finding, b: Finding): number =>
+    b.evidence[key]! - a.evidence[key]! || byId(a, b);
 
 const waste = (finding: Finding) =>
   (finding.savesTokens?.value ?? 1) * (finding.evidence.sessions ?? 0);
 
 /** Findings by tokens spent in vain over the window, most first, then by id. */
-export const byWaste = (a: Finding, b: Finding) =>
-  waste(b) - waste(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+export const byWaste = (a: Finding, b: Finding) => waste(b) - waste(a) || byId(a, b);
 
 /** The largest line tokens over hits, as an estimate of what one session pays. */
 export const tokensOf = (hits: Hit[]) => ({

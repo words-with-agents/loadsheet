@@ -1,6 +1,6 @@
 import type { Finding, Id } from "@loadsheet/schema";
 import { installsOf } from "../fixes.ts";
-import { defineRule, type RuleSheet } from "./rule.ts";
+import { byId, defineRule, type RuleSheet } from "./rule.ts";
 
 interface Heavy {
   sheet: RuleSheet;
@@ -78,11 +78,7 @@ export const heavySkill = defineRule({
       findings.push({ finding, weight });
     }
     return findings
-      .sort(
-        (a, b) =>
-          b.weight - a.weight ||
-          (a.finding.id < b.finding.id ? -1 : +(a.finding.id > b.finding.id)),
-      )
+      .sort((a, b) => b.weight - a.weight || byId(a.finding, b.finding))
       .map(({ finding }) => finding);
   },
 });
