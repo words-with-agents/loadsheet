@@ -21,16 +21,12 @@ interface Over extends InstallHit {
   listed: number;
 }
 
-/** The largest effective listing, if usage from every machine belongs to an over-limit copy. */
-const listingForUsage = ({ sheet, line, installs, listed }: Over, maxChars: number) => {
-  if (!installs.length) return listed;
-  const effective = effectiveSkillInstalls(sheet, line);
-  if (
-    effective.length !== line.machines.length ||
-    effective.some(({ item }) => item.chars.listed <= maxChars)
-  )
-    return;
-  return Math.max(...effective.map(({ item }) => item.chars.listed));
+const effectiveListing = ({ sheet, line, installs, listed }: Over, maxChars: number) => {
+  if (!installs.length) return { listed, everyMachine: true };
+  const over = effectiveSkillInstalls(sheet, line)
+    .map(({ item }) => item.chars.listed)
+    .filter((chars) => chars > maxChars);
+  return { listed: Math.max(0, ...over), everyMachine: over.length === line.machines.length };
 };
 
 /**
@@ -64,9 +60,9 @@ export const expensiveDescription = defineRule({
         item,
         where: [],
         evidence: { listedChars, maxChars: options.maxChars },
-        savesTokens: { value: estimateTokens(listedChars - options.maxChars), basis: "estimated" },
         fixes: [],
       };
+      let savingsChars = listedChars;
       if (mode === "pack") {
         // In pack mode the change goes to the pack's source, so it names no machine.
         const path = group[0]!.line.path;
@@ -77,19 +73,26 @@ export const expensiveDescription = defineRule({
         }
       } else {
         placeByInstalls(mode, finding, group);
+        const effective = group.map((hit) => ({
+          ...hit,
+          ...effectiveListing(hit, options.maxChars),
+        }));
+        savingsChars = Math.max(...effective.map(({ listed }) => listed));
         if (finding.evidence.sessions !== undefined) {
-          const priced = group.flatMap((hit) => {
-            const listed = listingForUsage(hit, options.maxChars);
-            return listed === undefined ? [] : [{ ...hit, listed }];
-          });
-          if (priced.length !== group.length) delete finding.evidence.sessions;
+          if (!effective.every(({ everyMachine }) => everyMachine))
+            delete finding.evidence.sessions;
           else {
-            finding.evidence.uses = usesOf(priced);
-            finding.evidence.tokensPerUse = tokensPerUse(priced, finding.evidence.uses);
+            finding.evidence.uses = usesOf(effective);
+            finding.evidence.tokensPerUse = tokensPerUse(effective, finding.evidence.uses);
           }
         }
         finding.fixes = shortenFixes(group);
       }
+      if (savingsChars > options.maxChars)
+        finding.savesTokens = {
+          value: estimateTokens(savingsChars - options.maxChars),
+          basis: "estimated",
+        };
       found.push(finding);
     }
     // Sorting is stable, so pack mode keeps the sheet's order, heaviest first.
