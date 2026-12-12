@@ -871,6 +871,47 @@ describe("expensive-description", () => {
     expect(findings[0]!.evidence.tokensPerUse).toBe(1040);
   });
 
+  it.each([
+    ["shadowed long command", "commands/deploy.md", 20, 400, {}],
+    ["ambiguous copies", "skills/another-deploy", 20, 400, {}],
+    [
+      "long skill over a longer command",
+      "commands/deploy.md",
+      400,
+      800,
+      {
+        sessions: 30,
+        uses: 1,
+        tokensPerUse: 3000,
+      },
+    ],
+  ] as const)("attributes listing usage for %s", (_, other, listed, otherListed, usage) => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          items: [
+            skill("deploy", { path: "~/.claude/skills/deploy", chars: { listed, body: 0 } }),
+            skill("deploy", {
+              path: `~/.claude/${other}`,
+              chars: { listed: otherListed, body: 0 },
+            }),
+          ],
+          cells: [cell("deploy", 30, { byModel: 1 })],
+        }),
+      ],
+      "expensive-description",
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.where).toEqual([{ machine: "laptop", harness: "claude-code" }]);
+    expect(findings[0]!.evidence).toEqual({ listedChars: otherListed, maxChars: 300, ...usage });
+    expect(findings[0]!.fixes).toContainEqual(
+      expect.objectContaining({
+        action: "shorten",
+        path: `~/.claude/${other.endsWith(".md") ? other : `${other}/SKILL.md`}`,
+      }),
+    );
+  });
+
   it("orders by listing tokens per use, and shortens the SKILL.md on each machine", () => {
     const items = [
       skill("often", { chars: { listed: 800, body: 0 } }),

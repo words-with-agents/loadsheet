@@ -2,6 +2,7 @@ import type { Finding } from "@loadsheet/schema";
 import { bareEntry, shortenFixes } from "../fixes.ts";
 import {
   defineRule,
+  effectiveSkillInstalls,
   estimateTokens,
   sum,
   overListedLimit,
@@ -19,6 +20,18 @@ const usesOf = (hits: Hit[]) => sum(hits, ({ line }) => line.use.byModel + line.
 interface Over extends InstallHit {
   listed: number;
 }
+
+/** The largest effective listing, if usage from every machine belongs to an over-limit copy. */
+const listingForUsage = ({ sheet, line, installs, listed }: Over, maxChars: number) => {
+  if (!installs.length) return listed;
+  const effective = effectiveSkillInstalls(sheet, line);
+  if (
+    effective.length !== line.machines.length ||
+    effective.some(({ item }) => item.chars.listed <= maxChars)
+  )
+    return;
+  return Math.max(...effective.map(({ item }) => item.chars.listed));
+};
 
 /**
  * Listing tokens paid per use: what every session that listed it paid, the full entry or, listed
@@ -65,8 +78,15 @@ export const expensiveDescription = defineRule({
       } else {
         placeByInstalls(mode, finding, group);
         if (finding.evidence.sessions !== undefined) {
-          finding.evidence.uses = usesOf(group);
-          finding.evidence.tokensPerUse = tokensPerUse(group, finding.evidence.uses);
+          const priced = group.flatMap((hit) => {
+            const listed = listingForUsage(hit, options.maxChars);
+            return listed === undefined ? [] : [{ ...hit, listed }];
+          });
+          if (priced.length !== group.length) delete finding.evidence.sessions;
+          else {
+            finding.evidence.uses = usesOf(priced);
+            finding.evidence.tokensPerUse = tokensPerUse(priced, finding.evidence.uses);
+          }
         }
         finding.fixes = shortenFixes(group);
       }

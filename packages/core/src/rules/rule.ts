@@ -162,6 +162,28 @@ export interface InstallHit extends Hit {
   installs: Install[];
 }
 
+/** The skill copy on each machine where its usage can be attributed to one install. */
+export const effectiveSkillInstalls = (sheet: RuleSheet, line: Line) => {
+  const machines = new Map<string, Install[]>();
+  for (const install of installsOf(sheet, line)) {
+    const copies = machines.get(install.machine) ?? [];
+    copies.push(install);
+    machines.set(install.machine, copies);
+  }
+  return [...machines.values()].flatMap((copies) => {
+    if (sheet.harness === "claude-code") {
+      const paths = new Set(copies.map(({ item }) => item.path));
+      copies = copies.filter(({ item }) => {
+        const command = /^(.*\/)?commands\/(.+)\.md$/u.exec(item.path);
+        if (!command) return true;
+        const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
+        return !paths.has(skill) && !paths.has(`${skill}/SKILL.md`);
+      });
+    }
+    return copies.length === 1 ? copies : [];
+  });
+};
+
 /** Group the installs over the limit, using the line's own size when it has no install. */
 export const overListedLimit = (
   sheets: RuleSheet[],
