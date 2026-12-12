@@ -10,8 +10,11 @@ export interface Keep {
   inRange: (day: Day) => boolean;
 }
 
-/** The subagent types and openers a Tally's usage names, by harness, thread and subagent. */
-const agentNames = (tally: TallyPart["tally"]) => {
+/**
+ * The thread columns of a row: main or subagent, and the subagent's type and opener as the Tally's
+ * usage names them.
+ */
+const threadColumns = (tally: TallyPart["tally"]) => {
   const types = new Map(
     (tally.usage?.agents ?? []).map((each) => [
       [each.harness, each.id, each.agent].join(" "),
@@ -24,19 +27,26 @@ const agentNames = (tally: TallyPart["tally"]) => {
       each.parent,
     ]),
   );
-  return { types, openers };
+  return (harness: string, id: string, agent: string | null) => {
+    const key = [harness, id, agent].join(" ");
+    return {
+      thread: agent === null ? ("main" as const) : ("subagent" as const),
+      id,
+      agent,
+      agentType: types.get(key) ?? null,
+      parent: openers.get(key) ?? null,
+    };
+  };
 };
 
 /** Add one row per run in the harness's spend, with the agent type and opener its usage names. */
 export const addRuns = (tables: QueryTables, tally: TallyPart["tally"], keep: Keep) => {
-  const { types, openers } = agentNames(tally);
+  const columnsOf = threadColumns(tally);
   for (const cell of tally.spend ?? []) {
     if (!keep.wanted(cell.harness)) continue;
-    const { via, project, id, model } = cell;
+    const { via, project, model } = cell;
     const agent = cell.agent ?? null;
-    const key = [cell.harness, id, agent].join(" ");
-    const agentType = types.get(key) ?? null;
-    const parent = openers.get(key) ?? null;
+    const thread = columnsOf(cell.harness, cell.id, agent);
     for (let index = 0; index + 5 < cell.runs.length; index += 6) {
       const [first, last, requests, tokens, context, since] = cell.runs.slice(index, index + 6);
       const day = new Date(first! * 1000).toISOString().slice(0, 10);
@@ -46,11 +56,7 @@ export const addRuns = (tables: QueryTables, tally: TallyPart["tally"], keep: Ke
         harness: cell.harness,
         via,
         project,
-        thread: agent === null ? "main" : "subagent",
-        id,
-        agent,
-        agentType,
-        parent,
+        ...thread,
         model,
         first: first!,
         last: last!,
@@ -65,21 +71,15 @@ export const addRuns = (tables: QueryTables, tally: TallyPart["tally"], keep: Ke
 
 /** The thread token, thread tool and title rows of one harness's Tally, added to `tables`. */
 export const addThreads = (tables: QueryTables, tally: TallyPart["tally"], keep: Keep) => {
-  const { types, openers } = agentNames(tally);
+  const columnsOf = threadColumns(tally);
   for (const cell of tally.threadTokens ?? []) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
-    const agent = cell.agent ?? null;
-    const key = [cell.harness, cell.id, agent].join(" ");
     tables.threadTokens.push({
       day: cell.day,
       harness: cell.harness,
       via: cell.via,
       project: cell.project,
-      thread: agent === null ? "main" : "subagent",
-      id: cell.id,
-      agent,
-      agentType: types.get(key) ?? null,
-      parent: openers.get(key) ?? null,
+      ...columnsOf(cell.harness, cell.id, cell.agent ?? null),
       model: cell.model,
       requests: cell.requests,
       input: cell.input,
