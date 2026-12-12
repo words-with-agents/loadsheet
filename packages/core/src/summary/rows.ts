@@ -115,7 +115,15 @@ export const exactSavings = (
   sheet: Sheet,
   options?: DescriptionSavingsOptions,
 ) => {
-  const edits = findings.flatMap((finding) => fixesFor(finding, sheet.harness));
+  const edits = findings.flatMap((finding) =>
+    fixesFor(finding, sheet.harness).filter(
+      (edit) =>
+        !options?.everyInstall ||
+        finding.where.some(
+          ({ machine, harness }) => machine === edit.machine && harness === sheet.harness,
+        ),
+    ),
+  );
   const descriptions = findings.filter((finding) => finding.rule === "expensive-description");
   const other = findings.filter((finding) => finding.rule !== "expensive-description");
   return unionSavings(

@@ -170,7 +170,12 @@ export interface DescriptionSavingsOptions {
   everyInstall?: boolean;
 }
 
-const minimumShortening = (line: Line | undefined, edits: Fix[], maxChars: number | undefined) => {
+const minimumListingSavings = (
+  line: Line | undefined,
+  shortening: Fix[],
+  edits: Fix[],
+  maxChars: number | undefined,
+) => {
   if (!line || maxChars === undefined) return 0;
   const listings =
     line.listings ??
@@ -183,11 +188,14 @@ const minimumShortening = (line: Line | undefined, edits: Fix[], maxChars: numbe
   )
     return 0;
   return Math.min(
-    ...listings.map(({ machine, path, listed }) =>
-      edits.some((edit) => edit.machine === machine && edit.path === skillFile(path))
+    ...listings.map(({ machine, path, listed }) => {
+      const target = { machine, path: skillFile(path) };
+      if (edits.some((edit) => removesListing(edit, target, line.item)))
+        return Math.min(line.tokens.value, estimateTokens(listed));
+      return shortening.some((edit) => edit.machine === machine && edit.path === target.path)
         ? estimateTokens(Math.max(0, listed - maxChars))
-        : 0,
-    ),
+        : 0;
+    }),
   );
 };
 
@@ -212,9 +220,10 @@ export const survivingDescriptions = (
     if (!remaining.length) return [];
     if (everyInstall) {
       const [line] = linesOf(finding, sheet);
-      const value = minimumShortening(
+      const value = minimumListingSavings(
         line,
         remaining,
+        edits,
         finding.evidence.maxChars ?? maxCharsFallback,
       );
       return [{ ...finding, savesTokens: { value, basis: "estimated" as const } }];

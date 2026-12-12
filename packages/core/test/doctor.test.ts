@@ -223,6 +223,37 @@ describe("doctorSummary", () => {
     },
   );
 
+  it("combines removal and shortening before taking the smallest install saving", () => {
+    const input = report();
+    input.mode = "fleet";
+    const first = input.machines[0]!.name;
+    const second = "second";
+    const secondPath = "/other/.claude/skills/a";
+    input.machines.push({ name: second, reachable: true });
+    const skill = input.sheet[0]!.lines[0]!;
+    skill.machines.push(second);
+    skill.chars.listed = 800;
+    skill.tokens.value = 200;
+    skill.listings = [
+      { machine: first, path: project, scope: "project", listed: 200 },
+      { machine: second, path: secondPath, scope: "project", listed: 800 },
+    ];
+    input.findings = [
+      finding("harness-mismatch", skill.item, [fix(project)]),
+      finding(
+        "expensive-description",
+        skill.item,
+        [{ machine: second, path: `${secondPath}/SKILL.md`, action: "shorten" }],
+        {
+          level: "fix",
+          where: [{ machine: second, harness: "claude-code" }],
+          evidence: { maxChars: 300, listedChars: 800 },
+        },
+      ),
+    ];
+    expect(doctorSummary(input).savings.tokensPerChat).toBe(50);
+  });
+
   it("counts installed harnesses separately from coverage of missing ones", () => {
     const input = report();
     input.coverage.push({ ...input.coverage[0]!, harness: "codex", installed: false });
