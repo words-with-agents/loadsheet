@@ -165,12 +165,38 @@ const removesMeasuredListing = (line: Line, edits: Fix[]) => {
   );
 };
 
+export interface DescriptionSavingsOptions {
+  maxCharsFallback?: number;
+  everyInstall?: boolean;
+}
+
+const minimumShortening = (line: Line | undefined, edits: Fix[], maxChars: number | undefined) => {
+  if (!line || maxChars === undefined) return 0;
+  const listings =
+    line.listings ??
+    (line.path !== undefined && line.machines.length === 1
+      ? [{ machine: line.machines[0]!, path: line.path, listed: line.chars.listed }]
+      : []);
+  if (
+    !listings.length ||
+    line.machines.some((machine) => !listings.some((listing) => listing.machine === machine))
+  )
+    return 0;
+  return Math.min(
+    ...listings.map(({ machine, path, listed }) =>
+      edits.some((edit) => edit.machine === machine && edit.path === skillFile(path))
+        ? estimateTokens(Math.max(0, listed - maxChars))
+        : 0,
+    ),
+  );
+};
+
 /** Scope shortening to surviving installs and use the sheet's size only for its own file. */
 export const survivingDescriptions = (
   findings: Finding[],
   edits: Fix[],
   sheet: Sheet,
-  maxCharsFallback?: number,
+  { maxCharsFallback, everyInstall }: DescriptionSavingsOptions = {},
 ) =>
   findings.flatMap((finding) => {
     const { harness } = sheet;
@@ -184,6 +210,15 @@ export const survivingDescriptions = (
       (target) => !edits.some((edit) => removesListing(edit, target, finding.item)),
     );
     if (!remaining.length) return [];
+    if (everyInstall) {
+      const [line] = linesOf(finding, sheet);
+      const value = minimumShortening(
+        line,
+        remaining,
+        finding.evidence.maxChars ?? maxCharsFallback,
+      );
+      return [{ ...finding, savesTokens: { value, basis: "estimated" as const } }];
+    }
     if (
       maxCharsFallback === undefined &&
       remaining.length === finding.fixes.length &&

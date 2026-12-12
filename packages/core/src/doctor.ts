@@ -135,6 +135,7 @@ export const doctorSummary = (
           (finding) => concerns(finding, one) && fixesFor(finding, one.harness).length > 0,
         ),
         one,
+        { everyInstall: true },
       ),
     ),
   );

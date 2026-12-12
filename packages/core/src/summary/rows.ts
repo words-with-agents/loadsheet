@@ -12,6 +12,7 @@ import {
   survivingDescriptions,
   tally,
   unionSavings,
+  type DescriptionSavingsOptions,
 } from "./savings.ts";
 
 export interface Row {
@@ -109,12 +110,16 @@ const namesOf = (finding: Finding, sheet: Sheet) =>
     .flatMap((line) => [line.ref.name, line.ref.name.split(":").pop()!])
     .sort((a, b) => b.length - a.length);
 
-export const exactSavings = (findings: Finding[], sheet: Sheet, maxCharsFallback?: number) => {
+export const exactSavings = (
+  findings: Finding[],
+  sheet: Sheet,
+  options?: DescriptionSavingsOptions,
+) => {
   const edits = findings.flatMap((finding) => fixesFor(finding, sheet.harness));
   const descriptions = findings.filter((finding) => finding.rule === "expensive-description");
   const other = findings.filter((finding) => finding.rule !== "expensive-description");
   return unionSavings(
-    [...other, ...survivingDescriptions(descriptions, edits, sheet, maxCharsFallback)],
+    [...other, ...survivingDescriptions(descriptions, edits, sheet, options)],
     sheet,
     { exactRemovals: true },
   ).tokensPerChat;
@@ -178,7 +183,7 @@ export const setupMonth = (report: Report, sheet: Sheet, findings: Finding[], ex
       return [{ ...finding, ...savings, where, fixes }];
     });
     const saves = exact
-      ? exactSavings(applicable, scoped, maxChars)
+      ? exactSavings(applicable, scoped, { maxCharsFallback: maxChars })
       : tally(applicable, scoped).saves;
     return total + sessions * saves;
   }, 0);

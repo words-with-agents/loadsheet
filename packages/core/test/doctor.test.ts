@@ -181,6 +181,48 @@ describe("doctorSummary", () => {
     expect(doctorSummary(input).savings.tokensPerChat).toBe(0);
   });
 
+  it.each([
+    { firstListed: 20, tokens: 0 },
+    { firstListed: 500, tokens: 50 },
+  ])(
+    "uses the smallest shortening saving ($firstListed chars on the first install)",
+    ({ firstListed, tokens }) => {
+      const input = report();
+      input.mode = "fleet";
+      const first = `${SECRET}-box`;
+      const second = "second";
+      input.machines.push({ name: second, reachable: true });
+      const secondPath = "/other/.claude/skills/a";
+      const line = input.sheet[0]!.lines[0]!;
+      line.machines = [first, second];
+      line.chars.listed = 800;
+      line.tokens.value = 200;
+      line.listings = [
+        { machine: first, path: project, scope: "project", listed: firstListed },
+        { machine: second, path: secondPath, scope: "project", listed: 800 },
+      ];
+      const affected = line.listings.filter(({ listed }) => listed > 300);
+      input.findings = [
+        finding(
+          "expensive-description",
+          line.item,
+          affected.map(({ machine, path }) => ({
+            machine,
+            path: `${path}/SKILL.md`,
+            action: "shorten",
+          })),
+          {
+            level: "fix",
+            where: affected.map(({ machine }) => ({ machine, harness: "claude-code" })),
+            evidence: { maxChars: 300, listedChars: 800 },
+            savesTokens: { value: 125, basis: "estimated" },
+          },
+        ),
+      ];
+      expect(doctorSummary(input).savings.tokensPerChat).toBe(tokens);
+    },
+  );
+
   it("counts installed harnesses separately from coverage of missing ones", () => {
     const input = report();
     input.coverage.push({ ...input.coverage[0]!, harness: "codex", installed: false });
