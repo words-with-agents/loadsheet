@@ -16,6 +16,7 @@
   "type": "module",
   "exports": {
     ".": "./dist/index.mjs",
+    "./doctor": "./dist/doctor.mjs",
     "./package.json": "./package.json"
   },
   "publishConfig": {
