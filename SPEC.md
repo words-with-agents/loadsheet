@@ -149,6 +149,8 @@ Three entries:
 
 ### `@loadsheet/harnesses` (`packages/harnesses`)
 
+`@loadsheet/harnesses/codex-models` resolves one catalog entry and local overrides into token budgets and model defaults in memory. It reads no files.
+
 One adapter per coding agent, listed in `harnesses` in `src/index.ts`. An adapter is a `Harness`: its `signals` grades, `inventory(files)` for packs, and an optional `machine` reader.
 
 - `claude-code` and `codex` read transcripts. Each has a `*-transcripts.ts` file with its `TranscriptFormat`, and a listing file that knows how the harness turns an entry into characters in the context. Both emit usage Facts: Claude Code dedups a message id against the line before it in the same file and counts each subagent file as its own conversation; Codex takes the deltas of its cumulative totals and skips a fork's copied history. Codex also reads its state database (`codex-state.ts`) for threads whose rollouts are gone. Their machine readers also return `settings` (`settings.json` and the environment; `config.toml`), and Claude Code's returns `projects` hints.

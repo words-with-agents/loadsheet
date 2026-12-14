@@ -17,6 +17,7 @@
   "exports": {
     ".": "./dist/index.mjs",
     "./locations": "./dist/locations.mjs",
+    "./codex-models": "./dist/codex-models.mjs",
     "./messages": "./dist/messages.mjs",
     "./sessions": "./dist/sessions.mjs",
     "./package.json": "./package.json"
