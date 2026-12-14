@@ -298,6 +298,8 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
   // The user guide Grok installs with itself (1.0.92), `~/.grok/docs/user-guide/`: `05-configuration.md`
   // (`GROK_HOME`), `08-skills.md`, `12-project-rules.md`, `07-mcp-servers.md`, `10-hooks.md`. The
   // `[compat.claude]` and `[compat.cursor]` cells, on by default, add Claude's and Cursor's folders.
+  // Memory: `13-memory.md` (1.0.100), a global scope and one scope per repository, each with a
+  // generated `MEMORY.md` index loaded at session start.
   grok: (place) => {
     const home = envDir(place, "GROK_HOME") ?? `${userOf(place)}/.grok`;
     const user = userOf(place);
@@ -311,6 +313,10 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
           ...named(`${user}/.claude`),
           ...named(`${user}/.cursor`),
         ],
+      },
+      memory: {
+        dirs: [`${home}/memory-v2/global`, `${home}/memory-v2/workspaces/*`],
+        index: "MEMORY.md",
       },
       rules: [`${home}/rules`, `${user}/.claude/rules`, `${user}/.cursor/rules`],
       subagents: { dir: `${home}/agents` },
@@ -339,7 +345,8 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
   // replaces the home folder, `.gemini` and `.agents/skills` included), `docs/cli/gemini-md.md`,
   // `docs/core/subagents.md`, `docs/cli/custom-commands.md`, `docs/tools/mcp-server.md` and
   // `docs/hooks/`. settings.json is read through strip-json-comments, so it is JSONC. Memory:
-  // `docs/tools/memory.md` (`save_memory` keeps cross-project memories in the global GEMINI.md) and
+  // `docs/tools/memory.md` (the agent edits the memory files itself: cross-project preferences go in
+  // the global GEMINI.md, private project notes in the project's memory folder) and
   // `packages/core/src/config/storage.ts` (`getProjectMemoryDir`, `tmp/<project>/memory`).
   "gemini-cli": (place) => {
     const base = geminiBase(place);

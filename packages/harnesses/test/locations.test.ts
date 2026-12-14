@@ -194,6 +194,10 @@ describe("memory", () => {
         dirs: ["/home/u/.codex/memories", "/home/u/.codex/memories_v2"],
         index: "memory_summary.md",
       },
+      grok: {
+        dirs: ["/home/u/.grok/memory-v2/global", "/home/u/.grok/memory-v2/workspaces/*"],
+        index: "MEMORY.md",
+      },
       "gemini-cli": {
         dirs: ["/home/u/.gemini/tmp/*/memory"],
         index: "MEMORY.md",
@@ -207,11 +211,15 @@ describe("memory", () => {
     });
   });
 
-  it("moves memory with CLAUDE_CONFIG_DIR, CODEX_HOME and GEMINI_CLI_HOME", () => {
+  it("moves memory with CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME and GEMINI_CLI_HOME", () => {
     expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/x/claude" }).memory?.dirs).toEqual([
       "/x/claude/projects/*/memory",
     ]);
     expect(at("codex", { CODEX_HOME: "/x/codex" }).memory?.dirs[0]).toBe("/x/codex/memories");
+    expect(at("grok", { GROK_HOME: "/x/grok" }).memory?.dirs).toEqual([
+      "/x/grok/memory-v2/global",
+      "/x/grok/memory-v2/workspaces/*",
+    ]);
     expect(at("gemini-cli", { GEMINI_CLI_HOME: "/x/g" }).memory?.dirs).toEqual([
       "/x/g/.gemini/tmp/*/memory",
     ]);
