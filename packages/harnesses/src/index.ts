@@ -52,6 +52,7 @@ export {
   type HooksCell,
   type InstructionFiles,
   type McpCell,
+  type MemoryCell,
 } from "./locations.ts";
 export { kiro } from "./kiro.ts";
 export { windsurf } from "./windsurf.ts";
