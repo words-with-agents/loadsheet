@@ -259,15 +259,11 @@ describe("the one prompt for the selected agent's report", () => {
   const entries = body.split(/\n(?=\d+\. )/u);
 
   it("asks for a grouped, keep-skip-change round before it changes anything", () => {
-    expect(head.split("\n")[0]).toMatch(/^loadsheet found \d+ fixes? in my agent setup\./u);
-    const steps = head.split("\n").filter((line) => /^\d\. /u.test(line));
-    expect(steps).toHaveLength(4);
-    expect(steps[1]).toContain("recommend");
-    expect(steps[1]).toContain("every action and its target");
-    expect(steps[1]).toContain("dependent edits");
-    expect(steps[2]).toMatch(/keep, skip or change/u);
-    expect(steps[3]).toMatch(/Apply only what I accepted/u);
-    expect(steps[3]).toContain("approval");
+    expect(head.trim().split("\n")).toHaveLength(1);
+    expect(head).toMatch(/\d+ fixes? from loadsheet/u);
+    expect(head).toContain("up to five keep, skip or change questions");
+    expect(head).toContain("dependent edits together");
+    expect(head).toContain("Show each target and apply only approved changes at their source");
   });
 
   it("lists every finding with its what, why and recommended fix", () => {
@@ -287,11 +283,6 @@ describe("the one prompt for the selected agent's report", () => {
     expect(entry).toContain(
       `saves about ${unused.savesTokens!.value.toLocaleString("en-US")} tokens`,
     );
-  });
-
-  it("tells the agent to change an installer-managed skill in its source", () => {
-    expect(head).toMatch(/installer manages/u);
-    expect(head).toMatch(/source/u);
   });
 
   it("leads each fix with its machine when the finding holds on several", () => {
