@@ -59,7 +59,6 @@ const currentMemoryFolder = ({ cwd, gitMainWorktree, gitWorktree, env }: Place) 
 
 export const claudeSources = (place: Place): string[] => {
   const at = agentLocations(HARNESS, place);
-  const config = at.home;
   return [
     at.instructions!.file,
     ...at.rules!,
@@ -70,7 +69,7 @@ export const claudeSources = (place: Place): string[] => {
     `${at.home}/plugins/installed_plugins.json`,
     `${at.home}/plugins/cache`,
     // Each project's auto memory folder, a `*` that kit expands to every project.
-    `${config}/projects/*/memory`,
+    ...at.memory!.dirs,
     ...projectSettingsPaths(place),
     ...at.mcp!.files,
     skillsLockPath(trimSlash(place.home), place.env),

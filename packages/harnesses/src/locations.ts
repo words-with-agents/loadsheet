@@ -1,5 +1,5 @@
 // Where each coding agent keeps what it reads at user level: its config folder, instruction files,
-// subagents, commands, skills, MCP servers and hooks. loadsheet's readers (the adapters in this
+// memory, subagents, commands, skills, MCP servers and hooks. loadsheet's readers (the adapters in this
 // package) and fleetrc's writers both take their paths from this one table, so the two never
 // disagree about where an agent looks. Pure string work on a Place, with no imports at run time, so
 // it runs in the browser and fleetrc bundles it without the adapters (`@loadsheet/harnesses/locations`).
@@ -114,6 +114,19 @@ export type HooksCell =
       readonly prefix: string;
     };
 
+/**
+ * Notes the agent writes for itself and reads back in later sessions. An agent without a cell keeps
+ * none on disk, or its docs do not say where.
+ */
+export interface MemoryCell {
+  /** The folders that hold it. A `*` segment stands for each project, where it keeps one per project. */
+  readonly dirs: readonly string[];
+  /** The file in each folder that loads at the start of a session; the others are read on demand. */
+  readonly index?: string;
+  /** Whether it also appends memories to its own instruction file (Gemini CLI's global ones). */
+  readonly inInstructions?: true;
+}
+
 /** What the agent reads from a project folder, as paths relative to the project's root. */
 export interface ProjectLocations {
   /** Candidate instruction files, its own first; selection and precedence depend on the agent. */
@@ -128,6 +141,7 @@ export interface AgentLocations {
   /** The agent's config folder, after the environment variables the agent itself reads to move it. */
   readonly home: string;
   readonly instructions?: InstructionFiles;
+  readonly memory?: MemoryCell;
   /** Folders whose `.md` files the agent loads as instructions, such as Claude Code's `rules`. */
   readonly rules?: readonly string[];
   readonly subagents?: Folders;
@@ -234,6 +248,8 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
     return {
       home,
       instructions: { file: `${home}/CLAUDE.md` },
+      // Auto memory, one folder per git repository; the `autoMemoryDirectory` setting moves it.
+      memory: { dirs: [`${home}/projects/*/memory`], index: "MEMORY.md" },
       rules: [`${home}/rules`],
       // Read recursively; a command in a subfolder is `/folder:name`.
       subagents: { dir: `${home}/agents` },
@@ -262,12 +278,15 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
 
   // https://developers.openai.com/codex: `AGENTS.override.md` is read in place of `AGENTS.md`;
   // `~/.agents/skills` is the user's skills folder, `$CODEX_HOME/skills` the deprecated one Codex
-  // still reads; `[mcp_servers.<name>]` in config.toml; hooks.json beside it.
+  // still reads; `[mcp_servers.<name>]` in config.toml; hooks.json beside it. Memories: openai/codex
+  // `codex-rs/protocol/src/memory_version.rs` (`memories`, then `memories_v2`) and
+  // `codex-rs/ext/memories/src/prompts.rs`, which loads `memory_summary.md`.
   codex: (place) => {
     const home = codexHome(place);
     return {
       home,
       instructions: { file: `${home}/AGENTS.md`, overrides: [`${home}/AGENTS.override.md`] },
+      memory: { dirs: [`${home}/memories`, `${home}/memories_v2`], index: "memory_summary.md" },
       subagents: { dir: `${home}/agents` },
       skills: { dir: `${userOf(place)}/.agents/skills`, also: [`${home}/skills`] },
       mcp: { files: [`${home}/config.toml`], format: "toml", key: ["mcp_servers"] },
@@ -319,13 +338,16 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
   // https://github.com/google-gemini/gemini-cli: `packages/core/src/utils/paths.ts` (`GEMINI_CLI_HOME`
   // replaces the home folder, `.gemini` and `.agents/skills` included), `docs/cli/gemini-md.md`,
   // `docs/core/subagents.md`, `docs/cli/custom-commands.md`, `docs/tools/mcp-server.md` and
-  // `docs/hooks/`. settings.json is read through strip-json-comments, so it is JSONC.
+  // `docs/hooks/`. settings.json is read through strip-json-comments, so it is JSONC. Memory:
+  // `docs/tools/memory.md` (`save_memory` keeps cross-project memories in the global GEMINI.md) and
+  // `packages/core/src/config/storage.ts` (`getProjectMemoryDir`, `tmp/<project>/memory`).
   "gemini-cli": (place) => {
     const base = geminiBase(place);
     const home = `${base}/.gemini`;
     return {
       home,
       instructions: { file: `${home}/GEMINI.md` },
+      memory: { dirs: [`${home}/tmp/*/memory`], index: "MEMORY.md", inInstructions: true },
       subagents: { dir: `${home}/agents` },
       commands: { dir: `${home}/commands` },
       skills: { dir: `${home}/skills`, also: [`${base}/.agents/skills`] },
@@ -421,6 +443,9 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
   // microsoft/vscode, `promptFileLocations.ts` and `promptsServiceImpl.ts`: the default folders of
   // skills, instructions and agents, each a `chat.*Locations` setting can turn off, under the
   // literal `~/.copilot` and `~/.claude`; the default profile's `mcp.json` in the user data folder.
+  // The memory tool's `/memories/` (`extensions/copilot/src/extension/tools/node/memoryTool.tsx`):
+  // `memory-tool/memories` in the extension's global storage. Its repo memories sit in per-workspace
+  // storage, which no user-level path names.
   "copilot-chat": (place) => {
     const user = vscodeUser(place);
     return {
@@ -428,6 +453,11 @@ const TABLE: { readonly [Id in AgentId]: (place: Place) => AgentLocations } = {
       instructions: {
         file: `${user}/.copilot/copilot-instructions.md`,
         also: [`${user}/.claude/CLAUDE.md`],
+      },
+      memory: {
+        dirs: vscodeDataDirs(place).map(
+          (dir) => `${dir}/User/globalStorage/github.copilot-chat/memory-tool/memories`,
+        ),
       },
       rules: [`${user}/.copilot/instructions`, `${user}/.claude/rules`],
       subagents: { dir: `${user}/.copilot/agents`, also: [`${user}/.claude/agents`] },

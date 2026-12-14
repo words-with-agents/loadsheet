@@ -9,6 +9,7 @@ import {
   agentOfHarness,
   type AgentId,
   type AgentLocations,
+  vscodeDataDirs,
 } from "../src/locations.ts";
 
 const home = "/home/u";
@@ -176,6 +177,44 @@ describe("instruction files", () => {
 
   it("has OpenCode fall back to ~/.claude/CLAUDE.md", () => {
     expect(at("opencode").instructions?.fallbacks).toEqual(["/home/u/.claude/CLAUDE.md"]);
+  });
+});
+
+describe("memory", () => {
+  it("lists where each agent keeps the memory it writes for itself, and no cell where it keeps none", () => {
+    const memory = Object.fromEntries(
+      AGENT_IDS.flatMap((id) => {
+        const cell = at(id).memory;
+        return cell ? [[id, cell]] : [];
+      }),
+    );
+    expect(memory).toEqual({
+      "claude-code": { dirs: ["/home/u/.claude/projects/*/memory"], index: "MEMORY.md" },
+      codex: {
+        dirs: ["/home/u/.codex/memories", "/home/u/.codex/memories_v2"],
+        index: "memory_summary.md",
+      },
+      "gemini-cli": {
+        dirs: ["/home/u/.gemini/tmp/*/memory"],
+        index: "MEMORY.md",
+        inInstructions: true,
+      },
+      "copilot-chat": {
+        dirs: vscodeDataDirs({ home, env: {} }).map(
+          (dir) => `${dir}/User/globalStorage/github.copilot-chat/memory-tool/memories`,
+        ),
+      },
+    });
+  });
+
+  it("moves memory with CLAUDE_CONFIG_DIR, CODEX_HOME and GEMINI_CLI_HOME", () => {
+    expect(at("claude-code", { CLAUDE_CONFIG_DIR: "/x/claude" }).memory?.dirs).toEqual([
+      "/x/claude/projects/*/memory",
+    ]);
+    expect(at("codex", { CODEX_HOME: "/x/codex" }).memory?.dirs[0]).toBe("/x/codex/memories");
+    expect(at("gemini-cli", { GEMINI_CLI_HOME: "/x/g" }).memory?.dirs).toEqual([
+      "/x/g/.gemini/tmp/*/memory",
+    ]);
   });
 });
 
