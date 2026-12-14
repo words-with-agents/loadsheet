@@ -1,3 +1,5 @@
+import type { CodexConfig } from "./codex-toml.ts";
+
 interface CodexModel {
   context_window?: number | null;
   max_context_window?: number | null;
@@ -17,6 +19,19 @@ interface CodexOverrides {
   model_verbosity?: string;
 }
 
+export function codexConfigOverrides(
+  config: Pick<
+    CodexConfig,
+    "modelContextWindow" | "autoCompactTokenLimit" | "toolOutputTokenLimit"
+  >,
+): CodexOverrides {
+  return {
+    model_context_window: config.modelContextWindow,
+    model_auto_compact_token_limit: config.autoCompactTokenLimit,
+    tool_output_token_limit: config.toolOutputTokenLimit,
+  };
+}
+
 // Codex applies config overrides before ModelInfo::usable_context_window and auto_compact_token_limit.
 export function codexModelSettings(model: CodexModel, config: CodexOverrides = {}) {
   const max = model.max_context_window;
@@ -33,6 +48,9 @@ export function codexModelSettings(model: CodexModel, config: CodexOverrides = {
     autoCompact: ceiling === undefined ? (limit ?? undefined) : Math.min(limit ?? ceiling, ceiling),
     toolOutput:
       config.tool_output_token_limit ?? (policy?.mode === "tokens" ? policy.limit : undefined),
+    ...(config.tool_output_token_limit == null && policy?.mode === "bytes"
+      ? { toolOutputBytes: policy.limit }
+      : {}),
     reasoning: config.model_reasoning_effort ?? model.default_reasoning_level ?? undefined,
     verbosity: model.support_verbosity
       ? (config.model_verbosity ?? model.default_verbosity ?? undefined)

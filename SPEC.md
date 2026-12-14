@@ -149,7 +149,7 @@ Three entries:
 
 ### `@loadsheet/harnesses` (`packages/harnesses`)
 
-`@loadsheet/harnesses/codex-models` resolves one catalog entry and local overrides into token budgets and model defaults in memory. It reads no files.
+`@loadsheet/harnesses/codex-models` resolves one catalog entry and local overrides into budgets and model defaults in memory. Pass `codexConfigOverrides(readCodexConfig(toml))` as the second argument to `codexModelSettings` to apply the parsed budgets. `toolOutput` is in tokens; a byte-based catalog limit with no local token override is reported separately as `toolOutputBytes`. The resolver reads no files.
 
 One adapter per coding agent, listed in `harnesses` in `src/index.ts`. An adapter is a `Harness`: its `signals` grades, `inventory(files)` for packs, and an optional `machine` reader.
 
