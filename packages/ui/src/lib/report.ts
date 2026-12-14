@@ -496,7 +496,7 @@ export function agentPrompt(fs: Finding[], r: Report): string {
       recommendations[index]!.push(`Same action as ${label.trimEnd()} under finding ${first + 1}.`);
   }
   return [
-    `Group these ${plural(shared.size, "fix", "fixes")} from loadsheet into up to five keep, skip or change questions, keeping dependent edits together. Show each target and apply only approved changes at their source.`,
+    `Group these ${plural(shared.size, "fix", "fixes")} from loadsheet into up to five keep, skip or change questions in one message, keeping dependent edits together. For each question, give one recommendation with a reason and list every action and its target before asking for approval. If I ask for a change, show the revised actions and wait for approval. Apply only approved actions at their source.`,
     "",
     "Findings:",
     ...findings.map(

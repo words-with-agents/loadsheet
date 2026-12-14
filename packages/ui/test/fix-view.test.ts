@@ -263,7 +263,9 @@ describe("the one prompt for the selected agent's report", () => {
     expect(head).toMatch(/\d+ fixes? from loadsheet/u);
     expect(head).toContain("up to five keep, skip or change questions");
     expect(head).toContain("dependent edits together");
-    expect(head).toContain("Show each target and apply only approved changes at their source");
+    expect(head).toContain("list every action and its target before asking for approval");
+    expect(head).toContain("show the revised actions and wait for approval");
+    expect(head).toContain("Apply only approved actions at their source");
   });
 
   it("lists every finding with its what, why and recommended fix", () => {
