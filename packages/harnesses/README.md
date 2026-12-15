@@ -37,6 +37,8 @@ It counts as unattributed and cannot establish a recovery. A later success says 
 that the tool succeeded in the same run. It cannot prove the user finished the task.
 
 For a transcript, pass one turn's parsed Claude Code or Codex records to `sessionSteps`.
+For flat Codex names, pass a set of configured MCP server names as the second argument
+to resolve server names that contain `__` when structured evidence is absent.
 For T3 Code, pass each parsed dynamic tool payload and its projection status to
 `t3Steps(payload, status)`, in order. Keep direct calls (`t3`), Executor batches
 (`executor`) and historical Executor invocations (`invoke`) in distinct runs.
@@ -47,5 +49,7 @@ English and Spanish rules. A caller can supply `intent` and `actor` directly.
 A batch counts each observed inner call. A Drop upload URL or pending image counts as
 pending. Confirmation requires a successful publish with a matching id and version.
 A historical invocation without evidence of an outcome remains unknown.
+Gateway discovery (`everyplace.search` and `everyplace.describe`) counts as a tool
+attempt only when it explicitly fails. Empty searches are tallied separately.
 Group runs by `day` before summarizing to get daily totals. The last snapshot for a run
 wins. The same run may contribute to several tools, once per tool.

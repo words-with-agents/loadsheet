@@ -15,7 +15,9 @@ const options: Input = {
   runId: "private thread and run",
   hash: (text) => createHmac("sha256", "workspace").update(text).digest("hex"),
   trusted: (server, tool) =>
-    ["drop.publish", "drop.read_file", "everyplace.search"].includes(`${server}.${tool}`),
+    ["drop.publish", "drop.read_file", "everyplace.search", "everyplace.describe"].includes(
+      `${server}.${tool}`,
+    ),
   steps: [],
 };
 const publish: Step = { server: "drop", tool: "publish", status: "success" };
@@ -97,6 +99,11 @@ describe("one caller's workflow", () => {
         ),
       ),
     ).toMatchObject([{ attempts: 0, emptySearches: 1 }]);
+  });
+  it.each(["search", "describe"])("counts explicit gateway %s failures", (tool) => {
+    expect(rows([{ server: "everyplace", tool, status: "failure" }])).toMatchObject([
+      { attempts: 1, failures: 1, failedRuns: 1 },
+    ]);
   });
   it("drops arbitrary labels, free text and identifiers, never joining unknown tools", () => {
     const run = analyze([
@@ -203,6 +210,23 @@ describe("evidence from structured results", () => {
     expect(rows(result, { source: "claude" })).toMatchObject([
       { attempts: 3, failures: 1, unknown: 1, recoveredRuns: 0 },
     ]);
+  });
+  it("attributes unanswered flat Codex calls with known servers or structured begin records", () => {
+    const call = {
+      type: "response_item",
+      payload: { type: "function_call", name: "mcp__my__server__read", call_id: "a" },
+    };
+    const begin = {
+      type: "event_msg",
+      payload: {
+        type: "mcp_tool_call_begin",
+        invocation: { server: "my__server", tool: "read" },
+        call_id: "a",
+      },
+    };
+    const expected = [{ server: "my__server", tool: "read", status: "unknown" }];
+    expect(sessionSteps([call], new Set(["my", "my__server"]))).toEqual(expected);
+    expect(sessionSteps([call, begin])).toEqual(expected);
   });
   it("uses Codex execution evidence once across call, output and completion formats", () => {
     const event = (payload: unknown) => ({ type: "event_msg", payload });

@@ -176,6 +176,7 @@ export const summarizeWorkflows = (runs: readonly Run[]): Row[] => {
           continue;
         }
         if (
+          step.status !== "failure" &&
           source === "gateway" &&
           server === "everyplace" &&
           (tool === "search" || tool === "describe")

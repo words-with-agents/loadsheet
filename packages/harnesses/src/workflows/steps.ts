@@ -1,4 +1,4 @@
-import { mcpServer } from "../claude-code-transcripts/records.ts";
+import { knownServer, mcpServer } from "../claude-code-transcripts/records.ts";
 import { jsonRecord, recordOf, stringOf } from "../json.ts";
 import type { Status, Step } from "../workflows.ts";
 
@@ -43,9 +43,9 @@ const outcome = (status: unknown, result: unknown): Status => {
   return status === "completed" ? "success" : "unknown";
 };
 
-const mcp = (name: unknown) => {
+const mcp = (name: unknown, servers?: ReadonlySet<string>) => {
   if (typeof name !== "string") return;
-  const server = mcpServer(name);
+  const server = (servers && knownServer(name, undefined, servers)) ?? mcpServer(name);
   if (server) return { server, tool: name.slice(7 + server.length) };
 };
 
@@ -95,8 +95,8 @@ export const t3Steps = (payload: unknown, status?: string): Step[] => {
   if (name === "executor.invoke" || name === "mcp__executor__invoke") {
     const route = pathOf(object(item?.input)?.tool);
     const match = route && /^([\w-]+)\.(?:user|org)\.[\w-]+\.([\w-]+)$/u.exec(route);
+    if (!match) return [];
     const output = object(item?.output);
-    if (!match || !output || !Object.keys(output).length) return [];
     const step: Step = {
       server: match[1]!,
       tool: match[2]!,
@@ -105,7 +105,7 @@ export const t3Steps = (payload: unknown, status?: string): Step[] => {
       output,
     };
     if (failed(output)) step.status = "failure";
-    else if (!deliveryOf(step) && output.isError !== false && output.is_error !== false)
+    else if (!deliveryOf(step) && output?.isError !== false && output?.is_error !== false)
       step.status = "unknown";
     return [evidence(step)];
   }
@@ -128,9 +128,10 @@ const duration = (value: unknown) => {
 
 /**
  * Parsed Claude Code or Codex records for one turn, in transcript order. Call ids join results
- * in memory. Treat the intermediate steps as private until passed to analyzeWorkflow.
+ * in memory. The optional server set disambiguates flat Codex names. Treat the intermediate
+ * steps as private until passed to analyzeWorkflow.
  */
-export const sessionSteps = (records: Iterable<unknown>): Step[] => {
+export const sessionSteps = (records: Iterable<unknown>, servers?: ReadonlySet<string>): Step[] => {
   const calls = new Map<string | number, Step>();
   const begin = (id: unknown, target?: Pick<Step, "server" | "tool">) => {
     if (!target) return;
@@ -164,7 +165,7 @@ export const sessionSteps = (records: Iterable<unknown>): Step[] => {
         p.call_id,
         ns?.startsWith("mcp__") && typeof p.name === "string"
           ? { server: ns.slice(5), tool: p.name }
-          : mcp(p.name),
+          : mcp(p.name, servers),
       );
       continue;
     }
@@ -181,7 +182,9 @@ export const sessionSteps = (records: Iterable<unknown>): Step[] => {
     const id = stringOf(paged ? item.id : p.call_id) || calls.size;
     const target = { server: item.server, tool: item.tool };
     if (p.type === "mcp_tool_call_begin") {
-      begin(id, target);
+      const call = calls.get(id);
+      if (call) Object.assign(call, target);
+      else begin(id, target);
       continue;
     }
     const result = recordOf(p.result);
