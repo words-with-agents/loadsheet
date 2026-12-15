@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/core",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Turns Scans into a weighed sheet, findings and a Report; runs in Node and the browser.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
