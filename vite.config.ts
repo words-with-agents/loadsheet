@@ -91,11 +91,13 @@ const messagesMessage =
   "A message's text never reaches a command, a Scan, a Report, the cache or the web: no @loadsheet/harnesses/messages and no @loadsheet/kit/messages here.";
 const sessionsMessage =
   "A session's steps and tool input and output never reach a command, a Scan, a Report, the cache or the web: no @loadsheet/harnesses/sessions here.";
+const workflowsMessage = "Read candidate tool names only in the standalone workflow adapter.";
 const privateImports = {
   paths: [
     { name: "@loadsheet/harnesses/messages", message: messagesMessage },
     { name: "@loadsheet/kit/messages", message: messagesMessage },
     { name: "@loadsheet/harnesses/sessions", message: sessionsMessage },
+    { name: "@loadsheet/harnesses/workflows", message: workflowsMessage },
   ],
   patterns: [
     // A relative path to the readers, the walk or their types gets past the names above.
@@ -104,9 +106,10 @@ const privateImports = {
       message: messagesMessage,
     },
     { regex: "^\\.{1,2}/(.*/)?sessions(\\.ts|\\.mjs|/.*)?$", message: sessionsMessage },
+    { regex: "^\\.{1,2}/(.*/)?workflows(\\.ts|\\.mjs|/.*)?$", message: workflowsMessage },
   ],
 };
-/** `base` with the guard of both private entries added to it. */
+/** `base` with the guard of the private entries added to it. */
 const withPrivateGuard = (base: {
   paths: { name: string; message: string }[];
   patterns: object[];
@@ -207,8 +210,13 @@ export default defineConfig({
         rules: { "no-restricted-imports": ["error", nodeFreeImports] },
       },
       {
-        // The session readers, which no other file of harnesses imports.
-        files: ["packages/harnesses/src/sessions.ts", "packages/harnesses/src/sessions/**"],
+        // Standalone readers, which no other file of harnesses imports.
+        files: [
+          "packages/harnesses/src/sessions.ts",
+          "packages/harnesses/src/sessions/**",
+          "packages/harnesses/src/workflows.ts",
+          "packages/harnesses/src/workflows/**",
+        ],
         rules: { "no-restricted-imports": ["error", nodeFreeImports] },
       },
       {

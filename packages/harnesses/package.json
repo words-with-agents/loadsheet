@@ -20,6 +20,7 @@
     "./codex-models": "./dist/codex-models.mjs",
     "./messages": "./dist/messages.mjs",
     "./sessions": "./dist/sessions.mjs",
+    "./workflows": "./dist/workflows.mjs",
     "./package.json": "./package.json"
   },
   "publishConfig": {

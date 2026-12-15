@@ -11,5 +11,6 @@ export default definePackage({
     "src/codex-models.ts",
     "src/messages.ts",
     "src/sessions.ts",
+    "src/workflows.ts",
   ],
 });
