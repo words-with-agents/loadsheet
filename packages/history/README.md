@@ -1,6 +1,6 @@
 # @loadsheet/history
 
-Separate published CLI (`0.4.2`, bin `loadsheet-history`, Node.js `>=22.20.0`). It exports delivered user messages and each session's last agent reply from local Claude Code, Codex and Pi transcripts. Output is JSONL, oldest first.
+Separate CLI published on npm (bin `loadsheet-history`, Node.js `>=22.20.0`). It exports delivered user messages and each session's last agent reply from local Claude Code, Codex and Pi transcripts. Output is JSONL, oldest first.
 
 **Privacy warning:** Exported rows hold your full private prompt and reply text. Protect the output and never treat it as a standard loadsheet Report. `loadsheet` never imports or runs `@loadsheet/history`.
 
@@ -14,7 +14,7 @@ npx @loadsheet/history --since 7d --out history.jsonl
 Wrote 1 prompts and 1 replies to history.jsonl.
 ```
 
-Repeating the command on an existing path refuses to overwrite it and exits `1`.
+Repeating the command on an existing path refuses to overwrite it, prints to stderr and exits `1`.
 
 ```sh
 npx @loadsheet/history --since 7d --out history.jsonl
@@ -28,11 +28,11 @@ npx @loadsheet/history --since 7d --out history.jsonl
 
 Each JSONL line is one row. Undelivered messages, subagents, other agents, notifications, tool output and compactions are excluded.
 
-| Field                      | Contents                                                                                                                           |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `at`, `harness`, `project` | ISO timestamp, harness ID and session folder (`~/` under home).                                                                    |
-| `kind`                     | User: `prompt`, typed `command` (`/name`, `!cmd`), `queued`. Agent: `reply` (last text per identified session in range).           |
-| `thread`, `title`, `id`    | Hashed session ID or `unknown` (unidentified replies stay separate), optional T3 Code thread title, stable `id` for deduplication. |
+| Field                      | Contents                                                                                                                                                                           |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `at`, `harness`, `project` | ISO timestamp, harness ID and session folder (`~/` under home).                                                                                                                    |
+| `kind`, `text`             | User: `prompt`, typed `command` (`/name`, `!cmd`), `queued`. Agent: `reply` (last text per identified session or unidentified transcript in range). `text` holds the message text. |
+| `thread`, `title`, `id`    | Hashed session ID or `unknown` (unidentified replies stay separate), optional T3 Code thread title, stable `id` for deduplication.                                                 |
 
 | Flag               | Default                               | Behavior                                                 |
 | ------------------ | ------------------------------------- | -------------------------------------------------------- |
@@ -46,6 +46,6 @@ Created files request POSIX mode `0600`. Redirecting stdout leaves permissions a
 
 ## Library API
 
-Call `await readHistory({ place, since, until })` for sorted `HistoryRow[]` in memory. It accepts `since` and optional `until` as `Date` or epoch milliseconds over `[since, until)`, plus custom `formats` replacing the three default readers. See [Privacy](https://loadsheet.dev/docs/guide/privacy) and [loadsheet](https://github.com/words-with-agents/loadsheet).
+Call `await readHistory({ place, since, until })` for sorted `HistoryRow[]` in memory. Pass `place` as `{ home, env, cwd? }`, such as `{ home: os.homedir(), env: process.env, cwd: process.cwd() }`. It accepts `since` and optional `until` as `Date` or epoch milliseconds over `[since, until)`, plus custom `formats` replacing the three default readers. See [Privacy](https://loadsheet.dev/docs/guide/privacy) and [loadsheet](https://github.com/words-with-agents/loadsheet).
 
 MIT licensed.
