@@ -1,32 +1,26 @@
 ---
 title: What loadsheet measures
-description: loadsheet reports which skills, instruction files and MCP servers cost your coding agents context without being used.
+description: Measure how much context skills, instruction files, MCP servers and subagents add to coding agent sessions, and see what gets used.
 ---
 
-Every session of a coding agent starts with text you never typed. The harness lists each installed skill with its description, loads `AGENTS.md` and `CLAUDE.md`, and describes the tools of each MCP server. All of it counts against the model's context window before your first message.
+A coding agent harness puts instructions, skill listings, MCP tool lists and subagents into context before your first message. Start with [Weigh one skill](/docs/guide) for one folder, or run `npx loadsheet` for a local Report.
 
-loadsheet reads your agents' session transcripts on your own machine and answers two questions for each piece of that context:
+A scan reads coding agents' transcripts on their machine without editing your setup. Some installed skills are hidden or lack descriptions, so listing cost applies only to sessions receiving them.
 
-- How many tokens does it add to every session?
-- Did the agent use it in the sessions it read?
+- Skills: sessions listing each skill, with model and user invocations separate where known.
+- Instructions: `AGENTS.md` and `CLAUDE.md` text cost and the fraction of sessions loading them.
+- MCP servers: estimated listed context from sessions where available and recorded uses.
+- Subagents: name and description cost with invocation counts where available.
 
-It then lists what to cut or fix, with the exact change for each. It never edits your files. Your agent applies the fixes you accept.
+Each finding describes a Fix and can supply exact commands. A finding can have an empty `fixes` array. Your agent applies only accepted fixes.
 
-## What it reads
+## Limits
 
-| Item              | What loadsheet reports                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------------ |
-| Skills            | Tokens of the listing entry, sessions that listed it, times the model or you invoked it          |
-| Instruction files | Tokens of each `AGENTS.md`, `CLAUDE.md` or memory file, and the share of sessions that loaded it |
-| MCP servers       | Tokens of their tool list, and how often a session called them                                   |
-| Subagents         | Tokens of their listing entry, and how often they ran                                            |
+Use provider billing for exact API spend. Some harnesses lack full transcript evidence of use.
 
-It reads Claude Code, Codex, Grok, the GitHub Copilot CLI, Copilot Chat in VS Code, Pi, OpenCode, Cursor, Gemini, Kiro and Windsurf. Each report says what it could see for each harness. The Windsurf sheet is inventory-only: it covers Windsurf's global configuration in `~/.codeium/windsurf`, not the native configuration of Devin Local. Pi's sessions count from its session files in `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_SESSION_DIR`): sessions, turns, models, tokens and tool calls. See [Read the report](/docs/guide/reading).
+## Next
 
-## Start
-
-```sh
-npx loadsheet
-```
-
-[Install and first run](/docs/guide) has the rest. To weigh a skill pack before you install it, see [Weigh a skill pack](/docs/guide/packs).
+- [Weigh one skill](/docs/guide), one folder
+- [Read your first Report](/docs/guide/reading), local scan
+- [Check a pack before installing](/docs/guide/packs), weigh a pack
+- [Commands](/docs/reference), flags and harnesses

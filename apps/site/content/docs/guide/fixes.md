@@ -1,40 +1,52 @@
 ---
-title: Apply fixes with your agent
-description: Hand loadsheet's findings to Claude Code, Codex or another agent, which applies only the fixes you accept.
+title: Review fixes with your agent
+description: Inspect a finding, pass the hosted prompt to your coding agent, choose which fixes to apply and verify the result.
 navigation.order: 2
 ---
 
-loadsheet writes no file of yours. Each finding carries fixes, and your coding agent applies the ones you accept.
+Loadsheet never edits your files. Copying a prompt or reading actions changes nothing automatically. Your coding agent reads the findings and applies only fixes you approve.
 
-Paste [the prompt](#the-prompt) into Claude Code, Codex or another agent, on the machine you want to clean up. The agent then:
+## Inspect findings before changing anything
 
-1. Runs `npx loadsheet --json` and keeps the Report.
-2. Shows you the findings in plain words, ranked by the tokens each would save, and asks which to apply.
-3. Applies only the fixes you accept, one at a time, and shows you each command before it runs it. Each removal gets its own yes.
-4. Runs loadsheet again and tells you which findings are gone.
+Plain `npx loadsheet` summarizes findings. Run `npx loadsheet --full` for every finding and fix in terminal text. On a synthetic local setup, one finding looks like this.
+
+```sh
+npx loadsheet --full
+```
+
+```text
+expensive-description (fix), 1: its description is longer than it needs to be
+  ~48  skill:pdf  491 characters, over 300; 0 uses in 0 sessions
+    shorten ~/.claude/skills/pdf/SKILL.md
+```
 
 ## The prompt
 
-Copy the line below.
+Paste this line into Claude Code, Codex, OpenCode or another coding agent on the machine you want to change.
 
 ```text
 Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
-The agent follows [the page it fetches](/docs/agent), which holds the steps above and the checks for each kind of fix.
+The agent follows [the hosted instructions](/docs/agent), explains findings, asks before any change and verifies the result.
 
-## The kinds of fix
+## Fix actions
 
-| Action            | What the agent does                                                                                                                                                                                                                                              |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hide-from-model` | Sets a key so the model stops invoking the skill on its own. You can still call it by name, such as `/pdf`.                                                                                                                                                      |
-| `set`             | Writes one key and value into a settings file, such as `~/.claude/settings.json` or `~/.codex/config.toml`.                                                                                                                                                      |
-| `shorten`         | Rewrites the skill's `description` in fewer characters, and waits for your approval of the new text. For a skill a plugin, the skills CLI or fleetrc installed, it tells you to change the source instead, since the next update would undo an edit of the copy. |
-| `remove`          | Runs the command that removes the item. First it looks for links into the folder and for work that exists nowhere else, and asks you if it finds either.                                                                                                         |
-| `dedupe`          | Removes a second copy of a skill that the harness does not load.                                                                                                                                                                                                 |
+| Action | What it changes after you approve |
+| --- | --- |
+| `hide-from-model` | Sets a key preventing implicit invocation while keeping explicit calls by name, such as `/pdf`. |
+| `set` | Writes a key and typed value in a target file such as Claude Code's `settings.json` or Codex's `config.toml`. |
+| `shorten` | Reduces a skill's `description` or shortens a memory index. For plugin, skills CLI or fleetrc copies, edit the `pack` source if present or contact its author so updates keep your change. |
+| `remove` | May carry a command to delete an item or archive memories. Some removals have no command. |
+| `dedupe` | Removes a redundant skill copy when harness order identifies the unused copy. |
 
-A fix names the machine it is for. In a [fleet report](/docs/guide/fleet), the agent applies the fixes for its own machine and lists the others for you to run there.
+Each Fix names its target `machine`, except in pack mode where it targets the pack source. In a [fleet report](/docs/guide/fleet), the agent applies local fixes and lists other machines' fixes for you to run there.
 
-A finding may stay after its fix. loadsheet reads past sessions, so the item drops out once new sessions have run without it.
+## Verify after applying fixes
 
-Without an agent, `npx loadsheet` prints the same findings and fixes as text.
+Re-run `npx loadsheet --full` with the same scope to confirm setup changes. History-based findings can persist while affected sessions remain in the analysis window.
+
+## Next
+
+- [Read the JSON with an agent](/docs/guide/agents), inspect the Report structure directly
+- [Rules](/docs/reference/rules), every rule threshold and fix type
