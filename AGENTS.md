@@ -53,6 +53,8 @@
 
 ## Conventions
 
+- Follow [docs/STRUCTURE.md](docs/STRUCTURE.md) for the documentation, README examples and word budgets.
+
 - Push to `main` directly, or open a pull request for a review. Before each push, rebase on `origin/main` and run `pnpm build`, `pnpm check` and `vp test packages/<name>` for each package you changed. Never force-push `main`.
 - If a change contradicts a statement in `AGENTS.md` or `SPEC.md`, fix that statement in the same commit. Docs describe the current state.
 - Keep plans, notes and status reports out of the repository; report in the chat.
