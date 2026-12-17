@@ -1,7 +1,5 @@
 # @loadsheet/kit
 
-The transcript reader, the scan fold and the cache that harness adapters run on. `@loadsheet/kit/node` holds the Node readers.
+Supplies transcript reading, the scan fold and cache for harness adapters. `@loadsheet/kit/node` exposes Node readers. Experimental `readMessages` in `@loadsheet/kit/messages` reads raw message text separately in memory ([Privacy](https://loadsheet.dev/docs/guide/privacy)).
 
-Part of [loadsheet](https://github.com/words-with-agents/loadsheet), which installs it; you rarely need it on its own.
-
-MIT licensed.
+Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.

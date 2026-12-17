@@ -1,7 +1,5 @@
 # @loadsheet/schema
 
-Types, validators and JSON Schema for loadsheet's Scan, Report and Config. `@loadsheet/schema/report.v1.json` is the Report's schema.
+Types, validators and JSON Schemas for loadsheet's Scan, Report and Config. Import `@loadsheet/schema/report.v1.json`, `@loadsheet/schema/scan.v1.json` or `@loadsheet/schema/config.v1.json` for the versioned JSON Schemas.
 
-Part of [loadsheet](https://github.com/words-with-agents/loadsheet), which installs it; you rarely need it on its own.
-
-MIT licensed.
+Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
