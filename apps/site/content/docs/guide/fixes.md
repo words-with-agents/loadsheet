@@ -32,13 +32,13 @@ The agent follows [the hosted instructions](/docs/agent), explains findings, ask
 
 ## Fix actions
 
-| Action | What it changes after you approve |
-| --- | --- |
-| `hide-from-model` | Sets a key preventing implicit invocation while keeping explicit calls by name, such as `/pdf`. |
-| `set` | Writes a key and typed value in a target file such as Claude Code's `settings.json` or Codex's `config.toml`. |
-| `shorten` | Reduces a skill's `description` or shortens a memory index. For plugin, skills CLI or fleetrc copies, edit the `pack` source if present or contact its author so updates keep your change. |
-| `remove` | May carry a command to delete an item or archive memories. Some removals have no command. |
-| `dedupe` | Removes a redundant skill copy when harness order identifies the unused copy. |
+| Action            | What it changes after you approve                                                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hide-from-model` | Sets a key preventing implicit invocation while keeping explicit calls by name, such as `/pdf`.                                                                                            |
+| `set`             | Writes a key and typed value in a target file such as Claude Code's `settings.json` or Codex's `config.toml`.                                                                              |
+| `shorten`         | Reduces a skill's `description` or shortens a memory index. For plugin, skills CLI or fleetrc copies, edit the `pack` source if present or contact its author so updates keep your change. |
+| `remove`          | May carry a command to delete an item or archive memories. Some removals have no command.                                                                                                  |
+| `dedupe`          | Removes a redundant skill copy when harness order identifies the unused copy.                                                                                                              |
 
 Each Fix names its target `machine`, except in pack mode where it targets the pack source. In a [fleet report](/docs/guide/fleet), the agent applies local fixes and lists other machines' fixes for you to run there.
 

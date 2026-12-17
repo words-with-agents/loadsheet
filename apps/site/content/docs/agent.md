@@ -36,49 +36,49 @@ Include a short account of `skipped` rules. For `unparsed-frontmatter`, list `fr
 
 Apply accepted fixes one at a time from `fixes`. Report any accepted fix you did not apply and why. Reading files and running loadsheet need no extra prompt.
 
-| Action | Approval | Execution |
-| --- | --- | --- |
-| `set` | Step 2 acceptance suffices. | Record old value or absence, write typed value, then show old value and changed lines for undo. |
-| `hide-from-model` | Step 2 acceptance suffices. | Apply its `set` edit so the model stops implicit calls while the user can invoke it by name. Show old value and changed lines. |
-| `shorten` | Show proposed wording and wait for approval. | Trim skill `description` to concise use conditions, or keep one short line per unarchived memory outside `archive/` in `MEMORY.md` per `evidence` or `config.rules` limits. |
-| `remove` | Show exact `run`, explain move versus irreversible deletion and get fresh approval for that command alone (Step 2 does not count). | Check links into `path` and unique work (`git status`, unpushed commits) first. Stop and ask if present. Without `run`, ask the user and never guess a command. |
-| `dedupe` | Same fresh per-command approval as `remove`. | Removes a shadowed copy the harness does not load via `run`, with the same links and unique-work checks. |
+| Action            | Approval                                                                                                                           | Execution                                                                                                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `set`             | Step 2 acceptance suffices.                                                                                                        | Record old value or absence, write typed value, then show old value and changed lines for undo.                                                                             |
+| `hide-from-model` | Step 2 acceptance suffices.                                                                                                        | Apply its `set` edit so the model stops implicit calls while the user can invoke it by name. Show old value and changed lines.                                              |
+| `shorten`         | Show proposed wording and wait for approval.                                                                                       | Trim skill `description` to concise use conditions, or keep one short line per unarchived memory outside `archive/` in `MEMORY.md` per `evidence` or `config.rules` limits. |
+| `remove`          | Show exact `run`, explain move versus irreversible deletion and get fresh approval for that command alone (Step 2 does not count). | Check links into `path` and unique work (`git status`, unpushed commits) first. Stop and ask if present. Without `run`, ask the user and never guess a command.             |
+| `dedupe`          | Same fresh per-command approval as `remove`.                                                                                       | Removes a shadowed copy the harness does not load via `run`, with the same links and unique-work checks.                                                                    |
 
 For installer-managed skills (`managedBy`), do not edit the installed copy. Direct changes to the `pack` source (when present) or author. Outside pack mode, if `managedBy` is absent, check how the copy at `path` was installed before editing. After `stale-memory`, remove `MEMORY.md` links only to notes reported as `Archived:`, including after partial failure.
 
 ### Targets and locations
 
-| Field | Resolution |
-| --- | --- |
-| `machine` | Act only on this machine and list other machines' fixes for the user. Local Reports name this machine, and pack Reports omit `machine` for pack files. In a fleet Report, match `hostname` against `machines`, noting colliding hostnames can carry disambiguated labels, and ask if no match is clear. |
-| `path` | Memory `path` is a display label: `shorten` `run` prints the resolved index without editing, and `remove` `run` resolves the directory before moving notes. Resolve other paths as absolute, home-relative or pack-relative per Report. |
-| `harnesses` | Restrict edits to listed harnesses. When absent, identify the harness from target and installation as needed. |
-| `run` | Show the exact command first and run it verbatim without modification. |
+| Field       | Resolution                                                                                                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machine`   | Act only on this machine and list other machines' fixes for the user. Local Reports name this machine, and pack Reports omit `machine` for pack files. In a fleet Report, match `hostname` against `machines`, noting colliding hostnames can carry disambiguated labels, and ask if no match is clear. |
+| `path`      | Memory `path` is a display label: `shorten` `run` prints the resolved index without editing, and `remove` `run` resolves the directory before moving notes. Resolve other paths as absolute, home-relative or pack-relative per Report.                                                                 |
+| `harnesses` | Restrict edits to listed harnesses. When absent, identify the harness from target and installation as needed.                                                                                                                                                                                           |
+| `run`       | Show the exact command first and run it verbatim without modification.                                                                                                                                                                                                                                  |
 
 ### Setting keys
 
 Write `key` = `value` at `path`, keeping the JSON type so `"24000"` stays a string. Create missing files or parent keys and preserve unrelated content.
 
-| File | Key family | Location |
-| --- | --- | --- |
-| `settings.json` (JSON) | `skillOverrides.<name>`, `env.NAME` (such as `env.SLASH_COMMAND_TOOL_CHAR_BUDGET`) | Nested under `skillOverrides` or `env`. |
-| `settings.json` (JSON) | `promptCacheTtl`, `cleanupPeriodDays` | Top-level keys. |
-| `config.toml` (TOML) | `skills.config[path="~/x/SKILL.md"].enabled` | Sets `enabled` in the matching `[[skills.config]]` entry. Last match wins, so add any missing rule with that exact `path` after all existing `[[skills.config]]` entries. |
-| `agents/openai.yaml` (YAML) | `policy.allow_implicit_invocation` | Writes `allow_implicit_invocation` under `policy`. |
-| `SKILL.md` (YAML frontmatter) | `disable-model-invocation` | Frontmatter at the top of the skill file. |
-| `~/.claude/agents/<name>.md` (YAML frontmatter) | `model` | Frontmatter at the top of the agent file. |
+| File                                            | Key family                                                                         | Location                                                                                                                                                                  |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings.json` (JSON)                          | `skillOverrides.<name>`, `env.NAME` (such as `env.SLASH_COMMAND_TOOL_CHAR_BUDGET`) | Nested under `skillOverrides` or `env`.                                                                                                                                   |
+| `settings.json` (JSON)                          | `promptCacheTtl`, `cleanupPeriodDays`                                              | Top-level keys.                                                                                                                                                           |
+| `config.toml` (TOML)                            | `skills.config[path="~/x/SKILL.md"].enabled`                                       | Sets `enabled` in the matching `[[skills.config]]` entry. Last match wins, so add any missing rule with that exact `path` after all existing `[[skills.config]]` entries. |
+| `agents/openai.yaml` (YAML)                     | `policy.allow_implicit_invocation`                                                 | Writes `allow_implicit_invocation` under `policy`.                                                                                                                        |
+| `SKILL.md` (YAML frontmatter)                   | `disable-model-invocation`                                                         | Frontmatter at the top of the skill file.                                                                                                                                 |
+| `~/.claude/agents/<name>.md` (YAML frontmatter) | `model`                                                                            | Frontmatter at the top of the agent file.                                                                                                                                 |
 
 ## 4. Verify changes
 
 If nothing changed, skip to Step 5. Otherwise rerun `npx loadsheet --json` with the same target (pack or fleet hosts), filters and config, and confirm coverage of the affected copy. When matching scope is impossible, check changed files or command output directly and disclose any unverified outcome.
 
-| Change | Verification |
-| --- | --- |
-| Hidden or disabled | The same copy on that machine no longer offers the fix. |
-| Deleted (`remove`, `dedupe`) | Approved `fix.path` is gone on the target machine or pack. Expect a surviving sheet entry for the retained copy after `dedupe`. |
-| Archived (`stale-memory`) | The command moves eligible notes to `archive/` under the resolved memory folder, prints `Archived:` and skips collisions without overwriting. Confirm each `Archived:` note in `archive/` and absent from its original path, report skipped notes separately and expect the folder to stay. |
-| Shortened | Scoped finding disappears or `evidence` falls under the limit. Direct checks use the same rule measurement and threshold. |
-| Other `set` edits | Reread the edited lines. |
+| Change                       | Verification                                                                                                                                                                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hidden or disabled           | The same copy on that machine no longer offers the fix.                                                                                                                                                                                                                                     |
+| Deleted (`remove`, `dedupe`) | Approved `fix.path` is gone on the target machine or pack. Expect a surviving sheet entry for the retained copy after `dedupe`.                                                                                                                                                             |
+| Archived (`stale-memory`)    | The command moves eligible notes to `archive/` under the resolved memory folder, prints `Archived:` and skips collisions without overwriting. Confirm each `Archived:` note in `archive/` and absent from its original path, report skipped notes separately and expect the folder to stay. |
+| Shortened                    | Scoped finding disappears or `evidence` falls under the limit. Direct checks use the same rule measurement and threshold.                                                                                                                                                                   |
+| Other `set` edits            | Reread the edited lines.                                                                                                                                                                                                                                                                    |
 
 Report failed checks and repeat Step 3 approvals before any correction. Historical findings can remain until new sessions run without the item, so report them as waiting, not failed.
 

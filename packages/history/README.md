@@ -28,19 +28,19 @@ npx @loadsheet/history --since 7d --out history.jsonl
 
 Each JSONL line is one row. Undelivered messages, subagents, other agents, notifications, tool output and compactions are excluded.
 
-| Field | Contents |
-| --- | --- |
-| `at`, `harness`, `project` | ISO timestamp, harness ID and session folder (`~/` under home). |
-| `kind` | User: `prompt`, typed `command` (`/name`, `!cmd`), `queued`. Agent: `reply` (last text per identified session in range). |
-| `thread`, `title`, `id` | Hashed session ID or `unknown` (unidentified replies stay separate), optional T3 Code thread title, stable `id` for deduplication. |
+| Field                      | Contents                                                                                                                           |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `at`, `harness`, `project` | ISO timestamp, harness ID and session folder (`~/` under home).                                                                    |
+| `kind`                     | User: `prompt`, typed `command` (`/name`, `!cmd`), `queued`. Agent: `reply` (last text per identified session in range).           |
+| `thread`, `title`, `id`    | Hashed session ID or `unknown` (unidentified replies stay separate), optional T3 Code thread title, stable `id` for deduplication. |
 
-| Flag | Default | Behavior |
-| --- | --- | --- |
-| `--since` | `7d` | Start: durations (`30d`, `12h`) or dates (`2026-11-01`). |
-| `--until` | now | End, in the same formats. |
-| `--out` | terminal `history.jsonl`, pipe stdout | New file or `-` for stdout. Existing files exit `1`. |
-| `-h`, `--help` | off | Prints usage and exits `0`. |
-| `--json`, `--full` | off | Diagnostics on stderr while stdout stays JSONL. |
+| Flag               | Default                               | Behavior                                                 |
+| ------------------ | ------------------------------------- | -------------------------------------------------------- |
+| `--since`          | `7d`                                  | Start: durations (`30d`, `12h`) or dates (`2026-11-01`). |
+| `--until`          | now                                   | End, in the same formats.                                |
+| `--out`            | terminal `history.jsonl`, pipe stdout | New file or `-` for stdout. Existing files exit `1`.     |
+| `-h`, `--help`     | off                                   | Prints usage and exits `0`.                              |
+| `--json`, `--full` | off                                   | Diagnostics on stderr while stdout stays JSONL.          |
 
 Created files request POSIX mode `0600`. Redirecting stdout leaves permissions and replacement to your shell. Early pipe close (`EPIPE`) is not failure. Long spans may take minutes because candidate transcript files are read from the start.
 

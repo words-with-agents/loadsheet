@@ -26,14 +26,14 @@ Loadsheet reads `$XDG_CONFIG_HOME/loadsheet/config.json` if `XDG_CONFIG_HOME` is
 
 An `ignore` entry excludes a `kind:name` item from rules, not sheets.
 
-| Field | `Config` type | Default | Effect and override |
-| --- | --- | --- | --- |
-| `$schema` | `string` | omitted | Published `$id` [loadsheet.dev/schema/config.v1.json](https://loadsheet.dev/schema/config.v1.json) for editor completion and validation (VS Code). |
-| `window` | `number` | `30` | Positive integer days for sheets and rules while usage spans all days. `--days <n>` overrides (`usage --days` sets `config.usageWindow`). |
-| `harnesses` | `string[]` | omitted | Reported harnesses while scans read all. `--harness <id>` replaces. |
-| `via` | `{ include?: string[]; exclude?: string[] }` | `{ include: [], exclude: [] }` | Post-scan entrypoint filters. `--via` and `--exclude-via` replace each alone. |
-| `ignore` | `string[]` | `[]` | `kind:name` (`skill`, `instructions`, `mcp`, `subagent`, `memory`) hidden from rules only. `--ignore` appends. |
-| `rules` | `{ [R in RuleId]?: false \| Partial<RuleOptions[R]> }` | all on | `false` disables, object sets thresholds ([Rules](/docs/reference/rules)). `--rule` applies in order, keeping other options. |
+| Field       | `Config` type                                          | Default                        | Effect and override                                                                                                                                |
+| ----------- | ------------------------------------------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`   | `string`                                               | omitted                        | Published `$id` [loadsheet.dev/schema/config.v1.json](https://loadsheet.dev/schema/config.v1.json) for editor completion and validation (VS Code). |
+| `window`    | `number`                                               | `30`                           | Positive integer days for sheets and rules while usage spans all days. `--days <n>` overrides (`usage --days` sets `config.usageWindow`).          |
+| `harnesses` | `string[]`                                             | omitted                        | Reported harnesses while scans read all. `--harness <id>` replaces.                                                                                |
+| `via`       | `{ include?: string[]; exclude?: string[] }`           | `{ include: [], exclude: [] }` | Post-scan entrypoint filters. `--via` and `--exclude-via` replace each alone.                                                                      |
+| `ignore`    | `string[]`                                             | `[]`                           | `kind:name` (`skill`, `instructions`, `mcp`, `subagent`, `memory`) hidden from rules only. `--ignore` appends.                                     |
+| `rules`     | `{ [R in RuleId]?: false \| Partial<RuleOptions[R]> }` | all on                         | `false` disables, object sets thresholds ([Rules](/docs/reference/rules)). `--rule` applies in order, keeping other options.                       |
 
 ## Filtering
 
@@ -43,6 +43,7 @@ On a clean fixture without the sample `ignore` list, ignoring flagged `skill:pdf
 npx loadsheet --json | jq '{pdf: [.sheet[].lines[] | select(.item == "skill:pdf") | .item], findings: [.findings[] | select(.item == "skill:pdf") | .rule]}'
 ```
 
+<!-- prettier-ignore -->
 ```json [Output]
 {
   "pdf": [
@@ -58,6 +59,7 @@ npx loadsheet --json | jq '{pdf: [.sheet[].lines[] | select(.item == "skill:pdf"
 npx loadsheet --ignore skill:pdf --json | jq '{pdf: [.sheet[].lines[] | select(.item == "skill:pdf") | .item], findings: [.findings[] | select(.item == "skill:pdf") | .rule]}'
 ```
 
+<!-- prettier-ignore -->
 ```json [Output]
 {
   "pdf": [
