@@ -91,12 +91,12 @@ npx loadsheet --bad-flag --json
 
 ## Harnesses
 
-| Harness ID                                                             | Agent and notes                                                                                                                                                                     |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude-code`, `codex`, `grok`, `opencode`, `cursor`, `gemini`, `kiro` | Claude Code, Codex, Grok, OpenCode, Cursor, Gemini, Kiro.                                                                                                                           |
-| `copilot`, `copilot-chat`                                              | GitHub Copilot CLI and Copilot Chat in VS Code.                                                                                                                                     |
-| `pi`                                                                   | Pi. Reads `$PI_CODING_AGENT_SESSION_DIR` or `sessions` under `$PI_CODING_AGENT_DIR` (`~/.pi/agent/sessions`) for sessions, turns, models, tokens and tool calls.                    |
-| `windsurf`                                                             | Windsurf global config (`~/.codeium/windsurf`, plus shared `~/.agents/skills` and `~/.claude/skills` unless disabled), excluding Devin Local's own config and conversation history. |
+| Harness ID                                                             | Agent and notes                                                                                                                                                                      |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `claude-code`, `codex`, `grok`, `opencode`, `cursor`, `gemini`, `kiro` | Claude Code, Codex, Grok, OpenCode, Cursor, Gemini, Kiro.                                                                                                                            |
+| `copilot`, `copilot-chat`                                              | GitHub Copilot CLI and Copilot Chat in VS Code.                                                                                                                                      |
+| `pi`                                                                   | Pi. Reads `$PI_CODING_AGENT_SESSION_DIR` or `sessions` under `$PI_CODING_AGENT_DIR` (`~/.pi/agent/sessions`) for sessions, turns, models, tokens and tool calls.                     |
+| `windsurf`                                                             | Windsurf global config (`~/.codeium/windsurf`, plus shared `~/.agents/skills`, and `~/.claude/skills` unless disabled), excluding Devin Local's own config and conversation history. |
 
 ## Environment
 

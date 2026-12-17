@@ -18,12 +18,14 @@ npx loadsheet --ui              # serve the report (and local skill files) on 12
 
 Run `npx loadsheet --help` for options. Bare `--fleet` reads [fleetrc](https://github.com/words-with-agents/fleetrc) `hosts.json`. First runs read transcripts, while cached runs skip unchanged files and can resume appended files at new bytes.
 
+A Report holds names, counters, hashes, request times from the last 3 days, skill and subagent descriptions and thread titles. It excludes other transcript text, tool inputs and outputs, file bodies, unhashed session IDs, environment values and absolute home paths. Links shared through loadsheet.dev also drop descriptions, usage, titles, memory details and custom settings paths. Published `@loadsheet/history` exports raw prompts and last replies separately and is never called by `loadsheet`. Network access occurs for `npx`, `--fleet`, `--github`, GitHub URLs, sharing or cloud agents ([Privacy](https://loadsheet.dev/docs/guide/privacy)).
+
 Paste this prompt into your agent for accepted fixes ([details](https://loadsheet.dev/docs/guide/fixes#the-prompt)):
 
 ```text
 Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
-A Report holds names, counters, hashes, request times from the last 3 days, skill and subagent descriptions and thread titles. It excludes other transcript text, tool inputs and outputs, file bodies, unhashed session IDs, environment values and absolute home paths. Links shared through loadsheet.dev also drop descriptions, usage, titles, memory details and custom settings paths. Published `@loadsheet/history` exports raw prompts and last replies separately and is never called by `loadsheet`. Network access occurs for `npx`, `--fleet`, `--github`, GitHub URLs, sharing or cloud agents ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Schema: https://loadsheet.dev/schema/v1.json.
+Schema: https://loadsheet.dev/schema/v1.json.
 
 MIT licensed.
