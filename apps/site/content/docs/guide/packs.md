@@ -8,7 +8,7 @@ A local folder pack weighs files on disk without scanning sessions or contacting
 
 ## Compare a local folder for Codex
 
-Reuse `./my-skills` from [Weigh one skill](/docs/guide) to weigh it for Codex. Without `--no-cache`, this also saves a cached HTML snapshot.
+Reuse `./my-skills` from [Weigh one skill](/docs/guide) to weigh it for Codex. Running `npx` may contact npm. Without `--no-cache`, this also saves a cached HTML snapshot and opens it in a local non-SSH terminal unless `--no-open` is set ([Privacy](/docs/guide/privacy)).
 
 ```sh
 npx loadsheet ./my-skills --harness codex
@@ -23,7 +23,7 @@ codex: 1 line, ~14 tokens listed
       14      57    31  skill:footer
 ```
 
-Pack text uses the full renderer and still limits the table to the heaviest lines. Packs have no sessions or usage, so only non-usage rules such as `expensive-description` run. Pack fixes target files relative to the pack folder. Machine-and-fleet flags fail with an error naming the flag.
+Pack text uses the full renderer and still limits the table to the heaviest lines. Packs have no sessions or usage, so only non-usage rules such as `expensive-description` run. Pack fixes target files relative to the pack folder. Machine-and-fleet flags (`--fleet`, `--scan`, `--timeout` and `--github`) fail with an error naming the flag.
 
 Prefix any folder named after a command or harness with `./`, such as `./build` or `./usage`. The word `fleet` is not dispatched as a command, though `./fleet` works too. Clone private or non-GitHub sources locally and run `npx loadsheet ./my-skills`.
 

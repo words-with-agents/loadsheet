@@ -8,7 +8,7 @@ The browser view renders the CLI Report as a setup map, item table, usage, Activ
 
 ## Serve locally with `--ui` or `wrapped`
 
-Running `npx loadsheet --ui` serves the report from memory on `127.0.0.1` until `Ctrl+C`, writing nothing to disk. It picks a free port unless `--port <n>` is set.
+Running `npx` may contact npm, and scanning local transcripts updates the scan cache unless `--no-cache` is set ([Privacy](/docs/guide/privacy)). Running `npx loadsheet --ui` serves the report from memory on `127.0.0.1` until `Ctrl+C`, writing no HTML page to disk. It picks a free port unless `--port <n>` is set.
 
 ```sh
 npx loadsheet --ui
@@ -20,9 +20,9 @@ Serving the report at http://127.0.0.1:41389/ (Ctrl+C stops it)
 
 Ports vary, and stdout proves listening only. Stop each server with `SIGINT` or `SIGTERM` (exit `0`) before starting another. To block DNS rebinding, the server checks for one `Host` matching `127.0.0.1` or `localhost` and the bound port.
 
-For its Skills page, the loopback server can return local skill files via `skill-files.json`. Those bodies stay out of Reports, caches, JSON, fleet scans, share links and builds.
+For its Skills page, the loopback server can return local skill files via `skill-files.json`. Those bodies stay out of Reports, caches, JSON, [fleet scans](/docs/guide/fleet), share links and builds.
 
-Wrapped turns recent usage into a slide story and is linked from Usage when usage exists. Its share card holds totals with no project names or thread titles.
+Wrapped turns recent usage into a slide story and is linked from the local report bar when token usage exists. Its share card holds totals with no project names or thread titles.
 
 ```sh
 npx loadsheet wrapped
@@ -46,7 +46,7 @@ Wrote the report to loadsheet-report/index.html
 
 Open `index.html` directly or host the folder with its assets. It accepts missing or empty folders and validates `.loadsheet-build` before replacing recorded files. Conflicting user files stop with exit `2` before changes. It refuses symlinks for `.loadsheet-build` and target paths, writing or deleting through no link.
 
-Both modes forward report flags, such as `npx loadsheet --ui --days 7 --harness codex` and `npx loadsheet build https://github.com/mattpocock/skills`, and reject `--scan`.
+All three forms (`--ui`, `wrapped` and `build`) forward report flags, such as `npx loadsheet --ui --days 7 --harness codex` and `npx loadsheet build https://github.com/mattpocock/skills` (which fetches a public GitHub archive), and reject `--scan`.
 
 ## Share a filtered link
 

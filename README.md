@@ -14,7 +14,7 @@ Loadsheet weighs your coding agents' context across skills, `AGENTS.md`/`CLAUDE.
 
 ## Usage
 
-In a terminal, `npx loadsheet` links and opens the cached page. Piped text omits the file URL.
+Requires Node.js `>=22.20.0`. Running `npx` may contact npm, and scans write a local cache and private HTML snapshot unless `--no-cache` is set ([Privacy](https://loadsheet.dev/docs/guide/privacy)). A local non-SSH terminal can link and open that page unless `--no-open` is set. Piped text omits the file URL. With no chats yet, start with [Weigh one skill](https://loadsheet.dev/docs/guide).
 
 ```sh
 npx loadsheet          # report for this machine, with a link to it as a web page
@@ -25,7 +25,7 @@ npx loadsheet --json   # the Report as JSON
 npx loadsheet usage    # sessions and tokens by harness, organization and project, and pull requests by model
 ```
 
-Paste this prompt into your agent to review fixes ([details in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt)). Nothing changes until you accept a fix.
+Paste this prompt into your agent to review fixes ([details in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt)). The agent fetches `agent.md` and runs `npx loadsheet --json`. A cloud-backed agent can send that Report, with thread titles, projects and skill descriptions, to its provider ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Nothing changes until you accept a fix.
 
 ```text
 Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.

@@ -51,7 +51,7 @@ claude-code: 1 line, ~8 tokens listed
        8      30    31  skill:footer
 ```
 
-Running `npx loadsheet` needs no global install. The version comes from the invoked package, the row comes from `./my-skills/footer/SKILL.md`, and the harness defaults to `claude-code`. A listing is the entry a harness sends to the model for an installed skill. Column `listed` counts characters in that entry, and `tokens` estimates its token cost. Column `body` counts characters in the normalized skill body after removing matched frontmatter, loaded on invocation. Passing `--no-cache` writes no cache or HTML snapshot and opens no browser.
+Running `npx loadsheet` needs no global install. The version comes from the invoked package, the row comes from `./my-skills/footer/SKILL.md`, and the harness defaults to `claude-code`. A listing is the entry a harness sends to the model for an installed skill. Column `listed` counts characters in that entry, and `tokens` estimates its token cost. Column `body` counts characters in the normalized skill body after removing matched frontmatter, loaded on invocation. Passing `--no-cache` writes no loadsheet cache or HTML snapshot and opens no browser, though `npx` may still cache the downloaded package.
 
 ## Next
 

@@ -4,7 +4,7 @@ description: Inspect a finding, pass the hosted prompt to your coding agent, cho
 navigation.order: 2
 ---
 
-Loadsheet never edits your files. Copying a prompt or reading actions changes nothing automatically. Your coding agent reads the findings and applies only fixes you approve.
+Loadsheet never edits your files. Copying a prompt or reading actions changes nothing automatically. Before running commands or pasting the prompt, review [Privacy](/docs/guide/privacy). Running `npx` may contact npm, and local scans read transcripts and update the scan cache unless `--no-cache` is set. Your coding agent reads the findings and applies only fixes you approve.
 
 ## Inspect findings before changing anything
 
@@ -22,7 +22,7 @@ expensive-description (fix), 1: its description is longer than it needs to be
 
 ## The prompt
 
-Paste this line into Claude Code, Codex, OpenCode or another coding agent on the machine you want to change.
+The agent fetches `/docs/agent.md` and runs `npx loadsheet --json`. A cloud-backed agent can send that Report, with thread titles, projects and skill descriptions, to its model provider ([Privacy](/docs/guide/privacy)). Paste this line into Claude Code, Codex, OpenCode or another coding agent on the machine you want to change.
 
 ```text
 Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.

@@ -4,13 +4,13 @@ description: Run loadsheet in JSON mode from a coding agent, verify the schema, 
 navigation.order: 3
 ---
 
-Agent integration uses CLI JSON, with no skill or MCP server. A cloud-backed agent may forward command output to its model provider, so review [Privacy](/docs/guide/privacy) before scanning.
+Agent integration uses CLI JSON, with no skill or MCP server. Running `npx` may contact npm, and local scans read transcripts and update the scan cache unless `--no-cache` is set. A cloud-backed agent may forward command output to its model provider, so review [Privacy](/docs/guide/privacy) before scanning.
 
 The home page prompt requests a context-cost and unused-items review and waits for approval. For fixes, copy the prompt in [Review fixes](/docs/guide/fixes#the-prompt), which fetches [`/docs/agent.md`](/docs/agent.md).
 
 ## Schema and findings
 
-A local Report holds one sheet per included harness with an install, item or session, plus `findings` with `evidence` and `fixes`. Verify `schema` equals `1` and skip unknown rule IDs because newer releases can add them. Check stdout with `jq`.
+A local Report holds one sheet per included harness with an install, item or session, plus `findings` with `evidence` and `fixes` ([Report and Scan](/docs/reference/schemas)). Verify `schema` equals `1` and skip unknown rule IDs because newer releases can add them. Check stdout with `jq`.
 
 ```sh
 npx loadsheet --json | jq .schema
