@@ -3,8 +3,9 @@
 // session's start, its copied history and a prompt's context with the usage reader's own functions,
 // so both agree on whose a line is. Nothing here makes a Fact, and nothing the scan, the CLI or the
 // web imports reaches this file.
-import { byAgent, threadHash, viaT3, wakeKind } from "@loadsheet/kit";
-import type { MessageFormat, MessageLine, TurnMark } from "@loadsheet/kit/messages";
+import { byAgent, threadHash, viaT3, wakeKind, type LineBytes } from "@loadsheet/kit";
+import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
+import { HEAD_BYTES, readHead } from "./codex-transcripts/skip.ts";
 import {
   codexRoots,
   codexSession,
@@ -17,7 +18,7 @@ import {
   taskEnded,
   texts,
 } from "./codex-transcripts.ts";
-import { messageLine, type Written } from "./written-messages.ts";
+import { messageLine, type RecordMessageFormat, type Written } from "./written-messages.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 
 /**
@@ -201,7 +202,146 @@ const activity = (item: Record<string, unknown>, state: CodexMessagesState): voi
  *
  * @experimental
  */
-export const codexMessages: MessageFormat<CodexMessagesState> = {
+const parseCodexRecord = (
+  raw: unknown,
+  state: CodexMessagesState,
+  { place, source }: MessageContext,
+): readonly MessageLine[] => {
+  const value = recordOf(raw);
+  const payload = recordOf(value?.payload);
+  if (!value || !payload) return [];
+
+  if (value.type === "session_meta") {
+    if (state.started) return [];
+    const session = codexSession(payload, value.timestamp, place);
+    if (session === undefined) return [];
+    state.started = true;
+    state.recordsTurnErrors = recordsTurnErrors(payload.cli_version);
+    state.via = session.via;
+    state.project = session.project;
+    state.child = session.thread === "subagent";
+    state.copying = session.copying && recordOf(payload.history_base) === undefined;
+    state.since = session.since;
+    if (session.threadId !== undefined) state.thread = session.threadId;
+    if (session.agent !== undefined) state.agent = session.agent;
+    const own = session.agent ?? session.threadId;
+    if (own !== undefined) state.own = own;
+    return [];
+  }
+
+  const stamp = typeof value.timestamp === "string" ? value.timestamp : "";
+  const at = Date.parse(stamp);
+  const child = state.child ?? false;
+  const thread = state.thread ?? source?.thread;
+  const where = {
+    via: state.via ?? "unknown",
+    project: state.project ?? "unknown",
+    child,
+    ...(thread === undefined ? {} : { thread }),
+    ...(state.agent === undefined ? {} : { agent: state.agent }),
+  };
+
+  if (value.type === "event_msg") {
+    // A line with no time is in no window, but still starts or ends the task.
+    const mark = (turn: TurnMark["state"]): MessageLine[] =>
+      Number.isNaN(at) ? [] : [{ ...where, turn: { at, state: turn } }];
+    if (payload.type === "task_started") {
+      if (endsCopy(payload, state.since) || typeof payload.started_at !== "number") {
+        state.copying = false;
+      }
+      if (state.copying) return [];
+      state.task = true;
+      return mark("open");
+    }
+    const ended = taskEnded(payload, state.recordsTurnErrors);
+    if (ended !== undefined) {
+      // A copied end is the parent's, and an end with no task of its own ends no turn.
+      if (state.copying || !state.task) return [];
+      delete state.task;
+      return mark(ended === "aborted" || ended === "unknown" ? "open" : ended);
+    }
+    const item = payload.type === "item_completed" ? recordOf(payload.item) : undefined;
+    if (item?.type === ACTIVITY && !state.copying) activity(item, state);
+    return [];
+  }
+
+  if (value.type !== "response_item") return [];
+  const kind = payload.type;
+  const message = kind === "message";
+  const user = message && payload.role === "user";
+  const reply = message && payload.role === "assistant";
+  const spawn = kind === "function_call" && isSpawnAgent(payload);
+  if (!user && !reply && !spawn && kind !== "agent_message") return [];
+  // A line with no time is in no window.
+  if (Number.isNaN(at)) return [];
+
+  const own = state.own ?? source?.thread ?? "";
+  let key: string;
+  if (typeof payload.id === "string" && payload.id) key = `${own}|${kind}|${payload.id}`;
+  else if (typeof payload.call_id === "string" && payload.call_id) {
+    key = `${own}|call|${payload.call_id}`;
+  } else if (typeof value.ordinal === "number") key = `${own}|#${value.ordinal}`;
+  else {
+    state.bare = (state.bare ?? 0) + 1;
+    key = `${own}|${stamp}|${kind}|${state.bare}`;
+  }
+  const id = threadHash(key);
+
+  const copied = state.copying || recordOf(value.metadata)?.inherited_user_message === true;
+  if (copied) return user ? [messageLine(where, id, at, { by: "harness", reason: "other" })] : [];
+  if (user) return [messageLine(where, id, at, userMessage(payload, child, viaT3(state.via)))];
+  if (reply) {
+    const text = texts(payload).join("\n");
+    return text ? [{ ...where, reply: { id, at, text } }] : [];
+  }
+  if (kind === "agent_message") return [messageLine(where, id, at, agentMessage(payload, state))];
+  // Arguments that are not JSON hold no brief.
+  const text = briefText(
+    jsonRecord(typeof payload.arguments === "string" ? payload.arguments : ""),
+  );
+  if (text === undefined) return [];
+  const call =
+    typeof payload.call_id === "string" && payload.call_id
+      ? threadHash(payload.call_id)
+      : undefined;
+  return [
+    messageLine(where, id, at, [
+      { by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) },
+      text,
+    ]),
+  ];
+};
+
+const skipCodexMessage = (line: LineBytes, state: CodexMessagesState): boolean => {
+  const head = readHead(line.slice(0, HEAD_BYTES));
+  const { type } = head;
+  if (type === undefined) return false;
+  if (type === "session_meta") return state.started;
+  if (type === "event_msg") {
+    const kind = head.payload.get("type");
+    if (kind === undefined) return false;
+    if (kind === "task_started" || kind === "task_complete" || kind === "turn_aborted")
+      return false;
+    return kind !== "item_completed" || state.copying || !line.includes(`"${ACTIVITY}"`);
+  }
+  if (type === "response_item") {
+    const kind = head.payload.get("type");
+    if (kind === undefined) return false;
+    if (kind === "agent_message") return false;
+    if (kind === "message") {
+      const role = head.payload.get("role");
+      return role !== undefined && role !== "user" && role !== "assistant";
+    }
+    if (kind === "function_call") {
+      const name = head.payload.get("name");
+      return name !== undefined && name !== SPAWN_AGENT;
+    }
+    return true;
+  }
+  return true;
+};
+
+export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
   harness: "codex",
   roots: codexRoots,
   fromPath(path) {
@@ -221,111 +361,11 @@ export const codexMessages: MessageFormat<CodexMessagesState> = {
     `"${ACTIVITY}"`,
   ],
   initial: () => ({ started: false, copying: false }),
-  parse(line, state, { place, source }) {
+  skip: skipCodexMessage,
+  parseRecord: parseCodexRecord,
+  parse(line, state, context) {
     if (COMPACTED.test(line.slice(0, 256))) return [];
     // A line cut off mid-write holds no message.
-    const value = jsonRecord(line);
-    const payload = recordOf(value?.payload);
-    if (!value || !payload) return [];
-
-    if (value.type === "session_meta") {
-      if (state.started) return [];
-      const session = codexSession(payload, value.timestamp, place);
-      if (session === undefined) return [];
-      state.started = true;
-      state.recordsTurnErrors = recordsTurnErrors(payload.cli_version);
-      state.via = session.via;
-      state.project = session.project;
-      state.child = session.thread === "subagent";
-      state.copying = session.copying && recordOf(payload.history_base) === undefined;
-      state.since = session.since;
-      if (session.threadId !== undefined) state.thread = session.threadId;
-      if (session.agent !== undefined) state.agent = session.agent;
-      const own = session.agent ?? session.threadId;
-      if (own !== undefined) state.own = own;
-      return [];
-    }
-
-    const stamp = typeof value.timestamp === "string" ? value.timestamp : "";
-    const at = Date.parse(stamp);
-    const child = state.child ?? false;
-    const thread = state.thread ?? source?.thread;
-    const where = {
-      via: state.via ?? "unknown",
-      project: state.project ?? "unknown",
-      child,
-      ...(thread === undefined ? {} : { thread }),
-      ...(state.agent === undefined ? {} : { agent: state.agent }),
-    };
-
-    if (value.type === "event_msg") {
-      // A line with no time is in no window, but still starts or ends the task.
-      const mark = (turn: TurnMark["state"]): MessageLine[] =>
-        Number.isNaN(at) ? [] : [{ ...where, turn: { at, state: turn } }];
-      if (payload.type === "task_started") {
-        if (endsCopy(payload, state.since) || typeof payload.started_at !== "number") {
-          state.copying = false;
-        }
-        if (state.copying) return [];
-        state.task = true;
-        return mark("open");
-      }
-      const ended = taskEnded(payload, state.recordsTurnErrors);
-      if (ended !== undefined) {
-        // A copied end is the parent's, and an end with no task of its own ends no turn.
-        if (state.copying || !state.task) return [];
-        delete state.task;
-        return mark(ended === "aborted" || ended === "unknown" ? "open" : ended);
-      }
-      const item = payload.type === "item_completed" ? recordOf(payload.item) : undefined;
-      if (item?.type === ACTIVITY && !state.copying) activity(item, state);
-      return [];
-    }
-
-    if (value.type !== "response_item") return [];
-    const kind = payload.type;
-    const message = kind === "message";
-    const user = message && payload.role === "user";
-    const reply = message && payload.role === "assistant";
-    const spawn = kind === "function_call" && isSpawnAgent(payload);
-    if (!user && !reply && !spawn && kind !== "agent_message") return [];
-    // A line with no time is in no window.
-    if (Number.isNaN(at)) return [];
-
-    const own = state.own ?? source?.thread ?? "";
-    let key: string;
-    if (typeof payload.id === "string" && payload.id) key = `${own}|${kind}|${payload.id}`;
-    else if (typeof payload.call_id === "string" && payload.call_id) {
-      key = `${own}|call|${payload.call_id}`;
-    } else if (typeof value.ordinal === "number") key = `${own}|#${value.ordinal}`;
-    else {
-      state.bare = (state.bare ?? 0) + 1;
-      key = `${own}|${stamp}|${kind}|${state.bare}`;
-    }
-    const id = threadHash(key);
-
-    const copied = state.copying || recordOf(value.metadata)?.inherited_user_message === true;
-    if (copied) return user ? [messageLine(where, id, at, { by: "harness", reason: "other" })] : [];
-    if (user) return [messageLine(where, id, at, userMessage(payload, child, viaT3(state.via)))];
-    if (reply) {
-      const text = texts(payload).join("\n");
-      return text ? [{ ...where, reply: { id, at, text } }] : [];
-    }
-    if (kind === "agent_message") return [messageLine(where, id, at, agentMessage(payload, state))];
-    // Arguments that are not JSON hold no brief.
-    const text = briefText(
-      jsonRecord(typeof payload.arguments === "string" ? payload.arguments : ""),
-    );
-    if (text === undefined) return [];
-    const call =
-      typeof payload.call_id === "string" && payload.call_id
-        ? threadHash(payload.call_id)
-        : undefined;
-    return [
-      messageLine(where, id, at, [
-        { by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) },
-        text,
-      ]),
-    ];
+    return parseCodexRecord(jsonRecord(line), state, context);
   },
 };
