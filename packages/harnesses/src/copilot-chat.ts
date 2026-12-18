@@ -38,7 +38,7 @@ import {
   trimSlash,
   userKey,
 } from "./inventory.ts";
-import { agentLocations, vscodeDataDirs } from "./locations.ts";
+import { agentLocations, vscodeDataDirs } from "whohosts/paths";
 import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { filesKey } from "./path.ts";

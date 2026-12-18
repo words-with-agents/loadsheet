@@ -195,7 +195,7 @@ export const spendAfterPull = defineQuery({
         "Counted: the thread's runs, main and subagent, between the link and the user's next prompt in the thread or its next pull request's link. A wake is no prompt.",
         "A thread from a harness that records no prompt times is left out rather than charged for turns the user may have started; the last coverage line counts them.",
         `A run spanning a link counts in proportion to its time after it: ${Math.round(spanning).toLocaleString("en-US")} tokens were in such runs.`,
-        "Pull requests come from T3 Code's database; one whose thread T3 keeps no provider thread for, or whose transcript is gone or out of range, joins to no runs.",
+        "Pull requests come from the host's database; one whose thread the host keeps no provider thread for, or whose transcript is gone or out of range, joins to no runs.",
       ],
     };
   },

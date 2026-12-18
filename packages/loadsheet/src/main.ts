@@ -102,7 +102,7 @@ Options:
   --no-open             Do not open the report's web page in your browser
   --no-cache            Read every transcript in full and write no cache
   --github              Ask GitHub, through the GitHub CLI (gh), for the state and commits of
-                        the pull requests T3 Code's agents opened here, and keep its answers in
+                        the pull requests the host's agents opened here, and keep its answers in
                         loadsheet's cache folder: the PR counts of \`loadsheet usage\` then
                         have up-to-date states, follow-up commits and one-shot merges
   --all                 With <harness>, list every skill, not only the heaviest

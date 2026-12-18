@@ -7,7 +7,7 @@ import {
   claudeMessages,
   codexMessages,
   piMessages,
-  t3Threads,
+  hostThreads,
 } from "@loadsheet/harnesses/messages";
 
 /** One thing a person wrote to an agent, or the last thing an agent wrote in a session. */
@@ -20,7 +20,7 @@ export interface HistoryRow {
   readonly project: string;
   /** The session's hashed thread ID, or `unknown` when the transcript has no ID. */
   readonly thread: string;
-  /** The T3 Code thread's title, when T3 Code drove the session. */
+  /** The host thread's title, when a host drove the session. */
   readonly title?: string;
   /** `prompt`, `command` (`/name` or `!cmd`) and `queued` are yours; `reply` is the agent's last text. */
   readonly kind: "prompt" | "command" | "queued" | "reply";
@@ -45,7 +45,7 @@ const FORMATS: readonly MessageFormat[] = [claudeMessages, codexMessages, piMess
  * a harness wrote itself (compactions, tool output) are left out.
  */
 export const readHistory = async (options: HistoryOptions): Promise<HistoryRow[]> => {
-  const t3 = await t3Threads(options.place);
+  const hosted = await hostThreads(options.place);
   const rows: HistoryRow[] = [];
   const replies = new Map<string, HistoryRow>();
   const seen = new Set<string>();
@@ -60,7 +60,7 @@ export const readHistory = async (options: HistoryOptions): Promise<HistoryRow[]
     since: options.since,
     ...(options.until === undefined ? {} : { until: options.until }),
   })) {
-    const metadata = t3.get(session.thread);
+    const metadata = hosted.get(session.thread);
     if (session.child || metadata?.relation === "subagent") continue;
     const title = metadata?.title;
     const where = {

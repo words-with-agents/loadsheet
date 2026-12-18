@@ -5,7 +5,7 @@ import {
   lengthsPassed,
   promptTone,
   toolName,
-  viaT3,
+  viaHost,
   writtenBy,
   type Fact,
 } from "@loadsheet/kit";
@@ -218,7 +218,7 @@ export const readUser = (read: LineRead) => {
   const result = isRecord(record.toolUseResult) ? record.toolUseResult : undefined;
   // Who wrote the line's text; of a turn a harness's notification started, only the kind is
   // kept, never its text.
-  const author = text === undefined ? undefined : writtenBy(text, { driven: viaT3(via) });
+  const author = text === undefined ? undefined : writtenBy(text, { driven: viaHost(via) });
   const wake =
     thread === "main" && !expansion && result === undefined && author?.by === "wake"
       ? author.kind

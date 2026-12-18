@@ -3,7 +3,7 @@
 // session's start, its copied history and a prompt's context with the usage reader's own functions,
 // so both agree on whose a line is. Nothing here makes a Fact, and nothing the scan, the CLI or the
 // web imports reaches this file.
-import { byAgent, threadHash, viaT3, wakeKind } from "@loadsheet/kit";
+import { byAgent, threadHash, viaHost, wakeKind } from "@loadsheet/kit";
 import type { MessageFormat, MessageLine, TurnMark } from "@loadsheet/kit/messages";
 import {
   codexRoots,
@@ -79,7 +79,7 @@ const hasPart = (payload: Record<string, unknown>, test: (type: unknown) => bool
  * no request left the message is the harness's, unless it holds an image, which is a prompt with
  * no text. In a subagent's file a request is the agent's that started it. In the main conversation
  * it is an agent's or a notification's by the rule usage counts with (`byAgent`, and `wakeKind` in
- * a session T3 Code drove), and else the user's.
+ * a session the host drove), and else the user's.
  */
 const userMessage = (
   payload: Record<string, unknown>,
@@ -306,7 +306,7 @@ export const codexMessages: MessageFormat<CodexMessagesState> = {
 
     const copied = state.copying || recordOf(value.metadata)?.inherited_user_message === true;
     if (copied) return user ? [messageLine(where, id, at, { by: "harness", reason: "other" })] : [];
-    if (user) return [messageLine(where, id, at, userMessage(payload, child, viaT3(state.via)))];
+    if (user) return [messageLine(where, id, at, userMessage(payload, child, viaHost(state.via)))];
     if (reply) {
       const text = texts(payload).join("\n");
       return text ? [{ ...where, reply: { id, at, text } }] : [];

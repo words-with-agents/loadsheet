@@ -29,7 +29,7 @@ import {
   xmlListedChars,
   type FoundSkill,
 } from "./inventory.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import { skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { piRoots, piSessionId, piTranscripts } from "./pi-transcripts.ts";

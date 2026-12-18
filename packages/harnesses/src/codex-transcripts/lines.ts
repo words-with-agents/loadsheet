@@ -255,7 +255,7 @@ const tokenCount = (
         ...(state.agent ? { agent: state.agent } : {}),
         ...(state.thread === "subagent" ? {} : { since: state.prompt ?? 0 }),
         ...timelineAt(time, state.thread ?? "main", state.agent),
-        // A session T3 Code marks `subagent` and gives no opener is a conversation of its own, but
+        // A session the host marks `subagent` and gives no opener is a conversation of its own, but
         // off the activity timeline, which would draw it as its id's main chat.
         ...(state.threadId && !state.agent && state.thread === "subagent" && !Number.isNaN(time)
           ? { at: Math.floor(time / 1000), offTimeline: true as const }

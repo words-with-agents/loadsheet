@@ -19,7 +19,13 @@ import {
   type Style,
   type TallyPart,
 } from "@loadsheet/core";
-import { harnesses, sessionDrivers, t3Lineage, t3Pulls, t3Titles } from "@loadsheet/harnesses";
+import {
+  harnesses,
+  hostLineage,
+  hostPullStores,
+  hostTitles,
+  sessionDrivers,
+} from "@loadsheet/harnesses";
 import { scanMachine, type StoresQueried } from "@loadsheet/kit/node";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -71,7 +77,7 @@ ${sqlSchema()}
 
 thread_tokens is one conversation's tokens a day (id is the thread's hash, agent the subagent's,
 null for the main one), with usd; thread_tools its tool calls and how many errored; thread_compactions its compactions;
-thread_links T3 Code's thread of a session and the one that opened it; titles each thread's title.
+thread_links the host's thread of a session and the one that opened it; titles each thread's title.
 \`loadsheet usage thread --help\` names a thread by id, id prefix or title.
 
 Every answer says how much of each join found its other side.
@@ -171,7 +177,7 @@ async function scanTables(
     await scanMachine({
       harnesses,
       drivers: sessionDrivers,
-      stores: [t3Titles, t3Pulls, t3Lineage],
+      stores: [...hostTitles, ...hostPullStores, ...hostLineage],
       days,
       tool: TOOL,
       onProgress: (read) => progress.update(read),

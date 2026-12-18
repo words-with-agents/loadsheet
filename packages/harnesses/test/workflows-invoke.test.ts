@@ -1,9 +1,9 @@
 import { expect, it } from "vite-plus/test";
-import { analyzeWorkflow, summarizeWorkflows, t3Steps } from "@loadsheet/harnesses/workflows";
+import { analyzeWorkflow, summarizeWorkflows, hostSteps } from "@loadsheet/harnesses/workflows";
 
 it("keeps historical invoke receipts apart from wrapper status and strips account and output", () => {
   const invoke = (output: unknown, tool = "tools.drop.org.private.publish") =>
-    t3Steps(
+    hostSteps(
       { toolName: "executor.invoke", input: { tool }, output: JSON.stringify(output) },
       "completed",
     );
@@ -29,7 +29,7 @@ it("keeps historical invoke receipts apart from wrapper status and strips accoun
 
 it("counts a historical invoke with a missing or empty result as an unknown attempt", () => {
   for (const output of [undefined, {}, "{}", "", "unparseable"]) {
-    const steps = t3Steps(
+    const steps = hostSteps(
       { toolName: "executor.invoke", input: { tool: "drop.org.private.publish" }, output },
       "completed",
     );

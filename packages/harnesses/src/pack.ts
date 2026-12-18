@@ -1,7 +1,7 @@
 import type { Files } from "@loadsheet/kit";
 import { sha256 } from "@loadsheet/kit";
 import type { Item, Kind } from "@loadsheet/schema";
-import { baseOf, dirOf } from "./dirs.ts";
+import { baseOf, dirOf } from "whohosts/paths";
 import { plainListedChars } from "./inventory.ts";
 import { jsonRecord } from "./json.ts";
 import { promptScan } from "./prompt-scan.ts";

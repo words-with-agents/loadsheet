@@ -4,7 +4,7 @@ import {
   analyzeWorkflow,
   sessionSteps,
   summarizeWorkflows,
-  t3Steps,
+  hostSteps,
   type Step,
   type Input,
 } from "@loadsheet/harnesses/workflows";
@@ -70,7 +70,7 @@ describe("one caller's workflow", () => {
     const answered = analyze([publish]);
     expect(answered.key).toBe(unanswered.key);
     expect(answered.attempts[0]?.key).toBe(unanswered.attempts[0]?.key);
-    const other = analyze([publish], { source: "t3" });
+    const other = analyze([publish], { source: "host" });
     expect(other.key).not.toBe(answered.key);
     expect(summarizeWorkflows([unanswered, answered, other])).toMatchObject([
       { attempts: 1, unknown: 0 },
@@ -142,7 +142,7 @@ describe("one caller's workflow", () => {
 describe("evidence from structured results", () => {
   const name = "tools.drop.publish";
   const executor = (toolCalls: unknown[], value?: unknown) =>
-    t3Steps(
+    hostSteps(
       {
         toolName: "mcp__executor__execute",
         input: { code: "throw new Error()" },
@@ -169,7 +169,7 @@ describe("evidence from structured results", () => {
     ]);
     expect(executor([])).toEqual([]);
     expect(
-      t3Steps({ toolName: "everyplace.call", input: { path: "drop.publish" } }, "failed"),
+      hostSteps({ toolName: "everyplace.call", input: { path: "drop.publish" } }, "failed"),
     ).toEqual([]);
   });
   it("requires a single matching successful receipt with no pending uploads", () => {
@@ -187,7 +187,7 @@ describe("evidence from structured results", () => {
     expect(proof({ version: 2 })?.confirmed).toBe(0);
     expect(
       rows(
-        t3Steps(
+        hostSteps(
           { toolName: "mcp__drop__publish", output: { structuredContent: receipt } },
           "completed",
         ),

@@ -1,6 +1,6 @@
 # @loadsheet/harnesses
 
-Adapters for Claude Code, Codex and other agent files and transcripts. Experimental `@loadsheet/harnesses/messages` supplies private message readers and `t3Threads`, while `@loadsheet/harnesses/sessions` (`readClaudeCodeSession`) returns message text and tool inputs and outputs. Both stay in memory and `loadsheet` never imports them ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
+Adapters for Claude Code, Codex and other agent files and transcripts. Experimental `@loadsheet/harnesses/messages` supplies private message readers and `hostThreads`, while `@loadsheet/harnesses/sessions` (`readClaudeCodeSession`) returns message text and tool inputs and outputs. Both stay in memory and `loadsheet` never imports them ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
 
 ## Offline workflow analysis
 

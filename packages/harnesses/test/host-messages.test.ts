@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { threadHash, type Place } from "@loadsheet/kit";
 import { readMessages } from "@loadsheet/kit/messages";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { piMessages, t3Threads } from "../src/messages.ts";
-import { t3Lineage } from "../src/t3-code.ts";
+import { piMessages, hostThreads } from "../src/messages.ts";
+import { hostLineage } from "../src/index.ts";
 
 // Every thread below is invented for these tests; nothing comes from a real machine.
 
@@ -90,7 +90,7 @@ const files = async () => {
   );
 };
 
-describe("t3Threads", () => {
+describe("hostThreads", () => {
   it("maps every provider thread of a T3 thread to it, with its title", async () => {
     await makeT3([
       {
@@ -106,7 +106,7 @@ describe("t3Threads", () => {
       },
     ]);
 
-    const threads = await t3Threads(place);
+    const threads = await hostThreads(place);
 
     expect([...threads]).toEqual([
       [
@@ -132,7 +132,7 @@ describe("t3Threads", () => {
       { id: "t3-pi", provider: "pi", title: "A Pi thread", sessions: [["pi", sessionFile]] },
     ]);
 
-    const threads = await t3Threads(place);
+    const threads = await hostThreads(place);
     const joined: unknown[] = [];
     for await (const session of readMessages({
       place: { ...place, env: { PI_CODING_AGENT_DIR: agentDir } },
@@ -184,7 +184,7 @@ describe("t3Threads", () => {
       },
     ]);
 
-    const threads = await t3Threads(place);
+    const threads = await hostThreads(place);
     const parent = threads.get(threadHash("claude-session-2"))!;
     const child = threads.get(threadHash("codex-rollout-2"))!;
 
@@ -217,7 +217,7 @@ describe("t3Threads", () => {
       },
     ]);
 
-    const threads = await t3Threads(place);
+    const threads = await hostThreads(place);
 
     expect(threads.get(threadHash("claude-session-4"))).toEqual({
       harness: "claude-code",
@@ -245,7 +245,7 @@ describe("t3Threads", () => {
       { "t3-resumed": "claude-session-5b", "t3-other": "claude-session-5" },
     );
 
-    const threads = await t3Threads(place);
+    const threads = await hostThreads(place);
 
     expect(threads.get(threadHash("claude-session-5b"))).toEqual({
       harness: "claude-code",
@@ -266,20 +266,20 @@ describe("t3Threads", () => {
       },
     ]);
 
-    const out = JSON.stringify([...(await t3Threads(place))]);
+    const out = JSON.stringify([...(await hostThreads(place))]);
 
     for (const text of [SECRET, "t3-private", "claude-session-7"]) expect(out).not.toContain(text);
   });
 
   it("is empty when T3 Code has no database", async () => {
-    expect((await t3Threads(place)).size).toBe(0);
+    expect((await hostThreads(place)).size).toBe(0);
   });
 
   it("throws, naming the path, when the database cannot be read", async () => {
     await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
     await NodeFSP.writeFile(path, "not a database\n");
 
-    await expect(t3Threads(place)).rejects.toThrow(`cannot read ${path}`);
+    await expect(hostThreads(place)).rejects.toThrow(`cannot read ${path}`);
   });
 
   it("writes nothing: no file appears beside the database, and none changes", async () => {
@@ -293,24 +293,24 @@ describe("t3Threads", () => {
     ]);
     const before = await files();
 
-    expect((await t3Threads(place)).size).toBe(1);
+    expect((await hostThreads(place)).size).toBe(1);
 
     expect(await files()).toEqual(before);
     expect(before.map(([name]) => name)).toContain(".t3/userdata/statev2.sqlite");
   });
 });
 
-describe("t3Lineage", () => {
+describe("hostLineage", () => {
   const read = () => {
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      return t3Lineage.facts(db.prepare(t3Lineage.query).all() as never, place);
+      return hostLineage[0]!.facts(db.prepare(hostLineage[0]!.query).all() as never, place);
     } finally {
       db.close();
     }
   };
 
-  it("gives each session its T3 thread, title and opener as hashes, as t3Threads does", async () => {
+  it("gives each session its T3 thread, title and opener as hashes, as hostThreads does", async () => {
     await makeT3([
       {
         id: "t3-parent",

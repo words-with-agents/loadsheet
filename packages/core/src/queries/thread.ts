@@ -122,7 +122,7 @@ const span = (rows: readonly ThreadTokenRow[]) => ({
   last: Math.max(...rows.map((row) => row.last)),
 });
 
-/** A T3 Code thread another one opened, with what its sessions spent in the range. */
+/** A host thread another one opened, with what its sessions spent in the range. */
 interface Delegate extends Sums {
   /** Its representative session's harness and key. */
   harness: string;
@@ -136,7 +136,7 @@ interface Delegate extends Sums {
 }
 
 /**
- * The T3 Code subagent threads this thread opened, and the ones they opened, each with the tokens of its
+ * The host subagent threads this thread opened, and the ones they opened, each with the tokens of its
  * sessions and their subagents. A thread is the sessions `thread_links` gives one `thread`.
  */
 const delegatesOf = (
@@ -242,7 +242,7 @@ export interface ThreadStats {
   };
   /** Compactions of the main conversation and subagents, or null when not tracked per thread. */
   compactions: { main: number; subagent: number; manual: number } | null;
-  /** T3 Code threads this one opened, and theirs, with what they spent; empty for any other thread. */
+  /** host threads this one opened, and theirs, with what they spent; empty for any other thread. */
   delegates: Delegate[];
   /** USD of the thread and delegates, with shared usage counted once. */
   usdWithDelegates: number;

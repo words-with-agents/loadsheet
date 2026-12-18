@@ -2,7 +2,7 @@ import { toolName } from "@loadsheet/kit";
 import { deliveryOf } from "./workflows/steps.ts";
 import { utcDay } from "./store-facts.ts";
 
-export type Source = "t3" | "executor" | "invoke" | "claude" | "codex" | "gateway";
+export type Source = "host" | "executor" | "invoke" | "claude" | "codex" | "gateway";
 export type Intent = "read" | "publish" | "comment" | "search" | "cleanup" | "other" | "unknown";
 export type Actor = "user" | "agent" | "automation" | "unknown";
 export type Status = "success" | "failure" | "unknown" | "skipped" | "empty";
@@ -206,4 +206,4 @@ export const summarizeWorkflows = (runs: readonly Run[]): Row[] => {
   return [...rows.values()];
 };
 
-export { sessionSteps, t3Steps } from "./workflows/steps.ts";
+export { sessionSteps, hostSteps } from "./workflows/steps.ts";

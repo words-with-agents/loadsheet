@@ -3,7 +3,7 @@ import {
   byAgent,
   lengthsPassed,
   promptTone,
-  viaT3,
+  viaHost,
   wakeKind,
   WAKE_KINDS,
   writtenBy,
@@ -112,10 +112,10 @@ describe("byAgent", () => {
     );
     expect(byAgent("You generate concise commit messages from now on", false)).toBe(false);
     expect(byAgent("Delegated task (from the parent thread): fix the build", false)).toBe(true);
-    expect(viaT3("t3-code")).toBe(true);
-    expect(viaT3("T3 Code")).toBe(true);
-    expect(viaT3("cli")).toBe(false);
-    expect(viaT3(undefined)).toBe(false);
+    expect(viaHost("t3-code")).toBe(true);
+    expect(viaHost("T3 Code")).toBe(true);
+    expect(viaHost("cli")).toBe(false);
+    expect(viaHost(undefined)).toBe(false);
   });
 });
 

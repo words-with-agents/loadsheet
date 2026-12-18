@@ -13,13 +13,16 @@ import {
   grok,
   opencode,
   pi,
-  PULL_KEYS_QUERY,
+  hostAdapters,
+  hostPullStores,
+  hostUsageStores,
   sessionDrivers,
   sessionStores,
-  t3Code,
-  t3Pulls,
 } from "../src/index.ts";
 import { noTokens, tokensOf } from "../src/store-facts.ts";
+
+const hostUsage = hostUsageStores[0]!;
+const hostPulls = hostPullStores[0]!;
 
 // Every session below is invented for these tests; nothing comes from a real machine.
 
@@ -658,9 +661,9 @@ describe("T3 Code's database", () => {
       '{"status":"completed"}',
       oldTurn.provider_turn_id!,
     );
-    const pullRows = db.prepare(t3Pulls.query);
+    const pullRows = db.prepare(hostPulls.query);
     const readPull = () =>
-      t3Pulls.facts(pullRows.all({ $since: "2026-11-18", $github: "[]" }), { home, env: {} });
+      hostPulls.facts(pullRows.all({ $since: "2026-11-18", $github: "[]" }), { home, env: {} });
     expect.soft(readPull()).toEqual([expect.objectContaining({ threadId: threadHash(oldId) })]);
     const moveAttempt = db.prepare(
       "UPDATE orchestration_v2_projection_run_attempts SET run_id = ? WHERE attempt_id = ?",
@@ -748,7 +751,7 @@ describe("T3 Code's database", () => {
     const { db } = await makeT3();
     try {
       const plan = db
-        .prepare(`EXPLAIN QUERY PLAN ${t3Code.query}`)
+        .prepare(`EXPLAIN QUERY PLAN ${hostUsage.query}`)
         .all({ $since: "2026-11-18T00:00:00.000Z", $native: "[]", $scanCache: "[]" })
         .map((row) => String(row.detail));
       expect(plan.some((detail) => /provider_turns_thread_idx/u.test(detail))).toBe(true);
@@ -1786,9 +1789,9 @@ describe("T3 Code's database", () => {
     );
     try {
       const rows = db
-        .prepare(t3Pulls.query)
+        .prepare(hostPulls.query)
         .all({ $since: "2026-11-18T00:00:00.000Z", $github: "[]" }) as Record<string, unknown>[];
-      const facts = t3Pulls.facts(rows as never, { home, env: {} });
+      const facts = hostPulls.facts(rows as never, { home, env: {} });
       expect(facts).toHaveLength(3);
       expect(facts.map((fact) => ("threadId" in fact ? fact.threadId : undefined))).toEqual(
         expect.arrayContaining([
@@ -1958,7 +1961,7 @@ describe("T3 Code's database", () => {
       [],
     );
     try {
-      expect(db.prepare(PULL_KEYS_QUERY).all()).toEqual([
+      expect(db.prepare(hostAdapters[0]!.sessions.queries.pullKeys).all()).toEqual([
         { repo: "acme/app", number: 7, state: null, synced: null },
       ]);
     } finally {
