@@ -1,10 +1,12 @@
 ---
-title: Config file
-description: Set loadsheet's defaults in config.json, which follows the JSON Schema at loadsheet.dev/schema/config.v1.json.
+title: Configuration
+description: Set default loadsheet options and rule thresholds in config.json, override them with CLI flags and validate with config.v1.json.
 navigation.order: 2
 ---
 
-loadsheet reads `~/.config/loadsheet/config.json`, or `$XDG_CONFIG_HOME/loadsheet/config.json` when that is set. `--config <path>` reads another file. Without a file, loadsheet uses its defaults. Every field is optional.
+Filter settings shape Reports after local scans read all harnesses and sessions without uploading them. Setting `window` also bounds `--scan` and the sessions a scan counts ([Privacy](/docs/guide/privacy)).
+
+Loadsheet reads `$XDG_CONFIG_HOME/loadsheet/config.json` if `XDG_CONFIG_HOME` is absolute, else `~/.config/loadsheet/config.json`, or `--config <path>`. Every field is optional, and a missing default file uses defaults.
 
 ```json [~/.config/loadsheet/config.json]
 {
@@ -20,31 +22,57 @@ loadsheet reads `~/.config/loadsheet/config.json`, or `$XDG_CONFIG_HOME/loadshee
 }
 ```
 
-| Field         | What it sets                                                                                                    |
-| ------------- | --------------------------------------------------------------------------------------------------------------- |
-| `window`      | Days of history to read. Default 30.                                                                            |
-| `harnesses`   | Read only these harness ids.                                                                                    |
-| `via.include` | Read only sessions started from these entrypoints.                                                              |
-| `via.exclude` | Skip sessions started from these entrypoints.                                                                   |
-| `ignore`      | Item ids never reported, as `kind:name`. The kinds are `skill`, `instructions`, `mcp`, `subagent` and `memory`. |
-| `rules`       | Per rule, `false` turns it off and an object changes its thresholds. See [Rules](/docs/reference/rules).        |
+## Fields
 
-`window` bounds the sheets and the rules, not usage history: `loadsheet usage` counts every day your machines have a record of, unless you pass it `--days`, which the Report records as `config.usageWindow`.
+An `ignore` entry excludes a `kind:name` item from rules, not [sheets](/docs/guide/reading).
 
-Flags override the file: `--days` replaces `window`, `--harness` replaces `harnesses`, and `--rule` replaces a rule's setting. `--ignore` adds to `ignore`.
+| Field       | `Config` type                                          | Default                        | Effect and override                                                                                                                                |
+| ----------- | ------------------------------------------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`   | `string`                                               | omitted                        | Published `$id` [loadsheet.dev/schema/config.v1.json](https://loadsheet.dev/schema/config.v1.json) for editor completion and validation (VS Code). |
+| `window`    | `number`                                               | `30`                           | Positive integer days for sheets and rules while usage spans all days. `--days <n>` overrides (`usage --days` sets `config.usageWindow`).          |
+| `harnesses` | `string[]`                                             | omitted                        | Reported harnesses while scans read all. `--harness <id>` replaces.                                                                                |
+| `via`       | `{ include?: string[]; exclude?: string[] }`           | `{ include: [], exclude: [] }` | Post-scan [entrypoint](/docs/guide/usage) filters. `--via` and `--exclude-via` replace each alone.                                                 |
+| `ignore`    | `string[]`                                             | `[]`                           | `kind:name` (`skill`, `instructions`, `mcp`, `subagent`, `memory`) hidden from rules only. `--ignore` appends.                                     |
+| `rules`     | `{ [R in RuleId]?: false \| Partial<RuleOptions[R]> }` | all on                         | `false` disables, object sets thresholds ([Rules](/docs/reference/rules)). `--rule` applies in order, keeping other options.                       |
 
-A file that is not valid JSON or does not match the schema stops loadsheet with exit code 2 and a message that names the field.
+## Filtering
 
-## The schema
+On a synthetic fixture without the sample `ignore` list, ignoring `skill:pdf` (description over `300` characters) drops its finding while keeping its sheet line. Both examples filter JSON with `jq`.
 
-The schema is at [loadsheet.dev/schema/config.v1.json](https://loadsheet.dev/schema/config.v1.json). With `$schema` set, editors such as VS Code check the file and complete its fields as you type.
+```sh
+npx loadsheet --json | jq '{pdf: [.sheet[].lines[] | select(.item == "skill:pdf") | .item], findings: [.findings[] | select(.item == "skill:pdf") | .rule]}'
+```
+
+<!-- prettier-ignore -->
+```json [Output]
+{
+  "pdf": [
+    "skill:pdf"
+  ],
+  "findings": [
+    "expensive-description"
+  ]
+}
+```
+
+```sh
+npx loadsheet --ignore skill:pdf --json | jq '{pdf: [.sheet[].lines[] | select(.item == "skill:pdf") | .item], findings: [.findings[] | select(.item == "skill:pdf") | .rule]}'
+```
+
+<!-- prettier-ignore -->
+```json [Output]
+{
+  "pdf": [
+    "skill:pdf"
+  ],
+  "findings": []
+}
+```
+
+## Validation
+
+Invalid JSON exits `2` with `Config <path> is not JSON: <parser message>`, without necessarily naming a field. Invalid values exit `2` with `Config <path>: Invalid config` and issue paths. Reports store resolved settings under `config`, and `curl` with `jq` reads `$id` when reachable.
 
 ```sh
 curl -s https://loadsheet.dev/schema/config.v1.json | jq -r '."$id"'
 ```
-
-```txt
-https://loadsheet.dev/schema/config.v1.json
-```
-
-The Report keeps the config it ran with, every default filled in, under `config`.

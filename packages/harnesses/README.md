@@ -1,17 +1,12 @@
 # @loadsheet/harnesses
 
-The adapters that read each coding agent's files and transcripts: Claude Code and Codex.
+Adapters for Claude Code, Codex and other agent files and transcripts. Experimental `@loadsheet/harnesses/messages` supplies private message readers and `t3Threads`, while `@loadsheet/harnesses/sessions` (`readClaudeCodeSession`) returns message text and tool inputs and outputs. Both stay in memory and `loadsheet` never imports them ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
 
-Part of [loadsheet](https://github.com/words-with-agents/loadsheet), which installs it; you rarely need it on its own.
+## Offline workflow analysis
 
-MIT licensed.
+`analyzeWorkflow` and `summarizeWorkflows` from `@loadsheet/harnesses/workflows` aggregate ordered steps offline without an account or service. With `@loadsheet/harnesses` installed on Node.js `>=22.20.0`, two synthetic trusted `docs.open` calls in one `gateway` run show failure and recovery.
 
-## Analyze a tool run offline
-
-A CLI can turn its own ordered steps into counts with no account, service or network access.
-This example prints one failed run with a later success.
-
-```js
+```js [example.mjs]
 import { createHmac, randomBytes } from "node:crypto";
 import { analyzeWorkflow, summarizeWorkflows } from "@loadsheet/harnesses/workflows";
 
@@ -31,25 +26,41 @@ const run = analyzeWorkflow({
 console.log(summarizeWorkflows([run]));
 ```
 
-Keep a separate stable key per workspace when you store runs. Verify names against your
-tool catalog. For a request with no reliable run id, supply a unique `eventId` instead.
-It counts as unattributed and cannot establish a recovery. A later success says only
-that the tool succeeded in the same run. It cannot prove the user finished the task.
+```sh
+node example.mjs
+```
 
-For a transcript, pass one turn's parsed Claude Code or Codex records to `sessionSteps`.
-For flat Codex names, pass a set of configured MCP server names as the second argument
-to resolve server names that contain `__` when structured evidence is absent.
-For T3 Code, pass each parsed dynamic tool payload and its projection status to
-`t3Steps(payload, status)`, in order. Keep direct calls (`t3`), Executor batches
-(`executor`) and historical Executor invocations (`invoke`) in distinct runs.
-Treat intermediate steps as private. They still contain unverified names.
-Only `analyzeWorkflow` applies the catalog. The optional prompt drives conservative
-English and Spanish rules. A caller can supply `intent` and `actor` directly.
+```text [Output]
+[
+  {
+    source: 'gateway',
+    intent: 'read',
+    actor: 'user',
+    server: 'docs',
+    tool: 'open',
+    runs: 1,
+    attempts: 2,
+    failures: 1,
+    failedRuns: 1,
+    recoveredRuns: 1,
+    unknown: 0,
+    skipped: 0,
+    repeatedRuns: 1,
+    confirmed: 0,
+    pending: 0,
+    unattributed: 0,
+    emptySearches: 0,
+    toolErrors: 1,
+    transportErrors: 0,
+    durationMs: 0
+  }
+]
+```
 
-A batch counts each observed inner call. A Drop upload URL or pending image counts as
-pending. Confirmation requires a successful publish with a matching id and version.
-A historical invocation without evidence of an outcome remains unknown.
-Gateway discovery (`everyplace.search` and `everyplace.describe`) counts as a tool
-attempt only when it explicitly fails. Empty searches are tallied separately.
-Group runs by `day` before summarizing to get daily totals. The last snapshot for a run
-wins. The same run may contribute to several tools, once per tool.
+Stored workflows need a stable per-workspace keyed hash (like HMAC-SHA256) and catalog checks for server and tool. Without a reliable `runId`, supply a unique `eventId`. Events without a run ID are unattributed and cannot establish recovery. Recovery means later same-run tool success, not task completion.
+
+Pass a turn's parsed Claude Code or Codex records to `sessionSteps(records, servers?)`. Configured MCP servers disambiguate flat Codex `__` names when structured data is missing. Call `t3Steps(payload, status?)` in order per T3 Code dynamic tool payload and optional projection status. Keep direct `t3`, batch `executor` and historical `invoke` runs separate.
+
+Treat intermediate steps as private because they hold unverified names, which `analyzeWorkflow` checks against the catalog when building a `Run`. A non-empty human prompt defaults `actor` to `"user"` and drives conservative English or Spanish intent detection, or pass `intent` and `actor` directly.
+
+Batches yield each observed inner call. For a successful Drop publish, an upload URL or pending image marks pending delivery. Confirmation accepts explicit `delivery: "confirmed"`, or a nonempty `id` and positive safe-integer `version` with no error or pending upload, without matching a prior upload. Invocations without outcome evidence stay `unknown`. Gateway `everyplace.search` and `everyplace.describe` count as attempts only on explicit failure, and empty searches tally separately. Group runs by `day` before `summarizeWorkflows` for daily totals. The last snapshot per run key wins. Each run can contribute once to several tool groups.

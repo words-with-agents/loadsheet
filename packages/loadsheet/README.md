@@ -1,31 +1,31 @@
 # loadsheet
 
-Reports which skills, instruction files and MCP servers cost your coding agents context without being used. It reads Claude Code's and Codex's session transcripts on your machine, and with `--fleet` on the other machines fleetrc names, and edits none of your files.
+Reports which skills, instruction files, MCP servers and subagents cost coding agents context without use. Loadsheet requires Node.js `>=22.20.0`, scans local Claude Code, Codex and other agent transcripts, and leaves your files untouched. It writes only to its cache or a `build` folder. Running `npx` may contact npm.
 
 ```sh
-npx loadsheet            # this machine's report
-npx loadsheet claude     # Claude Code, item by item
-npx loadsheet --no-open  # do not open the web page; it opens for a person at a terminal
-npx loadsheet --full     # every finding and fix in full
-npx loadsheet --json     # the Report as JSON, schema 1
-npx loadsheet --fleet    # this machine and the fleet fleetrc's last sync recorded, over ssh
-npx loadsheet --fleet box,vps  # this machine and the hosts named, over ssh
-npx loadsheet usage      # sessions, tokens and pull requests per project and model
-npx loadsheet ./skills   # weigh a skill pack, with no usage data
-npx loadsheet build      # the report as a web page in ./loadsheet-report
-npx loadsheet --ui       # the same page, served on 127.0.0.1
+npx loadsheet                   # this machine's report
+npx loadsheet claude            # Claude Code, item by item
+npx loadsheet --no-open         # skip opening the web page in a terminal
+npx loadsheet --full            # every finding and fix in full
+npx loadsheet --json            # the Report as JSON, schema 1
+npx loadsheet --fleet           # this machine and fleetrc's recorded hosts over SSH
+npx loadsheet --fleet box,vps   # this machine and named hosts over SSH
+npx loadsheet usage             # sessions and tokens by harness, organization and project, and pull requests by model
+npx loadsheet ./skills          # weigh a skill pack, with no usage data
+npx loadsheet build             # write the report as HTML in ./loadsheet-report
+npx loadsheet --ui              # serve the report (and local skill files) on 127.0.0.1
 ```
 
-`npx loadsheet --help` lists every option. Bare `--fleet` reads the hosts [fleetrc](https://github.com/words-with-agents/fleetrc) recorded in its `hosts.json`: run `npx fleetrc sync` once, or name the hosts.
+Run `npx loadsheet --help` for options. Bare `--fleet` reads [fleetrc](https://github.com/words-with-agents/fleetrc) `hosts.json`. First runs read transcripts, while cached runs skip unchanged files and can resume appended files at new bytes.
 
-To have your agent apply the fixes you accept, paste this line into it ([details in the docs](https://loadsheet.dev/docs/guide/fixes#the-prompt)):
+A Report holds names, counters, hashes, request times from the last 3 days, skill and subagent descriptions and thread titles. It excludes other transcript text, tool inputs and outputs, file bodies, unhashed session IDs, environment values and absolute home paths. Links shared through loadsheet.dev also drop descriptions, usage, titles, memory details and custom settings paths. Published `@loadsheet/history` exports raw prompts and last replies separately and is never called by `loadsheet`. Network access occurs for `npx`, `--fleet`, `--github`, GitHub URLs, sharing or cloud agents ([Privacy](https://loadsheet.dev/docs/guide/privacy)).
+
+Paste this prompt into your agent for accepted fixes ([details](https://loadsheet.dev/docs/guide/fixes#the-prompt)):
 
 ```text
 Fetch https://loadsheet.dev/docs/agent.md and follow it. If you can't read it, stop and ask me.
 ```
 
-The first run reads every transcript and can take a minute; it prints its progress on stderr, and later runs read only what changed.
-
-A Report holds counters, names, your skills' descriptions and your threads' titles: no other transcript text, tool input or output, file bodies, session ids, environment values or home paths. A report you share through loadsheet.dev drops the descriptions and titles too. The Report's JSON Schema is at https://loadsheet.dev/schema/v1.json.
+Schema: https://loadsheet.dev/schema/v1.json.
 
 MIT licensed.
