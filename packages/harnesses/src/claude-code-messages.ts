@@ -275,62 +275,7 @@ const dropped = (record: Json, driven: boolean): Authored | undefined => {
   return isAuthored(written) && written[0].by !== "wake" ? written : undefined;
 };
 
-/**
- * Claude Code's messages. Each user line is one message: a prompt the user wrote (an image alone
- * has no text), a slash command (`/name args`) or shell line (`!cmd`) they typed, an agent's, a
- * notification, or a line Claude Code wrote, with `notPrompt`'s reason and no text.
- *
- * **A message typed while the agent works comes out when it is delivered, not when it is typed.**
- * Claude Code writes an `enqueue` record with the text as the user sends it, then delivers the
- * message: at once as a user line when the agent is idle, or, when it is working, minutes later,
- * as a user line or as a `queued_command` attachment. The `enqueue` names nothing that its
- * delivery carries (see `QUEUE`), so it is not read, and every delivery in the window is handed
- * out: the user line as `kind: "prompt"`, the attachment as `kind: "queued"`. The attachment
- * carries the time the message was queued, which can be minutes before the line reached the disk:
- * a caller's windows must overlap by that much, as `readMessages` says. The attachment is told as
- * a user line is: a notification is a wake, by its `commandMode` or its text, and text Claude Code
- * wrapped is the harness's.
- *
- * A message dropped from the queue undelivered comes out too, as `kind: "queued"`, from the
- * `remove` record that holds its text, at the time it was dropped. Its `id` hashes its name in
- * the queue (`commandUuid`). A text-bearing attachment hashes the same name (`source_uuid`),
- * and a background worker can reuse it as its user line's `uuid`. A removal is an undelivered
- * fallback: it does not confirm delivery. Within a file, the walk prefers a
- * matching delivery in the window. Across files, callers can deduplicate by `id`. A textless
- * attachment has a separate ID so it cannot hide the fallback or the replay.
- *
- * What is not returned: a message still in the queue when the session ended, and one the user
- * took back from the queue to edit, since only the `enqueue` holds either. A `remove` written
- * before the file's first dated line is not read: nothing yet says how the session started.
- *
- * Only a line's own text is read: never a tool's input or output, but for a subagent's brief and
- * result. Those are read where the transcript holds them: in the subagent's own file its prompt is
- * `by: "agent"` with `kind: "brief"` and its last reply is the session's `lastReply`; in its
- * parent's, the `Agent` or `Task` call's prompt is a `brief` and the one tool result block that
- * answers that call is a `result`, each with the call's hashed id. A result is the tool result
- * of a subagent that finished (`status: "completed"`): the notice that one started, in the
- * background or as a teammate, is not its result, and comes out as a tool result with no text. An
- * assistant line's text is a reply, of which the walk keeps the last.
- *
- * A turn is told by the usage reader's rules, with one fact more, since usage runs a turn to its
- * last line and has no use for whether the agent finished it. A line that reaches the agent (a
- * prompt, a notification, a delivered queued message, a subagent's result) and any line the model
- * wrote are marks that the agent is at work. Three lines are marks of an end: a reply whose
- * `stop_reason` is `end_turn` is `done`; the line where the user stopped a turn (`stopsTurn` in
- * `claude-code-transcripts.ts`) is `interrupted`; the assistant line Claude Code writes for a
- * request that failed for good (`isApiErrorMessage`) is `error`. A Claude Code that writes no
- * `stop_reason` gives no `done`, so its sessions have no `turnEnd` but after a stop or an error.
- * A turn the agent ended while a background task or subagent still runs reads `done` until that
- * task's notification arrives: the transcript holds no line for the wait.
- *
- * An `id` hashes the line's `uuid`, with the block's index for a brief, since one assistant line
- * can start several subagents, or the queue's name for a queued message. Textless attachments
- * and user rows use distinct keys from the prompt they replay. A line that has neither producer
- * id hashes its file (`MessageContext.file`), session, time, type and physical line index, so
- * two written in one millisecond differ and skipping an earlier line does not change the id.
- *
- * @experimental
- */
+/** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parseClaudeRecord = (
   raw: unknown,
   state: ClaudeMessagesState,
@@ -439,6 +384,7 @@ const parseClaudeRecord = (
 
 type Span = readonly [start: number, end: number];
 
+/** Where a `content` array of only `tool_result` blocks ends; throws `unproven` for any other. */
 const readToolResultOnly = (bytes: Uint8Array, at: number): number => {
   if (bytes[at] !== BRACKET) unproven();
   at = skipSpace(bytes, at + 1);
@@ -463,6 +409,11 @@ const readToolResultOnly = (bytes: Uint8Array, at: number): number => {
   }
 };
 
+/**
+ * True only when `parse` would return no lines and leave `state` as it is. It assumes, as `skip` in
+ * `claude-code-transcripts/skip.ts` does, the JSON its harness writes with `JSON.stringify`: no
+ * duplicate keys and no escaped printable ASCII.
+ */
 const skipClaudeMessage = (line: LineBytes, state: ClaudeMessagesState): boolean => {
   if (state.via === undefined || state.command !== undefined) return false;
   const { bytes } = line;
@@ -477,6 +428,10 @@ const skipClaudeMessage = (line: LineBytes, state: ClaudeMessagesState): boolean
   return false;
 };
 
+/**
+ * The lines of a user line that holds only tool results, read from its bytes; undefined where the
+ * bytes do not prove what `parse` would return.
+ */
 const quickClaudeMessage = (
   line: LineBytes,
   state: ClaudeMessagesState,
@@ -601,6 +556,62 @@ const quickClaudeMessage = (
   ];
 };
 
+/**
+ * Claude Code's messages. Each user line is one message: a prompt the user wrote (an image alone
+ * has no text), a slash command (`/name args`) or shell line (`!cmd`) they typed, an agent's, a
+ * notification, or a line Claude Code wrote, with `notPrompt`'s reason and no text.
+ *
+ * **A message typed while the agent works comes out when it is delivered, not when it is typed.**
+ * Claude Code writes an `enqueue` record with the text as the user sends it, then delivers the
+ * message: at once as a user line when the agent is idle, or, when it is working, minutes later,
+ * as a user line or as a `queued_command` attachment. The `enqueue` names nothing that its
+ * delivery carries (see `QUEUE`), so it is not read, and every delivery in the window is handed
+ * out: the user line as `kind: "prompt"`, the attachment as `kind: "queued"`. The attachment
+ * carries the time the message was queued, which can be minutes before the line reached the disk:
+ * a caller's windows must overlap by that much, as `readMessages` says. The attachment is told as
+ * a user line is: a notification is a wake, by its `commandMode` or its text, and text Claude Code
+ * wrapped is the harness's.
+ *
+ * A message dropped from the queue undelivered comes out too, as `kind: "queued"`, from the
+ * `remove` record that holds its text, at the time it was dropped. Its `id` hashes its name in
+ * the queue (`commandUuid`). A text-bearing attachment hashes the same name (`source_uuid`),
+ * and a background worker can reuse it as its user line's `uuid`. A removal is an undelivered
+ * fallback: it does not confirm delivery. Within a file, the walk prefers a
+ * matching delivery in the window. Across files, callers can deduplicate by `id`. A textless
+ * attachment has a separate ID so it cannot hide the fallback or the replay.
+ *
+ * What is not returned: a message still in the queue when the session ended, and one the user
+ * took back from the queue to edit, since only the `enqueue` holds either. A `remove` written
+ * before the file's first dated line is not read: nothing yet says how the session started.
+ *
+ * Only a line's own text is read: never a tool's input or output, but for a subagent's brief and
+ * result. Those are read where the transcript holds them: in the subagent's own file its prompt is
+ * `by: "agent"` with `kind: "brief"` and its last reply is the session's `lastReply`; in its
+ * parent's, the `Agent` or `Task` call's prompt is a `brief` and the one tool result block that
+ * answers that call is a `result`, each with the call's hashed id. A result is the tool result
+ * of a subagent that finished (`status: "completed"`): the notice that one started, in the
+ * background or as a teammate, is not its result, and comes out as a tool result with no text. An
+ * assistant line's text is a reply, of which the walk keeps the last.
+ *
+ * A turn is told by the usage reader's rules, with one fact more, since usage runs a turn to its
+ * last line and has no use for whether the agent finished it. A line that reaches the agent (a
+ * prompt, a notification, a delivered queued message, a subagent's result) and any line the model
+ * wrote are marks that the agent is at work. Three lines are marks of an end: a reply whose
+ * `stop_reason` is `end_turn` is `done`; the line where the user stopped a turn (`stopsTurn` in
+ * `claude-code-transcripts.ts`) is `interrupted`; the assistant line Claude Code writes for a
+ * request that failed for good (`isApiErrorMessage`) is `error`. A Claude Code that writes no
+ * `stop_reason` gives no `done`, so its sessions have no `turnEnd` but after a stop or an error.
+ * A turn the agent ended while a background task or subagent still runs reads `done` until that
+ * task's notification arrives: the transcript holds no line for the wait.
+ *
+ * An `id` hashes the line's `uuid`, with the block's index for a brief, since one assistant line
+ * can start several subagents, or the queue's name for a queued message. Textless attachments
+ * and user rows use distinct keys from the prompt they replay. A line that has neither producer
+ * id hashes its file (`MessageContext.file`), session, time, type and physical line index, so
+ * two written in one millisecond differ and skipping an earlier line does not change the id.
+ *
+ * @experimental
+ */
 export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   harness: "claude-code",
   roots: claudeRoots,

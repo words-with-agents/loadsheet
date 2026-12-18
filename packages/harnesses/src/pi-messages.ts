@@ -78,40 +78,7 @@ const userMessage = (content: unknown): Written => {
   ];
 };
 
-/**
- * Pi's messages, from its session files. Each `message` entry of the user's role is one message: a
- * prompt the user wrote (an image alone has no text), an agent's, a notification, or a `/skill:`
- * command (see `userMessage`). A `bashExecution` message is a shell line the user typed, `!cmd`,
- * or `!!cmd` when they kept it from the model; its output is not read. An assistant message's text
- * blocks are a reply, of which the walk keeps the last; its thinking and its tool calls are not
- * read.
- *
- * A line Pi or one of its extensions wrote comes out with a reason and no text: a `compaction`
- * entry (`compaction`), a `branch_summary` entry (`other`), an extension's `custom_message` entry
- * or `custom` message (`meta`), and a user message with neither text nor image (`empty`). System
- * messages, tool results, model and label entries, and an extension's `custom` state are no one's
- * message and are not handed out.
- *
- * Pi writes a prompt once, when it is sent, a steering or follow-up message included: there is no
- * queue record to read, and no message is `kind: "queued"`.
- *
- * `/fork` and `/clone` open a new file with the entries of the session they started from, ids and
- * timestamps unchanged, behind a new header. None of it is a new message: an entry older than its
- * file's header is a copy, as the usage reader tells it (`piCopied`), so a copied user message
- * comes out as the harness's (`other`) with no text, and a copied reply is no reply. A fork is a
- * session of its own, on its own thread and never `child`; its header's `parentSession` is a path
- * and is not read.
- *
- * Pi has no subagents, so no session is `child` and no message is a `brief` or a `result`. An
- * extension can add a tool that runs another agent, but the file ties what that agent was asked
- * and answered to nothing but an ordinary tool call and its result, which are not read.
- *
- * An `id` hashes the session's own id with the entry's `id`, so an entry a fork copied has another
- * id than the entry it was copied from. An entry with no `id`, as a version 1 session's, hashes
- * its file (`MessageContext.file`), thread, time, type and physical line index.
- *
- * @experimental
- */
+/** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parsePiRecord = (
   raw: unknown,
   state: PiMessagesState,
@@ -171,6 +138,40 @@ const parsePiRecord = (
   return text ? [{ ...where, reply: { id, at, text } }] : [];
 };
 
+/**
+ * Pi's messages, from its session files. Each `message` entry of the user's role is one message: a
+ * prompt the user wrote (an image alone has no text), an agent's, a notification, or a `/skill:`
+ * command (see `userMessage`). A `bashExecution` message is a shell line the user typed, `!cmd`,
+ * or `!!cmd` when they kept it from the model; its output is not read. An assistant message's text
+ * blocks are a reply, of which the walk keeps the last; its thinking and its tool calls are not
+ * read.
+ *
+ * A line Pi or one of its extensions wrote comes out with a reason and no text: a `compaction`
+ * entry (`compaction`), a `branch_summary` entry (`other`), an extension's `custom_message` entry
+ * or `custom` message (`meta`), and a user message with neither text nor image (`empty`). System
+ * messages, tool results, model and label entries, and an extension's `custom` state are no one's
+ * message and are not handed out.
+ *
+ * Pi writes a prompt once, when it is sent, a steering or follow-up message included: there is no
+ * queue record to read, and no message is `kind: "queued"`.
+ *
+ * `/fork` and `/clone` open a new file with the entries of the session they started from, ids and
+ * timestamps unchanged, behind a new header. None of it is a new message: an entry older than its
+ * file's header is a copy, as the usage reader tells it (`piCopied`), so a copied user message
+ * comes out as the harness's (`other`) with no text, and a copied reply is no reply. A fork is a
+ * session of its own, on its own thread and never `child`; its header's `parentSession` is a path
+ * and is not read.
+ *
+ * Pi has no subagents, so no session is `child` and no message is a `brief` or a `result`. An
+ * extension can add a tool that runs another agent, but the file ties what that agent was asked
+ * and answered to nothing but an ordinary tool call and its result, which are not read.
+ *
+ * An `id` hashes the session's own id with the entry's `id`, so an entry a fork copied has another
+ * id than the entry it was copied from. An entry with no `id`, as a version 1 session's, hashes
+ * its file (`MessageContext.file`), thread, time, type and physical line index.
+ *
+ * @experimental
+ */
 export const piMessages: RecordMessageFormat<PiMessagesState> = {
   harness: "pi",
   roots: piRoots,

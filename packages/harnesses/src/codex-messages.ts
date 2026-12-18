@@ -156,52 +156,7 @@ const activity = (item: Record<string, unknown>, state: CodexMessagesState): voi
   }
 };
 
-/**
- * Codex's messages, from its rollout files. Each `response_item` message of the user's role is one
- * message: a prompt the user wrote (an image alone has no text), an agent's, a notification, or a
- * line Codex wrote, with a reason and no text. The text of a prompt is the request `requestOf`
- * finds in it, so the IDE's state before `## My request for Codex:` is left out. Every such
- * message of a turn comes out, one sent while the agent worked too; usage counts a turn's first.
- *
- * Codex writes a prompt once, when it reaches the model: a `response_item`, and an `item_completed`
- * event with the same text milliseconds later, which is not read. It keeps no record of a prompt
- * sent earlier and delivered later, so a prompt has one time and comes out once.
- *
- * A fork or a subagent started with its parent's turns opens with a copy of that history, stamped
- * when it was copied. None of it is a new message: a copied user message comes out as the
- * harness's (`other`) with no text, and a copied reply is no reply. The copy is every line Codex
- * marked `inherited_user_message`, and every line before the session's own first `task_started`,
- * as the usage reader tells it (`endsCopy`). One difference: a `task_started` that does not say
- * when it started ends the copy here, where usage keeps skipping. A parent's prompt handed out
- * twice costs less than a prompt of the session's own lost.
- *
- * A subagent's session is `child`, with the thread and agent ids usage gives it: its parent's
- * thread, from its spawn or the thread it was forked from, and its own. Its user messages are its
- * brief (`by: "agent"`, `kind: "brief"`), and its last reply is the session's `lastReply`. Where
- * Codex sends the brief as an `agent_message` its body is encrypted, so the subagent's own file
- * holds a peer's line with no text and the brief is read in its parent's. There the `spawn_agent`
- * call's `message` is a `brief` with the call's hashed id, and the subagent's answer is a `result`
- * (see `agentMessage`). No other tool's input or output is read: what the agent sends a running
- * subagent (`send_message`, `followup_task`) is not handed out, and `wait_agent` returns no text.
- *
- * An `id` hashes the session's own id with the item's `id`, so a line a fork copied has another id
- * than the line it was copied from. An item with no `id` hashes its `call_id`, else the line's
- * `ordinal`, its place in the file; a line with none of them hashes its time and type with its
- * place among the file's lines that have none, so each keeps its id while the lines before it stay.
- *
- * A turn is a task, as usage counts it: a `task_started` of the session's own is a mark that the
- * agent is at work, and the `task_complete` or `turn_aborted` that ends that task is a mark of how
- * (`taskEnded` in `codex-transcripts.ts`): `done` for an explicit null `error` or when stable
- * Codex 0.145.0 or later omits it, `error` when a completion names a terminal error,
- * and `interrupted` when the user stopped it. An ambiguous completion or another abort leaves
- * the session with no `turnEnd`. An end with no task of the session's own before it,
- * a copied one among them, is no mark.
- *
- * A rollout's path names its own thread and nothing of its parent, so `fromPath` cannot tell a
- * subagent's file: the walk's `skipped` lists one under its own id as `thread`, not `child`.
- *
- * @experimental
- */
+/** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parseCodexRecord = (
   raw: unknown,
   state: CodexMessagesState,
@@ -312,6 +267,11 @@ const parseCodexRecord = (
   ];
 };
 
+/**
+ * True only when `parse` would return no lines and leave `state` as it is. It assumes, as `skip` in
+ * `claude-code-transcripts/skip.ts` does, the JSON its harness writes with `JSON.stringify`: no
+ * duplicate keys and no escaped printable ASCII.
+ */
 const skipCodexMessage = (line: LineBytes, state: CodexMessagesState): boolean => {
   const head = readHead(line.slice(0, HEAD_BYTES));
   const { type } = head;
@@ -341,6 +301,52 @@ const skipCodexMessage = (line: LineBytes, state: CodexMessagesState): boolean =
   return true;
 };
 
+/**
+ * Codex's messages, from its rollout files. Each `response_item` message of the user's role is one
+ * message: a prompt the user wrote (an image alone has no text), an agent's, a notification, or a
+ * line Codex wrote, with a reason and no text. The text of a prompt is the request `requestOf`
+ * finds in it, so the IDE's state before `## My request for Codex:` is left out. Every such
+ * message of a turn comes out, one sent while the agent worked too; usage counts a turn's first.
+ *
+ * Codex writes a prompt once, when it reaches the model: a `response_item`, and an `item_completed`
+ * event with the same text milliseconds later, which is not read. It keeps no record of a prompt
+ * sent earlier and delivered later, so a prompt has one time and comes out once.
+ *
+ * A fork or a subagent started with its parent's turns opens with a copy of that history, stamped
+ * when it was copied. None of it is a new message: a copied user message comes out as the
+ * harness's (`other`) with no text, and a copied reply is no reply. The copy is every line Codex
+ * marked `inherited_user_message`, and every line before the session's own first `task_started`,
+ * as the usage reader tells it (`endsCopy`). One difference: a `task_started` that does not say
+ * when it started ends the copy here, where usage keeps skipping. A parent's prompt handed out
+ * twice costs less than a prompt of the session's own lost.
+ *
+ * A subagent's session is `child`, with the thread and agent ids usage gives it: its parent's
+ * thread, from its spawn or the thread it was forked from, and its own. Its user messages are its
+ * brief (`by: "agent"`, `kind: "brief"`), and its last reply is the session's `lastReply`. Where
+ * Codex sends the brief as an `agent_message` its body is encrypted, so the subagent's own file
+ * holds a peer's line with no text and the brief is read in its parent's. There the `spawn_agent`
+ * call's `message` is a `brief` with the call's hashed id, and the subagent's answer is a `result`
+ * (see `agentMessage`). No other tool's input or output is read: what the agent sends a running
+ * subagent (`send_message`, `followup_task`) is not handed out, and `wait_agent` returns no text.
+ *
+ * An `id` hashes the session's own id with the item's `id`, so a line a fork copied has another id
+ * than the line it was copied from. An item with no `id` hashes its `call_id`, else the line's
+ * `ordinal`, its place in the file; a line with none of them hashes its time and type with its
+ * place among the file's lines that have none, so each keeps its id while the lines before it stay.
+ *
+ * A turn is a task, as usage counts it: a `task_started` of the session's own is a mark that the
+ * agent is at work, and the `task_complete` or `turn_aborted` that ends that task is a mark of how
+ * (`taskEnded` in `codex-transcripts.ts`): `done` for an explicit null `error` or when stable
+ * Codex 0.145.0 or later omits it, `error` when a completion names a terminal error,
+ * and `interrupted` when the user stopped it. An ambiguous completion or another abort leaves
+ * the session with no `turnEnd`. An end with no task of the session's own before it,
+ * a copied one among them, is no mark.
+ *
+ * A rollout's path names its own thread and nothing of its parent, so `fromPath` cannot tell a
+ * subagent's file: the walk's `skipped` lists one under its own id as `thread`, not `child`.
+ *
+ * @experimental
+ */
 export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
   harness: "codex",
   roots: codexRoots,
