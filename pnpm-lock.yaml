@@ -228,8 +228,8 @@ catalogs:
       specifier: ^1.4.0
       version: 1.7.0
     whohosts:
-      specifier: https://pkg.pr.new/words-with-agents/whohosts@e227015
-      version: https://pkg.pr.new/words-with-agents/whohosts@e227015
+      specifier: https://pkg.pr.new/words-with-agents/whohosts@5898087
+      version: https://pkg.pr.new/words-with-agents/whohosts@5898087
 
 importers:
 
@@ -380,7 +380,7 @@ importers:
         version: link:../schema
       whohosts:
         specifier: 'catalog:'
-        version: https://pkg.pr.new/words-with-agents/whohosts@e227015
+        version: https://pkg.pr.new/words-with-agents/whohosts@5898087
 
   packages/fixtures: {}
 
@@ -400,7 +400,7 @@ importers:
         version: 0.1.2(eslint@10.16.0(jiti@2.7.0)(supports-color@10.2.2))(vite-doctor@0.3.3(8d9ed0f79ff0ef62bfc03105e9fb6d4f))(yaml-eslint-parser@2.1.0)
       whohosts:
         specifier: 'catalog:'
-        version: https://pkg.pr.new/words-with-agents/whohosts@e227015
+        version: https://pkg.pr.new/words-with-agents/whohosts@5898087
     devDependencies:
       '@loadsheet/fixtures':
         specifier: workspace:*
@@ -425,7 +425,7 @@ importers:
         version: link:../schema
       whohosts:
         specifier: 'catalog:'
-        version: https://pkg.pr.new/words-with-agents/whohosts@e227015
+        version: https://pkg.pr.new/words-with-agents/whohosts@5898087
     devDependencies:
       '@loadsheet/fixtures':
         specifier: workspace:*
@@ -9007,8 +9007,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  whohosts@https://pkg.pr.new/words-with-agents/whohosts@e227015:
-    resolution: {integrity: sha512-ao9pRJHF8+8bognjXSBFXrqVIpFYJwqk+cUqTebfyRcMCfIK/9gfBZWybE/5jdJLTL0WOET6QKTI5V4r8lkaJQ==, tarball: https://pkg.pr.new/words-with-agents/whohosts@e227015}
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@5898087:
+    resolution: {integrity: sha512-JDU3/BswhnDmrrFS74PNahvmePDpTSHMTYE6bmYpji0vCpOcl+0SOK480NqeZFfJKtLw6L23qZ64TVFSdWNWlw==, tarball: https://pkg.pr.new/words-with-agents/whohosts@5898087}
     version: 0.1.0
     engines: {node: '>=22.12.0'}
 
@@ -18185,7 +18185,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  whohosts@https://pkg.pr.new/words-with-agents/whohosts@e227015: {}
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@5898087: {}
 
   why-is-node-running@3.2.1: {}
 
