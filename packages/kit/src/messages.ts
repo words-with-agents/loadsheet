@@ -2,7 +2,7 @@
 // program that called `readMessages` in `@loadsheet/kit/messages`, and to nothing else: no Fact,
 // State, Tally, Scan, Report or cache has a field for it. These types are exported from that entry
 // alone, never from the kit's root or `@loadsheet/kit/node`.
-import type { Place } from "./index.ts";
+import type { LineBytes, Place } from "./index.ts";
 import type { WakeKind } from "./tone.ts";
 
 /**
@@ -200,6 +200,20 @@ export interface MessageFormat<State = unknown> {
   readonly markers: readonly [string, ...string[]];
   /** Plain JSON data, with no text of a message in it. */
   initial(): State;
+  /**
+   * True only when `parse` would return no lines and leave `state` unchanged. Called before the
+   * marker test and before the line is decoded.
+   */
+  skip?(line: LineBytes, state: State): boolean;
+  /**
+   * Lines for a line `skip` and the markers kept, read from its bytes; undefined to decode and
+   * pass the line to `parse`.
+   */
+  quick?(
+    line: LineBytes,
+    state: State,
+    context: MessageContext,
+  ): readonly MessageLine[] | undefined;
   /** May mutate `state`. A throw fails the whole file, and the walk, so catch malformed lines inside. */
   parse(line: string, state: State, context: MessageContext): readonly MessageLine[];
 }
