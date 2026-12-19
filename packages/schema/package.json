@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/schema",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Types and JSON Schema for loadsheet's Scan, Report and Config.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
