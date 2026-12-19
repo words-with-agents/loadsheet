@@ -105,7 +105,7 @@ export const costPerMergedPull = defineQuery({
         "Thread tokens: every run of the linking thread in the range, main and subagent, split evenly among the pull requests it linked.",
         "Per merged: the thread tokens of the group's pull requests that have them, open and closed ones included, over those of them that merged; – when none merged.",
         "Covered: full when every pull request in the group has thread tokens, partial when some have none, none when none do; partial estimates rest on part of the group.",
-        "Model: the linking thread's model when it linked the pull request, as T3 Code recorded it.",
+        "Model: the linking thread's model when it linked the pull request, as the host recorded it.",
       ],
     };
   },

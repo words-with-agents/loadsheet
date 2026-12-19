@@ -595,7 +595,7 @@ export class Accumulator {
     addFact(this, harness, fact);
   }
 
-  /** Notes a session's T3 thread and opener. */
+  /** Notes a session's the host thread and opener. */
   threadLink(link: ThreadLink): void {
     this.#threadLinks.push(link);
   }

@@ -271,7 +271,7 @@ export const withoutPullSpend = ({ pullSpend: _pullSpend, ...usage }: Usage): Us
 export interface ThreadTotal {
   harness: string;
   id: string;
-  /** Its title; undefined when neither its harness nor T3 Code names it. */
+  /** Its title; undefined when neither its harness nor the host names it. */
   title?: string;
   /** The project of most of its tokens. */
   project: string;

@@ -87,7 +87,7 @@ export interface ScanMachineOptions {
   readonly minPooledBytes?: number;
   /**
    * Session stores no harness here owns, each with the id its Coverage row takes when it cannot be
-   * read, such as T3 Code's database of the agents it drives. Their Facts name their own harness.
+   * read, such as the host's database of the agents it drives. Their Facts name their own harness.
    */
   readonly stores?: readonly MachineStore[];
   /**
@@ -111,7 +111,7 @@ export interface ScanMachineOptions {
 export interface StoresQueried {
   readonly pulls: readonly PullLink[];
   readonly titles: readonly UsageTitle[];
-  /** Each session's T3 Code thread and the thread that opened it, for the stores that say. */
+  /** Each session's the host thread and the thread that opened it, for the stores that say. */
   readonly threadLinks: readonly ThreadLink[];
 }
 

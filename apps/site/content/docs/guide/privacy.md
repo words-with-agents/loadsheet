@@ -69,10 +69,10 @@ Share filters with `shareableReport`, lowering findings to `info` if all fixes v
 Three paths return private text in memory, writing no files or caches. Loadsheet never calls them, keeping their text out of Scans, Reports, caches, fleet and Share.
 
 - Experimental `readMessages` (`@loadsheet/kit/messages`, Claude Code, Codex and Pi readers in `@loadsheet/harnesses/messages`) reads transcripts last written from an hour before `since`, skips lines over `maxLineBytes` (default `64 MiB`), and yields messages in `[since, until)` (prompts, typed commands, notifications, replies and supported subagent briefs and results) uncached (Pi omits subagent briefs and results). Harness-authored entries give only a reason. Supported turn marks report finished, stopped or failed state and time without text.
-- Experimental `t3Threads` reads T3's database read-only for hashed IDs, titles and opener hashes. Both experimental APIs may change.
+- Experimental `hostThreads` reads T3's database read-only for hashed IDs, titles and opener hashes. Both experimental APIs may change.
 - `@loadsheet/harnesses/sessions` returns message text and tool inputs and outputs.
 
-Published `@loadsheet/history` (`0.4.2` on npm, Node.js `>=22.20.0`, bin `loadsheet-history`) calls `readMessages` and `t3Threads` to export prompts and last replies as JSONL. Protect this output. Loadsheet never depends on or calls it. Callers control exported text.
+Published `@loadsheet/history` (`0.4.2` on npm, Node.js `>=22.20.0`, bin `loadsheet-history`) calls `readMessages` and `hostThreads` to export prompts and last replies as JSONL. Protect this output. Loadsheet never depends on or calls it. Callers control exported text.
 
 ## Related
 

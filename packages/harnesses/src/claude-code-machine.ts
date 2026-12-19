@@ -14,8 +14,8 @@ import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts"
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
-import { trimSlash } from "./dirs.ts";
-import { agentLocations } from "./locations.ts";
+import { trimSlash } from "whohosts/paths";
+import { agentLocations } from "whohosts/paths";
 import { filesKey, isAbsolute, normalPath } from "./path.ts";
 import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd, SKILL_NAME } from "./skill-md.ts";
@@ -81,7 +81,7 @@ export const claudeRoots = (place: Place): string[] => [`${claudeConfigDir(place
 /**
  * A transcript's id under the roots, for the stores that keep copies of it: a main session's file
  * is `projects/<folder>/<session id>.jsonl`, named by its session id, and a subagent's is any file
- * under `<session id>/subagents/`, named `<session id>/subagents/<rest of its path>`, as T3 Code's
+ * under `<session id>/subagents/`, named `<session id>/subagents/<rest of its path>`, as the host's
  * usage cache keeps each file apart.
  */
 export const claudeSessionId = (path: string): string | undefined => {
@@ -553,4 +553,17 @@ export const claudeContextWindow = async (
   if (place && !files.paths.some((path) => path.startsWith(`${config}/`))) return undefined;
   const { model } = await readJson(files, `${config}/settings.json`);
   return typeof model === "string" && /\[1m\]$/iu.test(model.trim()) ? 1_000_000 : 200_000;
+};
+
+const CLAUDE_FILE = /\/projects\/([^/]+)\/([^/]+?)(?:\.jsonl|(\/subagents\/.+\.jsonl))$/u;
+
+/**
+ * A Claude Code transcript's session: `projects/<folder>/<session>.jsonl` is its main
+ * conversation, and every file under `projects/<folder>/<session>/subagents/` one of its subagents'.
+ */
+export const claudeCacheFile = (path: string) => {
+  const match = CLAUDE_FILE.exec(path);
+  const id = claudeSessionId(path);
+  if (!match || !id) return undefined;
+  return { id, session: match[2]!, subagent: match[3] !== undefined, dir: match[1]! };
 };

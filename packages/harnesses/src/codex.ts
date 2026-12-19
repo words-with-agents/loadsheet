@@ -10,7 +10,7 @@ import {
   codexTranscripts,
 } from "./codex-transcripts.ts";
 import { baseOf, dirOf, singleLine } from "./inventory.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd, type SkillMd } from "./skill-md.ts";

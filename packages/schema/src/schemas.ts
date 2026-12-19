@@ -415,7 +415,7 @@ const SessionCellSchema = v.pipe(
   ),
 );
 
-// A store's name, such as `opencode.db` or `t3-code`: never a path.
+// A store's name, such as `opencode.db` or `paseo-agents`: never a path.
 const STORE = /^[a-z0-9][a-z0-9._-]*$/;
 // A knob, such as `settings.promptCacheTtl` or `env.FORCE_PROMPT_CACHING_5M`: never its value.
 const KNOB = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/;
@@ -875,7 +875,7 @@ const UsageTitleSchema = v.pipe(
     title: nonEmpty("The title, on one line."),
   }),
   v.description(
-    "A thread's title, as its harness or T3 Code names it. It stays on the machines that read it.",
+    "A thread's title, as its harness or the host names it. It stays on the machines that read it.",
   ),
 );
 
@@ -885,7 +885,7 @@ const UsagePullCellSchema = v.pipe(
       "The day the pull requests were opened: GitHub's creation day when it was asked, else the day an agent first linked each one.",
     ),
     harness: nonEmpty("The harness of the agent that first linked them."),
-    via: nonEmpty("The app the agent ran in, such as `t3-code`."),
+    via: nonEmpty("The app the agent ran in, such as `paseo`."),
     project: v.pipe(
       v.string(),
       v.regex(new RegExp(`^${REPO_KEY}$`), "must be owner/repo"),

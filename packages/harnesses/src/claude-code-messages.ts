@@ -2,7 +2,7 @@
 // `@loadsheet/kit/messages` that hands them to the local program that called it. It classifies a
 // user line with the usage reader's own `notPrompt` and `writtenBy`, so both agree on who wrote it.
 // Nothing here makes a Fact, and nothing the scan, the CLI or the web imports reaches this file.
-import { threadHash, viaT3, writtenBy, isRecord } from "@loadsheet/kit";
+import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
 import type { MessageFormat, MessageLine, TurnMark } from "@loadsheet/kit/messages";
 import { claudeRoots, NAME } from "./claude-code-machine.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
@@ -354,7 +354,7 @@ export const claudeMessages: MessageFormat<ClaudeMessagesState> = {
       ...(thread === undefined ? {} : { thread }),
       ...(agent === undefined ? {} : { agent }),
     };
-    const driven = viaT3(state.via);
+    const driven = viaHost(state.via);
     const said = (written: Written, id: string, undelivered?: true): MessageLine =>
       messageLine(where, id, at, written, undelivered);
     const marked = (line: MessageLine, turn: TurnMark["state"] | undefined): MessageLine[] =>

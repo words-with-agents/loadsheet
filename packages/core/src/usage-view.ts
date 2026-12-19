@@ -1,3 +1,4 @@
+import { adapters } from "whohosts/adapters";
 import { orgOf } from "@loadsheet/schema";
 import type { Backfill, Coverage, Day, Finding, Report, Settings, Usage } from "@loadsheet/schema";
 import { promptCacheDays } from "./prompt-cache.ts";
@@ -102,12 +103,20 @@ export const pullRange = (usage: Usage | undefined): string | undefined =>
 
 /**
  * Where a store that backfills a harness's gone sessions read them, and what they lack, by store
- * name: neither T3 Code's usage cache nor Codex's state database records compactions, and
+ * name: neither a host's usage cache nor Codex's state database records compactions, and
  * Codex's state database gives session metadata but no attributable token usage.
  */
+const hosts = adapters.flatMap((adapter) => {
+  const stateDb = adapter.sessions ? adapter.paths("/").stateDb : undefined;
+  return stateDb === undefined
+    ? []
+    : [{ host: adapter.host, store: stateDb.slice(stateDb.lastIndexOf("/") + 1) }];
+});
+const hostNames = hosts.map(({ host }) => host.name).join(", ");
+
 const BACKFILL_WORDS: Readonly<Record<string, string>> = {
-  "statev2.sqlite": "T3 Code, no compactions",
-  "codex-state": "T3 Code or state db, no compactions; state-only sessions have no token counts",
+  ...Object.fromEntries(hosts.map(({ host, store }) => [store, `${host.name}, no compactions`])),
+  "codex-state": `${hostNames} or state db, no compactions; state-only sessions have no token counts`,
 };
 
 /** Where a harness's older days came from and what they lack, in one clause; empty without any. */
@@ -337,15 +346,15 @@ export const unreadUsageStores = (report: Report): string[] => {
   const { include, exclude } = report.config.via;
   const unread = report.coverage.flatMap((row) =>
     (row.unread ?? []).filter((store) => {
-      // T3 Code's database is unread on its own row and on each harness it backfills.
-      const vias =
-        store === "statev2.sqlite"
-          ? ["t3-code"]
-          : store === "paseo-agents"
-            ? ["paseo"]
-            : row.harness === "opencode" && store === "opencode.db"
-              ? ["cli", "paseo"]
-              : undefined;
+      // A host's database is unread on its own row and on each harness it backfills.
+      const host = hosts.find((each) => each.store === store);
+      const vias = host
+        ? [host.host.id]
+        : store === "paseo-agents"
+          ? ["paseo"]
+          : row.harness === "opencode" && store === "opencode.db"
+            ? ["cli", "paseo"]
+            : undefined;
       return (
         !vias ||
         vias.some((via) => !exclude.includes(via) && (!include.length || include.includes(via)))
