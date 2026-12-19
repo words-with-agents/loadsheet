@@ -1,6 +1,5 @@
 import type { Finding, Id } from "@loadsheet/schema";
-import { installsOf } from "../fixes.ts";
-import { defineRule, type RuleSheet } from "./rule.ts";
+import { byId, defineRule, effectiveSkillInstalls, type RuleSheet } from "./rule.ts";
 
 interface Heavy {
   sheet: RuleSheet;
@@ -8,27 +7,6 @@ interface Heavy {
   chars: number;
   loads: number;
 }
-
-const effectiveInstalls = (sheet: RuleSheet, line: RuleSheet["lines"][number]) => {
-  const machines = new Map<string, ReturnType<typeof installsOf>>();
-  for (const install of installsOf(sheet, line)) {
-    const copies = machines.get(install.machine) ?? [];
-    copies.push(install);
-    machines.set(install.machine, copies);
-  }
-  return [...machines.values()].flatMap((copies) => {
-    if (sheet.harness === "claude-code") {
-      const paths = new Set(copies.map(({ item }) => item.path));
-      copies = copies.filter(({ item }) => {
-        const command = /^(.*\/)?commands\/(.+)\.md$/u.exec(item.path);
-        if (!command) return true;
-        const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
-        return !paths.has(skill) && !paths.has(`${skill}/SKILL.md`);
-      });
-    }
-    return copies.length === 1 ? copies : [];
-  });
-};
 
 /**
  * A skill whose body is over maxChars characters with at least minLoads recorded invocations in
@@ -43,7 +21,7 @@ export const heavySkill = defineRule({
     for (const sheet of sheets) {
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
-        for (const { item, machine } of effectiveInstalls(sheet, line)) {
+        for (const { item, machine } of effectiveSkillInstalls(sheet, line)) {
           const chars = item.chars.body;
           const loads = sheet.loadsOn(machine, line.item);
           if (chars <= options.maxChars || loads === 0) continue;
@@ -78,11 +56,7 @@ export const heavySkill = defineRule({
       findings.push({ finding, weight });
     }
     return findings
-      .sort(
-        (a, b) =>
-          b.weight - a.weight ||
-          (a.finding.id < b.finding.id ? -1 : +(a.finding.id > b.finding.id)),
-      )
+      .sort((a, b) => b.weight - a.weight || byId(a.finding, b.finding))
       .map(({ finding }) => finding);
   },
 });

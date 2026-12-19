@@ -172,6 +172,40 @@ describe("packReport", () => {
     expect(ignored.findings).toEqual([]);
   });
 
+  it("counts dated patterns and missing references in a pack, with no machine", () => {
+    const report = packReport({
+      ...input,
+      items: [
+        item("old", 101, 900, {
+          dated: { pressure: 1, scaffolds: 0, fossils: 2 },
+          missingReferences: 3,
+        }),
+        item("fresh", 101, 900),
+      ],
+    });
+    expect(report.findings.map(({ id, where, evidence }) => ({ id, where, evidence })))
+      .toMatchInlineSnapshot(`
+      [
+        {
+          "evidence": {
+            "fossils": 2,
+            "pressure": 1,
+            "scaffolds": 0,
+          },
+          "id": "dated-prompt:skill:old",
+          "where": [],
+        },
+        {
+          "evidence": {
+            "missing": 3,
+          },
+          "id": "missing-reference:skill:old",
+          "where": [],
+        },
+      ]
+    `);
+  });
+
   it("finds a skill the pack installs twice, with no machine and no fix", () => {
     const deploy = (path: string, digest: string) =>
       item("kit:deploy", 120, 900, {

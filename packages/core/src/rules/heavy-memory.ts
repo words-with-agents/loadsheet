@@ -1,7 +1,7 @@
 import type { Finding, Item } from "@loadsheet/schema";
 import { shortenMemoryFix } from "../fixes.ts";
-import { byEvidence, memoryFinding, memoryInstalls } from "./memory.ts";
-import { defineRule } from "./rule.ts";
+import { memoryFinding, memoryInstalls } from "./memory.ts";
+import { byEvidence, defineRule } from "./rule.ts";
 
 const indexChars = (item: Item) => item.chars.body || item.chars.listed;
 

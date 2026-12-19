@@ -52,8 +52,3 @@ export const memoryFinding = (
   evidence,
   fixes: installs.flatMap(fixes),
 });
-
-export const byEvidence =
-  (key: string) =>
-  (a: Finding, b: Finding): number =>
-    b.evidence[key]! - a.evidence[key]! || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
