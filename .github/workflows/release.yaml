@@ -51,6 +51,7 @@ jobs:
         with:
           packages: packages/*
           token: ${{ secrets.GITHUB_TOKEN }}
+          title: "chore(release): v{version}"
           prerelease: ${{ inputs.prerelease }}
 
   # Verify the exact tag once, including recovery dispatches.
