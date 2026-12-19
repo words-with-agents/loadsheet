@@ -2,7 +2,6 @@
 import {
   lengthsPassed,
   byAgent,
-  promptTone,
   recordedProject,
   repoOfRemote,
   viaT3,
@@ -13,7 +12,7 @@ import {
   type Place,
 } from "@loadsheet/kit";
 import { projectOfCwd } from "../path.ts";
-import { toneCounts } from "../transcript-usage.ts";
+import { toneOfPrompt } from "../transcript-usage.ts";
 import type { CodexState } from "../codex-transcripts.ts";
 import {
   BUILT_IN_NAMESPACED_TOOLS,
@@ -396,7 +395,7 @@ export const promptFacts = (text: string | undefined, state: CodexState, time: n
   if (text !== undefined && (byAgent(text, t3) || (t3 && wakeKind(text) !== undefined))) return [];
   if (!Number.isNaN(time)) state.prompt = Math.floor(time / 1000);
   if (text === undefined) return [];
-  const tone = promptTone(text);
+  const { tone, counts } = toneOfPrompt(text);
   const where = {
     via: state.via!,
     project: state.project ?? "unknown",
@@ -408,7 +407,7 @@ export const promptFacts = (text: string | undefined, state: CodexState, time: n
       day: task.day,
       ...where,
       spoke: 1,
-      ...toneCounts(tone),
+      ...counts,
     },
   ];
   if (!state.spoke) {

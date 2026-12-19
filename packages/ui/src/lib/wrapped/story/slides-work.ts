@@ -334,7 +334,9 @@ export function toneSlide(st: Ctx): Slide {
     best = need(hs[0]),
     top = Math.max(best.rate, 0.25),
     rate = T.sessions ? T.sessionsYelled / T.sessions : 0,
-    pct = rate * 100;
+    pct = rate * 100,
+    // the slide of swears and polite words that follows counts them
+    swore = T.swears ? 0 : T.swore;
   const blocks: Record<string, BlockSpec> = {},
     text: TextItem[] = [];
   hs.forEach(({ h, rate }, i) => {
@@ -398,11 +400,11 @@ export function toneSlide(st: Ctx): Slide {
         // name only the kinds of yelling that happened
         esc(
           fill(
-            T.shouted && T.swore
+            T.shouted && swore
               ? C.body
               : T.shouted
                 ? C.bodyShouted
-                : T.swore
+                : swore
                   ? C.bodySwore
                   : C.bodyPlain,
             {
@@ -431,7 +433,6 @@ export function toneSlide(st: Ctx): Slide {
             yelled: comma(calm.c.sessionsYelled),
             sessions: comma(calm.c.sessions),
           }),
-        T.thanked > 0 && esc(fill(C.thanks, { thanks: comma(T.thanked) })),
       ]
         .filter(Boolean)
         .map((l) => `<span>${l}</span>`)
@@ -446,6 +447,206 @@ export function toneSlide(st: Ctx): Slide {
     wipeFrom: "a",
     stagger: 0,
     blocks,
+    text,
+  };
+}
+
+// each half rains this many words at most; its count sums them all
+const RAIN_WORDS = 14;
+// the smallest and biggest word, in U, before a half shrinks its words to fit
+const RAIN_MIN = 28,
+  RAIN_MAX = 156;
+
+// a half's words, smallest first so the biggest settle on its bottom rows, each sized by the root of
+// its count against the biggest count of both halves
+function rain(counts: Record<string, number>, max: number, color: (rank: number) => string) {
+  const ranked = Object.entries(counts)
+    .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))
+    .slice(0, RAIN_WORDS);
+  return ranked
+    .map(([word, n], rank) => {
+      const size = (RAIN_MIN + (RAIN_MAX - RAIN_MIN) * Math.sqrt(n / max)) / RAIN_MAX;
+      return `<span class="drop" data-rank="${rank}" style="font-size:${size.toFixed(3)}em;color:${color(rank)}">${esc(word)}</span>`;
+    })
+    .reverse()
+    .join("");
+}
+
+// the top three after the first in full, the rest dimmer
+const shade = (c: string, rank: number) =>
+  rank < 4 ? col(c) : `color-mix(in srgb,${col(c)} ${rank < 8 ? 72 : 50}%,transparent)`;
+
+// a rain's grid box: x, the y of its middle, width, and the height it may fill; its biggest word is
+// bigger on a tall screen, where the narrow width sets the stage unit
+const band = ([x, y, w, h]: number[], wide: boolean) => ({
+  x,
+  y,
+  w,
+  fit: w,
+  fitH: h,
+  s: wide ? RAIN_MAX : RAIN_MAX * 2.5,
+});
+
+// 8c — how you talk: the stage split as a yin-yang, your swears raining into its dark half and your
+// polite words into its light one, each half with its count
+export function toneWordsSlide(st: Ctx): Slide {
+  const { D, COPY } = st;
+  const C = COPY.slides.toneWords,
+    T = need(D.tone),
+    swears = T.swears ?? {},
+    polite = T.polite ?? {},
+    sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0),
+    swearTotal = sum(swears),
+    politeTotal = sum(polite),
+    max = Math.max(...Object.values(swears), ...Object.values(polite)),
+    // dark half left and light right on a wide screen, dark on top and light below on a tall one; the S-curve's
+    // two round heads each span half the split edge, and every text slot stays clear of them
+    wide = st.W >= st.H,
+    head = (wide ? st.H : st.W) / 2 / st.U,
+    eye = head * 0.26,
+    [dh, lh]: [[number, number], [number, number]] = wide
+      ? [
+          [6, 2],
+          [6, 6],
+        ]
+      : [
+          [3, 4],
+          [9, 4],
+        ],
+    at = wide
+      ? { dn: 5.95, dr: [0.6, 4.3, 3.4, 2.5], ln: 0.7, lr: [7.9, 4.65, 3.4, 4], fit: 3.3 }
+      : { dn: 3.05, dr: [0.6, 1.95, 10.8, 1.5], ln: 4.35, lr: [0.6, 6.2, 10.8, 1.9], fit: 5 };
+  const counts = {
+    prompts: comma(T.prompts),
+    swearPrompts: comma(T.swore),
+    politePrompts: comma(T.thanked),
+  };
+  const text: TextItem[] = [
+    { id: "h", k: "h", x: 0.7, y: wide ? 0.7 : 0.35, s: 76, t: C.head, fit: wide ? 4.4 : 8 },
+    {
+      id: "b",
+      k: "p",
+      x: 0.7,
+      below: "h",
+      gap: 26,
+      w: wide ? 4.2 : 9,
+      s: 24,
+      t: fill(
+        !swearTotal ? C.compareNoSwears : !politeTotal ? C.compareNoPolite : C.compare,
+        counts,
+      ),
+    },
+    {
+      id: "pv",
+      k: "p",
+      x: 11.3,
+      a: "r",
+      y: wide ? 7.1 : 7.4,
+      w: wide ? 3.6 : 9,
+      s: 17,
+      c: "ink",
+      o: 0.6,
+      t: C.privacy,
+    },
+  ];
+  if (swearTotal)
+    text.push(
+      {
+        id: "dn",
+        k: "num",
+        x: 0.7,
+        y: at.dn,
+        s: 120,
+        count: swearTotal,
+        sep: true,
+        fit: at.fit,
+        fade: true,
+      },
+      {
+        id: "dl",
+        k: "p",
+        x: 0.7,
+        below: "dn",
+        gap: 10,
+        s: 26,
+        fade: true,
+        t: fill(C.darkLabel, { n: swearTotal }),
+      },
+      // the dark half's band under the sentence, clear of the light head's bulge
+      {
+        id: "dr",
+        k: "p",
+        cls: "rain vc",
+        ...band(at.dr, wide),
+        fall: true,
+        html: rain(swears, max, (rank) => (rank ? shade("paper", rank) : col("dead2"))),
+      },
+    );
+  else text.push({ id: "dn", k: "h", x: 0.7, y: at.dn + 0.35, s: 52, t: C.noSwears, fit: at.fit });
+  if (politeTotal)
+    text.push(
+      {
+        id: "ln",
+        k: "num",
+        x: 11.3,
+        a: "r",
+        y: at.ln,
+        s: 120,
+        c: "ink",
+        count: politeTotal,
+        sep: true,
+        fade: true,
+      },
+      {
+        id: "ll",
+        k: "p",
+        x: 11.3,
+        a: "r",
+        below: "ln",
+        gap: 10,
+        s: 26,
+        c: "ink",
+        fade: true,
+        t: fill(C.lightLabel, { n: politeTotal }),
+      },
+      // the light half's band clear of the dark head's bulge
+      {
+        id: "lr",
+        k: "p",
+        cls: "rain vc",
+        ...band(at.lr, wide),
+        c: "ink",
+        fall: true,
+        html: rain(polite, max, (rank) => shade("ink", rank)),
+      },
+    );
+  else
+    text.push({
+      id: "ln",
+      k: "h",
+      x: 11.3,
+      a: "r",
+      y: at.ln,
+      s: 52,
+      c: "ink",
+      t: C.noPolite,
+      fit: at.fit,
+    });
+  return {
+    name: "toneWords",
+    bg: "ink",
+    fg: "paper",
+    verb: "split",
+    gap: 0,
+    stagger: 60,
+    blocks: {
+      // the light half, then the dark head and the light one on its edge, each with an eye of the other colour
+      a: { r: wide ? [6, 0, 6, 8] : [0, 4, 12, 4], c: "paper", rad: 0, z: 1 },
+      b: { dot: [...dh, head], c: "ink", z: 2 },
+      c: { dot: [...lh, head], c: "paper", z: 2 },
+      d: { dot: [...dh, eye], c: "paper", z: 3 },
+      e: { dot: [...lh, eye], c: "ink", z: 3 },
+    },
     text,
   };
 }

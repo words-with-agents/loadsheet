@@ -2,8 +2,9 @@
 // counters flat tuples, because thousands of transcripts repeat the same names.
 //
 // A Tally encodes as [sessions, cells, versions, windows, usageSessions, usageTokens, usageTurns,
-// usageHours, usageTools, usageLimits, usageThreads, titles, usageSkills, listedSkills, activity,
-// agents, spend, firsts, wakes, openers, threadTokens, threadTools, threadCompactions, usagePulls]:
+// usageSwears, usagePolite, usageHours, usageTools, usageLimits, usageThreads, titles,
+// usageSkills, listedSkills, activity, agents, spend, firsts, wakes, openers, threadTokens,
+// threadTools, threadCompactions, usagePulls]:
 //   sessions:      day, harness, via, sessions, fixedTokens, measured, ...
 //   cells:         day, harness, via, [item, sessions, bare, chars, byModel, byUser, ...], ...
 //   versions:      harness, day, version, ...
@@ -16,6 +17,9 @@
 //   usageTurns:    day, harness, via, project, thread, turns, interrupted, timed, durationMs,
 //                  toolCalls, withSubagents, spoke, yelled, shouted, swore, thanked, then `longer`'s
 //                  entries, all 0 when it is absent, ...
+//   usageSwears:   day, harness, via, project, thread, entry (an index into SWEAR_WORDS),
+//                  prompts, ... one tuple per entry a turn cell counted
+//   usagePolite:   the same, with an index into POLITE_WORDS
 //   usageHours:    day, harness, thread, hour, requests, turns, activeSeconds, ...
 //   usageTools:    day, harness, thread, tool, calls, unattributedMcp, ...
 //   usageLimits:   day, harness, windowMinutes, reached, usedPercent, at, resetsAt,

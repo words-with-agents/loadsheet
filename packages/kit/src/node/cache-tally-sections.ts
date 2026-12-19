@@ -1,5 +1,5 @@
 // The sections of an encoded Tally, each with its fields, its encoder and how it adds up; the layout is in cache-tally.ts.
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { TONE_WORDS, TURN_LENGTH_SECONDS } from "@loadsheet/schema";
 import type { Day, Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS } from "../fold.ts";
@@ -8,7 +8,15 @@ import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed } from "./cache-table.ts";
 
 /** What one entry of a tuple holds: a string's index (`day`, `text`, `thread`) or a number. */
-export type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
+export type Field =
+  | "day"
+  | "text"
+  | "thread"
+  | "count"
+  | "hour"
+  | keyof typeof TONE_WORDS
+  | "gauge"
+  | "since";
 
 export const checkField = (field: Field, value: unknown, decoder: Decoder): void => {
   switch (field) {
@@ -26,6 +34,10 @@ export const checkField = (field: Field, value: unknown, decoder: Decoder): void
       return;
     case "hour":
       if (decoder.count(value) > 23) throw new Malformed();
+      return;
+    case "swears":
+    case "polite":
+      if (decoder.count(value) >= TONE_WORDS[field].length) throw new Malformed();
       return;
     case "gauge":
       decoder.gauge(value);
@@ -292,6 +304,40 @@ const usageTurns: Section = {
     }
   },
 };
+
+// One tuple per turn cell and entry of a word list it counted, so a cell with no such word costs nothing.
+const usageWords = (key: keyof typeof TONE_WORDS): Section => ({
+  fields: tupleFields(["day", "text", "text", "text", "thread"], 0, [key, "count"]),
+  encode: (tally, ref) =>
+    (tally.usage?.turns ?? []).flatMap((cell) =>
+      (cell[key] ?? []).flatMap((prompts, entry) =>
+        prompts
+          ? [
+              ref(cell.day),
+              ref(cell.harness),
+              ref(cell.via),
+              ref(cell.project),
+              ref(cell.thread),
+              entry,
+              prompts,
+            ]
+          : [],
+      ),
+    ),
+  add(sum, tuple) {
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usageTurn({
+      day,
+      harness: tuple.text(1),
+      via: tuple.text(2),
+      project: tuple.text(3),
+      thread: tuple.thread(4),
+    });
+    const counts = (cell[key] ??= TONE_WORDS[key].map(() => 0));
+    counts[tuple.at(5)]! += tuple.at(6);
+  },
+});
 
 const usageHours: Section = {
   fields: tupleFields(["day", "text", "thread", "hour"], 3),
@@ -683,6 +729,8 @@ export const LATER: readonly Section[] = [
   usageSessions,
   usageTokens,
   usageTurns,
+  usageWords("swears"),
+  usageWords("polite"),
   usageHours,
   usageTools,
   usageLimits,
