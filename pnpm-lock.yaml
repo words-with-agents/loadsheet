@@ -228,8 +228,8 @@ catalogs:
       specifier: ^1.4.0
       version: 1.7.0
     whohosts:
-      specifier: ^0.1.1
-      version: 0.1.1
+      specifier: ^0.1.2
+      version: 0.1.2
 
 importers:
 
@@ -380,7 +380,7 @@ importers:
         version: link:../schema
       whohosts:
         specifier: 'catalog:'
-        version: 0.1.1
+        version: 0.1.2
 
   packages/fixtures: {}
 
@@ -400,7 +400,7 @@ importers:
         version: 0.1.2(eslint@10.16.0(jiti@2.7.0)(supports-color@10.2.2))(vite-doctor@0.3.3(8d9ed0f79ff0ef62bfc03105e9fb6d4f))(yaml-eslint-parser@2.1.0)
       whohosts:
         specifier: 'catalog:'
-        version: 0.1.1
+        version: 0.1.2
     devDependencies:
       '@loadsheet/fixtures':
         specifier: workspace:*
@@ -425,7 +425,7 @@ importers:
         version: link:../schema
       whohosts:
         specifier: 'catalog:'
-        version: 0.1.1
+        version: 0.1.2
     devDependencies:
       '@loadsheet/fixtures':
         specifier: workspace:*
@@ -9007,8 +9007,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  whohosts@0.1.1:
-    resolution: {integrity: sha512-1wKl7wPzOv+htri0INy5HKi6VElaQzmpQUWRiwrmJjTOod7yAHaDFqB0V2MIxc2oJg2z9RD+VVBE/6N7RSUleQ==}
+  whohosts@0.1.2:
+    resolution: {integrity: sha512-3kP+cJZhCvOxj4L+uYjcRXPxRH30X+7XPzSw3YqBx2wnTidTYrRPS36V1sqKvpNpQ10nAXokHFmsoTWC2rqxaw==}
     engines: {node: '>=22.12.0'}
 
   why-is-node-running@3.2.1:
@@ -18184,7 +18184,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  whohosts@0.1.1: {}
+  whohosts@0.1.2: {}
 
   why-is-node-running@3.2.1: {}
 
