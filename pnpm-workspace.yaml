@@ -23,7 +23,7 @@ catalog:
   tsrs: 0.20.1-ts7.1.0-beta
   typescript: ^7.0.2
   valibot: ^1.5.0
-  whohosts: https://pkg.pr.new/words-with-agents/whohosts@5898087
+  whohosts: ^0.1.1
   vite-plus: ^1.4.0
   vite-doctor: ^0.3.3
   happy-dom: ^21.0.4
@@ -72,3 +72,5 @@ minimumReleaseAgeExclude:
   # glosslint checks the words of the docs (lint:words).
   - glosslint@0.2.3
   - readerly@0.1.2
+  # words-with-agents publishes whohosts.
+  - whohosts@0.1.1
