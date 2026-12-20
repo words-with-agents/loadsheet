@@ -2,12 +2,38 @@
 // `@loadsheet/kit/messages` that hands them to the local program that called it. It classifies a
 // user line with the usage reader's own `notPrompt` and `writtenBy`, so both agree on who wrote it.
 // Nothing here makes a Fact, and nothing the scan, the CLI or the web imports reaches this file.
-import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
-import type { MessageFormat, MessageLine, TurnMark } from "@loadsheet/kit/messages";
-import { claudeRoots, NAME } from "./claude-code-machine.ts";
+import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
+import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
+import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
-import { jsonRecord } from "./json.ts";
-import { isAuthored, messageLine, type Authored, type Written } from "./written-messages.ts";
+import {
+  asciiEnd,
+  CLOSE_BRACKET,
+  isTrue,
+  members,
+  skipSpace,
+  unproven,
+  valueEnd,
+} from "./claude-code-transcripts/results.ts";
+import {
+  AI_TITLE,
+  CUSTOM_TITLE,
+  HEAD_BYTES,
+  isToken,
+  OTHER,
+  readHead,
+  TAIL_BYTES,
+  tailType,
+} from "./claude-code-transcripts/skip.ts";
+import { jsonRecord, recordOf } from "./json.ts";
+import { BRACKET, COMMA, OPEN, QUOTE } from "./transcript-usage.ts";
+import {
+  isAuthored,
+  messageLine,
+  type Authored,
+  type RecordMessageFormat,
+  type Written,
+} from "./written-messages.ts";
 import { projectOfCwd } from "./path.ts";
 
 /**
@@ -249,6 +275,287 @@ const dropped = (record: Json, driven: boolean): Authored | undefined => {
   return isAuthored(written) && written[0].by !== "wake" ? written : undefined;
 };
 
+/** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
+const parseClaudeRecord = (
+  raw: unknown,
+  state: ClaudeMessagesState,
+  { place, source, file, lineIndex }: MessageContext,
+): readonly MessageLine[] => {
+  // Whatever this line is, it is the line after the last one.
+  const last = state.command?.lineIndex === lineIndex - 1 ? state.command.hash : undefined;
+  delete state.command;
+  // A line cut off mid-write holds no message.
+  const record = recordOf(raw);
+  if (!record || typeof record.type !== "string") return [];
+  const queue = record.type === QUEUE;
+  if (!queue && !READ.includes(record.type)) return [];
+  const stamp = typeof record.timestamp === "string" ? record.timestamp : "";
+  const at = Date.parse(stamp);
+  // A line with no time is in no window, and the session starts at its first dated line.
+  if (Number.isNaN(at)) return [];
+  // A queue record says neither how the session started nor where.
+  if (queue && state.via === undefined) return [];
+  if (state.via === undefined) {
+    state.via =
+      typeof record.entrypoint === "string" && NAME.test(record.entrypoint)
+        ? record.entrypoint
+        : "unknown";
+    state.folder = projectOfCwd(record.cwd, place);
+  }
+  if (record.type === "system") return [];
+  const session = typeof record.sessionId === "string" ? record.sessionId : "";
+  const own = typeof record.agentId === "string" ? record.agentId : "";
+  // A subagent's file is a child's, even on a line that does not say so.
+  const child = record.isSidechain === true || source?.child === true;
+  const thread = session ? threadHash(session) : source?.thread;
+  const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
+  const where = {
+    via: state.via,
+    project: state.folder ?? "unknown",
+    child,
+    ...(thread === undefined ? {} : { thread }),
+    ...(agent === undefined ? {} : { agent }),
+  };
+  const driven = viaHost(state.via);
+  const said = (written: Written, id: string, undelivered?: true): MessageLine =>
+    messageLine(where, id, at, written, undelivered);
+  const marked = (line: MessageLine, turn: TurnMark["state"] | undefined): MessageLine[] =>
+    turn === undefined ? [line] : [line, { ...where, turn: { at, state: turn } }];
+  const attachment =
+    record.type === "attachment" && isRecord(record.attachment) ? record.attachment : undefined;
+  if (record.type === "attachment" && attachment?.type !== "queued_command") return [];
+  const written =
+    attachment !== undefined
+      ? queued(attachment.prompt, attachment, child, driven)
+      : queue && !child
+        ? dropped(record, driven)
+        : undefined;
+  if (queue && written === undefined) return [];
+  // The producer's own name for the line, or for the queued message it holds.
+  const name = queue ? record.commandUuid : attachment?.source_uuid;
+  let key = typeof record.uuid === "string" ? record.uuid : "";
+  if (!key && (typeof name !== "string" || !name)) {
+    // The file, and the resolved thread and agent, so two files of one thread differ.
+    key = `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|${record.type}|${lineIndex}`;
+  }
+  const id =
+    typeof name === "string" && name
+      ? threadHash(Array.isArray(written) ? name : `queued-metadata|${name}`)
+      : threadHash(key);
+  if (written !== undefined) {
+    const line = said(written, id, queue ? true : undefined);
+    // A message that left the queue undelivered reached no agent.
+    if (queue) return [{ ...line, fallback: true }];
+    return marked(line, starts(written));
+  }
+  const message = isRecord(record.message) ? record.message : undefined;
+  if (record.type === "user") {
+    const authored = author(record, state, last, child, driven, lineIndex);
+    return marked(
+      said(authored, Array.isArray(authored) ? id : threadHash(`user-metadata|${key}`)),
+      stopsTurn(record) ? "interrupted" : starts(authored),
+    );
+  }
+  if (message === undefined) return [];
+  const lines: MessageLine[] = [];
+  const text = textOf(message.content);
+  if (text && message.model !== SYNTHETIC_MODEL && record.isApiErrorMessage !== true) {
+    lines.push({ ...where, reply: { id, at, text } });
+  }
+  const turn = ends(record, message);
+  const blocks = Array.isArray(message.content) ? message.content : [];
+  for (const [index, block] of blocks.entries()) {
+    if (!isRecord(block) || block.type !== "tool_use") continue;
+    if (block.name !== "Agent" && block.name !== "Task") continue;
+    const call = typeof block.id === "string" && block.id ? threadHash(block.id) : undefined;
+    if (call !== undefined) state.calls = [...(state.calls ?? []), call];
+    const prompt = isRecord(block.input) ? block.input.prompt : undefined;
+    if (typeof prompt !== "string") continue;
+    lines.push(
+      said(
+        [{ by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) }, prompt],
+        threadHash(`${key}#${index}`),
+      ),
+    );
+  }
+  if (turn !== undefined) lines.push({ ...where, turn: { at, state: turn } });
+  return lines;
+};
+
+type Span = readonly [start: number, end: number];
+
+/** Where a `content` array of only `tool_result` blocks ends; throws `unproven` for any other. */
+const readToolResultOnly = (bytes: Uint8Array, at: number): number => {
+  if (bytes[at] !== BRACKET) unproven();
+  at = skipSpace(bytes, at + 1);
+  if (bytes[at] === CLOSE_BRACKET) unproven();
+  for (;;) {
+    let result: true | undefined;
+    at = skipSpace(
+      bytes,
+      members(bytes, at, (key, keyEnd, value) => {
+        const end = valueEnd(bytes, value);
+        if (isToken(bytes, key, keyEnd, "type")) {
+          if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "tool_result")) unproven();
+          result = true;
+        }
+        return end;
+      }),
+    );
+    if (result === undefined) unproven();
+    if (bytes[at] === CLOSE_BRACKET) return at + 1;
+    if (bytes[at] !== COMMA) unproven();
+    at = skipSpace(bytes, at + 1);
+  }
+};
+
+/**
+ * True only when `parse` would return no lines and leave `state` as it is. It assumes, as `skip` in
+ * `claude-code-transcripts/skip.ts` does, the JSON its harness writes with `JSON.stringify`: no
+ * duplicate keys and no escaped printable ASCII.
+ */
+const skipClaudeMessage = (line: LineBytes, state: ClaudeMessagesState): boolean => {
+  if (state.via === undefined || state.command !== undefined) return false;
+  const { bytes } = line;
+  const head = readHead(bytes.subarray(0, HEAD_BYTES));
+  const type = head.type ?? tailType(bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES)));
+  if (type === "system" || type === CUSTOM_TITLE || type === AI_TITLE) return true;
+  if (type === OTHER) return !line.includes(`"${QUEUE}"`);
+  if (type === "attachment") {
+    if (head.attachment !== undefined && head.attachment !== OTHER) return true;
+    return !line.includes('"queued_command"');
+  }
+  return false;
+};
+
+/**
+ * The lines of a user line that holds only tool results, read from its bytes; undefined where the
+ * bytes do not prove what `parse` would return.
+ */
+const quickClaudeMessage = (
+  line: LineBytes,
+  state: ClaudeMessagesState,
+  { source, file, lineIndex }: MessageContext,
+): readonly MessageLine[] | undefined => {
+  if (state.via === undefined || state.command !== undefined) return undefined;
+  const { bytes } = line;
+  let seen = 0;
+  let user: true | undefined;
+  let hasToolResult: true | undefined;
+  let side: boolean | undefined;
+  let stampSpan: Span | undefined;
+  let sessionSpan: Span | undefined;
+  let agentSpan: Span | undefined;
+  let uuidSpan: Span | undefined;
+  const hasCalls = state.calls !== undefined && state.calls.length > 0;
+  try {
+    const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
+      if (!user && (bytes[value] === OPEN || bytes[value] === BRACKET)) return -1;
+      if (isToken(bytes, key, keyEnd, "message")) {
+        if (seen & 64) unproven();
+        seen |= 64;
+        let hasContent = false;
+        return members(bytes, value, (inner, innerEnd, blocks) => {
+          if (!isToken(bytes, inner, innerEnd, "content")) return valueEnd(bytes, blocks);
+          if (hasContent) unproven();
+          hasContent = true;
+          hasToolResult = true;
+          return readToolResultOnly(bytes, blocks);
+        });
+      }
+      if (isToken(bytes, key, keyEnd, "toolUseResult")) {
+        if (seen & 128) unproven();
+        seen |= 128;
+        if (bytes[value] !== OPEN) return valueEnd(bytes, value);
+        return members(bytes, value, (inner, innerEnd, result) => {
+          if (hasCalls && isToken(bytes, inner, innerEnd, "agentId")) unproven();
+          if (isToken(bytes, inner, innerEnd, "interrupted") && isTrue(bytes, result)) unproven();
+          return valueEnd(bytes, result);
+        });
+      }
+      const end = valueEnd(bytes, value);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (seen & 1) unproven();
+        seen |= 1;
+        if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "user")) unproven();
+        user = true;
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+        if (seen & 2) unproven();
+        seen |= 2;
+        if (bytes[value] !== QUOTE || asciiEnd(bytes, value) !== end - 1) unproven();
+        stampSpan = [value + 1, end - 1];
+      } else if (isToken(bytes, key, keyEnd, "sessionId")) {
+        if (seen & 4) unproven();
+        seen |= 4;
+        if (bytes[value] === QUOTE) {
+          if (asciiEnd(bytes, value) !== end - 1) unproven();
+          sessionSpan = [value + 1, end - 1];
+        }
+      } else if (isToken(bytes, key, keyEnd, "agentId")) {
+        if (seen & 8) unproven();
+        seen |= 8;
+        if (bytes[value] === QUOTE) {
+          if (asciiEnd(bytes, value) !== end - 1) unproven();
+          agentSpan = [value + 1, end - 1];
+        }
+      } else if (isToken(bytes, key, keyEnd, "uuid")) {
+        if (seen & 16) unproven();
+        seen |= 16;
+        if (bytes[value] === QUOTE) {
+          if (asciiEnd(bytes, value) !== end - 1) unproven();
+          uuidSpan = [value + 1, end - 1];
+        }
+      } else if (isToken(bytes, key, keyEnd, "isSidechain")) {
+        if (seen & 32) unproven();
+        seen |= 32;
+        side = isTrue(bytes, value);
+      } else if (
+        isToken(bytes, key, keyEnd, "isCompactSummary") ||
+        isToken(bytes, key, keyEnd, "isMeta") ||
+        isToken(bytes, key, keyEnd, "origin")
+      ) {
+        unproven();
+      }
+      return end;
+    });
+    if (
+      end === -1 ||
+      skipSpace(bytes, end) !== bytes.length ||
+      user === undefined ||
+      hasToolResult === undefined ||
+      stampSpan === undefined
+    ) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  const stamp = line.slice(stampSpan[0], stampSpan[1]);
+  const at = Date.parse(stamp);
+  if (Number.isNaN(at)) return [];
+  const session = sessionSpan ? line.slice(sessionSpan[0], sessionSpan[1]) : "";
+  const own = agentSpan ? line.slice(agentSpan[0], agentSpan[1]) : "";
+  const child = side === true || source?.child === true;
+  const thread = session ? threadHash(session) : source?.thread;
+  const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
+  const uuid = uuidSpan ? line.slice(uuidSpan[0], uuidSpan[1]) : "";
+  const key = uuid || `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|user|${lineIndex}`;
+  return [
+    messageLine(
+      {
+        via: state.via,
+        project: state.folder ?? "unknown",
+        child,
+        ...(thread === undefined ? {} : { thread }),
+        ...(agent === undefined ? {} : { agent }),
+      },
+      threadHash(`user-metadata|${key}`),
+      at,
+      { by: "harness", reason: "tool-result" },
+    ),
+  ];
+};
+
 /**
  * Claude Code's messages. Each user line is one message: a prompt the user wrote (an image alone
  * has no text), a slash command (`/name args`) or shell line (`!cmd`) they typed, an agent's, a
@@ -305,7 +612,7 @@ const dropped = (record: Json, driven: boolean): Authored | undefined => {
  *
  * @experimental
  */
-export const claudeMessages: MessageFormat<ClaudeMessagesState> = {
+export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   harness: "claude-code",
   roots: claudeRoots,
   fromPath(path) {
@@ -318,105 +625,10 @@ export const claudeMessages: MessageFormat<ClaudeMessagesState> = {
   // The usage reader's own gate, so both read the same lines, and the queue's records beside.
   markers: ['"entrypoint"', `"${QUEUE}"`],
   initial: () => ({}),
-  parse(line, state, { place, source, file, lineIndex }) {
-    // Whatever this line is, it is the line after the last one.
-    const last = state.command?.lineIndex === lineIndex - 1 ? state.command.hash : undefined;
-    delete state.command;
-    // A line cut off mid-write holds no message.
-    const record = jsonRecord(line);
-    if (!record || typeof record.type !== "string") return [];
-    const queue = record.type === QUEUE;
-    if (!queue && !READ.includes(record.type)) return [];
-    const stamp = typeof record.timestamp === "string" ? record.timestamp : "";
-    const at = Date.parse(stamp);
-    // A line with no time is in no window, and the session starts at its first dated line.
-    if (Number.isNaN(at)) return [];
-    // A queue record says neither how the session started nor where.
-    if (queue && state.via === undefined) return [];
-    if (state.via === undefined) {
-      state.via =
-        typeof record.entrypoint === "string" && NAME.test(record.entrypoint)
-          ? record.entrypoint
-          : "unknown";
-      state.folder = projectOfCwd(record.cwd, place);
-    }
-    if (record.type === "system") return [];
-    const session = typeof record.sessionId === "string" ? record.sessionId : "";
-    const own = typeof record.agentId === "string" ? record.agentId : "";
-    // A subagent's file is a child's, even on a line that does not say so.
-    const child = record.isSidechain === true || source?.child === true;
-    const thread = session ? threadHash(session) : source?.thread;
-    const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
-    const where = {
-      via: state.via,
-      project: state.folder ?? "unknown",
-      child,
-      ...(thread === undefined ? {} : { thread }),
-      ...(agent === undefined ? {} : { agent }),
-    };
-    const driven = viaHost(state.via);
-    const said = (written: Written, id: string, undelivered?: true): MessageLine =>
-      messageLine(where, id, at, written, undelivered);
-    const marked = (line: MessageLine, turn: TurnMark["state"] | undefined): MessageLine[] =>
-      turn === undefined ? [line] : [line, { ...where, turn: { at, state: turn } }];
-    const attachment =
-      record.type === "attachment" && isRecord(record.attachment) ? record.attachment : undefined;
-    if (record.type === "attachment" && attachment?.type !== "queued_command") return [];
-    const written =
-      attachment !== undefined
-        ? queued(attachment.prompt, attachment, child, driven)
-        : queue && !child
-          ? dropped(record, driven)
-          : undefined;
-    if (queue && written === undefined) return [];
-    // The producer's own name for the line, or for the queued message it holds.
-    const name = queue ? record.commandUuid : attachment?.source_uuid;
-    let key = typeof record.uuid === "string" ? record.uuid : "";
-    if (!key && (typeof name !== "string" || !name)) {
-      // The file, and the resolved thread and agent, so two files of one thread differ.
-      key = `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|${record.type}|${lineIndex}`;
-    }
-    const id =
-      typeof name === "string" && name
-        ? threadHash(Array.isArray(written) ? name : `queued-metadata|${name}`)
-        : threadHash(key);
-    if (written !== undefined) {
-      const line = said(written, id, queue ? true : undefined);
-      // A message that left the queue undelivered reached no agent.
-      if (queue) return [{ ...line, fallback: true }];
-      return marked(line, starts(written));
-    }
-    const message = isRecord(record.message) ? record.message : undefined;
-    if (record.type === "user") {
-      const authored = author(record, state, last, child, driven, lineIndex);
-      return marked(
-        said(authored, Array.isArray(authored) ? id : threadHash(`user-metadata|${key}`)),
-        stopsTurn(record) ? "interrupted" : starts(authored),
-      );
-    }
-    if (message === undefined) return [];
-    const lines: MessageLine[] = [];
-    const text = textOf(message.content);
-    if (text && message.model !== SYNTHETIC_MODEL && record.isApiErrorMessage !== true) {
-      lines.push({ ...where, reply: { id, at, text } });
-    }
-    const turn = ends(record, message);
-    const blocks = Array.isArray(message.content) ? message.content : [];
-    for (const [index, block] of blocks.entries()) {
-      if (!isRecord(block) || block.type !== "tool_use") continue;
-      if (block.name !== "Agent" && block.name !== "Task") continue;
-      const call = typeof block.id === "string" && block.id ? threadHash(block.id) : undefined;
-      if (call !== undefined) state.calls = [...(state.calls ?? []), call];
-      const prompt = isRecord(block.input) ? block.input.prompt : undefined;
-      if (typeof prompt !== "string") continue;
-      lines.push(
-        said(
-          [{ by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) }, prompt],
-          threadHash(`${key}#${index}`),
-        ),
-      );
-    }
-    if (turn !== undefined) lines.push({ ...where, turn: { at, state: turn } });
-    return lines;
+  skip: skipClaudeMessage,
+  quick: quickClaudeMessage,
+  parseRecord: parseClaudeRecord,
+  parse(line, state, context) {
+    return parseClaudeRecord(jsonRecord(line), state, context);
   },
 };

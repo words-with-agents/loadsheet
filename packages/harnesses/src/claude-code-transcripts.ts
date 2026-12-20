@@ -10,7 +10,7 @@ import {
   isRecord,
 } from "@loadsheet/kit";
 import type { Day, Id, Thread } from "@loadsheet/schema";
-import { NAME } from "./claude-code-machine.ts";
+import { NAME } from "./claude-code-names.ts";
 import { jsonRecord, parseJson } from "./json.ts";
 import { projectOfCwd } from "./path.ts";
 import { AGENT_ID, AGENT_SIDECAR, forkState } from "./claude-code-transcripts/agents.ts";

@@ -9,11 +9,11 @@ import { answered } from "./agents.ts";
 import { bytesHash } from "./records.ts";
 import { isEmpty, isToken } from "./skip.ts";
 
-const CLOSE_BRACKET = 0x5d;
+export const CLOSE_BRACKET = 0x5d;
 
 /** Thrown where the bytes prove nothing; made once, as an error's stack costs more than the walk. */
 const UNPROVEN = new Error("unproven");
-const unproven = (): never => {
+export const unproven = (): never => {
   throw UNPROVEN;
 };
 
@@ -21,7 +21,7 @@ const unproven = (): never => {
  * Where the string at `at` closes when it holds no escape and only printable ASCII, so its bytes
  * are the UTF-16 code units `parse` would read; -1 when it does not.
  */
-const asciiEnd = (bytes: Uint8Array, at: number) => {
+export const asciiEnd = (bytes: Uint8Array, at: number) => {
   if (bytes[at] !== QUOTE) return -1;
   for (let close = at + 1; close < bytes.length; close += 1) {
     const code = bytes[close]!;
@@ -34,7 +34,7 @@ const asciiEnd = (bytes: Uint8Array, at: number) => {
 const SPACE = new Uint8Array(256);
 for (const char of " \t\n\r") SPACE[char.charCodeAt(0)] = 1;
 
-const skipSpace = (bytes: Uint8Array, at: number) => {
+export const skipSpace = (bytes: Uint8Array, at: number) => {
   while (SPACE[bytes[at]!]) at += 1;
   return at;
 };
@@ -137,7 +137,7 @@ const stringEnd = (bytes: Uint8Array, at: number): number => {
 const MAX_DEPTH = 256;
 
 /** Where the value that starts at `at` ends; throws where it is not JSON. */
-const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
+export const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
   const open = bytes[at];
   if (open === QUOTE) return stringEnd(bytes, at) + 1;
   if (open !== OPEN && open !== BRACKET) return scalarEnd(bytes, at);
@@ -164,7 +164,7 @@ const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
  * `member` returns where the value ends, or -1 to stop there. A key with an escape may spell any
  * name, so it is not read. Returns where the object ends, or -1.
  */
-const members = (
+export const members = (
   bytes: Uint8Array,
   at: number,
   member: (key: number, keyEnd: number, value: number) => number,
@@ -188,7 +188,7 @@ const members = (
 };
 
 /** Whether the value `valueEnd` read at `at` is `true`: no other value starts with `t`. */
-const isTrue = (bytes: Uint8Array, at: number) => bytes[at] === 0x74;
+export const isTrue = (bytes: Uint8Array, at: number) => bytes[at] === 0x74;
 
 /** One result: where its call's id sits, quotes left out, and whether it says the call failed. */
 type Result = [start: number, end: number, error: boolean];

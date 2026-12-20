@@ -1,7 +1,7 @@
 // A request's tokens, and the subagents a session opens.
 import { isRecord, threadHash, type Fact, type UsageTokensFact } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
-import { NAME } from "../claude-code-machine.ts";
+import { NAME } from "../claude-code-names.ts";
 import { activeSince, timelineAt } from "../transcript-usage.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { type Json, MINUTE_MS, REWRITE_MINUTES, count, idHash } from "./records.ts";
@@ -36,11 +36,15 @@ export const usageTokens = (
       const gap = minute - state.minute;
       if (gap >= REWRITE_MINUTES[0] && gap < REWRITE_MINUTES[1]) cacheRewrite = cacheWrite5m;
     }
-    state.minute = minute;
+    // A line written out of order is not the request the next one follows.
+    if (state.minute === undefined || minute >= state.minute) {
+      state.minute = minute;
+      state.requestModel = modelName;
+    }
   } else {
     delete state.minute;
+    state.requestModel = modelName;
   }
-  state.requestModel = modelName;
   return {
     type: "usage-tokens",
     day,

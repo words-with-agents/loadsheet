@@ -23,8 +23,8 @@ import {
 } from "@loadsheet/kit";
 import type { Host } from "whohosts";
 import { adapters, type Adapter, type HostSessions } from "whohosts/adapters";
-import { claudeCacheFile } from "./claude-code-machine.ts";
-import { trimSlash } from "./inventory.ts";
+import { claudeCacheFile } from "./claude-code-names.ts";
+import { trimSlash } from "whohosts/paths";
 import { piSessionId, piSessionStarted } from "./pi-transcripts.ts";
 import {
   count,

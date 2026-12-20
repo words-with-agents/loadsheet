@@ -10,9 +10,8 @@ import {
   type Fact,
 } from "@loadsheet/kit";
 import type { Day, Id, Thread } from "@loadsheet/schema";
-import { NAME } from "../claude-code-machine.ts";
+import { NAME, SKILL_NAME } from "../claude-code-names.ts";
 import { stringList } from "../json.ts";
-import { SKILL_NAME } from "../skill-md.ts";
 import { toneCounts } from "../transcript-usage.ts";
 import type { ClaudeState, OpenTurn } from "../claude-code-transcripts.ts";
 import { agentType, openedAgents, toolResults, unlistedCall, usageTokens } from "./agents.ts";
