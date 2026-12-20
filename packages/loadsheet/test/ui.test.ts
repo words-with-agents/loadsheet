@@ -410,6 +410,19 @@ describe("loadsheet build", () => {
     const result = run(["build", "--days", "0"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("--days");
+
+    const asJson = run(["build", "--days", "0", "--json"]);
+    expect(asJson.status).toBe(2);
+    expect(asJson.stderr).toBe("");
+    expect(JSON.parse(asJson.stdout)).toMatchObject({
+      status: "failed",
+      error: { message: expect.stringContaining("--days") },
+    });
+
+    const missing = run(["build", "no-such-pack-dir", "--out", join(root, "never-written")]);
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain("no-such-pack-dir");
+    expect(existsSync(join(root, "never-written"))).toBe(false);
   });
 });
 

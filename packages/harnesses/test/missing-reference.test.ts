@@ -56,4 +56,36 @@ describe("missing references", () => {
     });
     expect(items.every((item) => item.missingReferences === undefined)).toBe(true);
   });
+
+  it("handles nested images, reference forms, parens, angle brackets, and code/comments", async () => {
+    const items = await inventory({
+      "~/.claude/CLAUDE.md": [
+        "[![logo](assets/logo.png)](docs/home(1).md)",
+        "See [collapsed][] and [shortcut] and [not-ref][missing].",
+        'Open [spaced](<docs/my guide.md> "guide").',
+        "<!-- [hidden](docs/hidden.md) -->",
+        "",
+        "    [indented](docs/indented.md)",
+        "",
+        "````md",
+        "```",
+        "[fenced](docs/fenced.md)",
+        "```",
+        "````",
+        "",
+        "[collapsed]:",
+        "  docs/collapsed.md",
+        '  "title"',
+        "[shortcut]: docs/shortcut.md",
+        "[not-ref]: docs/should-not-match.md",
+      ].join("\n"),
+      "~/.claude/assets/logo.png": "",
+      "~/.claude/docs/home(1).md": "# Home",
+      "~/.claude/docs/collapsed.md": "# Collapsed",
+    });
+    // Missing: docs/shortcut.md and docs/my guide.md (2 missing).
+    // Ignored: hidden (HTML comment), indented (indented code), fenced (4-tick fence),
+    // should-not-match (followed by undefined [missing] label).
+    expect(items[0]?.missingReferences).toBe(2);
+  });
 });

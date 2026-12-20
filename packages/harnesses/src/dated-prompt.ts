@@ -1,5 +1,5 @@
 import type { DatedPrompt } from "@loadsheet/schema";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { stripMarkdownCode } from "./markdown.ts";
 
 /**
  * Group 1 of the Claude Code prompt audit, from its "Signals" rows: 1a pressure language, 1b
@@ -39,36 +39,11 @@ const SIGNALS: Record<keyof DatedPrompt, RegExp[]> = {
   ],
 };
 
-/** Use Markdown's code boundaries but keep the other source verbatim (including prompt tags). */
-type Root = ReturnType<typeof fromMarkdown>;
-
-const prose = (source: string, tree: Root) => {
-  const kept: string[] = [];
-  const pending = [...tree.children].reverse();
-  let cursor = 0;
-  while (pending.length) {
-    const node = pending.pop()!;
-    if (node.type === "code" || node.type === "inlineCode") {
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-      if (start === undefined || end === undefined) continue;
-      kept.push(source.slice(cursor, start), node.type === "code" ? "\n" : " ");
-      cursor = end;
-    } else if ("children" in node) {
-      for (let index = node.children.length - 1; index >= 0; index--)
-        pending.push(node.children[index]!);
-    }
-  }
-  kept.push(source.slice(cursor));
-  return kept.join("");
-};
-
 /** A skill's or instruction file's dated prompt patterns, as counts; none when nothing matched. */
 export const datedPrompt = (
   source: string,
-  tree: Root = fromMarkdown(source),
+  text: string = stripMarkdownCode(source),
 ): { dated?: DatedPrompt } => {
-  const text = prose(source, tree);
   const count = (patterns: RegExp[]) =>
     patterns.reduce((sum, pattern) => sum + (text.match(pattern)?.length ?? 0), 0);
   const dated = {

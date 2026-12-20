@@ -22,4 +22,4 @@ else if (first === "usage" && rest[0] === "audit")
   await import("./query.ts").then(({ run }) => run(rest.slice(1), { audit: true }));
 else if (first === "build" || first === "wrapped" || options.includes("--ui"))
   await import("./ui.ts").then(({ run }) => run(argv));
-else await import("./main.ts");
+else await import("./main.ts").then(({ run }) => run(argv));

@@ -66,10 +66,17 @@ describe("dated prompt patterns", () => {
   it.each([
     ["lowercase emphasis", "It is important that you never skip tests."],
     ["code fences", "```\nMUST think step by step\n```"],
+    ["4-backtick fence wrapping 3-backtick fence", "````md\n```\nMUST\n```\n````"],
+    ["indented closing fence (3 spaces)", "   ```\n   MUST\n   ```"],
+    ["longer closing fence", "```\nMUST\n`````"],
     ["tilde fences", "~~~\nNEVER\n~~~"],
+    ["tilde fence with backtick in info string", "~~~foo`bar\nMUST\n~~~"],
+    ["4-space indented code block", "    MUST\n    Think step by step.\n"],
     ["inline code", "Pass `--no-interim` and `ALWAYS`."],
     ["multiline code spans", "Example ``show your reasoning\n`MUST` ``."],
+    ["backslash inside inline code does not escape closing tick", "Run `MUST\\` cleanly."],
     ["quoted fences", "> ```\n> Think step by step.\n> ```"],
+    ["nested quoted fences", "> > ```\n> > MUST\n> > ```"],
     ["input requirements", "If the CSV has no header, reject it."],
     ["current model names", "Use claude-opus-4-5 or claude-sonnet-4-5."],
     ["thinking keywords", "Think harder on migrations."],
@@ -79,7 +86,16 @@ describe("dated prompt patterns", () => {
 
   it.each([
     ["a list fence", "1. ```\n   Think step by step.\n   ```\n\nNever use bullets."],
+    ["an unclosed list fence", "- ```\n  Think step by step.\n\nNever use bullets."],
     ["an unclosed quote fence", "> ~~~\n> Think step by step.\n\nNever use bullets."],
+    [
+      "a fence whose shorter/indented closers stay inside",
+      "````\nMUST\n```\n    ````\n````\nNever use bullets.",
+    ],
+    ["a paragraph break inside unmatched backticks", "Run `one\n\nNever use bullets.`"],
+    ["a 4-space paragraph continuation", "Intro\n    Never use bullets."],
+    ["an escaped backtick", "Literal \\`Never use bullets.`"],
+    ["a backtick in a backtick fence info string", "```foo`bar\nNever use bullets.\n```"],
   ])("counts prose after %s", (_, text) => {
     expect(datedPrompt(text)).toEqual({ dated: { pressure: 0, scaffolds: 0, fossils: 1 } });
   });
