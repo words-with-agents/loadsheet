@@ -74,6 +74,8 @@ import {
 import { addFact } from "./sum-facts.ts";
 import { joinSpend, SPEND_FIELDS } from "./sum-spend.ts";
 
+type UsageKey = { day: Day; harness: string; via: string; project: string; thread: Thread };
+
 /**
  * Sums counters by key. Sessions, cells, versions and context windows on days outside `window`,
  * when it is given, are left out, and all of them when it is false; usage on days outside
@@ -141,13 +143,8 @@ export class Accumulator {
   }
 
   session(day: Day, harness: string, via: string): SessionCell {
-    const key = sessionKey({ day, harness, via });
-    let cell = this.#sessions.get(key);
-    if (!cell) {
-      cell = { day, harness, via, sessions: 0, fixedTokens: 0, measured: 0 };
-      this.#sessions.set(key, cell);
-    }
-    return cell;
+    const blank: SessionCell = { day, harness, via, sessions: 0, fixedTokens: 0, measured: 0 };
+    return cellIn(this.#sessions, sessionKey(blank), blank);
   }
 
   cell(day: Day, harness: string, via: string, item: string): Cell {
@@ -170,13 +167,7 @@ export class Accumulator {
     return cell;
   }
 
-  usageSession(key: {
-    day: Day;
-    harness: string;
-    via: string;
-    project: string;
-    thread: Thread;
-  }): UsageSessionCell {
+  usageSession(key: UsageKey): UsageSessionCell {
     const { day, harness, via, project, thread } = key;
     const blank: UsageSessionCell = {
       day,
@@ -189,23 +180,10 @@ export class Accumulator {
       compactions: 0,
       manualCompactions: 0,
     };
-    const id = usageSessionKey(blank);
-    let cell = this.#usageSessions.get(id);
-    if (!cell) {
-      cell = blank;
-      this.#usageSessions.set(id, cell);
-    }
-    return cell;
+    return cellIn(this.#usageSessions, usageSessionKey(blank), blank);
   }
 
-  usageTokens(key: {
-    day: Day;
-    harness: string;
-    via: string;
-    project: string;
-    thread: Thread;
-    model: string;
-  }): UsageTokenCell {
+  usageTokens(key: UsageKey & { model: string }): UsageTokenCell {
     const { day, harness, via, project, thread, model } = key;
     const blank: UsageTokenCell = {
       day,
@@ -224,22 +202,10 @@ export class Accumulator {
       cacheWrite1h: 0,
       cacheRewrite: 0,
     };
-    const id = usageTokenKey(blank);
-    let cell = this.#usageTokens.get(id);
-    if (!cell) {
-      cell = blank;
-      this.#usageTokens.set(id, cell);
-    }
-    return cell;
+    return cellIn(this.#usageTokens, usageTokenKey(blank), blank);
   }
 
-  usageTurn(key: {
-    day: Day;
-    harness: string;
-    via: string;
-    project: string;
-    thread: Thread;
-  }): UsageTurnCell {
+  usageTurn(key: UsageKey): UsageTurnCell {
     const { day, harness, via, project, thread } = key;
     const blank: UsageTurnCell = {
       day,
@@ -280,10 +246,7 @@ export class Accumulator {
     if (this.keepUsage(day)) this.#listedSkills.set([day, item].join(SEP), { day, item });
   }
 
-  addUsageSkill(
-    key: { day: Day; harness: string; via: string; project: string; thread: Thread; item: string },
-    calls: number,
-  ): void {
+  addUsageSkill(key: UsageKey & { item: string }, calls: number): void {
     const { day, harness, via, project, thread, item } = key;
     const blank: UsageSkillCell = { day, harness, via, project, thread, item, calls: 0 };
     cellIn(this.#usageSkills, usageSkillKey(blank), blank).calls += calls;
@@ -312,34 +275,12 @@ export class Accumulator {
 
   /** Adds runs, flattened as an activity cell's, to the conversation's activity. */
   activity(key: Omit<UsageActivityCell, "runs">, runs: readonly number[]): void {
-    const { harness, id, via, agent, project, model } = key;
-    const blank: UsageActivityCell = {
-      harness,
-      id,
-      via,
-      ...(agent === undefined ? {} : { agent }),
-      project,
-      model,
-      runs: [],
-    };
-    const cell = cellIn(this.#activity, activityKey(blank), blank);
-    for (const value of runs) cell.runs.push(value);
+    addRuns(this.#activity, key, runs);
   }
 
   /** Adds runs, flattened as a spend cell's, to the conversation's spend. */
   spend(key: Omit<SpendCell, "runs">, runs: readonly number[]): void {
-    const { harness, id, via, agent, project, model } = key;
-    const blank: SpendCell = {
-      harness,
-      id,
-      via,
-      ...(agent === undefined ? {} : { agent }),
-      project,
-      model,
-      runs: [],
-    };
-    const cell = cellIn(this.#spend, activityKey(blank), blank);
-    for (const value of runs) cell.runs.push(value);
+    addRuns(this.#spend, key, runs);
   }
 
   /** Adds a conversation's tokens of a day: counters sum, the first and last request widen. */
@@ -726,50 +667,31 @@ export class Accumulator {
       this.#agents.size,
     ];
     if (sizes.every((size) => size === 0)) return undefined;
-    return {
+    const usage: Usage = {
       sessions: sortedBy(this.#usageSessions.values(), usageSessionKey),
       tokens: sortedBy(this.#usageTokens.values(), usageTokenKey),
-      ...(this.#usageTurns.size
-        ? { turns: sortedBy(this.#usageTurns.values(), usageTurnKey) }
-        : {}),
-      ...(this.#usageHours.size
-        ? { hours: sortedBy(this.#usageHours.values(), usageHourKey) }
-        : {}),
-      ...(this.#usageTools.size
-        ? { tools: sortedBy(this.#usageTools.values(), usageToolKey) }
-        : {}),
-      ...(this.#usageSkills.size
-        ? { skills: sortedBy(this.#usageSkills.values(), usageSkillKey) }
-        : {}),
-      ...(this.#usageSubagents.size
-        ? { subagents: sortedBy(this.#usageSubagents.values(), usageSubagentKey) }
-        : {}),
-      ...(this.#usageWakes.size
-        ? { wakes: sortedBy(this.#usageWakes.values(), usageWakeKey) }
-        : {}),
-      ...(this.#usagePullSpend.size
-        ? { pullSpend: sortedBy(this.#usagePullSpend.values(), sessionKey) }
-        : {}),
-      ...(this.#usageLimits.size
-        ? { limits: sortedBy(this.#usageLimits.values(), usageLimitKey) }
-        : {}),
-      ...(this.#usageThreads.size
-        ? { threads: sortedBy(this.#usageThreads.values(), usageThreadKey) }
-        : {}),
-      ...(titles.length ? { titles } : {}),
-      ...(this.#usagePulls.size
-        ? { pulls: sortedBy(this.#usagePulls.values(), usagePullKey) }
-        : {}),
-      ...(this.#activity.size
-        ? {
-            activity: sortedBy(this.#activity.values(), activityKey).map((cell) => ({
-              ...cell,
-              runs: joinRuns(cell.runs),
-            })),
-          }
-        : {}),
-      ...this.usageAgents(),
     };
+    if (this.#usageTurns.size) usage.turns = sortedBy(this.#usageTurns.values(), usageTurnKey);
+    if (this.#usageHours.size) usage.hours = sortedBy(this.#usageHours.values(), usageHourKey);
+    if (this.#usageTools.size) usage.tools = sortedBy(this.#usageTools.values(), usageToolKey);
+    if (this.#usageSkills.size) usage.skills = sortedBy(this.#usageSkills.values(), usageSkillKey);
+    if (this.#usageSubagents.size)
+      usage.subagents = sortedBy(this.#usageSubagents.values(), usageSubagentKey);
+    if (this.#usageWakes.size) usage.wakes = sortedBy(this.#usageWakes.values(), usageWakeKey);
+    if (this.#usagePullSpend.size)
+      usage.pullSpend = sortedBy(this.#usagePullSpend.values(), sessionKey);
+    if (this.#usageLimits.size) usage.limits = sortedBy(this.#usageLimits.values(), usageLimitKey);
+    if (this.#usageThreads.size)
+      usage.threads = sortedBy(this.#usageThreads.values(), usageThreadKey);
+    if (titles.length) usage.titles = titles;
+    if (this.#usagePulls.size) usage.pulls = sortedBy(this.#usagePulls.values(), usagePullKey);
+    if (this.#activity.size)
+      usage.activity = sortedBy(this.#activity.values(), activityKey).map((cell) => ({
+        ...cell,
+        runs: joinRuns(cell.runs),
+      }));
+    if (this.#agents.size) Object.assign(usage, this.usageAgents());
+    return usage;
   }
 
   private usageAgents(): { agents?: UsageAgent[]; agentTree?: UsageAgentNode[] } {
@@ -785,6 +707,26 @@ export class Accumulator {
     };
   }
 }
+
+/** Appends flattened runs to a conversation's activity or spend cell. */
+const addRuns = (
+  cells: Map<string, UsageActivityCell>,
+  key: Omit<UsageActivityCell, "runs">,
+  runs: readonly number[],
+): void => {
+  const { harness, id, via, agent, project, model } = key;
+  const blank: UsageActivityCell = {
+    harness,
+    id,
+    via,
+    ...(agent === undefined ? {} : { agent }),
+    project,
+    model,
+    runs: [],
+  };
+  const cell = cellIn(cells, activityKey(blank), blank);
+  for (const value of runs) cell.runs.push(value);
+};
 
 /** Adds a turn cell's optional counters into `cell`: its lengths and its tone. */
 const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
