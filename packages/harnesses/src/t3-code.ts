@@ -50,7 +50,7 @@ import {
   type StoreFact,
   type StoreRow,
 } from "@loadsheet/kit";
-import { trimSlash } from "./inventory.ts";
+import { trimSlash } from "./dirs.ts";
 import { piSessionId, piSessionStarted } from "./pi-transcripts.ts";
 import {
   count,

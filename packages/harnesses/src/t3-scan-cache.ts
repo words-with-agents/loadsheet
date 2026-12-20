@@ -24,7 +24,7 @@
 // project folder's name, so they are bound into a store's query and never reach a Fact.
 import { activeGap, type StoreRow } from "@loadsheet/kit";
 import type { Day } from "@loadsheet/schema";
-import { claudeSessionId } from "./claude-code-machine.ts";
+import { claudeSessionId } from "./claude-code-names.ts";
 import { codexSessionId } from "./codex-transcripts.ts";
 import { count } from "./store-facts.ts";
 import {

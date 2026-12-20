@@ -1,7 +1,7 @@
 // A request's tokens, and the subagents a session opens.
 import { isRecord, threadHash, type Fact, type UsageTokensFact } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
-import { NAME } from "../claude-code-machine.ts";
+import { NAME } from "../claude-code-names.ts";
 import { activeSince, timelineAt } from "../transcript-usage.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { type Json, MINUTE_MS, REWRITE_MINUTES, count, idHash } from "./records.ts";

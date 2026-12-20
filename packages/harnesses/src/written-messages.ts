@@ -1,6 +1,17 @@
 // What the message readers share: who wrote a line, and the message it becomes. It handles a
 // message's text, so only the readers `messages.ts` gathers import it.
-import type { Message, MessageBy, MessageLine } from "@loadsheet/kit/messages";
+import type {
+  Message,
+  MessageBy,
+  MessageContext,
+  MessageFormat,
+  MessageLine,
+} from "@loadsheet/kit/messages";
+
+/** A message reader that also accepts an already-parsed JSON value so callers do not parse twice. */
+export interface RecordMessageFormat<State = unknown> extends MessageFormat<State> {
+  parseRecord(record: unknown, state: State, context: MessageContext): readonly MessageLine[];
+}
 
 /** A message a person or an agent wrote, and its text. */
 export type Authored = readonly [by: Exclude<MessageBy, { by: "harness" }>, text: string];

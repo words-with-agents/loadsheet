@@ -8,11 +8,11 @@
 // and `src/core/messages.ts` (`BashExecutionMessage`, `CustomMessage`) and
 // `src/core/agent-session.ts` (`_expandSkillCommand`, `parseSkillBlock`).
 import { threadHash, viaT3, writtenBy, isRecord } from "@loadsheet/kit";
-import type { MessageFormat, MessageLine } from "@loadsheet/kit/messages";
-import { jsonRecord } from "./json.ts";
+import type { MessageContext, MessageLine } from "@loadsheet/kit/messages";
+import { jsonRecord, recordOf } from "./json.ts";
 import { PI_VIA, piCopied, piRoots, piSession, piSessionId } from "./pi-transcripts.ts";
 import { instantOf } from "./store-facts.ts";
-import { messageLine, type Written } from "./written-messages.ts";
+import { messageLine, type RecordMessageFormat, type Written } from "./written-messages.ts";
 
 /**
  * What one session file remembers between lines: what its header said of the session, as the
@@ -78,6 +78,66 @@ const userMessage = (content: unknown): Written => {
   ];
 };
 
+/** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
+const parsePiRecord = (
+  raw: unknown,
+  state: PiMessagesState,
+  { place, source, file, lineIndex }: MessageContext,
+): readonly MessageLine[] => {
+  const entry = recordOf(raw);
+  if (!entry || typeof entry.type !== "string") return [];
+
+  if (entry.type === "session") {
+    const session = state.started ? undefined : piSession(entry, place);
+    if (session === undefined) return [];
+    state.started = true;
+    state.project = session.project;
+    state.thread = session.threadId;
+    state.since = session.since;
+    return [];
+  }
+
+  const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
+  const role = message?.role;
+  // A line with no time is in no window.
+  const at = instantOf(entry.timestamp)?.ms;
+  if (at === undefined) return [];
+
+  const thread = state.thread ?? source?.thread;
+  const where = {
+    via: PI_VIA,
+    project: state.project ?? "unknown",
+    child: false,
+    ...(thread === undefined ? {} : { thread }),
+  };
+  const id = threadHash(
+    typeof entry.id === "string" && entry.id
+      ? `${thread ?? file ?? ""}|${entry.id}`
+      : `${file ?? ""}|${thread ?? ""}|${String(entry.timestamp)}|${entry.type}|${lineIndex}`,
+  );
+  const said = (written: Written): MessageLine => messageLine(where, id, at, written);
+
+  if (piCopied(at, state.since)) {
+    return role === "user" ? [said({ by: "harness", reason: "other" })] : [];
+  }
+  if (entry.type === "compaction") return [said({ by: "harness", reason: "compaction" })];
+  if (entry.type === "branch_summary") return [said({ by: "harness", reason: "other" })];
+  if (entry.type === "custom_message") return [said({ by: "harness", reason: "meta" })];
+  if (message === undefined) return [];
+
+  if (role === "user") return [said(userMessage(message.content))];
+  if (role === "custom") return [said({ by: "harness", reason: "meta" })];
+  if (role === "bashExecution") {
+    const command = typeof message.command === "string" ? message.command.trim() : "";
+    if (!command) return [said({ by: "harness", reason: "empty" })];
+    const mark = message.excludeFromContext === true ? "!!" : "!";
+    return [said([{ by: "user", kind: "command" }, `${mark}${command}`])];
+  }
+  if (role !== "assistant") return [];
+  const text = texts(message.content).filter(Boolean).join("\n");
+  return text ? [{ ...where, reply: { id, at, text } }] : [];
+};
+
 /**
  * Pi's messages, from its session files. Each `message` entry of the user's role is one message: a
  * prompt the user wrote (an image alone has no text), an agent's, a notification, or a `/skill:`
@@ -112,7 +172,7 @@ const userMessage = (content: unknown): Written => {
  *
  * @experimental
  */
-export const piMessages: MessageFormat<PiMessagesState> = {
+export const piMessages: RecordMessageFormat<PiMessagesState> = {
   harness: "pi",
   roots: piRoots,
   fromPath(path) {
@@ -128,58 +188,8 @@ export const piMessages: MessageFormat<PiMessagesState> = {
     '"type":"custom_message"',
   ],
   initial: () => ({ started: false }),
-  parse(line, state, { place, source, file, lineIndex }) {
-    const entry = jsonRecord(line);
-    if (!entry || typeof entry.type !== "string") return [];
-
-    if (entry.type === "session") {
-      const session = state.started ? undefined : piSession(entry, place);
-      if (session === undefined) return [];
-      state.started = true;
-      state.project = session.project;
-      state.thread = session.threadId;
-      state.since = session.since;
-      return [];
-    }
-
-    const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-    const role = message?.role;
-    // A line with no time is in no window.
-    const at = instantOf(entry.timestamp)?.ms;
-    if (at === undefined) return [];
-
-    const thread = state.thread ?? source?.thread;
-    const where = {
-      via: PI_VIA,
-      project: state.project ?? "unknown",
-      child: false,
-      ...(thread === undefined ? {} : { thread }),
-    };
-    const id = threadHash(
-      typeof entry.id === "string" && entry.id
-        ? `${thread ?? file ?? ""}|${entry.id}`
-        : `${file ?? ""}|${thread ?? ""}|${String(entry.timestamp)}|${entry.type}|${lineIndex}`,
-    );
-    const said = (written: Written): MessageLine => messageLine(where, id, at, written);
-
-    if (piCopied(at, state.since)) {
-      return role === "user" ? [said({ by: "harness", reason: "other" })] : [];
-    }
-    if (entry.type === "compaction") return [said({ by: "harness", reason: "compaction" })];
-    if (entry.type === "branch_summary") return [said({ by: "harness", reason: "other" })];
-    if (entry.type === "custom_message") return [said({ by: "harness", reason: "meta" })];
-    if (message === undefined) return [];
-
-    if (role === "user") return [said(userMessage(message.content))];
-    if (role === "custom") return [said({ by: "harness", reason: "meta" })];
-    if (role === "bashExecution") {
-      const command = typeof message.command === "string" ? message.command.trim() : "";
-      if (!command) return [said({ by: "harness", reason: "empty" })];
-      const mark = message.excludeFromContext === true ? "!!" : "!";
-      return [said([{ by: "user", kind: "command" }, `${mark}${command}`])];
-    }
-    if (role !== "assistant") return [];
-    const text = texts(message.content).filter(Boolean).join("\n");
-    return text ? [{ ...where, reply: { id, at, text } }] : [];
+  parseRecord: parsePiRecord,
+  parse(line, state, context) {
+    return parsePiRecord(jsonRecord(line), state, context);
   },
 };
