@@ -1,5 +1,5 @@
 import type { Finding, Where } from "@loadsheet/schema";
-import { defineRule } from "./rule.ts";
+import { byId, defineRule } from "./rule.ts";
 
 interface Group {
   type: string;
@@ -75,6 +75,6 @@ export const oversizedSubagent = defineRule({
     }
     // The most context sent first: mean context times requests.
     const sent = (finding: Finding) => finding.evidence.context! * finding.evidence.requests!;
-    return findings.sort((a, b) => sent(b) - sent(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return findings.sort((a, b) => sent(b) - sent(a) || byId(a, b));
   },
 });

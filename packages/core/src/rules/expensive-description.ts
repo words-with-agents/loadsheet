@@ -1,31 +1,45 @@
-import type { Finding, Id } from "@loadsheet/schema";
-import { bareEntry, installsOf, shortenFixes } from "../fixes.ts";
-import { defineRule, estimateTokens, sum, type Hit, type Install } from "./rule.ts";
+import type { Finding, Line } from "@loadsheet/schema";
+import { bareEntry, shortenFixes } from "../fixes.ts";
+import {
+  defineRule,
+  effectiveSkillInstalls,
+  estimateTokens,
+  sum,
+  overListedLimit,
+  placeByInstalls,
+  type Hit,
+  type ListedHit,
+} from "./rule.ts";
 
 const usesOf = (hits: Hit[]) => sum(hits, ({ line }) => line.use.byModel + line.use.byUser);
 
-/**
- * A line of a sheet over maxChars: its installs over it, and the largest of their listing entries.
- * A line with no install, such as one in pack mode, is judged by the line's own characters.
- */
-interface Over extends Hit {
-  installs: Install[];
-  listed: number;
-}
+const effectiveListing = ({ sheet, line, all, installs, listed }: ListedHit, maxChars: number) => {
+  if (!installs.length) return { listed, everyMachine: true };
+  let maxListed = 0;
+  let overCount = 0;
+  for (const { item } of effectiveSkillInstalls(sheet, line, all)) {
+    const chars = item.chars.listed;
+    if (chars > maxChars) {
+      overCount++;
+      if (chars > maxListed) maxListed = chars;
+    }
+  }
+  return { listed: maxListed, everyMachine: overCount === line.machines.length };
+};
 
 /**
  * Listing tokens paid per use: what every session that listed it paid, the full entry or, listed
  * bare, `- name`, over the times it was invoked (at least one), so a long description nobody
  * invokes comes first.
  */
-const tokensPerUse = (hits: Over[]) => {
+const tokensPerUse = (hits: { line: Line; listed: number }[], uses: number) => {
   let paid = 0;
   for (const { line, listed } of hits) {
     const { sessions, bare } = line.exposure;
     const bareChars = Math.min(bareEntry(line.ref.name), listed);
     paid += estimateTokens(listed) * (sessions - bare) + estimateTokens(bareChars) * bare;
   }
-  return Math.round(paid / Math.max(1, usesOf(hits)));
+  return Math.round(paid / Math.max(1, uses));
 };
 
 /** A skill whose listing entry is longer than maxChars; shortening it saves the excess in every session. */
@@ -33,22 +47,11 @@ export const expensiveDescription = defineRule({
   id: "expensive-description",
   needs: [],
   run: ({ mode, sheets, options }) => {
-    const hits = new Map<Id, Over[]>();
-    for (const sheet of sheets) {
-      for (const line of sheet.lines) {
-        if (line.ref.kind !== "skill") continue;
-        const all = installsOf(sheet, line);
-        const installs = all.filter(({ item }) => item.chars.listed > options.maxChars);
-        const listed = all.length
-          ? Math.max(0, ...installs.map(({ item }) => item.chars.listed))
-          : line.chars.listed;
-        if (listed <= options.maxChars) continue;
-        hits.set(line.item, [...(hits.get(line.item) ?? []), { sheet, line, installs, listed }]);
-      }
-    }
-    const found: { finding: Finding; cost: number }[] = [];
+    const hits = overListedLimit(sheets, "skill", options.maxChars);
+    const found: Finding[] = [];
     for (const [item, group] of hits) {
-      const listedChars = Math.max(...group.map(({ listed }) => listed));
+      let listedChars = 0;
+      for (const hit of group) if (hit.listed > listedChars) listedChars = hit.listed;
       const finding: Finding = {
         id: `expensive-description:${item}`,
         rule: "expensive-description",
@@ -56,9 +59,9 @@ export const expensiveDescription = defineRule({
         item,
         where: [],
         evidence: { listedChars, maxChars: options.maxChars },
-        savesTokens: { value: estimateTokens(listedChars - options.maxChars), basis: "estimated" },
         fixes: [],
       };
+      let savingsChars = listedChars;
       if (mode === "pack") {
         // In pack mode the change goes to the pack's source, so it names no machine.
         const path = group[0]!.line.path;
@@ -68,21 +71,37 @@ export const expensiveDescription = defineRule({
           ];
         }
       } else {
-        // Only the installs over maxChars are where it applies; a line with none holds everywhere.
-        finding.where = group.flatMap(({ sheet, line, installs }) =>
-          (installs.length
-            ? [...new Set(installs.map(({ machine }) => machine))]
-            : line.machines
-          ).map((machine) => ({ machine, harness: sheet.harness })),
-        );
-        finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
-        finding.evidence.uses = usesOf(group);
-        finding.evidence.tokensPerUse = tokensPerUse(group);
+        placeByInstalls(mode, finding, group);
+        let maxSavings = 0;
+        let allEffective = finding.evidence.sessions !== undefined;
+        const effectiveHits: { line: Line; listed: number }[] | undefined = allEffective
+          ? []
+          : undefined;
+        for (const hit of group) {
+          const { listed, everyMachine } = effectiveListing(hit, options.maxChars);
+          if (listed > maxSavings) maxSavings = listed;
+          if (!everyMachine) allEffective = false;
+          else if (effectiveHits && allEffective) effectiveHits.push({ line: hit.line, listed });
+        }
+        savingsChars = maxSavings;
+        if (finding.evidence.sessions !== undefined) {
+          if (!allEffective) delete finding.evidence.sessions;
+          else {
+            const uses = usesOf(group);
+            finding.evidence.uses = uses;
+            finding.evidence.tokensPerUse = tokensPerUse(effectiveHits!, uses);
+          }
+        }
         finding.fixes = shortenFixes(group);
       }
-      found.push({ finding, cost: mode === "pack" ? 0 : tokensPerUse(group) });
+      if (savingsChars > options.maxChars)
+        finding.savesTokens = {
+          value: estimateTokens(savingsChars - options.maxChars),
+          basis: "estimated",
+        };
+      found.push(finding);
     }
     // Sorting is stable, so pack mode keeps the sheet's order, heaviest first.
-    return found.sort((a, b) => b.cost - a.cost).map(({ finding }) => finding);
+    return found.sort((a, b) => (b.evidence.tokensPerUse ?? 0) - (a.evidence.tokensPerUse ?? 0));
   },
 });

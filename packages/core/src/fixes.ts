@@ -155,8 +155,14 @@ const withMachine = (machine: string, change: Change | undefined): Fix | undefin
 
 /** Each install of a line on the machines it holds for. */
 export const installsOf = (sheet: RuleSheet, line: Line) => {
+  const raw = sheet.installs(line.item);
+  if (raw.length === 0 || line.machines.length === 0) return [];
+  if (line.machines.length === 1) {
+    const only = line.machines[0]!;
+    return raw.filter((install) => install.machine === only);
+  }
   const machines = new Set(line.machines);
-  return sheet.installs(line.item).filter((install) => machines.has(install.machine));
+  return raw.filter((install) => machines.has(install.machine));
 };
 
 /**
@@ -354,28 +360,38 @@ export const dedupeFixes = (sheet: RuleSheet, installs: Install[], unfiltered: U
  * copies the file afresh, so the change goes to the source and the local copy follows.
  */
 export const shortenFixes = (groups: { sheet: RuleSheet; installs: Install[] }[]): Fix[] => {
-  const fixes = new Map<string, Fix & { harnesses: string[] }>();
+  const out: (Fix & { harnesses: string[] })[] = [];
+  const byMachine = new Map<string, Map<string, Fix & { harnesses: string[] }>>();
   for (const { sheet, installs } of groups) {
     for (const { machine, item } of installs) {
       const path = skillFile(item.path);
-      const key = JSON.stringify([machine, path]);
-      const fix = fixes.get(key);
-      const managed =
-        item.managedBy === "hand"
-          ? {}
-          : { managedBy: item.managedBy, ...(item.pack === undefined ? {} : { pack: item.pack }) };
-      if (!fix)
-        fixes.set(key, {
+      let byPath = byMachine.get(machine);
+      if (!byPath) {
+        byPath = new Map();
+        byMachine.set(machine, byPath);
+      }
+      const fix = byPath.get(path);
+      if (!fix) {
+        const created: Fix & { harnesses: string[] } = {
           machine,
           action: "shorten",
           path,
           harnesses: [sheet.harness],
-          ...managed,
-        });
-      else if (!fix.harnesses.includes(sheet.harness)) fix.harnesses.push(sheet.harness);
+          ...(item.managedBy === "hand"
+            ? {}
+            : {
+                managedBy: item.managedBy,
+                ...(item.pack === undefined ? {} : { pack: item.pack }),
+              }),
+        };
+        byPath.set(path, created);
+        out.push(created);
+      } else if (!fix.harnesses.includes(sheet.harness)) {
+        fix.harnesses.push(sheet.harness);
+      }
     }
   }
-  return [...fixes.values()];
+  return out;
 };
 
 /**

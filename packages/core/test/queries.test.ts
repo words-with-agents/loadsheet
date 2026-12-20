@@ -632,6 +632,17 @@ describe("one thread's stats", () => {
     pulls: [{ ...pull, state: "merged", id: "aaaaaaaaaaaaaaaa", linkedAt: t0 }],
   });
 
+  it("builds token, run and thread rows with every column in order", () => {
+    const rows = [tables.tokens[0], threadTables.runs.at(-1), threads.threadTokens[1]];
+    expect(rows.map((row) => JSON.stringify(row))).toMatchInlineSnapshot(`
+      [
+        "{"day":"2026-11-10","harness":"claude-code","via":"cli","project":"~/work/site","thread":"main","model":"claude-opus-5-5","requests":1,"input":0,"output":1000000,"reasoning":0,"cacheRead":0,"cacheWrite":0,"cacheWrite5m":0,"cacheWrite1h":0,"unsplit":0,"activeSeconds":0,"usd":20}",
+        "{"day":"2026-11-21","harness":"claude-code","via":"t3-code","project":"brewery","thread":"subagent","id":"t1","agent":"a1","agentType":"Explore","parent":null,"model":"claude-opus-5-5","first":1795255500,"last":1795255500,"requests":1,"tokens":2000,"context":1500,"since":null}",
+        "{"day":"2026-11-21","harness":"claude-code","via":"t3-code","project":"brewery","thread":"subagent","id":"aaaaaaaaaaaaaaaa","agent":"w1","agentType":"Explore","parent":null,"model":"claude-opus-5-5","requests":2,"input":10,"output":1000,"reasoning":0,"cacheRead":100000,"cacheWrite":0,"cacheWrite5m":0,"cacheWrite1h":0,"unsplit":0,"activeSeconds":60,"first":1795255210,"last":1795255290,"usd":0.04004}",
+      ]
+    `);
+  });
+
   it("rolls the T3 threads a thread opened, and theirs, into its delegates", () => {
     const codex: TallyPart = {
       harness: "codex",
@@ -925,6 +936,95 @@ describe("one thread's stats", () => {
     });
     expect(text).toMatch(/mcp:t3-code\/t3_background_start +2 +0 +2\n/u);
     expect(text).toMatch(/mcp:t3-code\/t3_background_wait +2 +0 +0\n/u);
+  });
+
+  it("indexes subagent metadata across runs and threadTokens and tracks UTC days across boundaries", () => {
+    const nextDay = t0 + 86_400;
+    const multiPart: TallyPart = {
+      harness: "claude-code",
+      items: [],
+      tally: {
+        sessions: [],
+        cells: [],
+        usage: {
+          sessions: [],
+          tokens: [],
+          agents: [
+            { harness: "claude-code", id: "t1", agent: "a1", type: "Explore" },
+            { harness: "claude-code", id: "t1", agent: "a2", type: "Plan" },
+            { harness: "codex", id: "t1", agent: "a1", type: "OtherHarness" },
+          ],
+          agentTree: [
+            { harness: "claude-code", id: "t1", agent: "a2", parent: "a1" },
+            { harness: "claude-code", id: "t1", agent: "a3", parent: "a2" },
+            // Later entry without parent clears an earlier parent for the same agent.
+            { harness: "claude-code", id: "t1", agent: "a4", parent: "a1" },
+            { harness: "claude-code", id: "t1", agent: "a4" },
+          ],
+        },
+        spend: [
+          {
+            harness: "claude-code",
+            id: "t1",
+            via: "t3-code",
+            project: "brewery",
+            model: "claude-opus-5-5",
+            runs: [
+              t0,
+              t0 + 10,
+              1,
+              100,
+              80,
+              t0 - 5,
+              nextDay,
+              nextDay + 10,
+              2,
+              200,
+              160,
+              nextDay - 5,
+              t0 + 20,
+              t0 + 30,
+              1,
+              150,
+              120,
+              -1,
+            ],
+          },
+          {
+            harness: "claude-code",
+            id: "t1",
+            agent: "a2",
+            via: "t3-code",
+            project: "brewery",
+            model: "claude-opus-5-5",
+            runs: [t0, t0 + 10, 1, 50, 40, 0],
+          },
+        ],
+        threadTokens: [
+          { ...base, ...counts, day: "2026-11-21", id: "t1", first: t0, last: t0 + 10 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a1", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a2", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a3", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a4", first: t0, last: t0 },
+        ],
+      },
+    };
+    const built = queryTables([multiPart], { since: "2026-11-21", until: "2026-11-22" });
+    expect(
+      built.runs.map((r) => [r.day, r.thread, r.agent, r.agentType, r.parent, r.since]),
+    ).toEqual([
+      ["2026-11-21", "main", null, null, null, t0 - 5],
+      ["2026-11-22", "main", null, null, null, nextDay - 5],
+      ["2026-11-21", "main", null, null, null, null],
+      ["2026-11-21", "subagent", "a2", "Plan", "a1", null],
+    ]);
+    expect(built.threadTokens.map((r) => [r.thread, r.agent, r.agentType, r.parent])).toEqual([
+      ["main", null, null, null],
+      ["subagent", "a1", "Explore", null],
+      ["subagent", "a2", "Plan", "a1"],
+      ["subagent", "a3", null, "a2"],
+      ["subagent", "a4", null, null],
+    ]);
   });
 
   it("distinguishes untracked tool errors from a measured zero", () => {

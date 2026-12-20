@@ -1,5 +1,5 @@
 import type { Finding, Id, Where } from "@loadsheet/schema";
-import { defineRule } from "./rule.ts";
+import { byId, defineRule } from "./rule.ts";
 
 /** Where a skill is installed, and its digests by machine. */
 interface Seen {
@@ -52,6 +52,6 @@ export const drift = defineRule({
         fixes: [],
       });
     }
-    return findings.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return findings.sort(byId);
   },
 });

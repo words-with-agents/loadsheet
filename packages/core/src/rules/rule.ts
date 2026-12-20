@@ -12,6 +12,7 @@ import type {
   Signal,
   Usage,
 } from "@loadsheet/schema";
+import { installsOf } from "../fixes.ts";
 
 /** One machine's install of an item: the Item a Scan of that machine holds. */
 export interface Install {
@@ -131,22 +132,30 @@ export interface Hit {
   line: Line;
 }
 
-/** The lines that match, grouped by item id across sheets, in first-seen order. */
-export const hitsByItem = (
+/** The hits a rule judged, grouped by item id across sheets, in first-seen order. */
+export const groupByItem = <H extends Hit>(
   sheets: RuleSheet[],
-  match: (line: Line, sheet: RuleSheet) => boolean,
+  judge: (sheet: RuleSheet, line: Line) => H | undefined,
 ) => {
-  const hits = new Map<Id, Hit[]>();
+  const hits = new Map<Id, H[]>();
   for (const sheet of sheets) {
     for (const line of sheet.lines) {
-      if (!match(line, sheet)) continue;
-      const list = hits.get(line.item) ?? [];
-      list.push({ sheet, line });
-      hits.set(line.item, list);
+      const hit = judge(sheet, line);
+      if (!hit) continue;
+      let group = hits.get(line.item);
+      if (!group) {
+        group = [];
+        hits.set(line.item, group);
+      }
+      group.push(hit);
     }
   }
   return hits;
 };
+
+/** The lines that match, grouped by item id across sheets, in first-seen order. */
+export const hitsByItem = (sheets: RuleSheet[], match: (line: Line, sheet: RuleSheet) => boolean) =>
+  groupByItem(sheets, (sheet, line) => (match(line, sheet) ? { sheet, line } : undefined));
 
 /** Every machine and harness a group of hits holds for. */
 export const whereOf = (hits: Hit[]) =>
@@ -154,16 +163,136 @@ export const whereOf = (hits: Hit[]) =>
     line.machines.map((machine) => ({ machine, harness: sheet.harness })),
   );
 
+/** A line and the installs of it a rule judged; none for a line installed nowhere loadsheet reads. */
+export interface InstallHit extends Hit {
+  installs: Install[];
+}
+
+/** A line over a listing limit, retaining all installs on its machines to avoid re-walking them. */
+export interface ListedHit extends InstallHit {
+  all: Install[];
+  listed: number;
+}
+
+const CLAUDE_COMMAND_PATH = /^(.*\/)?commands\/(.+)\.md$/u;
+
+/** The skill copy on each machine where its usage can be attributed to one install. */
+export const effectiveSkillInstalls = (
+  sheet: RuleSheet,
+  line: Line,
+  all: readonly Install[] = installsOf(sheet, line),
+): Install[] => {
+  if (all.length <= 1) return all.length === 1 ? [all[0]!] : [];
+  const machines = new Map<string, Install | Install[]>();
+  for (const install of all) {
+    const existing = machines.get(install.machine);
+    if (!existing) machines.set(install.machine, install);
+    else if (Array.isArray(existing)) existing.push(install);
+    else machines.set(install.machine, [existing, install]);
+  }
+  const effective: Install[] = [];
+  const isClaude = sheet.harness === "claude-code";
+  for (const entry of machines.values()) {
+    if (!Array.isArray(entry)) {
+      effective.push(entry);
+      continue;
+    }
+    if (!isClaude) continue;
+    const paths = new Set<string>();
+    for (const { item } of entry) paths.add(item.path);
+    let survivor: Install | undefined;
+    let count = 0;
+    for (const install of entry) {
+      const command = CLAUDE_COMMAND_PATH.exec(install.item.path);
+      if (command) {
+        const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
+        if (paths.has(skill) || paths.has(`${skill}/SKILL.md`)) continue;
+      }
+      survivor = install;
+      if (++count > 1) break;
+    }
+    if (count === 1) effective.push(survivor!);
+  }
+  return effective;
+};
+
+/** Group the installs over the limit, using the line's own size when it has no install. */
+export const overListedLimit = (
+  sheets: RuleSheet[],
+  kind: "instructions" | "skill",
+  maxChars: number,
+) =>
+  groupByItem<ListedHit>(sheets, (sheet, line) => {
+    if (line.ref.kind !== kind) return;
+    const all = installsOf(sheet, line);
+    if (!all.length) {
+      return line.chars.listed > maxChars
+        ? { sheet, line, all, installs: all, listed: line.chars.listed }
+        : undefined;
+    }
+    const installs: Install[] = [];
+    let listed = 0;
+    for (const install of all) {
+      const chars = install.item.chars.listed;
+      if (chars > maxChars) {
+        installs.push(install);
+        if (chars > listed) listed = chars;
+      }
+    }
+    return listed > maxChars ? { sheet, line, all, installs, listed } : undefined;
+  });
+
+/**
+ * Names where a finding holds, outside pack mode. A line's sessions are over all its machines, so
+ * they are the finding's only when it holds on every one of them.
+ */
+export const placeByInstalls = (
+  mode: RuleContext["mode"],
+  finding: Finding,
+  group: InstallHit[],
+) => {
+  if (mode === "pack") return;
+  const where: Finding["where"] = [];
+  let totalMachines = 0;
+  let totalSessions = 0;
+  for (const { line, sheet, installs } of group) {
+    totalMachines += line.machines.length;
+    totalSessions += line.exposure.sessions;
+    if (installs.length === 0) {
+      for (const machine of line.machines) where.push({ machine, harness: sheet.harness });
+    } else if (installs.length === 1) {
+      where.push({ machine: installs[0]!.machine, harness: sheet.harness });
+    } else {
+      const seen = new Set<string>();
+      for (const { machine } of installs) {
+        if (seen.has(machine)) continue;
+        seen.add(machine);
+        where.push({ machine, harness: sheet.harness });
+      }
+    }
+  }
+  finding.where = where;
+  if (where.length === totalMachines) finding.evidence.sessions = totalSessions;
+};
+
 /** A sum over hits. */
 export const sum = (hits: Hit[], value: (hit: Hit) => number) =>
   hits.reduce((total, hit) => total + value(hit), 0);
+
+/** Findings by id, the tie-break of every rule's order. */
+export const byId = (a: Finding, b: Finding) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Findings by one number of their evidence, most first, then by id. */
+export const byEvidence =
+  (key: string) =>
+  (a: Finding, b: Finding): number =>
+    b.evidence[key]! - a.evidence[key]! || byId(a, b);
 
 const waste = (finding: Finding) =>
   (finding.savesTokens?.value ?? 1) * (finding.evidence.sessions ?? 0);
 
 /** Findings by tokens spent in vain over the window, most first, then by id. */
-export const byWaste = (a: Finding, b: Finding) =>
-  waste(b) - waste(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+export const byWaste = (a: Finding, b: Finding) => waste(b) - waste(a) || byId(a, b);
 
 /** The largest line tokens over hits, as an estimate of what one session pays. */
 export const tokensOf = (hits: Hit[]) => ({

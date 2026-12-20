@@ -28,7 +28,12 @@ export const memoryInstalls = ({
         if (item.ref.kind !== "memory" || !item.memory?.folderDigest || ignored.has(item.id))
           continue;
         const install = { machine, harness: sheet.harness, item, memory: item.memory };
-        byItem.set(item.id, [...(byItem.get(item.id) ?? []), install]);
+        let list = byItem.get(item.id);
+        if (!list) {
+          list = [];
+          byItem.set(item.id, list);
+        }
+        list.push(install);
       }
     }
   }
@@ -52,8 +57,3 @@ export const memoryFinding = (
   evidence,
   fixes: installs.flatMap(fixes),
 });
-
-export const byEvidence =
-  (key: string) =>
-  (a: Finding, b: Finding): number =>
-    b.evidence[key]! - a.evidence[key]! || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

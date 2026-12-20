@@ -29,6 +29,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { expensiveDescription } from "../src/rules/expensive-description.ts";
+import { NOTHING_UNFILTERED, type RuleSheet } from "../src/rules/rule.ts";
 import {
   buildReport,
   fixPrompt,
@@ -835,7 +837,7 @@ describe("expensive-description", () => {
           }),
         ],
         "expensive-description",
-      ).findings.map((f) => [f.where, f.evidence.listedChars, f.fixes]);
+      ).findings.map((f) => [f.where, f.evidence, f.fixes]);
     for (const [short, long] of [
       ["laptop", "server"],
       ["server", "laptop"],
@@ -843,7 +845,7 @@ describe("expensive-description", () => {
       expect(copies(short, long)).toEqual([
         [
           [{ machine: long, harness: "claude-code" }],
-          400,
+          { listedChars: 400, maxChars: 300 },
           [
             {
               machine: long,
@@ -870,6 +872,52 @@ describe("expensive-description", () => {
     // 10 full entries of 100 tokens, and 20 bare `- long` of 2.
     expect(findings[0]!.evidence.tokensPerUse).toBe(1040);
   });
+
+  it.each([
+    ["shadowed long command", "commands/deploy.md", 20, 400, {}, undefined],
+    ["ambiguous copies", "skills/another-deploy", 20, 400, {}, undefined],
+    [
+      "long skill over a longer command",
+      "commands/deploy.md",
+      400,
+      800,
+      {
+        sessions: 30,
+        uses: 1,
+        tokensPerUse: 3000,
+      },
+      { value: 25, basis: "estimated" },
+    ],
+  ] as const)(
+    "attributes listing usage for %s",
+    (_, other, listed, otherListed, usage, savings) => {
+      const { findings } = findingsOf(
+        [
+          scan("laptop", {
+            items: [
+              skill("deploy", { path: "~/.claude/skills/deploy", chars: { listed, body: 0 } }),
+              skill("deploy", {
+                path: `~/.claude/${other}`,
+                chars: { listed: otherListed, body: 0 },
+              }),
+            ],
+            cells: [cell("deploy", 30, { byModel: 1 })],
+          }),
+        ],
+        "expensive-description",
+      );
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.where).toEqual([{ machine: "laptop", harness: "claude-code" }]);
+      expect(findings[0]!.evidence).toEqual({ listedChars: otherListed, maxChars: 300, ...usage });
+      expect(findings[0]!.savesTokens).toEqual(savings);
+      expect(findings[0]!.fixes).toContainEqual(
+        expect.objectContaining({
+          action: "shorten",
+          path: `~/.claude/${other.endsWith(".md") ? other : `${other}/SKILL.md`}`,
+        }),
+      );
+    },
+  );
 
   it("orders by listing tokens per use, and shortens the SKILL.md on each machine", () => {
     const items = [
@@ -933,6 +981,126 @@ describe("expensive-description", () => {
       ]);
     },
   );
+
+  it("reads each line's installs once when judging effective descriptions", () => {
+    const deploySkill = skill("deploy", {
+      path: "~/.claude/skills/deploy",
+      chars: { listed: 400, body: 0 },
+    });
+    const deployCmd = skill("deploy", {
+      path: "~/.claude/commands/deploy.md",
+      chars: { listed: 800, body: 0 },
+    });
+    const soloSkill = skill("solo", {
+      path: "~/.claude/skills/solo",
+      chars: { listed: 500, body: 0 },
+    });
+    const calls = new Map<string, number>();
+    const installsByItem = new Map([
+      [
+        "skill:deploy",
+        [
+          { machine: "laptop", item: deploySkill },
+          { machine: "laptop", item: deployCmd },
+          { machine: "server", item: deploySkill },
+        ],
+      ],
+      [
+        "skill:solo",
+        [
+          { machine: "laptop", item: soloSkill },
+          { machine: "server", item: soloSkill },
+        ],
+      ],
+    ]);
+    const sheet: RuleSheet = {
+      harness: "claude-code",
+      sessions: 60,
+      days: 30,
+      history: 30,
+      machines: ["laptop", "server"],
+      sessionsOn: () => 30,
+      historyOn: () => 30,
+      signals: EXACT,
+      lines: [
+        {
+          item: "skill:deploy",
+          ref: { kind: "skill", name: "deploy" },
+          machines: ["laptop", "server"],
+          chars: { listed: 800, body: 0 },
+          tokens: { value: 200, basis: "estimated" },
+          exposure: { sessions: 60, share: 1, bare: 0 },
+          use: { byModel: 2, byUser: 0 },
+        },
+        {
+          item: "skill:solo",
+          ref: { kind: "skill", name: "solo" },
+          machines: ["laptop", "server"],
+          chars: { listed: 500, body: 0 },
+          tokens: { value: 125, basis: "estimated" },
+          exposure: { sessions: 60, share: 1, bare: 0 },
+          use: { byModel: 1, byUser: 0 },
+        },
+      ],
+      installs: (id) => {
+        calls.set(id, (calls.get(id) ?? 0) + 1);
+        return installsByItem.get(id) ?? [];
+      },
+      itemsOn: () => [],
+      loadsOn: () => 0,
+      usageOn: () => undefined,
+      settingsOn: () => undefined,
+    };
+    const findings = expensiveDescription.run({
+      mode: "fleet",
+      sheets: [sheet],
+      options: { maxChars: 300 },
+      config: resolveConfig(),
+      unfiltered: NOTHING_UNFILTERED,
+    });
+    expect(calls).toEqual(
+      new Map([
+        ["skill:deploy", 1],
+        ["skill:solo", 1],
+      ]),
+    );
+    expect(findings.find((f) => f.item === "skill:deploy")).toMatchObject({
+      evidence: { listedChars: 800, maxChars: 300, sessions: 60, uses: 2, tokensPerUse: 3000 },
+      savesTokens: { value: 25, basis: "estimated" },
+    });
+    expect(findings.find((f) => f.item === "skill:solo")).toMatchObject({
+      evidence: { listedChars: 500, maxChars: 300, sessions: 60, uses: 1, tokensPerUse: 7500 },
+      savesTokens: { value: 50, basis: "estimated" },
+    });
+  });
+
+  it("treats duplicate non-claude-code copies on one machine as ambiguous", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          coverage: [coverage("laptop", "codex")],
+          sessions: sessions(30, {}, "codex"),
+          items: [
+            skill("deploy", {
+              harnesses: ["codex"],
+              path: "~/.codex/skills/deploy",
+              chars: { listed: 400, body: 0 },
+            }),
+            skill("deploy", {
+              harnesses: ["codex"],
+              path: "~/.agents/skills/deploy",
+              chars: { listed: 500, body: 0 },
+            }),
+          ],
+          cells: [cell("deploy", 30, { harness: "codex", byModel: 1 })],
+        }),
+      ],
+      "expensive-description",
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toEqual({ listedChars: 500, maxChars: 300 });
+    expect(findings[0]!.savesTokens).toBeUndefined();
+  });
 
   it("keeps one edit for a skill file shared by two harnesses", () => {
     const { findings } = findingsOf(
@@ -1496,6 +1664,53 @@ describe("missing-reference", () => {
       [[{ machine: "laptop", harness: "claude-code" }], { missing: 2 }],
     ]);
   });
+});
+
+it("places heavy-instructions, dated-prompt and missing-reference by the copies that match", () => {
+  const rules = ["heavy-instructions", "dated-prompt", "missing-reference"];
+  const harnesses = ["claude-code", "codex"];
+  const flagged = (name: string) =>
+    instructions(name, 20000, {
+      harnesses,
+      dated: { pressure: 0, scaffolds: 1, fossils: 0 },
+      missingReferences: 2,
+    });
+  const machine = (name: string, everywhere: boolean, somewhere: boolean) =>
+    scan(name, {
+      coverage: harnesses.map((harness) => coverage(name, harness)),
+      sessions: harnesses.flatMap((harness) => sessions(30, {}, harness)),
+      items: [
+        everywhere ? flagged("AGENTS.md") : instructions("AGENTS.md", 900, { harnesses }),
+        somewhere ? flagged("rules/some.md") : instructions("rules/some.md", 900, { harnesses }),
+      ],
+      cells: harnesses.flatMap((harness) =>
+        ["AGENTS.md", "rules/some.md"].map((file) => ({
+          ...cell("x", 10, { harness, chars: 10 * 900 }),
+          item: `instructions:${file}`,
+        })),
+      ),
+    });
+  const built = report(
+    [machine("laptop", true, true), machine("server", true, false), machine("mini", true, true)],
+    {
+      rules: Object.fromEntries(RULES.filter((id) => !rules.includes(id)).map((id) => [id, false])),
+    },
+  );
+  const rows = built.findings.map(({ id, where, evidence }) =>
+    [id, where.map((w) => `${w.harness}@${w.machine}`).join(" "), JSON.stringify(evidence)].join(
+      " | ",
+    ),
+  );
+  expect(rows).toMatchInlineSnapshot(`
+    [
+      "heavy-instructions:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"chars":20000,"maxChars":12000,"sessions":60}",
+      "heavy-instructions:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"chars":20000,"maxChars":12000}",
+      "dated-prompt:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"pressure":0,"scaffolds":1,"fossils":0,"sessions":60}",
+      "dated-prompt:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"pressure":0,"scaffolds":1,"fossils":0}",
+      "missing-reference:instructions:AGENTS.md | claude-code@laptop claude-code@mini claude-code@server codex@laptop codex@mini codex@server | {"missing":2,"sessions":60}",
+      "missing-reference:instructions:rules/some.md | claude-code@laptop claude-code@mini codex@laptop codex@mini | {"missing":2}",
+    ]
+  `);
 });
 
 /** A project's MEMORY.md index of `lines` lines and `chars` characters, `stale` of its memories dated state. */
