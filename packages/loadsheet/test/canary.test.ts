@@ -871,6 +871,16 @@ describe("no canary leaves the machine", () => {
     }
   });
 
+  it.each([
+    ["--sql", "select 1"],
+    ["--split-at", "2026-12-01"],
+  ])("usage thread rejects %s", (flag, value) => {
+    const result = run("usage", "thread", "missing", flag, value);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(flag);
+    expect(result.stderr).toContain("loadsheet usage thread");
+  });
+
   it.each(["since", "until", "split-at"])("usage query rejects a nonexistent --%s day", (flag) => {
     const result = run("usage", "query", "spend-share", `--${flag}`, "2026-02-31");
     expect(result.status).toBe(2);
