@@ -30,7 +30,14 @@ import {
 } from "@loadsheet/harnesses";
 import type { Files } from "@loadsheet/kit";
 import { dirFiles, githubFiles, githubUrl, scanMachine } from "@loadsheet/kit/node";
-import { parseConfig, resolveConfig, RULES, type Config, type Report } from "@loadsheet/schema";
+import {
+  parseConfig,
+  resolveConfig,
+  RULES,
+  type Config,
+  type Report,
+  type Scan,
+} from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import {
   answer,
@@ -162,87 +169,6 @@ const takeFleetList = (words: readonly string[]) => {
   }
   return { words: rest, list };
 };
-const fleetList = takeFleetList(process.argv.slice(2));
-const fleetHosts = fleetList.list?.join(",");
-const fleetFlag =
-  fleetHosts === undefined
-    ? undefined
-    : fleetHosts.includes("[")
-      ? `"--fleet=${fleetHosts}"`
-      : `--fleet=${fleetHosts}`;
-
-let args;
-try {
-  args = parseArgs({
-    args: fleetList.words,
-    allowPositionals: true,
-    options: {
-      config: { type: "string" },
-      days: { type: "string" },
-      harness: { type: "string", multiple: true },
-      ignore: { type: "string", multiple: true },
-      via: { type: "string", multiple: true },
-      "exclude-via": { type: "string", multiple: true },
-      rule: { type: "string", multiple: true },
-      "no-cache": { type: "boolean" },
-      "no-open": { type: "boolean" },
-      github: { type: "boolean" },
-      json: { type: "boolean" },
-      ...READER_OPTIONS,
-      all: { type: "boolean" },
-      full: { type: "boolean" },
-      fleet: { type: "boolean" },
-      scan: { type: "boolean" },
-      timeout: { type: "string" },
-      version: { type: "boolean", short: "v" },
-      help: { type: "boolean", short: "h" },
-    },
-  });
-} catch (error) {
-  fail(messageOf(error));
-}
-const { values, positionals } = args;
-const argv = fleetList.words;
-/** `loadsheet usage`: the word before any `--`, after which a word is a pack. */
-const usageView =
-  positionals[0] === "usage" &&
-  (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("usage");
-if (usageView) {
-  if (positionals.length > 1) fail("loadsheet usage takes no pack or harness; use --harness");
-  if (values.all) fail("--all is not for loadsheet usage");
-  positionals.length = 0;
-}
-
-if (values.version) {
-  process.stdout.write(`${pkg.version}\n`);
-  process.exit(0);
-}
-if (values.help) {
-  process.stdout.write(usage);
-  process.exit(0);
-}
-if (positionals.length > 1) fail(`Expected at most one pack, got ${positionals.length}`);
-
-/** The harness `loadsheet <harness>` breaks down: its id, or the part before its dash. */
-const breakdown = harnesses.find(
-  (harness) => harness.id === positionals[0] || harness.id.split("-")[0] === positionals[0],
-)?.id;
-if (breakdown !== undefined) {
-  if (values.harness) fail(`Name the harness once: loadsheet ${breakdown} reads only it`);
-  values.harness = [breakdown];
-  positionals.length = 0;
-}
-if (values.all && breakdown === undefined)
-  fail(`--all lists every skill of one harness, such as loadsheet ${claudeCode.id} --all`);
-if (values.fleet && values.scan) fail("--scan prints this machine's Scan; it takes no --fleet");
-for (const flag of ["fleet", "scan", "timeout", "github"] as const)
-  if (positionals.length > 0 && values[flag] !== undefined)
-    fail(`--${flag} is for this machine and its fleet, not a pack`);
-if (values.timeout !== undefined && !values.fleet) fail("--timeout is for --fleet");
-const timeoutMs = values.timeout === undefined ? 300_000 : Number(values.timeout) * 1000;
-if (!/^\d+$/u.test(values.timeout ?? "300") || timeoutMs < 1000 || timeoutMs > 86_400_000)
-  fail(`--timeout takes a whole number of seconds from 1 to 86400, got ${values.timeout}`);
-
 const defaultConfigPath = () => {
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
   return join(
@@ -252,15 +178,75 @@ const defaultConfigPath = () => {
   );
 };
 
+const RULE_TOGGLE = /^([a-z][a-z-]*)=(off|on)$/u;
+const RULE_OPTION = /^([a-z][a-z-]*)\.([A-Za-z]+)=(.+)$/u;
+
+const parseMainArgs = (rawArgv: readonly string[]) => {
+  const fleetList = takeFleetList(rawArgv);
+  const fleetHosts = fleetList.list?.join(",");
+  const fleetFlag =
+    fleetHosts === undefined
+      ? undefined
+      : fleetHosts.includes("[")
+        ? `"--fleet=${fleetHosts}"`
+        : `--fleet=${fleetHosts}`;
+
+  let args;
+  try {
+    args = parseArgs({
+      args: fleetList.words,
+      allowPositionals: true,
+      options: {
+        config: { type: "string" },
+        days: { type: "string" },
+        harness: { type: "string", multiple: true },
+        ignore: { type: "string", multiple: true },
+        via: { type: "string", multiple: true },
+        "exclude-via": { type: "string", multiple: true },
+        rule: { type: "string", multiple: true },
+        "no-cache": { type: "boolean" },
+        "no-open": { type: "boolean" },
+        github: { type: "boolean" },
+        json: { type: "boolean" },
+        ...READER_OPTIONS,
+        all: { type: "boolean" },
+        full: { type: "boolean" },
+        fleet: { type: "boolean" },
+        scan: { type: "boolean" },
+        timeout: { type: "string" },
+        version: { type: "boolean", short: "v" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (error) {
+    fail(messageOf(error));
+  }
+  const { values, positionals } = args;
+  const argv = fleetList.words;
+  /** `loadsheet usage`: the word before any `--`, after which a word is a pack. */
+  const usageView =
+    positionals[0] === "usage" &&
+    (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("usage");
+  if (usageView) {
+    if (positionals.length > 1) fail("loadsheet usage takes no pack or harness; use --harness");
+    if (values.all) fail("--all is not for loadsheet usage");
+    positionals.length = 0;
+  }
+
+  return { values, positionals, usageView, fleetList, fleetFlag };
+};
+
+type MainValues = ReturnType<typeof parseMainArgs>["values"];
+
 /** The config file, or none when the default file is missing. */
-const readConfigFile = async (): Promise<Config> => {
-  const path = values.config ?? defaultConfigPath();
+const readConfigFile = async (configPath: string | undefined): Promise<Config> => {
+  const path = configPath ?? defaultConfigPath();
   let text: string;
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
     const missing = codeOf(error) === "ENOENT";
-    if (missing && values.config === undefined) return {};
+    if (missing && configPath === undefined) return {};
     exit(`Cannot read config ${path}: ${missing ? "no such file" : messageOf(error)}`);
   }
   let json: unknown;
@@ -276,11 +262,8 @@ const readConfigFile = async (): Promise<Config> => {
   }
 };
 
-const RULE_TOGGLE = /^([a-z][a-z-]*)=(off|on)$/u;
-const RULE_OPTION = /^([a-z][a-z-]*)\.([A-Za-z]+)=(.+)$/u;
-
 /** The config file with the flags laid over it. */
-const withFlags = (file: Config): Config => {
+const withFlags = (file: Config, values: MainValues): Config => {
   const config: Config = structuredClone(file);
   if (values.days !== undefined) {
     const days = Number(values.days);
@@ -316,21 +299,26 @@ const withFlags = (file: Config): Config => {
   }
 };
 
-const config = resolveConfig(withFlags(await readConfigFile()));
-// Usage history holds every day the machine has a record of, unless `loadsheet usage --days` bounds it.
-if (usageView && values.days !== undefined) config.usageWindow = config.window;
-const style = terminalStyle();
-
 /**
  * Prints the Report. The text a person reads also writes the web page to loadsheet's cache and ends
  * with a box that links to it, opened at the view the text showed; --json and --full stay as they
  * are for agents and scripts. A person at a terminal gets the page opened in their browser.
  */
-const print = async (report: Report) => {
+const print = async (
+  report: Report,
+  context: {
+    values: MainValues;
+    usageView: boolean;
+    breakdown: string | undefined;
+    fleetFlag: string | undefined;
+  },
+) => {
+  const { values, usageView, breakdown, fleetFlag } = context;
   if (reader.profile.format === "json") {
     process.exitCode = answer(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
+  const style = terminalStyle();
   let page: string | undefined;
   if (!values.full && !values["no-cache"]) {
     const route = usageView
@@ -379,7 +367,14 @@ const print = async (report: Report) => {
  * hosts --fleet names, else the one fleetrc's hosts.json keeps. With neither, or a fleet that does
  * not resolve, stderr says why and this machine is reported alone.
  */
-const askFleet = async (): Promise<RunResult[] | undefined> => {
+const askFleet = async (options: {
+  fleetHosts: readonly string[] | undefined;
+  config: ReturnType<typeof resolveConfig>;
+  noCache: boolean;
+  timeoutMs: number;
+  warn: (message: string) => void;
+}): Promise<RunResult[] | undefined> => {
+  const { fleetHosts, config, noCache, timeoutMs, warn: emitWarn } = options;
   const custom = process.env.LOADSHEET_FLEET_COMMAND?.trim().split(/\s+/u).filter(Boolean);
   const [program, ...args] = custom?.length ? custom : ["npx", "-y", TOOL];
   const argv: [string, ...string[]] = [
@@ -391,14 +386,14 @@ const askFleet = async (): Promise<RunResult[] | undefined> => {
     "--scan",
     "--days",
     String(config.window),
-    ...(values["no-cache"] ? ["--no-cache"] : []),
+    ...(noCache ? ["--no-cache"] : []),
   ];
   try {
     const places = standardPlaces("fleetrc");
     // An empty entry names no host: ssh could not try it, and a Report has no name to list it under.
-    const hosts = (fleetList.list ?? recordedHosts(places))?.filter((entry) => entry.trim() !== "");
+    const hosts = (fleetHosts ?? recordedHosts(places))?.filter((entry) => entry.trim() !== "");
     if (hosts === undefined) {
-      warn(
+      emitWarn(
         "No fleet to ask, so only this machine is read: run `npx fleetrc sync` once, or pass --fleet a,b",
       );
       return undefined;
@@ -417,73 +412,144 @@ const askFleet = async (): Promise<RunResult[] | undefined> => {
     // A fleet whose every host is this machine is no fleet.
     return results?.length ? results : undefined;
   } catch (error) {
-    warn(`Cannot find the fleet's hosts, so only this machine is read: ${messageOf(error)}`);
+    emitWarn(`Cannot find the fleet's hosts, so only this machine is read: ${messageOf(error)}`);
     return undefined;
   }
 };
 
-const [target] = positionals;
-if (target === undefined) {
-  for (const id of config.harnesses ?? []) {
-    if (!findHarness(id)) fail(`Unknown harness ${id}`);
+type RunOutcome =
+  | { kind: "scan"; scan: Scan }
+  | {
+      kind: "report";
+      report: Report;
+      values: MainValues;
+      usageView: boolean;
+      breakdown: string | undefined;
+      fleetFlag: string | undefined;
+    };
+
+const execute = async (
+  rawArgv: readonly string[],
+  options: {
+    log: (message: string) => void;
+    warn: (message: string) => void;
+    showProgress: boolean;
+  },
+): Promise<RunOutcome> => {
+  const { values, positionals, usageView, fleetList, fleetFlag } = parseMainArgs(rawArgv);
+
+  if (values.version) {
+    process.stdout.write(`${pkg.version}\n`);
+    process.exit(0);
   }
-  if (values.github) {
-    await githubRefresh(
-      { home: homedir(), env: process.env },
-      (text) => process.stderr.write(text),
-      process.stderr.isTTY === true,
-    );
+  if (values.help) {
+    process.stdout.write(usage);
+    process.exit(0);
   }
-  const fleet = values.fleet ? askFleet() : undefined;
-  let scan;
-  let parts: TallyPart[] = [];
-  let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
-  // A fleet host's --scan runs over ssh, where no one reads stderr.
-  const progress = values.scan ? { update: () => {}, stop: () => {} } : reader.progress(PROGRESS);
-  try {
-    // Every harness is read, whatever --harness says: whether a path is safe to remove depends on
-    // every harness that loads it. The Report keeps only the wanted harnesses' sheets.
-    scan = await scanMachine({
-      harnesses,
-      stores: sessionStores,
-      drivers: sessionDrivers,
-      days: config.window,
-      ...(config.usageWindow === undefined ? {} : { usageDays: config.usageWindow }),
-      tool: TOOL,
-      onProgress: (read) => progress.update(read),
-      worker: SCAN_WORKER,
-      storeWorker: SCAN_WORKER,
-      ...(values["no-cache"] ? { cacheDir: false as const } : {}),
-      onTallies: (read, stored) => {
-        parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
-        pulls = stored;
-      },
-    });
-    // What the rules over the named queries judge, from the same Tallies, for this machine and for
-    // a fleet host's --scan alike.
-    scan = withRuleUsage(scan, parts, pulls);
-  } catch (error) {
+  if (positionals.length > 1) fail(`Expected at most one pack, got ${positionals.length}`);
+
+  /** The harness `loadsheet <harness>` breaks down: its id, or the part before its dash. */
+  const breakdown = harnesses.find(
+    (harness) => harness.id === positionals[0] || harness.id.split("-")[0] === positionals[0],
+  )?.id;
+  if (breakdown !== undefined) {
+    if (values.harness) fail(`Name the harness once: loadsheet ${breakdown} reads only it`);
+    values.harness = [breakdown];
+    positionals.length = 0;
+  }
+  if (values.all && breakdown === undefined)
+    fail(`--all lists every skill of one harness, such as loadsheet ${claudeCode.id} --all`);
+  if (values.fleet && values.scan) fail("--scan prints this machine's Scan; it takes no --fleet");
+  for (const flag of ["fleet", "scan", "timeout", "github"] as const)
+    if (positionals.length > 0 && values[flag] !== undefined)
+      fail(`--${flag} is for this machine and its fleet, not a pack`);
+  if (values.timeout !== undefined && !values.fleet) fail("--timeout is for --fleet");
+  const timeoutMs = values.timeout === undefined ? 300_000 : Number(values.timeout) * 1000;
+  if (!/^\d+$/u.test(values.timeout ?? "300") || timeoutMs < 1000 || timeoutMs > 86_400_000)
+    fail(`--timeout takes a whole number of seconds from 1 to 86400, got ${values.timeout}`);
+
+  const config = resolveConfig(withFlags(await readConfigFile(values.config), values));
+  // Usage history holds every day the machine has a record of, unless `loadsheet usage --days` bounds it.
+  if (usageView && values.days !== undefined) config.usageWindow = config.window;
+
+  const [target] = positionals;
+  if (target === undefined) {
+    for (const id of config.harnesses ?? []) {
+      if (!findHarness(id)) fail(`Unknown harness ${id}`);
+    }
+    if (values.github) {
+      await githubRefresh(
+        { home: homedir(), env: process.env },
+        (text) => process.stderr.write(text),
+        process.stderr.isTTY === true,
+      );
+    }
+    const fleet = values.fleet
+      ? askFleet({
+          fleetHosts: fleetList.list,
+          config,
+          noCache: values["no-cache"] === true,
+          timeoutMs,
+          warn: options.warn,
+        })
+      : undefined;
+    let scan;
+    let parts: TallyPart[] = [];
+    let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
+    // A fleet host's --scan runs over ssh, where no one reads stderr.
+    const progress =
+      !options.showProgress || values.scan
+        ? { update: () => {}, stop: () => {} }
+        : reader.progress(PROGRESS);
+    try {
+      // Every harness is read, whatever --harness says: whether a path is safe to remove depends on
+      // every harness that loads it. The Report keeps only the wanted harnesses' sheets.
+      scan = await scanMachine({
+        harnesses,
+        stores: sessionStores,
+        drivers: sessionDrivers,
+        days: config.window,
+        ...(config.usageWindow === undefined ? {} : { usageDays: config.usageWindow }),
+        tool: TOOL,
+        onProgress: (read) => progress.update(read),
+        worker: SCAN_WORKER,
+        storeWorker: SCAN_WORKER,
+        ...(values["no-cache"] ? { cacheDir: false as const } : {}),
+        onTallies: (read, stored) => {
+          parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
+          pulls = stored;
+        },
+      });
+      // What the rules over the named queries judge, from the same Tallies, for this machine and for
+      // a fleet host's --scan alike.
+      scan = withRuleUsage(scan, parts, pulls);
+    } catch (error) {
+      progress.stop();
+      exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
+    }
     progress.stop();
-    exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
-  }
-  progress.stop();
-  if (values.scan) {
-    process.stdout.write(`${JSON.stringify(scan)}\n`);
-  } else {
+    if (values.scan) return { kind: "scan", scan };
     const results = await fleet;
     const { scans, machines } = results
       ? fleetScans(scan, results)
       : { scans: [scan], machines: [] };
     if (results) {
       const total = scans.length + machines.length;
-      reader.log(
+      options.log(
         `Read ${scans.length} of ${total} machines${scans.length === 1 ? "; no other machine could be read" : ""}`,
       );
     }
     // Findings never change the exit code, and neither does a machine that could not be read.
-    await print(buildReport({ scans, machines, config, now: new Date(), tool: TOOL }));
+    return {
+      kind: "report",
+      report: buildReport({ scans, machines, config, now: new Date(), tool: TOOL }),
+      values,
+      usageView,
+      breakdown,
+      fleetFlag,
+    };
   }
-} else {
+
   if ((values.harness?.length ?? 0) > 1) fail("A pack is weighed for one harness");
   const harnessId = values.harness?.[0] ?? claudeCode.id;
   const harness = findHarness(harnessId);
@@ -498,8 +564,9 @@ if (target === undefined) {
     fail(`Cannot read ${target}: ${reason}`);
   }
 
-  await print(
-    packReport({
+  return {
+    kind: "report",
+    report: packReport({
       items: await harness.inventory(files),
       harness,
       source: isUrl ? githubUrl(target) : basename(resolve(target)),
@@ -507,5 +574,33 @@ if (target === undefined) {
       now: new Date(),
       tool: TOOL,
     }),
-  );
+    values,
+    usageView,
+    breakdown,
+    fleetFlag,
+  };
+};
+
+/** Builds the Report in-process for commands such as `build`, `--ui` and `wrapped`. */
+export async function createReport(
+  argv: readonly string[],
+  options: { log: (message: string) => void; warn: (message: string) => void },
+): Promise<Report> {
+  const outcome = await execute(argv, { ...options, showProgress: false });
+  if (outcome.kind === "scan") fail("--scan prints a Scan, not a Report to show");
+  return outcome.report;
+}
+
+/** Runs the default CLI command, printing the Scan or Report. */
+export async function run(argv: readonly string[]): Promise<void> {
+  const outcome = await execute(argv, {
+    log: (message) => reader.log(message),
+    warn,
+    showProgress: true,
+  });
+  if (outcome.kind === "scan") {
+    process.stdout.write(`${JSON.stringify(outcome.scan)}\n`);
+    return;
+  }
+  await print(outcome.report, outcome);
 }

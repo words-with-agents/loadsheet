@@ -1,0 +1,892 @@
+// Minimal CommonMark scanner for instruction files and skills: strips fenced/indented code blocks
+// and inline code spans while keeping other source verbatim, and extracts inline/reference link and
+// image destinations without pulling in micromark/mdast.
+
+const isAsciiPunct = (code: number): boolean =>
+  (code >= 33 && code <= 47) ||
+  (code >= 58 && code <= 64) ||
+  (code >= 91 && code <= 96) ||
+  (code >= 123 && code <= 126);
+
+const isWhitespace = (code: number): boolean =>
+  code === 32 || code === 9 || code === 10 || code === 13;
+
+const normalizeLabel = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/[ \t\r\n]+/gu, " ")
+    .toLowerCase()
+    .toUpperCase();
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+
+const unescapeMarkdown = (raw: string): string => {
+  if (!raw.includes("\\") && !raw.includes("&")) return raw;
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    if (ch === 92 && i + 1 < raw.length && isAsciiPunct(raw.charCodeAt(i + 1))) {
+      out += raw[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === 38) {
+      const m = /^&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]*));/u.exec(
+        raw.slice(i, i + 32),
+      );
+      if (m) {
+        if (m[1]) {
+          const cp = Number.parseInt(m[1], 10);
+          out += cp === 0 || cp > 0x10ffff ? "\ufffd" : String.fromCodePoint(cp);
+          i += m[0].length - 1;
+          continue;
+        }
+        if (m[2]) {
+          const cp = Number.parseInt(m[2], 16);
+          out += cp === 0 || cp > 0x10ffff ? "\ufffd" : String.fromCodePoint(cp);
+          i += m[0].length - 1;
+          continue;
+        }
+        if (m[3] && m[3] in NAMED_ENTITIES) {
+          out += NAMED_ENTITIES[m[3]];
+          i += m[0].length - 1;
+          continue;
+        }
+      }
+    }
+    out += raw[i];
+  }
+  return out;
+};
+
+/** Advance cursor past spaces/tabs, returning columns of indentation and the next index/column. */
+const measureIndent = (line: string, pos: number, col: number, pending: number) => {
+  let p = pos;
+  let c = col;
+  let spaces = pending;
+  while (p < line.length) {
+    const ch = line.charCodeAt(p);
+    if (ch === 32) {
+      spaces += 1;
+      c += 1;
+      p += 1;
+    } else if (ch === 9) {
+      const step = 4 - (c % 4);
+      spaces += step;
+      c += step;
+      p += 1;
+    } else {
+      break;
+    }
+  }
+  return { spaces, pos: p, col: c };
+};
+
+/** Advance cursor by `count` columns of spaces/tabs, retaining leftover columns from partial tabs. */
+const consumeColumns = (line: string, pos: number, col: number, pending: number, count: number) => {
+  let need = count;
+  let p = pos;
+  let c = col;
+  let pend = pending;
+  if (pend > 0) {
+    const take = Math.min(pend, need);
+    pend -= take;
+    need -= take;
+  }
+  while (need > 0 && p < line.length) {
+    const ch = line.charCodeAt(p);
+    if (ch === 32) {
+      p += 1;
+      c += 1;
+      need -= 1;
+    } else if (ch === 9) {
+      const step = 4 - (c % 4);
+      p += 1;
+      c += step;
+      if (step <= need) {
+        need -= step;
+      } else {
+        pend = step - need;
+        need = 0;
+      }
+    } else {
+      break;
+    }
+  }
+  return { pos: p, col: c, pending: pend };
+};
+
+const isThematicBreak = (line: string, pos: number): boolean => {
+  const ch = line.charCodeAt(pos);
+  if (ch !== 45 && ch !== 95 && ch !== 42) return false;
+  let count = 0;
+  for (let i = pos; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === ch) count += 1;
+    else if (c !== 32 && c !== 9) return false;
+  }
+  return count >= 3;
+};
+
+interface Fence {
+  char: number;
+  length: number;
+  depth: number;
+}
+
+const matchOpeningFence = (line: string, pos: number): { char: number; length: number } | null => {
+  const ch = line.charCodeAt(pos);
+  if (ch !== 96 && ch !== 126) return null;
+  let end = pos;
+  while (end < line.length && line.charCodeAt(end) === ch) end += 1;
+  const length = end - pos;
+  if (length < 3) return null;
+  // CommonMark §4.5: a backtick fence's info string cannot contain backticks.
+  if (ch === 96) {
+    for (let i = end; i < line.length; i++) {
+      if (line.charCodeAt(i) === 96) return null;
+    }
+  }
+  return { char: ch, length };
+};
+
+const isClosingFence = (line: string, pos: number, fence: Fence): boolean => {
+  if (line.charCodeAt(pos) !== fence.char) return false;
+  let end = pos;
+  while (end < line.length && line.charCodeAt(end) === fence.char) end += 1;
+  if (end - pos < fence.length) return false;
+  for (let i = end; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c !== 32 && c !== 9) return false;
+  }
+  return true;
+};
+
+const matchListMarker = (line: string, pos: number, col: number, inParagraph: boolean) => {
+  const ch = line.charCodeAt(pos);
+  let markerEnd = -1;
+  let isOne = false;
+  if (ch === 45 || ch === 42 || ch === 43) {
+    markerEnd = pos + 1;
+    isOne = true;
+  } else if (ch >= 48 && ch <= 57) {
+    let i = pos;
+    while (i < line.length && i - pos < 9 && line.charCodeAt(i) >= 48 && line.charCodeAt(i) <= 57) {
+      i += 1;
+    }
+    if (i < line.length && (line.charCodeAt(i) === 46 || line.charCodeAt(i) === 41)) {
+      isOne = i === pos + 1 && ch === 49;
+      markerEnd = i + 1;
+    }
+  }
+  if (markerEnd === -1) return null;
+  if (markerEnd < line.length) {
+    const next = line.charCodeAt(markerEnd);
+    if (next !== 32 && next !== 9) return null;
+  }
+  const afterCol = col + (markerEnd - pos);
+  const ws = measureIndent(line, markerEnd, afterCol, 0);
+  const restBlank = ws.pos >= line.length;
+  // CommonMark §5.2: an empty item or an ordered list not starting at 1 cannot interrupt a paragraph.
+  if (inParagraph && (restBlank || !isOne)) return null;
+  return { markerEnd, afterCol, ws, restBlank };
+};
+
+const parseDestination = (text: string, start: number): { url: string; end: number } | null => {
+  if (start >= text.length) return null;
+  if (text.charCodeAt(start) === 60) {
+    let i = start + 1;
+    while (i < text.length) {
+      const ch = text.charCodeAt(i);
+      if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
+        i += 2;
+        continue;
+      }
+      if (ch === 62) return { url: unescapeMarkdown(text.slice(start + 1, i)), end: i + 1 };
+      if (ch === 60 || ch === 10 || ch === 13) return null;
+      i += 1;
+    }
+    return null;
+  }
+  let i = start;
+  let parens = 0;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch <= 32 || ch === 127) break;
+    if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
+      i += 2;
+      continue;
+    }
+    if (ch === 40) {
+      parens += 1;
+      if (parens > 32) return null;
+    } else if (ch === 41) {
+      if (parens === 0) break;
+      parens -= 1;
+    }
+    i += 1;
+  }
+  if (parens !== 0 || i === start) return null;
+  return { url: unescapeMarkdown(text.slice(start, i)), end: i };
+};
+
+const parseTitle = (text: string, start: number): { end: number } | null => {
+  if (start >= text.length) return null;
+  const open = text.charCodeAt(start);
+  const close = open === 34 ? 34 : open === 39 ? 39 : open === 40 ? 41 : 0;
+  if (!close) return null;
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
+      i += 2;
+      continue;
+    }
+    if (ch === close) return { end: i + 1 };
+    if (open === 40 && ch === 40) return null;
+    if (ch === 10 && i + 1 < text.length && text.charCodeAt(i + 1) === 10) return null;
+    i += 1;
+  }
+  return null;
+};
+
+const tryParseDefinition = (text: string): { id: string; url: string; consumed: number } | null => {
+  if (text.charCodeAt(0) !== 91) return null;
+  let i = 1;
+  let hasNonWs = false;
+  while (i < text.length && i <= 1000) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
+      hasNonWs = true;
+      i += 2;
+      continue;
+    }
+    if (ch === 91) return null;
+    if (ch === 93) break;
+    if (!isWhitespace(ch)) hasNonWs = true;
+    i += 1;
+  }
+  if (!hasNonWs || i >= text.length || text.charCodeAt(i) !== 93) return null;
+  if (text.charCodeAt(i + 1) !== 58) return null;
+  const label = text.slice(1, i);
+  i += 2;
+  let newlines = 0;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch === 32 || ch === 9) i += 1;
+    else if (ch === 10 && newlines === 0) {
+      newlines = 1;
+      i += 1;
+    } else break;
+  }
+  const dest = parseDestination(text, i);
+  if (!dest) return null;
+  const afterDest = dest.end;
+
+  let wsEnd = afterDest;
+  let sawSpace = false;
+  let sawNewline = false;
+  while (wsEnd < text.length) {
+    const ch = text.charCodeAt(wsEnd);
+    if (ch === 32 || ch === 9) {
+      sawSpace = true;
+      wsEnd += 1;
+    } else if (ch === 10 && !sawNewline) {
+      sawSpace = true;
+      sawNewline = true;
+      wsEnd += 1;
+    } else break;
+  }
+
+  let destLineEnd = afterDest;
+  while (
+    destLineEnd < text.length &&
+    (text.charCodeAt(destLineEnd) === 32 || text.charCodeAt(destLineEnd) === 9)
+  )
+    destLineEnd += 1;
+  const destEndsLine = destLineEnd === text.length || text.charCodeAt(destLineEnd) === 10;
+
+  if (sawSpace && wsEnd < text.length) {
+    const title = parseTitle(text, wsEnd);
+    if (title) {
+      let tail = title.end;
+      while (tail < text.length && (text.charCodeAt(tail) === 32 || text.charCodeAt(tail) === 9))
+        tail += 1;
+      if (tail === text.length || text.charCodeAt(tail) === 10) {
+        return {
+          id: normalizeLabel(label),
+          url: dest.url,
+          consumed: tail < text.length ? tail + 1 : tail,
+        };
+      }
+    }
+  }
+  if (destEndsLine) {
+    return {
+      id: normalizeLabel(label),
+      url: dest.url,
+      consumed: destLineEnd < text.length ? destLineEnd + 1 : destLineEnd,
+    };
+  }
+  return null;
+};
+
+/** Returns exclusive end index of a matching N-backtick inline code span, or -1 if unmatched. */
+const matchCodeSpan = (text: string, pos: number): number => {
+  let openEnd = pos;
+  while (openEnd < text.length && text.charCodeAt(openEnd) === 96) openEnd += 1;
+  const ticks = openEnd - pos;
+  let i = openEnd;
+  while (i < text.length) {
+    const found = text.indexOf("`", i);
+    if (found === -1) return -1;
+    let closeEnd = found;
+    while (closeEnd < text.length && text.charCodeAt(closeEnd) === 96) closeEnd += 1;
+    if (closeEnd - found === ticks) return closeEnd;
+    i = closeEnd;
+  }
+  return -1;
+};
+
+interface Segment {
+  start: number;
+  end: number;
+}
+
+interface CodeRange {
+  start: number;
+  end: number;
+  replacement: string;
+}
+
+interface BracketOpener {
+  textStart: number;
+  image: boolean;
+  active: boolean;
+}
+
+const scanInlineBlock = (
+  segments: readonly Segment[],
+  source: string,
+  definitions: ReadonlyMap<string, string>,
+  codeRanges: CodeRange[],
+  destinations: Set<string> | null,
+): void => {
+  const text =
+    segments.length === 1
+      ? source.slice(segments[0]!.start, segments[0]!.end)
+      : segments.map((s) => source.slice(s.start, s.end)).join("\n");
+  if (!text) return;
+
+  const addCodeRange = (a: number, b: number) => {
+    if (segments.length === 1) {
+      const base = segments[0]!.start;
+      codeRanges.push({ start: base + a, end: base + b, replacement: " " });
+      return;
+    }
+    let cur = 0;
+    let first = true;
+    for (const seg of segments) {
+      const len = seg.end - seg.start;
+      const segStart = cur;
+      const segEnd = cur + len;
+      if (b > segStart && a < segEnd) {
+        codeRanges.push({
+          start: seg.start + Math.max(a, segStart) - segStart,
+          end: seg.start + Math.min(b, segEnd) - segStart,
+          replacement: first ? " " : "",
+        });
+        first = false;
+      }
+      cur = segEnd + 1;
+    }
+  };
+
+  const stack: BracketOpener[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
+      i += 2;
+      continue;
+    }
+    if (ch === 96) {
+      const end = matchCodeSpan(text, i);
+      if (end !== -1) {
+        addCodeRange(i, end);
+        i = end;
+        continue;
+      }
+      while (i < text.length && text.charCodeAt(i) === 96) i += 1;
+      continue;
+    }
+    if (ch === 60) {
+      if (text.startsWith("<!--", i)) {
+        const end = text.indexOf("-->", i + 4);
+        if (end !== -1) {
+          i = end + 3;
+          continue;
+        }
+      }
+      const auto = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>/u.exec(text.slice(i, i + 256));
+      if (auto) {
+        i += auto[0].length;
+        continue;
+      }
+      const tag =
+        /^<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>/u.exec(
+          text.slice(i, i + 512),
+        );
+      if (tag) {
+        i += tag[0].length;
+        continue;
+      }
+    }
+    if (!destinations) {
+      i += 1;
+      continue;
+    }
+    if (ch === 33 && i + 1 < text.length && text.charCodeAt(i + 1) === 91) {
+      stack.push({ textStart: i + 2, image: true, active: true });
+      i += 2;
+      continue;
+    }
+    if (ch === 91) {
+      stack.push({ textStart: i + 1, image: false, active: true });
+      i += 1;
+      continue;
+    }
+    if (ch === 93) {
+      const opener = stack.pop();
+      if (!opener || !opener.active) {
+        i += 1;
+        continue;
+      }
+      const after = i + 1;
+      let matched = false;
+      let nextI = after;
+
+      if (after < text.length && text.charCodeAt(after) === 40) {
+        let p = after + 1;
+        while (p < text.length && isWhitespace(text.charCodeAt(p))) p += 1;
+        if (p < text.length && text.charCodeAt(p) === 41) {
+          matched = true;
+          nextI = p + 1;
+        } else {
+          const dest = parseDestination(text, p);
+          if (dest) {
+            let q = dest.end;
+            let hadWs = false;
+            while (q < text.length && isWhitespace(text.charCodeAt(q))) {
+              hadWs = true;
+              q += 1;
+            }
+            if (q < text.length && text.charCodeAt(q) === 41) {
+              destinations.add(dest.url);
+              matched = true;
+              nextI = q + 1;
+            } else if (hadWs) {
+              const title = parseTitle(text, q);
+              if (title) {
+                let r = title.end;
+                while (r < text.length && isWhitespace(text.charCodeAt(r))) r += 1;
+                if (r < text.length && text.charCodeAt(r) === 41) {
+                  destinations.add(dest.url);
+                  matched = true;
+                  nextI = r + 1;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!matched && after < text.length && text.charCodeAt(after) === 91) {
+        let p = after + 1;
+        let validRef = true;
+        while (p < text.length && p - after <= 1000) {
+          const c = text.charCodeAt(p);
+          if (c === 92 && p + 1 < text.length && isAsciiPunct(text.charCodeAt(p + 1))) {
+            p += 2;
+            continue;
+          }
+          if (c === 91) {
+            validRef = false;
+            break;
+          }
+          if (c === 93) break;
+          p += 1;
+        }
+        if (validRef && p < text.length && text.charCodeAt(p) === 93) {
+          const refRaw =
+            p === after + 1 ? text.slice(opener.textStart, i) : text.slice(after + 1, p);
+          const id = normalizeLabel(refRaw);
+          const url = id ? definitions.get(id) : undefined;
+          if (url !== undefined) {
+            destinations.add(url);
+            matched = true;
+            nextI = p + 1;
+          } else {
+            i += 1;
+            continue;
+          }
+        }
+      }
+
+      if (!matched) {
+        const raw = text.slice(opener.textStart, i);
+        let validShortcut = raw.length <= 999;
+        for (let k = 0; validShortcut && k < raw.length; k++) {
+          const c = raw.charCodeAt(k);
+          if (c === 92 && k + 1 < raw.length && isAsciiPunct(raw.charCodeAt(k + 1))) {
+            k += 1;
+            continue;
+          }
+          if (c === 91 || c === 93) validShortcut = false;
+        }
+        if (validShortcut) {
+          const id = normalizeLabel(raw);
+          const url = id ? definitions.get(id) : undefined;
+          if (url !== undefined) {
+            destinations.add(url);
+            matched = true;
+            nextI = after;
+          }
+        }
+      }
+
+      if (matched && !opener.image) {
+        for (const item of stack) {
+          if (!item.image) item.active = false;
+        }
+      }
+      i = nextI;
+      continue;
+    }
+    i += 1;
+  }
+};
+
+type Container =
+  | { kind: "quote" }
+  | { kind: "list"; indent: number; startedBlank: boolean; seenContent: boolean };
+
+/**
+ * Strips CommonMark code blocks and inline code spans from `source` (keeping other text verbatim)
+ * and, when `extractLinks` is true, collects every inline and resolved reference link/image URL.
+ */
+export const scanMarkdown = (
+  source: string,
+  extractLinks = true,
+): { prose: string; destinations: Set<string> } => {
+  const lines: { start: number; contentEnd: number }[] = [];
+  let offset = 0;
+  while (offset <= source.length) {
+    let end = offset;
+    while (end < source.length) {
+      const ch = source.charCodeAt(end);
+      if (ch === 10 || ch === 13) break;
+      end += 1;
+    }
+    let next = end;
+    if (next < source.length) {
+      if (source.charCodeAt(next) === 13 && source.charCodeAt(next + 1) === 10) next += 2;
+      else next += 1;
+    }
+    lines.push({ start: offset, contentEnd: end });
+    if (end === source.length) break;
+    offset = next;
+  }
+
+  const containers: Container[] = [];
+  let fence: Fence | null = null;
+  let inHtmlComment: number | null = null;
+  let inParagraph = false;
+  const codeRanges: CodeRange[] = [];
+  const definitions = new Map<string, string>();
+  const inlineBlocks: Segment[][] = [];
+  let currentBlock: Segment[] = [];
+
+  const flushBlock = () => {
+    if (currentBlock.length === 0) return;
+    if (extractLinks) {
+      while (currentBlock.length > 0) {
+        const firstSeg = currentBlock[0]!;
+        const firstText = source.slice(firstSeg.start, firstSeg.end);
+        const ws = measureIndent(firstText, 0, 0, 0);
+        if (ws.spaces > 3 || firstText.charCodeAt(ws.pos) !== 91) break;
+        const joined = currentBlock
+          .map((seg, idx) =>
+            idx === 0
+              ? source.slice(seg.start + ws.pos, seg.end)
+              : source.slice(seg.start, seg.end),
+          )
+          .join("\n");
+        const def = tryParseDefinition(joined);
+        if (!def) break;
+        if (!definitions.has(def.id)) definitions.set(def.id, def.url);
+        let consumed = def.consumed;
+        let linesEaten = 0;
+        for (let idx = 0; idx < currentBlock.length && consumed > 0; idx++) {
+          const seg = currentBlock[idx]!;
+          const segLen = (idx === 0 ? seg.end - (seg.start + ws.pos) : seg.end - seg.start) + 1;
+          consumed -= segLen;
+          linesEaten += 1;
+        }
+        currentBlock = currentBlock.slice(linesEaten);
+      }
+    }
+    if (currentBlock.length > 0) {
+      inlineBlocks.push(currentBlock);
+      currentBlock = [];
+    }
+  };
+
+  for (const { start, contentEnd } of lines) {
+    const line = source.slice(start, contentEnd);
+    let pos = 0;
+    let col = 0;
+    let pending = 0;
+
+    let matched = 0;
+    for (; matched < containers.length; matched++) {
+      const container = containers[matched]!;
+      if (container.kind === "quote") {
+        const ws = measureIndent(line, pos, col, pending);
+        if (ws.spaces <= 3 && line.charCodeAt(ws.pos) === 62) {
+          pos = ws.pos + 1;
+          col = ws.col + 1;
+          pending = 0;
+          if (pos < line.length) {
+            const nextCh = line.charCodeAt(pos);
+            if (nextCh === 32) {
+              pos += 1;
+              col += 1;
+            } else if (nextCh === 9) {
+              const step = 4 - (col % 4);
+              pos += 1;
+              col += step;
+              pending = step - 1;
+            }
+          }
+        } else {
+          break;
+        }
+      } else {
+        const ws = measureIndent(line, pos, col, pending);
+        if (ws.pos >= line.length) {
+          if (container.startedBlank && !container.seenContent) break;
+          pos = ws.pos;
+          col = ws.col;
+          pending = 0;
+        } else if (ws.spaces >= container.indent) {
+          const adv = consumeColumns(line, pos, col, pending, container.indent);
+          pos = adv.pos;
+          col = adv.col;
+          pending = adv.pending;
+          container.seenContent = true;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (fence !== null) {
+      if (matched < fence.depth) {
+        fence = null;
+        containers.length = matched;
+        inParagraph = false;
+      } else {
+        const ws = measureIndent(line, pos, col, pending);
+        codeRanges.push({ start: start + pos, end: contentEnd, replacement: "" });
+        if (ws.spaces <= 3 && isClosingFence(line, ws.pos, fence)) {
+          fence = null;
+          inParagraph = false;
+        }
+        continue;
+      }
+    }
+
+    if (inHtmlComment !== null) {
+      if (matched < inHtmlComment) {
+        inHtmlComment = null;
+        containers.length = matched;
+      } else {
+        if (line.indexOf("-->", pos) !== -1) inHtmlComment = null;
+        continue;
+      }
+    }
+
+    let ws = measureIndent(line, pos, col, pending);
+    if (ws.pos >= line.length) {
+      containers.length = matched;
+      inParagraph = false;
+      flushBlock();
+      continue;
+    }
+
+    const canLazyContinue = inParagraph && matched < containers.length;
+    if (!canLazyContinue && matched < containers.length) {
+      containers.length = matched;
+      flushBlock();
+      inParagraph = false;
+    }
+
+    let openedContainer = false;
+    for (;;) {
+      ws = measureIndent(line, pos, col, pending);
+      if (ws.spaces > 3 || ws.pos >= line.length) break;
+      const ch = line.charCodeAt(ws.pos);
+      if (ch === 62) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        openedContainer = true;
+        pos = ws.pos + 1;
+        col = ws.col + 1;
+        pending = 0;
+        if (pos < line.length) {
+          const nextCh = line.charCodeAt(pos);
+          if (nextCh === 32) {
+            pos += 1;
+            col += 1;
+          } else if (nextCh === 9) {
+            const step = 4 - (col % 4);
+            pos += 1;
+            col += step;
+            pending = step - 1;
+          }
+        }
+        containers.push({ kind: "quote" });
+        matched = containers.length;
+        continue;
+      }
+      if (isThematicBreak(line, ws.pos)) break;
+      const list = matchListMarker(line, ws.pos, ws.col, inParagraph && !openedContainer);
+      if (list) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        openedContainer = true;
+        const containerStartCol = col - pending;
+        if (list.restBlank) {
+          const indent = list.afterCol + 1 - containerStartCol;
+          containers.push({ kind: "list", indent, startedBlank: true, seenContent: false });
+          pos = list.ws.pos;
+          col = list.ws.col;
+          pending = 0;
+        } else if (list.ws.spaces >= 5) {
+          const indent = list.afterCol + 1 - containerStartCol;
+          containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
+          const adv = consumeColumns(line, list.markerEnd, list.afterCol, 0, 1);
+          pos = adv.pos;
+          col = adv.col;
+          pending = adv.pending;
+        } else {
+          const indent = list.afterCol + list.ws.spaces - containerStartCol;
+          containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
+          pos = list.ws.pos;
+          col = list.ws.col;
+          pending = 0;
+        }
+        matched = containers.length;
+        continue;
+      }
+      break;
+    }
+
+    ws = measureIndent(line, pos, col, pending);
+    if (ws.pos >= line.length) {
+      flushBlock();
+      inParagraph = false;
+      continue;
+    }
+
+    if (!inParagraph && ws.spaces >= 4) {
+      flushBlock();
+      codeRanges.push({ start: start + pos, end: contentEnd, replacement: "" });
+      continue;
+    }
+
+    if (ws.spaces <= 3) {
+      const open = matchOpeningFence(line, ws.pos);
+      if (open) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        fence = { ...open, depth: containers.length };
+        codeRanges.push({ start: start + pos, end: contentEnd, replacement: "" });
+        continue;
+      }
+
+      // CommonMark §4.6 type 2 HTML comment block (can interrupt a paragraph).
+      if (line.startsWith("<!--", ws.pos)) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        if (line.indexOf("-->", ws.pos + 4) === -1) inHtmlComment = containers.length;
+        continue;
+      }
+
+      if (/^#{1,6}(?:[ \t]|$)/u.test(line.slice(ws.pos))) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        inlineBlocks.push([{ start: start + pos, end: contentEnd }]);
+        continue;
+      }
+
+      if (
+        inParagraph &&
+        matched === containers.length &&
+        /^(?:=+|-+)[ \t]*$/u.test(line.slice(ws.pos))
+      ) {
+        flushBlock();
+        inParagraph = false;
+        continue;
+      }
+
+      if (isThematicBreak(line, ws.pos)) {
+        if (matched < containers.length) containers.length = matched;
+        flushBlock();
+        inParagraph = false;
+        continue;
+      }
+    }
+
+    inParagraph = true;
+    currentBlock.push({ start: start + pos, end: contentEnd });
+  }
+  flushBlock();
+
+  const destinations = extractLinks ? new Set<string>() : null;
+  for (const block of inlineBlocks) {
+    scanInlineBlock(block, source, definitions, codeRanges, destinations);
+  }
+
+  let prose = source;
+  if (codeRanges.length > 0) {
+    codeRanges.sort((a, b) => a.start - b.start);
+    const kept: string[] = [];
+    let cursor = 0;
+    for (const r of codeRanges) {
+      if (r.start < cursor) continue;
+      kept.push(source.slice(cursor, r.start), r.replacement);
+      cursor = r.end;
+    }
+    kept.push(source.slice(cursor));
+    prose = kept.join("");
+  }
+
+  return { prose, destinations: destinations ?? new Set() };
+};
+
+/** Returns `source` with Markdown code blocks and inline code spans stripped. */
+export const stripMarkdownCode = (source: string): string => scanMarkdown(source, false).prose;
