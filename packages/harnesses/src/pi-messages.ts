@@ -7,7 +7,7 @@
 // Source: https://github.com/earendil-works/pi, `packages/coding-agent/docs/session-format.md`,
 // and `src/core/messages.ts` (`BashExecutionMessage`, `CustomMessage`) and
 // `src/core/agent-session.ts` (`_expandSkillCommand`, `parseSkillBlock`).
-import { threadHash, viaT3, writtenBy, isRecord } from "@loadsheet/kit";
+import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
 import type { MessageContext, MessageLine } from "@loadsheet/kit/messages";
 import { jsonRecord, recordOf } from "./json.ts";
 import { PI_VIA, piCopied, piRoots, piSession, piSessionId } from "./pi-transcripts.ts";
@@ -48,8 +48,8 @@ const texts = (content: unknown): string[] => {
 /**
  * Who wrote a user message, by the rule usage counts with (`writtenBy`): a notification, an
  * agent's or a tool's message in the user's place, else the user's. A session file names no
- * entrypoint (`PI_VIA`), so nothing says T3 Code drove the session and `driven` is false: T3
- * Code's own wrappers and notifications are told apart in any session, and a brief only a driven
+ * entrypoint (`PI_VIA`), so nothing says the host drove the session and `driven` is false: the host
+ * wrappers and notifications are told apart in any session, and a brief only a driven
  * session can hold (`Act as the … for this task`) reads as the user's.
  *
  * Two shapes are Pi's own. A message with no text is a prompt when it holds an image, else the
@@ -70,7 +70,7 @@ const userMessage = (content: unknown): Written => {
     return [{ by: "user", kind: "command" }, `/skill:${skill[1]}${args ? ` ${args}` : ""}`];
   }
   const text = parts.filter(Boolean).join("\n");
-  const wrote = writtenBy(first, { driven: viaT3(PI_VIA) });
+  const wrote = writtenBy(first, { driven: viaHost(PI_VIA) });
   if (wrote.by === "wake") return [wrote, text];
   return [
     wrote.by === "agent" ? { by: "agent", kind: "prompt" } : { by: "user", kind: "prompt" },

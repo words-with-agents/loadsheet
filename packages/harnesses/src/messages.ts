@@ -4,5 +4,5 @@
 export { claudeMessages, type ClaudeMessagesState } from "./claude-code-messages.ts";
 export { codexMessages, type CodexMessagesState } from "./codex-messages.ts";
 export { piMessages, type PiMessagesState } from "./pi-messages.ts";
-export { t3Threads, type T3Thread } from "./t3-messages.ts";
+export { hostThreads, type HostThread } from "./host-messages.ts";
 export type { RecordMessageFormat } from "./written-messages.ts";

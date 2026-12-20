@@ -5,16 +5,17 @@
 //    A `recordedProject` key (`owner/repo@<folder>`, as Codex records a session's remote) takes its
 //    folder's current remote, else the repository recorded, so a remote that moved names one project;
 // 2. the longest hint whose prefix holds the key, for folders that no longer exist;
-// 3. for a T3 worktree that no longer exists, the remote of a live worktree of the same repository:
+// 3. for a host's worktree that no longer exists, the remote of a live worktree of the same repository:
 //    one beside it in its repository's folder, or one whose name starts with the repository's name,
-//    as T3 names a worktree `<repo>-<branch>`;
+//    as a host names a worktree `<repo>-<branch>`;
 // 4. the key itself, with a worktree folder folded to the repository it was made from and a
 //    scratch or temporary folder folded to its parent, whose child names are often task titles. A
-//    T3 worktree whose folder is gone folds to `~/.t3/worktrees`, since its name is a branch's.
+//    host worktree whose folder is gone folds to the host's worktrees folder, since its name is a branch's.
 // The home's own `.git` (a dotfiles repository) is never read, and a remote that is a path on the
 // disk counts as none, so no result names an absolute path under the home.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { adapters } from "whohosts/adapters";
 import type { ProjectHint } from "../index.ts";
 import { repoOfRemote, splitRecordedProject } from "../project.ts";
 
@@ -124,18 +125,24 @@ const repoOfDir = (
 const holds = (prefix: string, key: string) =>
   key === prefix || key.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
 
-/** T3 Code's worktrees: `<repo>-<branch>`, or a folder named after the repository holding them. */
-const T3_ROOT = "~/.t3/worktrees";
-const T3_WORKTREE = /^~\/\.t3\/worktrees\/([^/]+)/;
-const T3_WORKTREES = /^(~\/\.t3\/worktrees\/[^/]+)\//;
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+/** A host's worktrees: `<repo>-<branch>`, or a folder named after the repository holding them. */
+const HOST_ROOTS = adapters.flatMap((adapter) => adapter.paths("~").worktrees ?? []);
+const hostRootOf = (key: string) => HOST_ROOTS.find((root) => key.startsWith(`${root}/`));
+const hostWorktree = (key: string, root: string) => /^[^/]+/.exec(key.slice(root.length + 1))?.[0];
 
 /** Folders whose children are one-off scratch or temporary folders. */
-const SCRATCH = /^(~\/\.t3\/scratch|\/tmp|\/var\/tmp|\/private\/tmp)\//;
+const SCRATCH = new RegExp(
+  `^(${[...adapters.flatMap((adapter) => adapter.paths("~").scratch ?? []), "/tmp", "/var/tmp", "/private/tmp"].map(escape).join("|")})/`,
+);
 
 /** A worktree folder's key folded to the repository it was made from, a scratch folder to its parent. */
 const fold = (key: string): string => {
-  const t3 = T3_WORKTREES.exec(key);
-  if (t3) return t3[1]!;
+  const root = hostRootOf(key);
+  const worktree =
+    root === undefined ? undefined : /^([^/]+)\//.exec(key.slice(root.length + 1))?.[1];
+  if (root !== undefined && worktree !== undefined) return `${root}/${worktree}`;
   const claude = key.indexOf("/.claude/worktrees/");
   if (claude > 0) return key.slice(0, claude);
   const scratch = SCRATCH.exec(key);
@@ -174,7 +181,7 @@ export const createProjectResolver = ({
   const remotes = new Map<string, string | undefined>();
   // Worktrees of one repository share its config, so each config is read and parsed once.
   const configs = new Map<string, string | undefined>();
-  let t3Names: readonly string[] | undefined;
+  const hostNames = new Map<string, readonly string[]>();
 
   /** `owner/repo` of the first remote in `config` that names one. */
   const repoOfConfig = (config: string): string | undefined => {
@@ -197,7 +204,7 @@ export const createProjectResolver = ({
   /** The repository of a deleted worktree, read from a live worktree beside it. */
   const repoOfFolded = (folded: string, normal: string): string | undefined => {
     // A Claude Code worktree sits inside its repository, which repoOfDir already walked through.
-    if (folded === normal || !T3_WORKTREES.test(normal)) return undefined;
+    if (folded === normal || hostRootOf(normal) === undefined) return undefined;
     if (siblings.has(folded)) return siblings.get(folded);
     const dir = toPath(folded);
     let repo: string | undefined;
@@ -210,21 +217,22 @@ export const createProjectResolver = ({
   };
 
   /**
-   * The repository of a T3 worktree named `name`, from a live worktree named `<repo>` or
+   * The repository of a host's worktree named `name` under `root`, from a live worktree named `<repo>` or
    * `<repo>-…` whose remote's repository is `<repo>`, the longest such prefix of `name` first.
    * When live worktrees disagree on the owner, the most of them decide, and a tie names none.
    */
-  const repoOfName = (name: string): string | undefined => {
-    t3Names ??= fs.list?.(toPath(T3_ROOT)) ?? [];
+  const repoOfName = (root: string, name: string): string | undefined => {
+    if (!hostNames.has(root)) hostNames.set(root, fs.list?.(toPath(root)) ?? []);
+    const names = hostNames.get(root)!;
     const dashes = [...name.matchAll(/-/g)].map((match) => match.index);
     for (const end of [name.length, ...dashes.toReversed()]) {
       const prefix = name.slice(0, end);
       const votes = new Map<string, number>();
-      const live = t3Names
+      const live = names
         .filter((each) => each !== name && (each === prefix || each.startsWith(`${prefix}-`)))
         .slice(0, MAX_SIBLINGS);
       for (const each of live) {
-        const repo = remoteOf(join(toPath(T3_ROOT), each));
+        const repo = remoteOf(join(toPath(root), each));
         if (repo?.slice(repo.indexOf("/") + 1) === prefix.toLowerCase())
           votes.set(repo, (votes.get(repo) ?? 0) + 1);
       }
@@ -234,14 +242,15 @@ export const createProjectResolver = ({
     return undefined;
   };
 
-  /** A T3 worktree's repository when a live worktree names it, else what the key folds to. */
-  const ofT3 = (folded: string, normal: string): string | undefined => {
-    const name = T3_WORKTREE.exec(normal)?.[1];
-    if (name === undefined) return undefined;
+  /** A host worktree's repository when a live worktree names it, else what the key folds to. */
+  const ofHost = (folded: string, normal: string): string | undefined => {
+    const root = hostRootOf(normal);
+    const name = root === undefined ? undefined : hostWorktree(normal, root);
+    if (root === undefined || name === undefined) return undefined;
     return (
       repoOfFolded(folded, normal) ??
-      repoOfName(name) ??
-      (fs.kind(toPath(`${T3_ROOT}/${name}`)) === "dir" ? folded : T3_ROOT)
+      repoOfName(root, name) ??
+      (fs.kind(toPath(`${root}/${name}`)) === "dir" ? folded : root)
     );
   };
 
@@ -260,7 +269,7 @@ export const createProjectResolver = ({
       project =
         repoOfDir(path, root, fs, repoOfConfig) ??
         sorted.find((hint) => holds(hint.prefix, normal))?.project ??
-        ofT3(folded, normal) ??
+        ofHost(folded, normal) ??
         folded;
     } else {
       project = key.toLowerCase();

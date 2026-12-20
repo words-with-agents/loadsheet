@@ -28,7 +28,8 @@
     "prepack": "pnpm --filter @loadsheet/core... build"
   },
   "dependencies": {
-    "@loadsheet/schema": "workspace:*"
+    "@loadsheet/schema": "workspace:*",
+    "whohosts": "catalog:"
   },
   "engines": {
     "node": ">=22.20.0"

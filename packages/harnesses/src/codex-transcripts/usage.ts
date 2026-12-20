@@ -5,7 +5,7 @@ import {
   promptTone,
   recordedProject,
   repoOfRemote,
-  viaT3,
+  viaHost,
   threadHash,
   toolName,
   wakeKind,
@@ -392,8 +392,9 @@ export const endsCopy = (payload: Record<string, unknown>, since: number | undef
 export const promptFacts = (text: string | undefined, state: CodexState, time: number): Fact[] => {
   const task = state.task!;
   task.prompted = true;
-  const t3 = viaT3(state.via);
-  if (text !== undefined && (byAgent(text, t3) || (t3 && wakeKind(text) !== undefined))) return [];
+  const driven = viaHost(state.via);
+  if (text !== undefined && (byAgent(text, driven) || (driven && wakeKind(text) !== undefined)))
+    return [];
   if (!Number.isNaN(time)) state.prompt = Math.floor(time / 1000);
   if (text === undefined) return [];
   const tone = promptTone(text);

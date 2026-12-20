@@ -1,6 +1,6 @@
 # @loadsheet/harnesses
 
-Adapters for Claude Code, Codex and other agent files and transcripts. Experimental `@loadsheet/harnesses/messages` supplies private message readers and `t3Threads`, while `@loadsheet/harnesses/sessions` (`readClaudeCodeSession`) returns message text and tool inputs and outputs. Both stay in memory and `loadsheet` never imports them ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
+Adapters for Claude Code, Codex and other agent files and transcripts. Experimental `@loadsheet/harnesses/messages` supplies private message readers and `hostThreads`, while `@loadsheet/harnesses/sessions` (`readClaudeCodeSession`) returns message text and tool inputs and outputs. Both stay in memory and `loadsheet` never imports them ([Privacy](https://loadsheet.dev/docs/guide/privacy)). Installed by [loadsheet](https://github.com/words-with-agents/loadsheet). MIT licensed.
 
 ## Offline workflow analysis
 
@@ -59,7 +59,7 @@ node example.mjs
 
 Stored workflows need a stable per-workspace keyed hash (like HMAC-SHA256) and catalog checks for server and tool. Without a reliable `runId`, supply a unique `eventId`. Events without a run ID are unattributed and cannot establish recovery. Recovery means later same-run tool success, not task completion.
 
-Pass a turn's parsed Claude Code or Codex records to `sessionSteps(records, servers?)`. Configured MCP servers disambiguate flat Codex `__` names when structured data is missing. Call `t3Steps(payload, status?)` in order per T3 Code dynamic tool payload and optional projection status. Keep direct `t3`, batch `executor` and historical `invoke` runs separate.
+Pass a turn's parsed Claude Code or Codex records to `sessionSteps(records, servers?)`. Configured MCP servers disambiguate flat Codex `__` names when structured data is missing. Call `hostSteps(payload, status?)` in order per host dynamic tool payload and optional projection status. Keep direct `host`, batch `executor` and historical `invoke` runs separate.
 
 Treat intermediate steps as private because they hold unverified names, which `analyzeWorkflow` checks against the catalog when building a `Run`. A non-empty human prompt defaults `actor` to `"user"` and drives conservative English or Spanish intent detection, or pass `intent` and `actor` directly.
 

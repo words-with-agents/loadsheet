@@ -14,7 +14,7 @@ import {
   isRecord,
 } from "@loadsheet/kit";
 import { jsonObject } from "./json.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import { count, modelName, noTokens, projectOfCwd, tokensOf, utcDay } from "./store-facts.ts";
 
 /** Grok's home: `GROK_HOME`, else `~/.grok`. */

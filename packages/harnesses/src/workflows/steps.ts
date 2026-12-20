@@ -87,8 +87,8 @@ const observed = (step: Step): Step[] => {
   return [evidence(step)];
 };
 
-/** One T3 dynamic_tool payload and its projection status. Never interpret submitted code. */
-export const t3Steps = (payload: unknown, status?: string): Step[] => {
+/** One host dynamic_tool payload and its projection status. Never interpret submitted code. */
+export const hostSteps = (payload: unknown, status?: string): Step[] => {
   const item = recordOf(payload);
   const name = stringOf(item?.toolName);
   if (!name) return [];

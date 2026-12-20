@@ -21,7 +21,7 @@ export const AGENT_ROLE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/u;
 export const SKILL_NAME = /^(?=.{1,128}$)[^\s<>/\\\p{C}]+(?: [^\s<>/\\\p{C}]+)*$/u;
 /** The tool whose input is code that can call MCP tools; shell tools are never scanned for `mcp__`. */
 export const CODE_TOOL = "exec";
-/** An originator or source such as `codex_cli_rs` or `T3 Code`; anything else is not kept. */
+/** An originator or source such as `codex_cli_rs` or a host's name; anything else is not kept. */
 const CLIENT = /^(?=.{1,64}$)[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*$/u;
 
 const client = (text: unknown) =>

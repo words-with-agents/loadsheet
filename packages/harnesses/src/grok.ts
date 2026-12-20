@@ -36,7 +36,7 @@ import {
   userKey,
   type FoundSkill,
 } from "./inventory.ts";
-import { GROK_INSTRUCTION_FILES } from "./locations.ts";
+import { GROK_INSTRUCTION_FILES } from "whohosts/paths";
 import { readManagers, skillsLockPath } from "./managed.ts";
 import { packInventory } from "./pack.ts";
 import { readSkillMd, splitFrontmatter } from "./skill-md.ts";

@@ -2,7 +2,7 @@
 // or a folder of per-session JSON files. Nothing is cached: one SELECT bound to the window's start,
 // or a few small files per session changed in the window, costs less than a cache would. A SQLite
 // store's JSON inputs are read once per scan however many stores read one; an input with `open`,
-// such as T3 Code's 100 MB usage cache, is held as its bytes rather than parsed whole. A session
+// such as the host's 100 MB usage cache, is held as its bytes rather than parsed whole. A session
 // driver's records, small JSON files too, are read the same way, uncached.
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";

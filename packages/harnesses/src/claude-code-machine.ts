@@ -14,8 +14,7 @@ import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts"
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
-import { trimSlash } from "./dirs.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations, trimSlash } from "whohosts/paths";
 import { filesKey, isAbsolute, normalPath } from "./path.ts";
 import { promptScan } from "./prompt-scan.ts";
 import {

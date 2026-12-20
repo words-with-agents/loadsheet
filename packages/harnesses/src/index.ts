@@ -10,8 +10,8 @@ import { windsurf } from "./windsurf.ts";
 import { opencode } from "./opencode.ts";
 import { paseo } from "./paseo.ts";
 import { pi } from "./pi.ts";
-import { t3Code, t3Pi, t3Titles } from "./t3-code.ts";
-import { t3Pulls } from "./t3-pulls.ts";
+import { hostAdapters, hostStores } from "./host-code.ts";
+import { hostPulls as pullStore } from "./host-pulls.ts";
 
 export {
   claudeCode,
@@ -38,22 +38,6 @@ export { cursor } from "./cursor.ts";
 export { gemini } from "./gemini.ts";
 export { grok } from "./grok.ts";
 export { NO_USAGE } from "./inventory.ts";
-export {
-  AGENT_IDS,
-  agentLocations,
-  agentOfHarness,
-  GROK_INSTRUCTION_FILES,
-  HARNESS_AGENT,
-  isAgentId,
-  vscodeDataDirs,
-  type AgentId,
-  type AgentLocations,
-  type Folders,
-  type HooksCell,
-  type InstructionFiles,
-  type McpCell,
-  type MemoryCell,
-} from "./locations.ts";
 export { kiro } from "./kiro.ts";
 export { windsurf } from "./windsurf.ts";
 export { opencode } from "./opencode.ts";
@@ -65,17 +49,14 @@ export { readSkillMd, type SkillMd } from "./skill-md.ts";
 export { grokSessions } from "./grok-sessions.ts";
 export { opencodeDb } from "./opencode-db.ts";
 export { paseo } from "./paseo.ts";
-export { T3_CODE, t3Code, t3Lineage, t3Titles } from "./t3-code.ts";
 export {
   githubPullsPath,
   githubRows,
-  PULL_KEYS_QUERY,
-  PULLS_QUERY,
-  t3Pulls,
   type GithubGone,
   type GithubPull,
   type GithubPulls,
-} from "./t3-pulls.ts";
+} from "./host-pulls.ts";
+export { hostAdapters, type HostAdapter } from "./host-code.ts";
 
 /** Every built-in harness. */
 export const harnesses = [
@@ -92,10 +73,27 @@ export const harnesses = [
   windsurf,
 ] as const;
 
-/** Session stores no built-in harness owns: T3 Code's database of the agents it drives and their pull requests. */
-export const sessionStores = [t3Code, t3Titles, t3Pulls] as const;
+const hosts = hostAdapters.map((adapter) => {
+  const stores = hostStores(adapter);
+  return { ...stores, pulls: pullStore(stores) };
+});
 
-/** Tools that drive other harnesses' sessions and keep a record of each: Paseo. */
-export const sessionDrivers = [t3Pi, paseo] as const;
+/** Session stores no built-in harness owns: the databases of the hosts that drive agents, with their threads' titles and pull requests. */
+export const sessionStores = hosts.flatMap(({ usage, titles, pulls }) => [usage, titles, pulls]);
+
+/** The hosts' database stores of the agents they drive. */
+export const hostUsageStores = hosts.map(({ usage }) => usage);
+
+/** The hosts' thread lineage stores, naming which thread opened which. */
+export const hostLineage = hosts.map(({ lineage }) => lineage);
+
+/** The hosts' thread title stores. */
+export const hostTitles = hosts.map(({ titles }) => titles);
+
+/** The hosts' pull request stores. */
+export const hostPullStores = hosts.map(({ pulls }) => pulls);
+
+/** Tools that drive other harnesses' sessions and keep a record of each: the hosts and Paseo. */
+export const sessionDrivers = [...hosts.map(({ pi }) => pi), paseo] as const;
 
 export const findHarness = (id: string) => harnesses.find((harness) => harness.id === id);

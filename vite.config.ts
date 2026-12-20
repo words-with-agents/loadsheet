@@ -204,7 +204,7 @@ export default defineConfig({
           "packages/harnesses/src/claude-code-messages.ts",
           "packages/harnesses/src/codex-messages.ts",
           "packages/harnesses/src/pi-messages.ts",
-          "packages/harnesses/src/t3-messages.ts",
+          "packages/harnesses/src/host-messages.ts",
           "packages/harnesses/src/written-messages.ts",
         ],
         rules: { "no-restricted-imports": ["error", nodeFreeImports] },

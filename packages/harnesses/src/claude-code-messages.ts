@@ -2,7 +2,7 @@
 // `@loadsheet/kit/messages` that hands them to the local program that called it. It classifies a
 // user line with the usage reader's own `notPrompt` and `writtenBy`, so both agree on who wrote it.
 // Nothing here makes a Fact, and nothing the scan, the CLI or the web imports reaches this file.
-import { threadHash, viaT3, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
+import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
 import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
 import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
@@ -11,6 +11,7 @@ import {
   CLOSE_BRACKET,
   isTrue,
   members,
+  skipSpace,
   unproven,
   valueEnd,
 } from "./claude-code-transcripts/results.ts";
@@ -25,7 +26,6 @@ import {
   tailType,
 } from "./claude-code-transcripts/skip.ts";
 import { jsonRecord, recordOf } from "./json.ts";
-import { skipSpace } from "./t3-scan-cache-bytes.ts";
 import { BRACKET, COMMA, OPEN, QUOTE } from "./transcript-usage.ts";
 import {
   isAuthored,
@@ -316,7 +316,7 @@ const parseClaudeRecord = (
     ...(thread === undefined ? {} : { thread }),
     ...(agent === undefined ? {} : { agent }),
   };
-  const driven = viaT3(state.via);
+  const driven = viaHost(state.via);
   const said = (written: Written, id: string, undelivered?: true): MessageLine =>
     messageLine(where, id, at, written, undelivered);
   const marked = (line: MessageLine, turn: TurnMark["state"] | undefined): MessageLine[] =>

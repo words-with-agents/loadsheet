@@ -3,8 +3,8 @@
 // rollout this scan read is skipped through `$native`, the thread ids in rollout names. `N` is
 // the schema version Codex names the file by, so kit reads the highest one there.
 //
-// A gone thread's tokens come from T3 Code's usage cache when it has the rollout
-// (`t3-scan-cache.ts`, bound as `$scanCache`): T3's reading of each request, split as the rollout
+// A gone thread's tokens come from the host's usage cache when it has the rollout
+// (`adapter.sessions.usageCache`, bound as `$scanCache`): the host's reading of each request, split as the rollout
 // reader splits it, on the day it was made. On the machine this was written on, the cache and the
 // rollout reader agreed within 0.25% per day and token kind on the 1,768 rollouts both still had.
 // The state database gives a thread its session, via, project and subagent flag, and a spawned
@@ -13,6 +13,7 @@
 // limit. Its `name` column is the thread's title, which `codexNames` reads for every thread,
 // read from a rollout or not.
 import {
+  activeGap,
   recordedProject,
   repoOfRemote,
   threadHash,
@@ -22,23 +23,15 @@ import {
   type StoreFact,
   type StoreRow,
 } from "@loadsheet/kit";
-import { codexVia } from "./codex-transcripts.ts";
+import { codexSessionId, codexVia } from "./codex-transcripts.ts";
 import { trimSlash } from "./inventory.ts";
 import { count, modelName, noTokens, projectOfCwd, utcDay } from "./store-facts.ts";
-import {
-  cachedColumns,
-  codexCacheFile,
-  openScanCache,
-  reduceScanCache,
-  type OpenedScanCache,
-  standaloneCacheRows,
-  t3ScanCachePath,
-} from "./t3-scan-cache.ts";
+import { hostAdapters } from "./host-code.ts";
 
 // `source` is a client name such as `vscode`, or JSON such as `{"subagent":...}` for a spawned
 // subagent; only the name or the flag leaves SQLite. `json_type` throws on text that is not JSON,
 // so it runs only under `json_valid`. A thread is a subagent's as its rollout says:
-// spawned, or started with `thread_source` `subagent`, as T3 Code's subagent threads are.
+// spawned, or started with `thread_source` `subagent`, as a host's subagent threads are.
 const THREAD = `originator,
   CASE WHEN json_valid(source) THEN NULL ELSE source END AS source,
   CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NOT NULL ELSE 0 END AS spawned,
@@ -53,7 +46,17 @@ const THREAD = `originator,
 // a subagent a subagent opened counts in the thread the user started, as its rollout would have
 // it. It stops after `MAX_DEPTH` threads, which also ends a chain that loops.
 const MAX_DEPTH = 16;
-const QUERY = `WITH RECURSIVE cached AS MATERIALIZED (SELECT ${cachedColumns(["s", "day", "start", "model", "u", "c", "w", "o", "r", "n", "a"])}
+// The first host that keeps such a cache; whohosts lists one.
+const cacheHost = hostAdapters.find((adapter) => adapter.sessions.usageCache)!;
+const cache = cacheHost.sessions.usageCache!;
+
+/** A Codex rollout's thread, by the id in its name; the cache keeps no project folder for it. */
+const codexCacheFile = (path: string) => {
+  const id = codexSessionId(path);
+  return id ? { id, session: id, subagent: false, dir: "" } : undefined;
+};
+
+const QUERY = `WITH RECURSIVE cached AS MATERIALIZED (SELECT ${cache.columns(["s", "day", "start", "model", "u", "c", "w", "o", "r", "n", "a"])}
 FROM json_each($scanCache)),
 driven AS MATERIALIZED (
   SELECT json_extract(value, '$.id') AS id, min(json_extract(value, '$.via')) AS via
@@ -171,17 +174,17 @@ export const codexStateDb = (home: (place: Place) => string): SqliteStore => ({
   inputs: [
     {
       param: "$scanCache",
-      path: (place) => t3ScanCachePath(trimSlash(place.home)),
-      open: openScanCache,
+      path: (place) => cache.locate(cacheHost.paths(trimSlash(place.home)).home),
+      open: cache.open,
       read: (document, native) =>
-        // kit hands back what `open` returned, untyped.
-        reduceScanCache(document as OpenedScanCache, {
-          provider: "codex",
+        cache.reduce(document, {
+          agent: "codex",
           file: codexCacheFile,
           native,
+          gap: activeGap,
         }),
       fallback: (value, place, sinceMs, driven) =>
-        standaloneCacheRows(value, sinceMs).flatMap((row) => {
+        cache.standalone(value, sinceMs, "codex").flatMap((row) => {
           const via = typeof row.threadId === "string" ? driven.get(row.threadId) : undefined;
           return rowFacts(via === undefined ? row : { ...row, via }, place);
         }),

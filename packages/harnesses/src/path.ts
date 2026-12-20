@@ -1,4 +1,4 @@
-import { isAbsolute, normalPath } from "./dirs.ts";
+import { isAbsolute, normalPath } from "whohosts/paths";
 
 export { isAbsolute, normalPath };
 

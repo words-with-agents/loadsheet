@@ -16,7 +16,6 @@
   "type": "module",
   "exports": {
     ".": "./dist/index.mjs",
-    "./locations": "./dist/locations.mjs",
     "./codex-models": "./dist/codex-models.mjs",
     "./messages": "./dist/messages.mjs",
     "./sessions": "./dist/sessions.mjs",
@@ -35,7 +34,8 @@
     "@loadsheet/kit": "workspace:*",
     "@loadsheet/schema": "workspace:*",
     "mdast-util-from-markdown": "^2.1.0",
-    "tinyaml": "catalog:"
+    "tinyaml": "catalog:",
+    "whohosts": "catalog:"
   },
   "devDependencies": {
     "@loadsheet/fixtures": "workspace:*"

@@ -2,7 +2,7 @@ import type { Files } from "@loadsheet/kit";
 import type { Item } from "@loadsheet/schema";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { datedPrompt } from "./dated-prompt.ts";
-import { dirOf, normalPath } from "./dirs.ts";
+import { dirOf, normalPath } from "whohosts/paths";
 
 type Root = ReturnType<typeof fromMarkdown>;
 type Nodes = Root | Root["children"][number];

@@ -1155,7 +1155,7 @@
               }
             },
             "required": ["harness", "id", "title"],
-            "description": "A thread's title, as its harness or T3 Code names it. It stays on the machines that read it."
+            "description": "A thread's title, as its harness or the host names it. It stays on the machines that read it."
           },
           "description": "The titles of the threads in `threads` that have one; absent when none has."
         },
@@ -1177,7 +1177,7 @@
               "via": {
                 "type": "string",
                 "minLength": 1,
-                "description": "The app the agent ran in, such as `t3-code`."
+                "description": "The app the agent ran in, such as `paseo`."
               },
               "project": {
                 "type": "string",

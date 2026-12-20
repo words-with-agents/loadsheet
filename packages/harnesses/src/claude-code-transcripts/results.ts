@@ -5,7 +5,6 @@
 import type { Fact, LineBytes } from "@loadsheet/kit";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { BACKSLASH, BRACKET, CLOSE, COLON, COMMA, OPEN, QUOTE } from "../transcript-usage.ts";
-import { skipSpace, valueEnd as scalarEnd } from "../t3-scan-cache-bytes.ts";
 import { answered } from "./agents.ts";
 import { bytesHash } from "./records.ts";
 import { isEmpty, isToken } from "./skip.ts";
@@ -30,6 +29,47 @@ export const asciiEnd = (bytes: Uint8Array, at: number) => {
     if (code === BACKSLASH || code < 0x20 || code > 0x7e) return -1;
   }
   return -1;
+};
+
+const SPACE = new Uint8Array(256);
+for (const char of " \t\n\r") SPACE[char.charCodeAt(0)] = 1;
+
+export const skipSpace = (bytes: Uint8Array, at: number) => {
+  while (SPACE[bytes[at]!]) at += 1;
+  return at;
+};
+
+const digit = (byte: number | undefined) => byte !== undefined && byte >= 0x30 && byte <= 0x39;
+
+/** Where the number that starts at `at` ends. */
+const numberEnd = (bytes: Uint8Array, at: number): number => {
+  if (bytes[at] === 0x2d) at += 1;
+  if (!digit(bytes[at])) return unproven();
+  if (bytes[at++] !== 0x30) while (digit(bytes[at])) at += 1;
+  if (bytes[at] === 0x2e) {
+    if (!digit(bytes[++at])) return unproven();
+    while (digit(bytes[at])) at += 1;
+  }
+  if (bytes[at] === 0x65 || bytes[at] === 0x45) {
+    at += 1;
+    if (bytes[at] === 0x2b || bytes[at] === 0x2d) at += 1;
+    if (!digit(bytes[at])) return unproven();
+    while (digit(bytes[at])) at += 1;
+  }
+  return at;
+};
+
+/** Where the number, `true`, `false` or `null` that starts at `at` ends. */
+const scalarEnd = (bytes: Uint8Array, at: number): number => {
+  const code = bytes[at]!;
+  if (digit(code) || code === 0x2d) return numberEnd(bytes, at);
+  const literal =
+    code === 0x6e ? "null" : code === 0x74 ? "true" : code === 0x66 ? "false" : undefined;
+  if (!literal) return unproven();
+  for (let offset = 1; offset < literal.length; offset += 1) {
+    if (bytes[at + offset] !== literal.charCodeAt(offset)) return unproven();
+  }
+  return at + literal.length;
 };
 
 /** What a byte means inside a string: 1 a quote, 2 a backslash, 3 a control byte JSON forbids. */

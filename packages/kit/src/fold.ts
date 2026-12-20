@@ -154,7 +154,7 @@ export interface PullLink {
   readonly linkedAt?: number;
 }
 
-/** A session's T3 Code thread and the thread that opened it, as `UsageLineageFact` says. */
+/** A session's the host thread and the thread that opened it, as `UsageLineageFact` says. */
 export interface ThreadLink {
   readonly harness: string;
   readonly id: string;

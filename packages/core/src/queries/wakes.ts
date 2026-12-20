@@ -47,7 +47,7 @@ export const wakes = defineQuery({
         },
       ],
       notes: [
-        "A wake is a main-conversation message whose text starts with a notification's prefix: pull (T3 Code's pull-request update), schedule, agent (another thread's message), relay (sent through T3 Code's tools), delegate (a delegated task's result), task (a background task's notification), cancelled (background work a restart cancelled).",
+        "A wake is a main-conversation message whose text starts with a notification's prefix: pull (the host's pull-request update), schedule, agent (another thread's message), relay (sent through the host's tools), delegate (a delegated task's result), task (a background task's notification), cancelled (background work a restart cancelled).",
         "Counted on the day the message was written; only the kind is kept, never the text. Claude Code transcripts only.",
       ],
     };
