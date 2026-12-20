@@ -85,6 +85,8 @@ const describe = <S extends v.GenericSchema>(schema: S, text: string) =>
   v.pipe(schema, v.description(text));
 
 const count = (text: string) => v.pipe(v.number(), v.integer(), v.minValue(0), v.description(text));
+const positive = (text: string) =>
+  v.pipe(v.number(), v.integer(), v.minValue(1), v.description(text));
 const nonEmpty = (text: string) => v.pipe(v.string(), v.minLength(1), v.description(text));
 const strings = (text: string) => describe(v.array(v.string()), text);
 
@@ -539,13 +541,8 @@ const CoverageSchema = v.pipe(
       v.description("How well each signal is provided."),
     ),
     contextWindow: v.optional(
-      v.pipe(
-        v.number(),
-        v.integer(),
-        v.minValue(1),
-        v.description(
-          "The model's context window in tokens, as the harness reports it in its latest session or, failing that, its settings; absent when unknown.",
-        ),
+      positive(
+        "The model's context window in tokens, as the harness reports it in its latest session or, failing that, its settings; absent when unknown.",
       ),
     ),
     settings: v.optional(
@@ -1260,17 +1257,18 @@ const resolvedRule = <E extends v.ObjectEntries>(entries: E, doc: string) =>
     doc,
   );
 
+// fromEntries loses the association between each rule id and its own settings.
+const ruleSchemas = <B extends typeof configRule | typeof resolvedRule>(build: B) =>
+  Object.fromEntries(RULES.map((rule) => [rule, build(ruleEntries[rule], ruleDocs[rule])])) as {
+    [R in RuleId]: B extends typeof configRule
+      ? ReturnType<typeof configRule<(typeof ruleEntries)[R]>>
+      : ReturnType<typeof resolvedRule<(typeof ruleEntries)[R]>>;
+  };
+
 const configSchema = v.pipe(
   strict({
     $schema: v.optional(describe(v.string(), "The JSON Schema this file follows.")),
-    window: v.optional(
-      v.pipe(
-        v.number(),
-        v.integer(),
-        v.minValue(1),
-        v.description("Days of history to read, default 30."),
-      ),
-    ),
+    window: v.optional(positive("Days of history to read, default 30.")),
     harnesses: v.optional(harnessIds("Read only these harness ids.")),
     via: v.optional(
       v.pipe(
@@ -1284,51 +1282,7 @@ const configSchema = v.pipe(
     ignore: v.optional(describe(v.array(IdSchema), "Item ids never reported.")),
     rules: v.optional(
       v.pipe(
-        strict({
-          "invisible-skill": configRule(
-            ruleEntries["invisible-skill"],
-            ruleDocs["invisible-skill"],
-          ),
-          "dead-skill": configRule(ruleEntries["dead-skill"], ruleDocs["dead-skill"]),
-          "manual-only": configRule(ruleEntries["manual-only"], ruleDocs["manual-only"]),
-          "expensive-description": configRule(
-            ruleEntries["expensive-description"],
-            ruleDocs["expensive-description"],
-          ),
-          "dead-pack": configRule(ruleEntries["dead-pack"], ruleDocs["dead-pack"]),
-          duplicate: configRule(ruleEntries["duplicate"], ruleDocs["duplicate"]),
-          "heavy-instructions": configRule(
-            ruleEntries["heavy-instructions"],
-            ruleDocs["heavy-instructions"],
-          ),
-          "dated-prompt": configRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
-          "missing-reference": configRule(
-            ruleEntries["missing-reference"],
-            ruleDocs["missing-reference"],
-          ),
-          "idle-mcp": configRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
-          "harness-mismatch": configRule(
-            ruleEntries["harness-mismatch"],
-            ruleDocs["harness-mismatch"],
-          ),
-          drift: configRule(ruleEntries["drift"], ruleDocs["drift"]),
-          "short-history": configRule(ruleEntries["short-history"], ruleDocs["short-history"]),
-          "cache-ttl": configRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]),
-          "cache-off": configRule(ruleEntries["cache-off"], ruleDocs["cache-off"]),
-          "heavy-memory": configRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
-          "stale-memory": configRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
-          "heavy-skill": configRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
-          "oversized-subagent": configRule(
-            ruleEntries["oversized-subagent"],
-            ruleDocs["oversized-subagent"],
-          ),
-          "pull-waiting": configRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
-          "unparsed-frontmatter": configRule(
-            ruleEntries["unparsed-frontmatter"],
-            ruleDocs["unparsed-frontmatter"],
-          ),
-          "dead-override": configRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
-        }),
+        strict(ruleSchemas(configRule)),
         v.description("Per rule: false turns it off, an object overrides its thresholds."),
       ),
     ),
@@ -1338,15 +1292,10 @@ const configSchema = v.pipe(
 
 const ResolvedConfigSchema = v.pipe(
   v.looseObject({
-    window: v.pipe(v.number(), v.integer(), v.minValue(1), v.description("Days of history read.")),
+    window: positive("Days of history read."),
     usageWindow: v.optional(
-      v.pipe(
-        v.number(),
-        v.integer(),
-        v.minValue(1),
-        v.description(
-          "Days of usage history kept, when `loadsheet usage --days` set them; absent, usage keeps every day the machines have a record of.",
-        ),
+      positive(
+        "Days of usage history kept, when `loadsheet usage --days` set them; absent, usage keeps every day the machines have a record of.",
       ),
     ),
     harnesses: v.optional(harnessIds("Only these harness ids were read, when set.")),
@@ -1359,51 +1308,7 @@ const ResolvedConfigSchema = v.pipe(
     ),
     ignore: describe(v.array(IdSchema), "Item ids never reported."),
     rules: v.pipe(
-      v.looseObject({
-        "invisible-skill": resolvedRule(
-          ruleEntries["invisible-skill"],
-          ruleDocs["invisible-skill"],
-        ),
-        "dead-skill": resolvedRule(ruleEntries["dead-skill"], ruleDocs["dead-skill"]),
-        "manual-only": resolvedRule(ruleEntries["manual-only"], ruleDocs["manual-only"]),
-        "expensive-description": resolvedRule(
-          ruleEntries["expensive-description"],
-          ruleDocs["expensive-description"],
-        ),
-        "dead-pack": resolvedRule(ruleEntries["dead-pack"], ruleDocs["dead-pack"]),
-        duplicate: resolvedRule(ruleEntries["duplicate"], ruleDocs["duplicate"]),
-        "heavy-instructions": resolvedRule(
-          ruleEntries["heavy-instructions"],
-          ruleDocs["heavy-instructions"],
-        ),
-        "dated-prompt": resolvedRule(ruleEntries["dated-prompt"], ruleDocs["dated-prompt"]),
-        "missing-reference": resolvedRule(
-          ruleEntries["missing-reference"],
-          ruleDocs["missing-reference"],
-        ),
-        "idle-mcp": resolvedRule(ruleEntries["idle-mcp"], ruleDocs["idle-mcp"]),
-        "harness-mismatch": resolvedRule(
-          ruleEntries["harness-mismatch"],
-          ruleDocs["harness-mismatch"],
-        ),
-        drift: resolvedRule(ruleEntries["drift"], ruleDocs["drift"]),
-        "short-history": resolvedRule(ruleEntries["short-history"], ruleDocs["short-history"]),
-        "cache-ttl": resolvedRule(ruleEntries["cache-ttl"], ruleDocs["cache-ttl"]),
-        "cache-off": resolvedRule(ruleEntries["cache-off"], ruleDocs["cache-off"]),
-        "heavy-memory": resolvedRule(ruleEntries["heavy-memory"], ruleDocs["heavy-memory"]),
-        "stale-memory": resolvedRule(ruleEntries["stale-memory"], ruleDocs["stale-memory"]),
-        "heavy-skill": resolvedRule(ruleEntries["heavy-skill"], ruleDocs["heavy-skill"]),
-        "oversized-subagent": resolvedRule(
-          ruleEntries["oversized-subagent"],
-          ruleDocs["oversized-subagent"],
-        ),
-        "pull-waiting": resolvedRule(ruleEntries["pull-waiting"], ruleDocs["pull-waiting"]),
-        "unparsed-frontmatter": resolvedRule(
-          ruleEntries["unparsed-frontmatter"],
-          ruleDocs["unparsed-frontmatter"],
-        ),
-        "dead-override": resolvedRule(ruleEntries["dead-override"], ruleDocs["dead-override"]),
-      }),
+      v.looseObject(ruleSchemas(resolvedRule)),
       v.description("Each rule, whether it runs, and its thresholds."),
     ),
   }),
@@ -1504,13 +1409,8 @@ const SheetSchema = v.pipe(
       ),
     ),
     contextWindow: v.optional(
-      v.pipe(
-        v.number(),
-        v.integer(),
-        v.minValue(1),
-        v.description(
-          "The model's context window in tokens: the largest any machine's coverage for this harness reports; absent when none does.",
-        ),
+      positive(
+        "The model's context window in tokens: the largest any machine's coverage for this harness reports; absent when none does.",
       ),
     ),
     lines: describe(v.array(LineSchema), "One line per piece of context."),
