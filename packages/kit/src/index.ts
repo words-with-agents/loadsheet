@@ -20,7 +20,7 @@ export {
 export {
   byAgent,
   promptTone,
-  viaT3,
+  viaHost,
   WAKE_KINDS,
   wakeKind,
   writtenBy,
@@ -199,7 +199,7 @@ export interface UsageAgentFact {
 }
 
 /**
- * A thread's title, as the harness or T3 Code names it: the latest one read wins. It is one
+ * A thread's title, as the harness or the host names it: the latest one read wins. It is one
  * line, at most `TITLE_CHARS` characters; `threadTitle` makes one.
  */
 export interface UsageTitleFact {
@@ -210,7 +210,7 @@ export interface UsageTitleFact {
 }
 
 /**
- * The T3 Code thread a session belongs to, and the T3 thread that opened it. A T3 thread holds one
+ * The host thread a session belongs to, and the host thread that opened it. A host thread holds one
  * session per provider thread, and a delegated child is a thread of its own, so a parent and its
  * children are joined by `thread` and `opener`, not by session. Never in a Scan or the cache.
  */
@@ -218,11 +218,11 @@ export interface UsageLineageFact {
   readonly type: "usage-lineage";
   /** The session, as `threadHash` gives its native id: the key of its tokens. */
   readonly threadId: string;
-  /** The T3 thread, as `threadHash` gives its id: the same for each session of the thread. */
+  /** The host thread, as `threadHash` gives its id: the same for each session of the thread. */
   readonly thread: string;
-  /** The T3 thread's title, cut as a Scan cuts one (`threadTitle`). */
+  /** The host thread's title, cut as a Scan cuts one (`threadTitle`). */
   readonly title?: string;
-  /** The T3 thread that opened it, as `threadHash` gives its id; absent when T3 records none. */
+  /** The host thread that opened it, as `threadHash` gives its id; absent when the host records none. */
   readonly opener?: string;
   /** How it was opened, with `opener`: a delegate, a copy of the opener's conversation, or another relation. */
   readonly relation?: "subagent" | "fork" | "other";
@@ -341,7 +341,7 @@ export interface UsagePullFact {
   readonly commitsAfterOpen?: number;
   /**
    * The thread that linked it, as `threadHash` gives it, and when, in seconds since the epoch:
-   * the thread's native session for a Claude Code or Codex thread, T3 Code's own otherwise.
+   * the thread's native session for a Claude Code or Codex thread, the host's own otherwise.
    * Tally-only, so pulls join to the thread's tokens.
    */
   readonly threadId?: string;
@@ -476,7 +476,7 @@ export interface Place {
 
 /**
  * A usage Fact a session store read. It is about the store's harness, or, with `harness`, about
- * another one, as when T3 Code's database holds the sessions of an agent it drives. A store says
+ * another one, as when the host's database holds the sessions of an agent it drives. A store says
  * only usage: its sessions never count as a harness's SessionCells.
  */
 export type StoreFact = (

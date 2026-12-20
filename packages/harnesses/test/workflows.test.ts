@@ -1,0 +1,260 @@
+import { createHmac } from "node:crypto";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  analyzeWorkflow,
+  sessionSteps,
+  summarizeWorkflows,
+  hostSteps,
+  type Step,
+  type Input,
+} from "@loadsheet/harnesses/workflows";
+
+const options: Input = {
+  source: "gateway",
+  at: Date.parse("2026-01-02T00:00:00Z"),
+  runId: "private thread and run",
+  hash: (text) => createHmac("sha256", "workspace").update(text).digest("hex"),
+  trusted: (server, tool) =>
+    ["drop.publish", "drop.read_file", "everyplace.search", "everyplace.describe"].includes(
+      `${server}.${tool}`,
+    ),
+  steps: [],
+};
+const publish: Step = { server: "drop", tool: "publish", status: "success" };
+const analyze = (steps: Step[], overrides: Partial<Input> = {}) =>
+  analyzeWorkflow({ ...options, steps, ...overrides });
+const rows = (steps: Step[], overrides: Partial<Input> = {}) =>
+  summarizeWorkflows([analyze(steps, overrides)]);
+
+describe("one caller's workflow", () => {
+  it("counts dispatched steps, skipped steps and later success once per known tool and run", () => {
+    const run = analyze(
+      [
+        { ...publish, status: "failure", durationMs: 42, errorClass: "transport" },
+        { ...publish, status: "skipped" },
+        { ...publish, clientStatus: "failure", durationMs: 8 },
+        { ...publish, status: "unknown" },
+      ],
+      { prompt: "Please publish this private page." },
+    );
+    expect(run.day).toBe("2026-01-02");
+    expect(run.attempts[2]?.clientStatus).toBe("failure");
+    expect(summarizeWorkflows([run, run])).toEqual([
+      {
+        source: "gateway",
+        actor: "user",
+        intent: "publish",
+        server: "drop",
+        tool: "publish",
+        runs: 1,
+        attempts: 3,
+        failures: 1,
+        failedRuns: 1,
+        recoveredRuns: 1,
+        unknown: 1,
+        skipped: 1,
+        repeatedRuns: 1,
+        confirmed: 0,
+        pending: 0,
+        unattributed: 0,
+        emptySearches: 0,
+        toolErrors: 0,
+        transportErrors: 1,
+        durationMs: 50,
+      },
+    ]);
+    expect(JSON.stringify(run)).not.toContain("private");
+  });
+  it("replaces a revised run, without joining two sources or guessing a retry", () => {
+    const unanswered = analyze([{ ...publish, status: "unknown" }]);
+    const answered = analyze([publish]);
+    expect(answered.key).toBe(unanswered.key);
+    expect(answered.attempts[0]?.key).toBe(unanswered.attempts[0]?.key);
+    const other = analyze([publish], { source: "host" });
+    expect(other.key).not.toBe(answered.key);
+    expect(summarizeWorkflows([unanswered, answered, other])).toMatchObject([
+      { attempts: 1, unknown: 0 },
+      { attempts: 1, unknown: 0 },
+    ]);
+    const orphan = rows([{ ...publish, status: "failure" }, publish], {
+      runId: undefined,
+      eventId: "opaque",
+    });
+    expect(orphan).toMatchObject([
+      { unattributed: 1, attempts: 2, recoveredRuns: 0, repeatedRuns: 0 },
+    ]);
+    expect(() => analyze([publish], { runId: undefined })).toThrow();
+  });
+  it("keeps a prompt without a tool and abstains on ambiguous requests", () => {
+    expect(rows([], { prompt: "Lee y publica este documento" })).toMatchObject([
+      { intent: "unknown", actor: "user", tool: "unknown", attempts: 0, runs: 1 },
+    ]);
+    expect(analyze([], { prompt: "Limpia el disco" }).intent).toBe("cleanup");
+    expect(analyze([], { actor: "automation" }).actor).toBe("automation");
+    expect(analyze([], { prompt: "Do not publish this" }).intent).toBe("unknown");
+    expect(
+      rows(
+        ["empty", "success"].map(
+          (status) => ({ server: "everyplace", tool: "search", status }) as Step,
+        ),
+      ),
+    ).toMatchObject([{ attempts: 0, emptySearches: 1 }]);
+  });
+  it.each(["search", "describe"])("counts explicit gateway %s failures", (tool) => {
+    expect(rows([{ server: "everyplace", tool, status: "failure" }])).toMatchObject([
+      { attempts: 1, failures: 1, failedRuns: 1 },
+    ]);
+  });
+  it("drops arbitrary labels, free text and identifiers, never joining unknown tools", () => {
+    const run = analyze([
+      {
+        server: "drop",
+        tool: "private",
+        status: "failure",
+        id: "private",
+        output: { error: "private" },
+      },
+      {
+        server: "private",
+        tool: "publish",
+        status: "success",
+        output: { id: "private", version: 1 },
+      },
+    ]);
+    const summary = summarizeWorkflows([run]);
+    expect(summary).toMatchObject([
+      {
+        server: "unknown",
+        tool: "unknown",
+        attempts: 2,
+        confirmed: 0,
+        recoveredRuns: 0,
+        repeatedRuns: 0,
+      },
+    ]);
+    expect(JSON.stringify({ run, summary })).not.toContain("private");
+    expect(
+      analyze([{ ...publish, tool: "private/path" }], { trusted: () => true }).attempts[0]?.tool,
+    ).toBe("unknown");
+  });
+});
+
+describe("evidence from structured results", () => {
+  const name = "tools.drop.publish";
+  const executor = (toolCalls: unknown[], value?: unknown) =>
+    hostSteps(
+      {
+        toolName: "mcp__executor__execute",
+        input: { code: "throw new Error()" },
+        output: JSON.stringify({ structuredContent: { execution: { toolCalls, value } } }),
+      },
+      "completed",
+    );
+  const receipt = { id: "private", version: 2 };
+  it("uses the inner results alone and ignores submitted code and unexecuted inputs", () => {
+    const result = executor(
+      [{ name, outcome: "failure", durationMs: 5 }, { name, outcome: "success" }, { name }],
+      { path: name, value: receipt },
+    );
+    expect(rows(result, { source: "executor" })).toMatchObject([
+      {
+        attempts: 3,
+        failures: 1,
+        toolErrors: 1,
+        unknown: 1,
+        recoveredRuns: 1,
+        durationMs: 5,
+        confirmed: 0,
+      },
+    ]);
+    expect(executor([])).toEqual([]);
+    expect(
+      hostSteps({ toolName: "everyplace.call", input: { path: "drop.publish" } }, "failed"),
+    ).toEqual([]);
+  });
+  it("requires a single matching successful receipt with no pending uploads", () => {
+    const proof = (data: unknown, path = name) =>
+      rows(
+        executor([{ name, outcome: "success" }], { path, value: { structuredContent: data } }),
+      )[0];
+    expect(proof(receipt)).toMatchObject({ confirmed: 1, pending: 0 });
+    expect(proof(receipt, "tools.other.publish")?.confirmed).toBe(0);
+    expect(proof({ uploadUrl: "private" })).toMatchObject({ confirmed: 0, pending: 1 });
+    expect(proof({ ...receipt, images: [{ uploadUrl: "private" }] })).toMatchObject({
+      confirmed: 0,
+      pending: 1,
+    });
+    expect(proof({ version: 2 })?.confirmed).toBe(0);
+    expect(
+      rows(
+        hostSteps(
+          { toolName: "mcp__drop__publish", output: { structuredContent: receipt } },
+          "completed",
+        ),
+      ),
+    ).toMatchObject([{ confirmed: 1 }]);
+  });
+  it("pairs Claude tool results by id and keeps unanswered calls unknown", () => {
+    const call = (id: string) => ({ type: "tool_use", id, name: "mcp__drop__publish" });
+    const result = sessionSteps([
+      { type: "assistant", message: { content: [call("a"), call("b"), call("c")] } },
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "b", is_error: true }] },
+      },
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "a", content: "private" }] },
+      },
+    ]);
+    expect(rows(result, { source: "claude" })).toMatchObject([
+      { attempts: 3, failures: 1, unknown: 1, recoveredRuns: 0 },
+    ]);
+  });
+  it("attributes unanswered flat Codex calls with known servers or structured begin records", () => {
+    const call = {
+      type: "response_item",
+      payload: { type: "function_call", name: "mcp__my__server__read", call_id: "a" },
+    };
+    const begin = {
+      type: "event_msg",
+      payload: {
+        type: "mcp_tool_call_begin",
+        invocation: { server: "my__server", tool: "read" },
+        call_id: "a",
+      },
+    };
+    const expected = [{ server: "my__server", tool: "read", status: "unknown" }];
+    expect(sessionSteps([call], new Set(["my", "my__server"]))).toEqual(expected);
+    expect(sessionSteps([call, begin])).toEqual(expected);
+  });
+  it("uses Codex execution evidence once across call, output and completion formats", () => {
+    const event = (payload: unknown) => ({ type: "event_msg", payload });
+    const invocation = { server: "drop", tool: "publish" };
+    const steps = sessionSteps([
+      {
+        type: "response_item",
+        payload: { type: "function_call", name: "publish", namespace: "mcp__drop", call_id: "a" },
+      },
+      event({ type: "mcp_tool_call_begin", invocation, call_id: "a" }),
+      event({ type: "mcp_tool_call_end", invocation, call_id: "a", result: { Err: "private" } }),
+      {
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "a", output: "private" },
+      },
+      event({
+        type: "item_completed",
+        item: {
+          type: "McpToolCall",
+          ...invocation,
+          id: "b",
+          status: "completed",
+          result: { structuredContent: receipt },
+        },
+      }),
+    ]);
+    expect(rows(steps, { source: "codex" })).toMatchObject([
+      { attempts: 2, transportErrors: 1, recoveredRuns: 1, confirmed: 1 },
+    ]);
+  });
+});

@@ -29,9 +29,9 @@ import {
   isRecord,
 } from "@loadsheet/kit";
 import type { Day } from "@loadsheet/schema";
-import { envDir } from "./dirs.ts";
+import { envDir } from "whohosts/paths";
 import { jsonRecord, stringOf } from "./json.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import {
   count,
   instantOf,

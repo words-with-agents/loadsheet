@@ -4,7 +4,7 @@
 import { sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Grade, Item, Scope, Signal } from "@loadsheet/schema";
 import { mcpToolName } from "./claude-code-machine.ts";
-import { baseOf, dirOf, envDir, normalPath, trimSlash } from "./dirs.ts";
+import { baseOf, dirOf, envDir, normalPath, trimSlash } from "whohosts/paths";
 import { jsonObject } from "./json.ts";
 import { readManagers, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";

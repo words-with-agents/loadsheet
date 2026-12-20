@@ -2,14 +2,46 @@
 // and a box that links to it: the person opens the web view without running anything else.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Style } from "@loadsheet/core";
 import { defaultCacheDir } from "@loadsheet/kit/node";
 import type { Report } from "@loadsheet/schema";
-import { injectReport, webDir } from "./ui.ts";
+
+/**
+ * The Report as the body of `<script type="application/json" id="report">`. A name comes from the
+ * user's disk, so every `<` is escaped: no `</script` or `<!--` in it can end the element. U+2028
+ * and U+2029 are escaped too, for any reader that takes the text as JavaScript.
+ */
+const reportJson = (report: Report): string =>
+  JSON.stringify(report)
+    .replaceAll("<", String.raw`\u003c`)
+    .replaceAll("\u2028", String.raw`\u2028`)
+    .replaceAll("\u2029", String.raw`\u2029`);
+
+/** The page with the Report element before its first script, so the app finds it when it runs. */
+export const injectReport = (html: string, report: Report, route?: string): string => {
+  const initial = route === undefined ? "" : ` data-route="${encodeURIComponent(route)}"`;
+  const element = `<script type="application/json" id="report"${initial}>${reportJson(report)}</script>`;
+  const at = html.search(/<script/iu);
+  if (at !== -1) return html.slice(0, at) + element + html.slice(at);
+  const end = html.search(/<\/body/iu);
+  return end === -1 ? html + element : html.slice(0, end) + element + html.slice(end);
+};
+
+/**
+ * The web UI's folder: dist/web, where loadsheet's build copies it, or LOADSHEET_WEB_DIR. Undefined
+ * when it holds no page; one that is a link is not copied, so it is no page to put the Report into.
+ */
+export const webDir = (): string | undefined => {
+  const web = resolve(
+    process.env.LOADSHEET_WEB_DIR || fileURLToPath(new URL("./web/", import.meta.url)),
+  );
+  return lstatSync(join(web, "index.html"), { throwIfNoEntry: false })?.isFile() ? web : undefined;
+};
 
 /**
  * Writes a private snapshot in loadsheet's cache. Undefined when this build has no web UI.

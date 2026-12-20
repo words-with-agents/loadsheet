@@ -28,7 +28,7 @@ import {
   isRecord,
 } from "@loadsheet/kit";
 import type { Day, Thread } from "@loadsheet/schema";
-import { mcpToolName } from "./claude-code-machine.ts";
+import { mcpToolName } from "./claude-code-names.ts";
 import { jsonRecord } from "./json.ts";
 import {
   count,

@@ -21,6 +21,7 @@ import {
   shortName,
   totals,
 } from "../lib/report";
+import { githubUrl } from "../lib/skills";
 import { useLoadsheet } from "../lib/state";
 
 /**
@@ -79,7 +80,14 @@ provide(VIEW, {
 });
 
 const url = ref("");
-watch(slug, (s) => (url.value = `github.com/${s}`), { immediate: true });
+watch(
+  slug,
+  (s) => {
+    const parts = s.split("/");
+    url.value = githubUrl({ repo: parts.slice(0, 2).join("/"), dir: parts.slice(2).join("/") });
+  },
+  { immediate: true },
+);
 function go() {
   const s = packSlug(url.value);
   if (s) router.push(packRoute(s));

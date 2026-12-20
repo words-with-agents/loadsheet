@@ -56,8 +56,8 @@ const COMMAND_MESSAGE = "<command-message>";
 export const COMPACT_BOUNDARY = "compact_boundary";
 const COMPACT_TOKEN = quoted(COMPACT_BOUNDARY);
 const USAGE = '"usage"';
-const HEAD_BYTES = 512;
-const TAIL_BYTES = 1024;
+export const HEAD_BYTES = 512;
+export const TAIL_BYTES = 1024;
 
 /** The first index from `at` on that is not JSON whitespace. */
 const skipSpace = (bytes: Uint8Array, at: number) => {
@@ -86,7 +86,7 @@ const plainEnd = (bytes: Uint8Array, at: number) => {
 export const isToken = (bytes: Uint8Array, at: number, close: number, name: string) =>
   close - at - 1 === name.length && holdsAt(bytes, at + 1, name);
 /** A string token that is none of the names it was compared with. */
-const OTHER = "";
+export const OTHER = "";
 /** Which of `names` the plain string token from `at` to `close` is, else OTHER. */
 const tokenIn = (bytes: Uint8Array, at: number, close: number, names: readonly string[]) => {
   for (const name of names) if (isToken(bytes, at, close, name)) return name;
@@ -154,7 +154,7 @@ const readId = (bytes: Uint8Array, at: number): Head["id"] => {
  * What the top-level members at the start of a line say, read up to the first object or array
  * member, or the end of `bytes`. Anything it cannot read for sure stays undefined.
  */
-const readHead = (bytes: Uint8Array): Head => {
+export const readHead = (bytes: Uint8Array): Head => {
   const head: Head = {};
   let at = skipSpace(bytes, 0);
   if (bytes[at] !== OPEN) return head;
@@ -247,7 +247,7 @@ const lastTypeKey = (bytes: Uint8Array, from: number) => {
 };
 
 /** The top-level `type` read from a line's last bytes, when only scalar members follow it. */
-const tailType = (bytes: Uint8Array) => {
+export const tailType = (bytes: Uint8Array) => {
   for (let key = lastTypeKey(bytes, bytes.length); key !== -1; key = lastTypeKey(bytes, key - 1)) {
     const type = lastMembersType(bytes, key);
     if (type !== undefined) return type;
@@ -298,12 +298,12 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
       // An Agent call's result names the subagent it started: in its `toolUseResult` on the main
       // chain, in its text in a subagent's transcript, where a call is waiting for one.
       return (
+        state.calls === undefined &&
         line.includes(TOOL_RESULT_TOKEN) &&
         (side
           ? state.agents === undefined ||
             (!line.includes(RESUME_HINT_TOKEN) && !line.includes(ASYNC_LAUNCH_TOKEN))
           : !line.includes(AGENT_ID_TOKEN)) &&
-        state.calls === undefined &&
         !line.includes(INTERRUPTED_TOKEN) &&
         !line.includes(INTERRUPTED) &&
         !line.includes(COMMAND_MESSAGE)
@@ -311,10 +311,10 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
     }
     if (as === "assistant") {
       if (!state.tokens && !side) return false;
-      // A request is counted once, at its first line; a line with its id repeats it.
-      if (!repeats && line.includes(USAGE)) return false;
       // Every line of a turn in progress moves its end; every tool call counts.
       if (state.open !== undefined && !isEmpty(state.open)) return false;
+      // A request is counted once, at its first line; a line with its id repeats it.
+      if (!repeats && line.includes(USAGE)) return false;
       if (line.includes(API_ERROR_MESSAGE)) return false;
       return !holds(line, TOOL_USE);
     }

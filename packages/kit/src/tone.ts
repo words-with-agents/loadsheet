@@ -1,6 +1,8 @@
 // How a prompt reads, in four flags, and who wrote it. The text is read once, where the prompt is
 // parsed, and never kept.
 
+import { adapters } from "whohosts/adapters";
+
 /** What a prompt's tone says; `yelled` is true whenever `shouted` or `swore` is, or the prompt is plainly fed up. */
 export interface PromptTone {
   readonly yelled: boolean;
@@ -84,28 +86,35 @@ const shouts = (text: string): boolean => {
   return false;
 };
 
-// How T3 Code's own messages between threads and its delegates' results begin, in any session.
-const WRAPPERS = [/^\[T3 Code: the agent in /u, /^Delegated task \(/u];
-// How the briefs an agent writes to the agents it delegates to begin, and T3 Code's requests for a
-// branch name or a title. A person can type these too, so they count only in a session T3 Code drove.
-const BRIEFS = [/^Act as the [\w -]{1,40} for this task\b/u, /^You generate concise /u];
+const hosts = adapters.flatMap(({ host, sessions }) => (sessions ? [{ host, sessions }] : []));
+
+// How a host's own messages between threads and its delegates' results begin, in any session.
+const WRAPPERS = hosts.flatMap(({ sessions }) => sessions.wrappers);
+// How the briefs an agent writes to the agents it delegates to begin, and a host's requests for a
+// branch name or a title. A person can type these too, so they count only in a session a host drove.
+const BRIEFS = hosts.flatMap(({ sessions }) => sessions.briefs);
 
 /**
  * Whether an agent or a tool wrote a prompt in the user's place, so it has no tone of the user's.
- * `driven`: T3 Code started the session, so a brief may sit where the user's prompt would.
+ * `driven`: a host started the session, so a brief may sit where the user's prompt would.
  */
 export const byAgent = (text: string, driven: boolean): boolean => {
   const start = text.trimStart();
   return [...WRAPPERS, ...(driven ? BRIEFS : [])].some((pattern) => pattern.test(start));
 };
 
-/** Whether a session's `via` (Claude Code's entrypoint, Codex's originator) is T3 Code. */
-export const viaT3 = (via: string | undefined): boolean => /^t3[- ]code$/iu.test(via ?? "");
+/** Whether a session's `via` (Claude Code's entrypoint, Codex's originator) names a host that drives agents. */
+export const viaHost = (via: string | undefined): boolean => {
+  const name = (via ?? "").toLowerCase().replace(/[- ]/gu, "");
+  return hosts.some(({ host }) =>
+    [host.id, host.name].some((id) => id.toLowerCase().replace(/[- ]/gu, "") === name),
+  );
+};
 
 /**
  * What wrote a turn's first message when the user did not: `pull` a pull request's update that
- * T3 Code watches, `schedule` a scheduled task, `agent` a message from another agent's thread,
- * `relay` a message sent through T3 Code's tools, `delegate` a delegated task's result, `task` a
+ * a host watches, `schedule` a scheduled task, `agent` a message from another agent's thread,
+ * `relay` a message sent through a host's tools, `delegate` a delegated task's result, `task` a
  * background task's notification, `cancelled` background work cancelled by a restart.
  */
 export const WAKE_KINDS = [
@@ -120,22 +129,9 @@ export const WAKE_KINDS = [
 export type WakeKind = (typeof WAKE_KINDS)[number];
 
 const WAKE_PREFIXES: readonly (readonly [RegExp, WakeKind])[] = [
-  // Match T3 Code's watch wording so an ordinary request for a pull update stays a prompt.
-  [/^Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:/u, "pull"],
-  [
-    /^Pull request #\d+ \(\S+\) (?:was merged into [^\n]*|was closed without merging), so T3 Code stopped watching it\./u,
-    "pull",
-  ],
-  [/^T3 Code stopped watching pull request #\d+ \(\S+\) because /u, "pull"],
-  [/^\[T3 Code: scheduled task /u, "schedule"],
-  [/^\[T3 Code: the agent in /u, "agent"],
-  [/^\[T3 Code: this message came through T3 Code's tools/u, "relay"],
+  ...hosts.flatMap(({ sessions }) => sessions.wakes),
   [/^Delegated task node:/u, "delegate"],
   [/^<task-notification>/u, "task"],
-  [
-    /^Note: the (?:T3 server restarted|agent runtime process exited), and this background work was cancelled/u,
-    "cancelled",
-  ],
 ];
 
 /** The kind of notification a message's text starts with, by its prefix alone; undefined for any other text. */
@@ -158,7 +154,7 @@ export type PromptAuthor =
  * Who wrote a prompt, from its text alone. A notification is a wake in any session, and wins over
  * `byAgent` where both know the prefix, so a delegated task's result is not the user's in either
  * of its forms: `Delegated task node:` is a wake, `Delegated task (` an agent's.
- * `driven`: T3 Code started the session (`viaT3`), so a brief may sit where the user's prompt would.
+ * `driven`: a host started the session (`viaHost`), so a brief may sit where the user's prompt would.
  */
 export const writtenBy = (text: string, { driven }: { readonly driven: boolean }): PromptAuthor => {
   const kind = wakeKind(text);

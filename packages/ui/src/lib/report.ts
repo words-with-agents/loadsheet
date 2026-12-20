@@ -496,15 +496,7 @@ export function agentPrompt(fs: Finding[], r: Report): string {
       recommendations[index]!.push(`Same action as ${label.trimEnd()} under finding ${first + 1}.`);
   }
   return [
-    `loadsheet found ${plural(shared.size, "fix", "fixes")} in my agent setup. Walk me through them, then apply the ones I accept.`,
-    "",
-    "How to do it:",
-    "1. Group the findings below into a few questions, five at most, putting similar findings in one. Don't ask about each finding alone.",
-    "2. Put every question in one message. Give one recommendation per question and say why. List every action and its target in that recommendation, including dependent edits. Keep actions that depend on each other in the same question, and list shared actions only once.",
-    "3. I answer each with keep, skip or change. Wait for my answers. If I ask for a change, show the revised actions and wait for me to accept them.",
-    "4. Apply only what I accepted, show each change before you make it, and tell me what changed. Leave what I skipped as it is. Get approval before adding any action that was not accepted.",
-    "",
-    "A skill, pack or file that an installer manages (skills, fleetrc, a plugin) is changed in its source, or with the installer's own command, not by editing the installed copy: the installer's next update would overwrite that edit. Each fix below already says where.",
+    `Group these ${plural(shared.size, "fix", "fixes")} from loadsheet into up to five keep, skip or change questions in one message, keeping dependent edits together. For each question, give one recommendation with a reason and list every action and its target before asking for approval. If I ask for a change, show the revised actions and wait for approval. Apply only approved actions at their source.`,
     "",
     "Findings:",
     ...findings.map(

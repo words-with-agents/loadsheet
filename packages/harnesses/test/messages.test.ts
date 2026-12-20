@@ -1177,19 +1177,18 @@ describe("@loadsheet/harnesses/messages", () => {
       }
     };
     reach("index.mjs");
-    reach("locations.mjs");
     expect([...reached]).not.toContain("messages.mjs");
     for (const file of reached) {
       const source = NodeFS.readFileSync(NodePath.join(dist, file), "utf8");
       expect(source, file).not.toContain("claudeMessages");
       expect(source, file).not.toContain("codexMessages");
       expect(source, file).not.toContain("piMessages");
-      expect(source, file).not.toContain("t3Threads");
+      expect(source, file).not.toContain("hostThreads");
     }
     const entry = NodeFS.readFileSync(NodePath.join(dist, "messages.mjs"), "utf8");
     expect(entry).toContain("claudeMessages");
     expect(entry).toContain("codexMessages");
     expect(entry).toContain("piMessages");
-    expect(entry).toContain("t3Threads");
+    expect(entry).toContain("hostThreads");
   });
 });

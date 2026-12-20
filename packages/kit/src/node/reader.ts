@@ -54,7 +54,7 @@ export interface LineFormat<State, Entry> {
    */
   skip?(line: LineBytes, state: State): boolean;
   /** Records for a line `skip` and the gate kept, read from its bytes; undefined to parse it. */
-  quick?(line: LineBytes, state: State): readonly Entry[] | undefined;
+  quick?(line: LineBytes, state: State, lineIndex?: number): readonly Entry[] | undefined;
   /**
    * May mutate `state`. A throw fails the whole read (null), so catch malformed lines inside.
    * `place` is the one the read was given. The splitter supplies the zero-based line index
@@ -209,14 +209,6 @@ export async function listTranscriptFiles(
   return { files, failedPaths };
 }
 
-/** A zeroed buffer for the guard window before `position.offset`; undefined when it cannot be resumed from. */
-function guardWindow(position: ReadPosition): Buffer | undefined {
-  const { offset, guardLength } = position;
-  if (!Number.isSafeInteger(offset) || offset <= 0) return undefined;
-  if (guardLength !== Math.min(GUARD_LENGTH, offset)) return undefined;
-  return Buffer.alloc(guardLength);
-}
-
 /**
  * Tests raw line bytes for any marker. The first is searched from the line's end, where Claude
  * Code writes `"entrypoint"`, so most of its lines pass without a copy. Only a line without it
@@ -314,6 +306,15 @@ const giveBack = (window: Buffer): void => {
   if (window.length <= KEPT_WINDOW_BYTES) spareWindows.push(window);
 };
 
+/** How every read of a transcript splits, parses and collects its lines. */
+interface Splitting<State, Entry> {
+  readonly format: LineFormat<State, Entry>;
+  readonly maxLineBytes: number;
+  readonly chunkBytes: number;
+  readonly wipe: boolean;
+  readonly asParent: TranscriptParent | undefined;
+}
+
 /**
  * Splits a file's bytes into lines and parses them. Bytes are read into its window after the
  * unfinished line, which moves only when the window runs out of room.
@@ -340,24 +341,20 @@ class LineSplitter<State, Entry> {
   readonly #wipe: boolean;
   readonly #collecting: Collecting | undefined;
 
+  /** Starts at `from`, with a copy of its state and its names, or at the file's start. */
   constructor(
-    format: LineFormat<State, Entry>,
-    state: State,
-    start: number,
-    maxLineBytes: number,
-    chunkBytes: number,
-    wipe = false,
-    collecting?: Collecting,
+    { format, maxLineBytes, chunkBytes, wipe, asParent }: Splitting<State, Entry>,
+    from?: ReadPosition,
   ) {
-    this.#wipe = wipe;
-    this.#collecting = collecting;
     this.#format = format;
-    this.#state = state;
+    // The cache holds the state this format wrote at the position.
+    this.#state = structuredClone(from === undefined ? format.initial() : (from.state as State));
     this.#gate = gateOf(format);
     this.#maxLineBytes = maxLineBytes;
+    this.#wipe = wipe;
+    this.#collecting = collecting(asParent, from?.names);
     this.#window = takeWindow(WINDOW_CHUNKS * chunkBytes);
-    this.offset = start;
-    this.#base = start;
+    this.offset = this.#base = from?.offset ?? 0;
   }
 
   /** The names the complete lines gave, for a read `asParent`. */
@@ -480,7 +477,7 @@ class LineSplitter<State, Entry> {
       collecting.parent.collect(bytes.toString("utf8"), collecting.names);
     const content = this.#kept(bytes);
     if (content === undefined) return;
-    const quick = this.#format.quick?.(this.#view, this.#state);
+    const quick = this.#format.quick?.(this.#view, this.#state, this.#lineIndex);
     if (quick !== undefined) {
       for (const record of quick) this.records.push(record);
       return;
@@ -507,9 +504,6 @@ export async function readTranscript<State, Entry>(
   resumeFrom?: ReadPosition,
   options?: ReadOptions,
 ): Promise<ReadResult<Entry> | null> {
-  const maxLineBytes = options?.maxLineBytes ?? MAX_LINE_BYTES;
-  const chunkBytes = options?.chunkBytes ?? CHUNK_BYTES;
-  const wipe = options?.wipe === true;
   const parent = format.parent;
   const source = parent?.path(path);
   const context =
@@ -524,12 +518,18 @@ export async function readTranscript<State, Entry>(
     (!asParent || resumeFrom?.names !== undefined)
       ? resumeFrom
       : undefined;
-  const lines = options?.place || names ? placed(format, options?.place, names) : format;
+  const splitting: Splitting<State, Entry> = {
+    format: options?.place || names ? placed(format, options?.place, names) : format,
+    maxLineBytes: options?.maxLineBytes ?? MAX_LINE_BYTES,
+    chunkBytes: options?.chunkBytes ?? CHUNK_BYTES,
+    wipe: options?.wipe === true,
+    asParent,
+  };
   const result = path.endsWith(".jsonl.zst")
-    ? await readCompressed(path, lines, maxLineBytes, chunkBytes, wipe, asParent)
+    ? await readCompressed(path, splitting)
     : options?.sync
-      ? readPlainSync(path, lines, resume, maxLineBytes, chunkBytes, wipe, asParent)
-      : await readPlain(path, lines, resume, maxLineBytes, chunkBytes, wipe, asParent);
+      ? readPlainSync(path, splitting, resume)
+      : await readPlain(path, splitting, resume);
   if (!result || parentNamesHash === undefined) return result;
   return { ...result, position: { ...result.position, parentNamesHash } };
 }
@@ -611,35 +611,28 @@ const placed = <State, Entry>(
   initial: () => format.initial(),
   ...(format.forkState ? { forkState: (state: State) => format.forkState!(state) } : {}),
   ...(format.skip ? { skip: (line: LineBytes, state: State) => format.skip!(line, state) } : {}),
-  ...(format.quick ? { quick: (line: LineBytes, state: State) => format.quick!(line, state) } : {}),
+  ...(format.quick
+    ? {
+        quick: (line: LineBytes, state: State, lineIndex?: number) =>
+          format.quick!(line, state, lineIndex),
+      }
+    : {}),
   parse: (line, state, _place, _parentNames, lineIndex) =>
     format.parse(line, state, place, parentNames, lineIndex),
   ...(format.provisional ? { provisional: (state: State) => format.provisional!(state) } : {}),
 });
 
-/** The state to start from: the resumed position's, or the format's initial one, copied either way. */
-const startState = <State>(format: LineFormat<State, unknown>, resumeFrom?: ReadPosition): State =>
-  // The cache holds the state this format wrote at the position.
-  structuredClone(resumeFrom === undefined ? format.initial() : (resumeFrom.state as State));
-
-const plainResult = <State, Entry>(
+const resultOf = <State, Entry>(
   lines: LineSplitter<State, Entry>,
   resumed: boolean,
-  guardHash: number,
+  guard: Pick<ReadPosition, "offset" | "guardLength" | "guardHash">,
 ): ReadResult<Entry> => {
   const { tail, state, skippedTail, names } = lines.finish();
-  const { offset } = lines;
   const committed = lines.names;
   return {
     records: lines.records,
     tail,
-    position: {
-      offset,
-      guardLength: Math.min(GUARD_LENGTH, offset),
-      guardHash,
-      state,
-      ...(committed ? { names: committed } : {}),
-    },
+    position: { ...guard, state, ...(committed ? { names: committed } : {}) },
     resumed,
     skippedLines: lines.skippedLines,
     skippedTail,
@@ -647,15 +640,54 @@ const plainResult = <State, Entry>(
   };
 };
 
+/** `length` bytes into `buffer` at `offset`, from `at` in the file; answered with the bytes read. */
+type FileRead = [buffer: Buffer, offset: number, length: number, at: number];
+
+/**
+ * A `.jsonl` read, which yields each file read it needs, so blocking and awaited reads share it.
+ * It resumes from `resumeFrom` only when the bytes before its offset still hash to its guard.
+ */
+function* plainRead<State, Entry>(
+  splitting: Splitting<State, Entry>,
+  resumeFrom: ReadPosition | undefined,
+): Generator<FileRead, ReadResult<Entry> | null, number> {
+  let from: ReadPosition | undefined;
+  if (resumeFrom) {
+    const { offset, guardLength, guardHash } = resumeFrom;
+    if (
+      Number.isSafeInteger(offset) &&
+      offset > 0 &&
+      guardLength === Math.min(GUARD_LENGTH, offset)
+    ) {
+      const window = Buffer.alloc(guardLength);
+      const bytesRead = yield [window, 0, guardLength, offset - guardLength];
+      if (bytesRead === guardLength && fnv1a(window) === guardHash) from = resumeFrom;
+    }
+  }
+  const lines = new LineSplitter(splitting, from);
+  try {
+    for (let at = lines.offset; ;) {
+      const [buffer, offset, length] = lines.room(splitting.chunkBytes);
+      const bytesRead = yield [buffer, offset, length, at];
+      if (bytesRead === 0) break;
+      at += bytesRead;
+      lines.added(bytesRead);
+    }
+    const { offset } = lines;
+    const guard = Buffer.alloc(Math.min(GUARD_LENGTH, offset));
+    if (guard.length > 0) yield [guard, 0, guard.length, offset - guard.length];
+    const guardHash = guard.length > 0 ? fnv1a(guard) : 0;
+    return resultOf(lines, from !== undefined, { offset, guardLength: guard.length, guardHash });
+  } finally {
+    lines.close();
+  }
+}
+
 /** Reads with blocking calls into this thread's reused windows, so nothing yields until it returns. */
 function readPlainSync<State, Entry>(
   path: string,
-  format: LineFormat<State, Entry>,
+  splitting: Splitting<State, Entry>,
   resumeFrom: ReadPosition | undefined,
-  maxLineBytes: number,
-  chunkBytes: number,
-  wipe: boolean,
-  asParent: TranscriptParent | undefined,
 ): ReadResult<Entry> | null {
   let fd: number;
   try {
@@ -663,52 +695,24 @@ function readPlainSync<State, Entry>(
   } catch {
     return null;
   }
-  let lines: LineSplitter<State, Entry> | undefined;
+  const read = plainRead(splitting, resumeFrom);
   try {
-    const window = resumeFrom && guardWindow(resumeFrom);
-    const resumed =
-      resumeFrom !== undefined &&
-      window !== undefined &&
-      NodeFS.readSync(fd, window, 0, window.length, resumeFrom.offset - window.length) ===
-        window.length &&
-      fnv1a(window) === resumeFrom.guardHash;
-    const start = resumed ? resumeFrom.offset : 0;
-    const state = startState(format, resumed ? resumeFrom : undefined);
-    lines = new LineSplitter(
-      format,
-      state,
-      start,
-      maxLineBytes,
-      chunkBytes,
-      wipe,
-      collecting(asParent, resumed ? resumeFrom.names : undefined),
-    );
-    for (let at = start; ;) {
-      const [buffer, offset, length] = lines.room(chunkBytes);
-      const bytesRead = NodeFS.readSync(fd, buffer, offset, length, at);
-      if (bytesRead === 0) break;
-      at += bytesRead;
-      lines.added(bytesRead);
-    }
-    const guard = Buffer.alloc(Math.min(GUARD_LENGTH, lines.offset));
-    if (guard.length > 0) NodeFS.readSync(fd, guard, 0, guard.length, lines.offset - guard.length);
-    return plainResult(lines, resumed, guard.length > 0 ? fnv1a(guard) : 0);
+    let step = read.next();
+    while (!step.done) step = read.next(NodeFS.readSync(fd, ...step.value));
+    return step.value;
   } catch {
     return null;
   } finally {
-    lines?.close();
+    // A read that threw stops at its yield; returning runs its `finally`, which gives the window back.
+    read.return(null);
     NodeFS.closeSync(fd);
   }
 }
 
 async function readPlain<State, Entry>(
   path: string,
-  format: LineFormat<State, Entry>,
+  splitting: Splitting<State, Entry>,
   resumeFrom: ReadPosition | undefined,
-  maxLineBytes: number,
-  chunkBytes: number,
-  wipe: boolean,
-  asParent: TranscriptParent | undefined,
 ): Promise<ReadResult<Entry> | null> {
   let handle: NodeFSP.FileHandle;
   try {
@@ -716,40 +720,15 @@ async function readPlain<State, Entry>(
   } catch {
     return null;
   }
-  let lines: LineSplitter<State, Entry> | undefined;
+  const read = plainRead(splitting, resumeFrom);
   try {
-    const window = resumeFrom && guardWindow(resumeFrom);
-    const resumed =
-      resumeFrom !== undefined &&
-      window !== undefined &&
-      (await handle.read(window, 0, window.length, resumeFrom.offset - window.length)).bytesRead ===
-        window.length &&
-      fnv1a(window) === resumeFrom.guardHash;
-    const start = resumed ? resumeFrom.offset : 0;
-    const state = startState(format, resumed ? resumeFrom : undefined);
-    lines = new LineSplitter(
-      format,
-      state,
-      start,
-      maxLineBytes,
-      chunkBytes,
-      wipe,
-      collecting(asParent, resumed ? resumeFrom.names : undefined),
-    );
-    for (let at = start; ;) {
-      const [buffer, offset, length] = lines.room(chunkBytes);
-      const { bytesRead } = await handle.read(buffer, offset, length, at);
-      if (bytesRead === 0) break;
-      at += bytesRead;
-      lines.added(bytesRead);
-    }
-    const guard = Buffer.alloc(Math.min(GUARD_LENGTH, lines.offset));
-    if (guard.length > 0) await handle.read(guard, 0, guard.length, lines.offset - guard.length);
-    return plainResult(lines, resumed, guard.length > 0 ? fnv1a(guard) : 0);
+    let step = read.next();
+    while (!step.done) step = read.next((await handle.read(...step.value)).bytesRead);
+    return step.value;
   } catch {
     return null;
   } finally {
-    lines?.close();
+    read.return(null);
     await handle.close().catch(() => undefined);
   }
 }
@@ -757,11 +736,7 @@ async function readPlain<State, Entry>(
 /** Reads a `.jsonl.zst` file in full through its decoder; its position is never resumed from. */
 async function readCompressed<State, Entry>(
   path: string,
-  format: LineFormat<State, Entry>,
-  maxLineBytes: number,
-  chunkBytes: number,
-  wipe: boolean,
-  asParent: TranscriptParent | undefined,
+  splitting: Splitting<State, Entry>,
 ): Promise<ReadResult<Entry> | null> {
   let handle: NodeFSP.FileHandle;
   try {
@@ -771,34 +746,13 @@ async function readCompressed<State, Entry>(
   }
   let lines: LineSplitter<State, Entry> | undefined;
   try {
-    lines = new LineSplitter(
-      format,
-      startState(format),
-      0,
-      maxLineBytes,
-      chunkBytes,
-      wipe,
-      collecting(asParent, undefined),
-    );
-    const input = handle.createReadStream({ autoClose: false, highWaterMark: chunkBytes });
+    lines = new LineSplitter(splitting);
+    const input = handle.createReadStream({
+      autoClose: false,
+      highWaterMark: splitting.chunkBytes,
+    });
     for await (const chunk of zstdFrames(input)) lines.push(chunk);
-    const { tail, state, skippedTail, names } = lines.finish();
-    const committed = lines.names;
-    return {
-      records: lines.records,
-      tail,
-      position: {
-        offset: 0,
-        guardLength: 0,
-        guardHash: 0,
-        state,
-        ...(committed ? { names: committed } : {}),
-      },
-      resumed: false,
-      skippedLines: lines.skippedLines,
-      skippedTail,
-      ...(names ? { names } : {}),
-    };
+    return resultOf(lines, false, { offset: 0, guardLength: 0, guardHash: 0 });
   } catch {
     return null;
   } finally {

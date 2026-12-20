@@ -423,7 +423,7 @@ export interface UsageThreadCell {
   tokens: number;
 }
 
-/** A thread's title, as its harness or T3 Code names it. It stays on the machines that read it. */
+/** A thread's title, as its harness or the host names it. It stays on the machines that read it. */
 export interface UsageTitle {
   /** The harness id. */
   harness: string;
@@ -439,7 +439,7 @@ export interface UsagePullCell {
   day: Day;
   /** The harness of the agent that first linked them. */
   harness: string;
-  /** The app the agent ran in, such as `t3-code`. */
+  /** The app the agent ran in, such as `paseo`. */
   via: string;
   /** The repository, `owner/repo`. */
   project: string;

@@ -1,40 +1,60 @@
 ---
-title: Install and first run
-description: Run loadsheet with npx, wait for the first scan, and read the report for this machine.
-navigation.title: Install and first run
+title: Weigh one skill
+description: Create a single-skill folder and measure its context listing cost with npx loadsheet before scanning your machine.
+navigation.title: Weigh one skill
 ---
 
-loadsheet needs Node.js 22.20 or later. Run it with `npx`, so there is nothing to install:
+A pack is a skills folder or repository weighed from its files before installation.
+
+> Agent prompt: `Read https://loadsheet.dev/docs/guide and explain how loadsheet weighs a pack without running commands or editing files.`
+
+## Before you start
+
+You need Node.js `>=22.20.0` with `npx`, a POSIX shell in a new empty writable directory, default configuration and package access. Needs no login, global install, prior chat, `jq` or home edit. Running `npx` may contact npm, while a folder pack reads only its files and scans no transcripts.
+
+## 1. Create the folder
 
 ```sh
-npx loadsheet
+mkdir -p ./my-skills/footer
 ```
 
-It reads the session transcripts of every harness it knows on this machine, from the last 30 days, and prints a report. `npx loadsheet usage` looks further back, over every day the machine still has a record of. A first run reads every transcript and can take a few minutes. When a scan takes longer than 2 seconds, it prints its progress on stderr, such as `Reading Claude Code sessions: 1,200 of 6,090 files`.
+## 2. Write the skill
 
-Later runs read only what was added to each transcript since the last run. loadsheet keeps that cache in `~/.cache/loadsheet`, or `$XDG_CACHE_HOME/loadsheet` when that is set. `--no-cache` reads everything again and writes no cache.
-
-## Pick what it reads
+Write this file with a trailing newline.
 
 ```sh
-npx loadsheet claude                 # Claude Code, item by item
-npx loadsheet --days 7               # only the last 7 days
-npx loadsheet --harness claude-code  # only Claude Code's sheet
-npx loadsheet --json                 # the Report as JSON, for scripts and agents
+cat > ./my-skills/footer/SKILL.md <<'END'
+---
+name: footer
+description: Check footer links.
+---
+Check the links in the footer.
+END
 ```
 
-`--harness` takes `claude-code`, `codex`, `grok`, `copilot`, `copilot-chat`, `pi`, `opencode`, `cursor`, `gemini`, `kiro` or `windsurf`, and you can repeat it. loadsheet still reads every harness, because a fix that removes a file has to know every harness that loads it. The flag only picks which sheets the report shows.
+## 3. Weigh the pack
 
-## Exit codes
+Run from the same directory.
 
-| Code | Meaning                                                   |
-| ---- | --------------------------------------------------------- |
-| `0`  | It printed a report. Findings never change the exit code. |
-| `1`  | It could not read this machine.                           |
-| `2`  | A bad flag or a bad config file. The error says which.    |
+```sh
+npx loadsheet ./my-skills --no-cache
+```
+
+On `loadsheet@0.4.2`, the first six lines through `skill:footer` match this output.
+
+```text
+loadsheet@0.4.2: pack my-skills
+Weighed for claude-code from its files alone: a pack has no sessions, so no usage.
+
+claude-code: 1 line, ~8 tokens listed
+  tokens  listed  body  item
+       8      30    31  skill:footer
+```
+
+Running `npx loadsheet` needs no global install. The version comes from the invoked package, the row comes from `./my-skills/footer/SKILL.md`, and the harness defaults to `claude-code`. A listing is the entry a harness sends to the model for an installed skill. Column `listed` counts characters in that entry, and `tokens` estimates its token cost. Column `body` counts characters in the normalized skill body after removing matched frontmatter, loaded on invocation. Passing `--no-cache` writes no loadsheet cache or HTML snapshot and opens no browser, though `npx` may still cache the downloaded package.
 
 ## Next
 
-- [Read the report](/docs/guide/reading) explains each part of the output.
-- [Apply fixes with your agent](/docs/guide/fixes) hands the findings to Claude Code or Codex.
-- [The report as a web page](/docs/guide/web-page) shows the same report in a browser.
+- [Read your first Report](/docs/guide/reading), scan transcripts on this machine
+- [Check a pack before installing](/docs/guide/packs), weigh this folder for Codex or from GitHub
+- [Privacy](/docs/guide/privacy), review what stays local and what leaves

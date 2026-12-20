@@ -1,5 +1,5 @@
 import type { Place, TranscriptFormat } from "@loadsheet/kit";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import {
   type LineRead,
   eventMsg,

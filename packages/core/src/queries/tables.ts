@@ -98,7 +98,7 @@ export interface StorePull {
   readonly linkedAt?: number;
 }
 
-/** A session's T3 Code thread and the thread that opened it, all hashes, as a store read them. */
+/** A session's the host thread and the thread that opened it, all hashes, as a store read them. */
 export interface StoreThreadLink {
   readonly harness: string;
   readonly id: string;
@@ -291,15 +291,15 @@ export interface ThreadCompactionRow {
 }
 
 /**
- * A session's T3 Code thread and the T3 thread that opened it, in hash space: `id` is a
- * `thread_tokens.id`, `thread` the hash of the T3 thread, which every session of it shares, `title` its title, and
- * `opener` the `thread` of the thread that opened this one. Only T3 Code's own threads have one.
+ * A session's the host thread and the host thread that opened it, in hash space: `id` is a
+ * `thread_tokens.id`, `thread` the hash of the host thread, which every session of it shares, `title` its title, and
+ * `opener` the `thread` of the thread that opened this one. Only the host's own threads have one.
  */
 export interface ThreadLinkRow {
   harness: string;
   id: string;
   thread: string;
-  /** T3's title of the thread, cut to 120 characters. */
+  /** the host's title of the thread, cut to 120 characters. */
   title: string | null;
   opener: string | null;
   /** `subagent` for a delegate, `fork` for a copy of the opener's conversation, else `other`. */

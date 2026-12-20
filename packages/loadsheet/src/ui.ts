@@ -1,18 +1,20 @@
 // `loadsheet build`, `loadsheet --ui` and `loadsheet wrapped`: the Report the default command prints, put
 // into the web UI's page, written to a folder or served from memory on 127.0.0.1.
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { parseReport, type Report } from "@loadsheet/schema";
+import type { Report } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import { answer, exit, fieldsOf, messageOf, reader, usageError } from "./common.ts";
-import { tildify } from "./page.ts";
+import { createReport } from "./main.ts";
+import { injectReport, tildify, webDir } from "./page.ts";
 import { localSkills, readSkillFolder, readSkillMains, type LocalSkills } from "./skill-files.ts";
+
+/** @internal */
+export { injectReport };
 
 /**
  * The file `build` leaves in its folder: the files it wrote, so a later build replaces only those.
@@ -38,38 +40,6 @@ const buildLocation = (path: string) => {
   if (isAbsolute(fromHome) || fromHome === ".." || fromHome.startsWith(`..${sep}`)) return { path };
   const fromCwd = relative(process.cwd(), path);
   return isAbsolute(fromCwd) ? { path: fromHome, relativeTo: "home" } : { path: fromCwd };
-};
-
-/**
- * The Report as the body of `<script type="application/json" id="report">`. A name comes from the
- * user's disk, so every `<` is escaped: no `</script` or `<!--` in it can end the element. U+2028
- * and U+2029 are escaped too, for any reader that takes the text as JavaScript.
- */
-const reportJson = (report: Report): string =>
-  JSON.stringify(report)
-    .replaceAll("<", String.raw`\u003c`)
-    .replaceAll("\u2028", String.raw`\u2028`)
-    .replaceAll("\u2029", String.raw`\u2029`);
-
-/** The page with the Report element before its first script, so the app finds it when it runs. */
-export const injectReport = (html: string, report: Report, route?: string): string => {
-  const initial = route === undefined ? "" : ` data-route="${encodeURIComponent(route)}"`;
-  const element = `<script type="application/json" id="report"${initial}>${reportJson(report)}</script>`;
-  const at = html.search(/<script/iu);
-  if (at !== -1) return html.slice(0, at) + element + html.slice(at);
-  const end = html.search(/<\/body/iu);
-  return end === -1 ? html + element : html.slice(0, end) + element + html.slice(end);
-};
-
-/**
- * The web UI's folder: dist/web, where loadsheet's build copies it, or LOADSHEET_WEB_DIR. Undefined
- * when it holds no page; one that is a link is not copied, so it is no page to put the Report into.
- */
-export const webDir = (): string | undefined => {
-  const web = resolve(
-    process.env.LOADSHEET_WEB_DIR || fileURLToPath(new URL("./web/", import.meta.url)),
-  );
-  return lstatSync(join(web, "index.html"), { throwIfNoEntry: false })?.isFile() ? web : undefined;
 };
 
 /** The web UI's built files, relative to `dir`, with `/` separators. */
@@ -127,35 +97,12 @@ const parse = (argv: string[]) => {
   return { build, wrapped, ui, out, port, help, version, scan, forward };
 };
 
-/** The Report the default command prints for these flags, or its exit code when it fails. */
-const buildReport = (forward: string[]): Report => {
-  const cli = process.argv[1]!;
-  // --json goes first: after a `--` in `forward` it would be a pack, and a first word such as
-  // `fleet` would be a command.
-  const child = spawnSync(process.execPath, [...process.execArgv, cli, "--json", ...forward], {
-    stdio: ["inherit", "pipe", "inherit"],
-    maxBuffer: 1 << 30,
-    encoding: "utf8",
-  });
-  if (child.error) exit(`Cannot run loadsheet: ${child.error.message}`, 1);
-  if (child.status !== 0) {
-    // As `--json`, the child reports its failure on stdout; say it to this run's reader.
-    let error;
-    try {
-      error = fieldsOf(fieldsOf(JSON.parse(child.stdout))?.error);
-    } catch {
-      // A child that crashed printed no failure.
-    }
-    const { message, fix } = error ?? {};
-    if (typeof message === "string")
-      exit(message, child.status ?? 1, typeof fix === "string" ? fix : undefined);
-    process.exit(child.status ?? 1);
-  }
-  try {
-    return parseReport(JSON.parse(child.stdout));
-  } catch (error) {
-    exit(`loadsheet printed no Report: ${messageOf(error)}`, 1);
-  }
+/** The Report the default command builds for these flags, in-process. */
+const buildReport = (forward: string[]): Promise<Report> => {
+  const note = (message: string) => {
+    process.stderr.write(`${message}\n`);
+  };
+  return createReport(forward, { log: note, warn: note });
 };
 
 /**
@@ -411,7 +358,7 @@ export async function run(argv: string[]): Promise<void> {
   if (web === undefined)
     exit("This build of loadsheet has no web UI, so it cannot run build or --ui.", 1);
 
-  const report = buildReport(forward);
+  const report = await buildReport(forward);
   const html = injectReport(readFileSync(join(web, "index.html"), "utf8"), report);
   if (build) {
     const dir = out ?? "loadsheet-report";

@@ -14,16 +14,20 @@ import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts"
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
-import { trimSlash } from "./dirs.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations, trimSlash } from "whohosts/paths";
 import { filesKey, isAbsolute, normalPath } from "./path.ts";
 import { promptScan } from "./prompt-scan.ts";
-import { frontmatterOf, readSkillMd, SKILL_NAME } from "./skill-md.ts";
+import {
+  claudeConfigDir,
+  claudeRoots,
+  claudeSessionId,
+  mcpToolName,
+  SKILL_NAME,
+} from "./claude-code-names.ts";
+import { frontmatterOf, readSkillMd } from "./skill-md.ts";
+export { claudeConfigDir, claudeRoots, claudeSessionId, mcpToolName };
 
 const HARNESS = "claude-code";
-
-/** Claude Code's config directory: `CLAUDE_CONFIG_DIR` when set, else `~/.claude`. */
-export const claudeConfigDir = (place: Place): string => agentLocations(HARNESS, place).home;
 
 /** The settings of the project loadsheet runs in, which can turn its auto memory off. */
 const projectSettingsPaths = ({ cwd, gitWorktree, gitMainWorktree, home }: Place) => {
@@ -59,7 +63,6 @@ const currentMemoryFolder = ({ cwd, gitMainWorktree, gitWorktree, env }: Place) 
 
 export const claudeSources = (place: Place): string[] => {
   const at = agentLocations(HARNESS, place);
-  const config = at.home;
   return [
     at.instructions!.file,
     ...at.rules!,
@@ -70,27 +73,11 @@ export const claudeSources = (place: Place): string[] => {
     `${at.home}/plugins/installed_plugins.json`,
     `${at.home}/plugins/cache`,
     // Each project's auto memory folder, a `*` that kit expands to every project.
-    `${config}/projects/*/memory`,
+    ...at.memory!.dirs,
     ...projectSettingsPaths(place),
     ...at.mcp!.files,
     skillsLockPath(trimSlash(place.home), place.env),
   ];
-};
-
-export const claudeRoots = (place: Place): string[] => [`${claudeConfigDir(place)}/projects`];
-
-/**
- * A transcript's id under the roots, for the stores that keep copies of it: a main session's file
- * is `projects/<folder>/<session id>.jsonl`, named by its session id, and a subagent's is any file
- * under `<session id>/subagents/`, named `<session id>/subagents/<rest of its path>`, as T3 Code's
- * usage cache keeps each file apart.
- */
-export const claudeSessionId = (path: string): string | undefined => {
-  const subagent = /(?:^|\/)([^/]+\/subagents\/.+\.jsonl)$/u.exec(path);
-  if (subagent) return subagent[1];
-  const name = path.split("/").pop();
-  if (!name?.endsWith(".jsonl")) return undefined;
-  return name.slice(0, -".jsonl".length) || undefined;
 };
 
 // The config directory's own files; a plugin has none of these at its root.
@@ -114,14 +101,6 @@ const readJson = async (files: Files, path: string): Promise<Record<string, unkn
   // A settings file that is not JSON sets nothing.
   return jsonObject(await files.text(path));
 };
-
-/** A name loadsheet will put in an id: no spaces, markup, quotes, path separators or invisible characters. */
-export const NAME = /^[^\s<>"'`/\\\p{C}]{1,128}$/u;
-
-/** The name Claude Code gives an MCP server in its tool names: anything but `[A-Za-z0-9_-]` becomes `_`. */
-export const mcpToolName = (name: string) => name.replace(/[^A-Za-z0-9_-]/gu, "_");
-/** A server's name as a tool name carries it. */
-export const MCP_NAME = /^[A-Za-z0-9_-]{1,128}$/u;
 
 /** A server's config without the values that carry secrets, so its digest says when it changed. */
 const mcpDigest = (server: unknown) => {

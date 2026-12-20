@@ -1,46 +1,50 @@
 ---
-title: Weigh a skill pack
-description: See what a skill pack would add to every session before you install it, from a folder or a GitHub URL.
-navigation.order: 4
+title: Check a pack before installing
+description: Compare a skill pack for another harness, weigh a local directory or public GitHub repository and check pack limits.
+navigation.order: 5
 ---
 
-A skill pack is a folder or repository of skills. Before you install one, loadsheet can tell you what it would add to every session of your agent.
+A local folder pack weighs files on disk without scanning sessions or contacting GitHub. Packs default to `claude-code` and accept one `--harness` override. Passing multiple `--harness` flags fails because a pack is weighed for one harness.
 
-## From the command line
+## Compare a local folder for Codex
 
-Give loadsheet a folder or a GitHub URL:
+Reuse `./my-skills` from [Weigh one skill](/docs/guide) to weigh it for Codex. Running `npx` may contact npm. Without `--no-cache`, this also saves a cached HTML snapshot and opens it in a local non-SSH terminal unless `--no-open` is set ([Privacy](/docs/guide/privacy)).
 
 ```sh
-npx loadsheet ./my-skills
+npx loadsheet ./my-skills --harness codex
+```
+
+```text
+loadsheet@0.4.2: pack my-skills
+Weighed for codex from its files alone: a pack has no sessions, so no usage.
+
+codex: 1 line, ~14 tokens listed
+  tokens  listed  body  item
+      14      57    31  skill:footer
+```
+
+Pack text uses the full renderer and still limits the table to the heaviest lines. Packs have no sessions or usage, so only non-usage rules such as `expensive-description` run. Pack fixes target files relative to the pack folder. Machine-and-fleet flags (`--fleet`, `--scan`, `--timeout` and `--github`) fail with an error naming the flag.
+
+Prefix any folder named after a command or harness with `./`, such as `./build` or `./usage`. The word `fleet` is not dispatched as a command, though `./fleet` works too. Clone private or non-GitHub sources locally and run `npx loadsheet ./my-skills`.
+
+## Weigh a public GitHub repository
+
+GitHub URLs fetch a public repository archive without git. Missing or private repositories and unknown refs fail with a not-found or private error.
+
+```sh
 npx loadsheet https://github.com/mattpocock/skills
+npx loadsheet https://github.com/mattpocock/skills --harness codex
 npx loadsheet https://github.com/anthropics/skills/tree/main/skills
 ```
 
-A URL is `https://github.com/<owner>/<repo>`, with `/tree/<ref>/<folder>` to read one branch, tag or folder. loadsheet downloads the repository as an archive, with no git. A folder named `fleet` or `build` has to be written `./fleet` or `./build`, since those words are commands.
+Use `https://github.com/<owner>/<repo>`, optionally followed by `/tree/<ref>` or `/tree/<ref>/<folder>`.
 
-```txt
-loadsheet@0.1.0: pack https://github.com/mattpocock/skills
-Weighed for claude-code from its files alone: a pack has no sessions, so no usage.
+## Check a pack on loadsheet.dev
 
-claude-code: 39 lines, ~886 tokens listed; the 10 heaviest
-  tokens  listed   body  item
-     113     451  6,230  skill:mattpocock-skills:code-review
-```
+Paste a GitHub URL or `owner/repo` on [loadsheet.dev](https://loadsheet.dev). The site uses skills CLI discovery code to show descriptions and token estimates. Its resolver takes no token, reads public GitHub repositories only and does not persist repositories, though it permits `300` seconds of public caching.
 
-`tokens` is what the skill's listing entry adds to every session. `listed` is the characters of that entry and `body` the characters of the whole `SKILL.md`, which loads only when the skill runs.
+## Next
 
-A pack has no sessions, so the rules that judge use do not run on it. The rules that judge size do, such as `expensive-description`. Its fixes point at the pack's own files, relative to its folder.
-
-## For another harness
-
-loadsheet weighs a pack for Claude Code unless you name one harness:
-
-```sh
-npx loadsheet https://github.com/mattpocock/skills --harness codex
-```
-
-## On loadsheet.dev
-
-Paste a GitHub URL or `owner/repo` on the loadsheet.dev home page. The site downloads the public repository, finds its skills with the same code as `npx skills add`, and shows each skill with its description and tokens. It reads public repositories only and keeps nothing.
-
-For a private repository or a source outside GitHub, clone it and run `npx loadsheet <folder>` on your machine.
+- [Weigh one skill](/docs/guide), create `./my-skills`
+- [Rules](/docs/reference/rules), pack rules
+- [Privacy](/docs/guide/privacy), GitHub traffic

@@ -35,7 +35,7 @@ import {
   userKey,
   type FoundSkill,
 } from "./inventory.ts";
-import { agentLocations } from "./locations.ts";
+import { agentLocations } from "whohosts/paths";
 import { skillsLockPath } from "./managed.ts";
 import { opencodeDb } from "./opencode-db.ts";
 import { packInventory } from "./pack.ts";

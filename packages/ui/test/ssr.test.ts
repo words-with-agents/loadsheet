@@ -3,6 +3,7 @@ import { createSSRApp, h } from "vue";
 import { RouterView, createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it } from "vite-plus/test";
+import { packSlug } from "../src/lib/report";
 import { firstSentence } from "../src/lib/context";
 import {
   Fixes,
@@ -370,6 +371,16 @@ describe("the views on a server", () => {
     expect(id).toBeTruthy();
     expect(html).toContain(`id="${id}" hidden>A token is a small piece of text`);
   });
+
+  it.each(["mattpocock/skills", "cursor/plugins/pstack", "acme/tools/plugins/review"])(
+    "keeps %s when the pack form is submitted unchanged",
+    async (slug) => {
+      const html = await render(`/pack/${slug}`);
+      const input = html.match(/<input[^>]*aria-label="Skill pack on GitHub"[^>]*>/)?.[0];
+      const value = input?.match(/value="([^"]+)"/)?.[1];
+      expect(packSlug(value!)).toBe(slug);
+    },
+  );
 
   it("render a pack a host passes in, each skill with its description", async () => {
     const pack = bundledPacks["mattpocock/skills"]!;

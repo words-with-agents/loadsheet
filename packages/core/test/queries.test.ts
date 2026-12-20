@@ -388,6 +388,25 @@ describe("thread queries", () => {
     ]);
   });
 
+  it.each([
+    { count: 2, total: 101, shares: [51, 50], requests: [1, 0] },
+    { count: 3, total: 100, shares: [34, 33, 33], requests: [1, 0, 0] },
+  ])(
+    "spend-after-pull keeps totals across $count pulls linked together",
+    ({ count, total, shares, requests }) => {
+      const run = { ...threadTables.runs[0]!, first: t0, last: t0, tokens: total, requests: 1 };
+      const linked = { ...pull, thread: "t1", state: "open", linkedAt: t0 };
+      const answer = findQuery("spend-after-pull")!.run(
+        { ...threadTables, runs: [run], pulls: Array.from({ length: count }, () => linked) },
+        {},
+      );
+      expect(answer.sections[0]!.rows[0]).toMatchObject({ tokens: total });
+      const rows = answer.sections[1]!.rows;
+      expect(rows.map((row) => row.tokens)).toEqual(shares);
+      expect(rows.map((row) => row.requests)).toEqual(requests);
+    },
+  );
+
   it("ruleUsage carries what subagent-cost, wakes and spend-after-pull count, as Scan cells", () => {
     const parts = ruleUsage(
       [threadPart],
@@ -722,6 +741,32 @@ describe("one thread's stats", () => {
         requests: 2,
       },
     ]);
+    const single = threadStats(
+      {
+        ...linked,
+        threadLinks: linked.threadLinks.filter((link) => link.thread !== "t3-b"),
+        titles: [{ harness: "claude-code", id: "cccccccccccccccc", title: "Another harness" }],
+      },
+      { harness: "claude-code", id: "aaaaaaaaaaaaaaaa" },
+    );
+    expect(single.delegates).toEqual([stats.delegates[0]]);
+    // A second session on the same delegate can have the first title in the transcripts.
+    const resumed = threadStats(
+      {
+        ...linked,
+        threadLinks: linked.threadLinks.map((link) =>
+          link.thread === "t3-e" ? { ...link, thread: "t3-c", relation: "subagent" } : link,
+        ),
+        titles: [
+          { harness: "codex", id: "eeeeeeeeeeeeeeee", title: "Another harness" },
+          { harness: "claude-code", id: "eeeeeeeeeeeeeeee", title: "First title" },
+          { harness: "codex", id: "cccccccccccccccc", title: "Primary session" },
+          ...linked.titles,
+        ],
+      },
+      { harness: "claude-code", id: "aaaaaaaaaaaaaaaa" },
+    );
+    expect(resumed.delegates[0]).toMatchObject({ id: "cccccccccccccccc", title: "First title" });
     const delegated = stats.delegates.reduce((sum, each) => sum + each.usd, 0);
     expect(delegated).toBeGreaterThan(0);
     expect(stats.usdWithDelegates).toBeCloseTo(stats.totals.usd + delegated);

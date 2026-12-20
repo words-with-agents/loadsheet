@@ -5,14 +5,13 @@ import {
   lengthsPassed,
   promptTone,
   toolName,
-  viaT3,
+  viaHost,
   writtenBy,
   type Fact,
 } from "@loadsheet/kit";
 import type { Day, Id, Thread } from "@loadsheet/schema";
-import { NAME } from "../claude-code-machine.ts";
+import { NAME, SKILL_NAME } from "../claude-code-names.ts";
 import { stringList } from "../json.ts";
-import { SKILL_NAME } from "../skill-md.ts";
 import { toneCounts } from "../transcript-usage.ts";
 import type { ClaudeState, OpenTurn } from "../claude-code-transcripts.ts";
 import { agentType, openedAgents, toolResults, unlistedCall, usageTokens } from "./agents.ts";
@@ -218,7 +217,7 @@ export const readUser = (read: LineRead) => {
   const result = isRecord(record.toolUseResult) ? record.toolUseResult : undefined;
   // Who wrote the line's text; of a turn a harness's notification started, only the kind is
   // kept, never its text.
-  const author = text === undefined ? undefined : writtenBy(text, { driven: viaT3(via) });
+  const author = text === undefined ? undefined : writtenBy(text, { driven: viaHost(via) });
   const wake =
     thread === "main" && !expansion && result === undefined && author?.by === "wake"
       ? author.kind

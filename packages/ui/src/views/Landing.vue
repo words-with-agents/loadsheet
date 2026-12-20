@@ -22,7 +22,7 @@ import {
 } from "../lib/report";
 
 const PROMPT =
-  "Run `npx loadsheet --json` and read the report. Tell me which skills, instruction files and MCP servers cost the most context and which never get used. Don't change anything until I pick the fixes.";
+  "Run `npx loadsheet --json` and show me what uses the most context and what goes unused. Wait for my approval before making changes.";
 const at = ref("humans");
 
 const router = useRouter();

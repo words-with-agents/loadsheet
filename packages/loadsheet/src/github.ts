@@ -1,15 +1,16 @@
 // `--github`: asks GitHub, through the GitHub CLI, for the state, dates and commits of the pull
-// requests T3 Code's agents opened, and keeps the answers in `github-pulls.json` in loadsheet's
-// cache folder, which T3's pull-request store reads. Only `owner/repo#number` goes to GitHub, and
+// requests the hosts' agents opened, and keeps the answers in `github-pulls.json` in loadsheet's
+// cache folder, which the hosts' pull-request stores read. Only `owner/repo#number` goes to GitHub, and
 // only for pull requests not asked about yet, or still open when last asked more than an hour ago.
 import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   githubPullsPath,
-  PULL_KEYS_QUERY,
+  hostAdapters,
   type GithubGone,
   type GithubPull,
+  type HostAdapter,
 } from "@loadsheet/harnesses";
 import type { Place } from "@loadsheet/kit";
 import { querySqlite } from "@loadsheet/kit/node";
@@ -44,8 +45,8 @@ interface Cache {
 interface PullKey {
   readonly repo: string;
   readonly number: number;
-  /** T3's last state of it, and when T3 saw that, to tell when GitHub's kept answer is older. */
-  readonly t3?: { readonly state: string; readonly syncedAt: string };
+  /** The host's last state of it, and when it saw that, to tell when GitHub's kept answer is older. */
+  readonly host?: { readonly state: string; readonly syncedAt: string };
 }
 
 /** What one refresh did, for its line on stderr. */
@@ -90,15 +91,15 @@ const writeCache = async (path: string, cache: Cache) => {
 
 /**
  * Whether a pull request needs asking about at `now`: never asked, open an hour ago, gone a week
- * ago, or seen by T3 in another state since GitHub was asked.
+ * ago, or seen by the host in another state since GitHub was asked.
  * @internal
  */
-export const stale = (kept: Kept | undefined, now: number, t3?: PullKey["t3"]): boolean => {
+export const stale = (kept: Kept | undefined, now: number, host?: PullKey["host"]): boolean => {
   if (!kept) return true;
   const age = now - Date.parse(kept.checkedAt);
   if (!Number.isFinite(age)) return true;
   if ("gone" in kept) return age > GONE_MS;
-  if (t3 && t3.state !== kept.state && Date.parse(t3.syncedAt) > Date.parse(kept.checkedAt)) {
+  if (host && host.state !== kept.state && Date.parse(host.syncedAt) > Date.parse(kept.checkedAt)) {
     return true;
   }
   return kept.state === "open" && age > HOUR_MS;
@@ -283,7 +284,7 @@ export const refreshPulls = async (
         .filter((pull) => REPOSITORY.test(pull.repo) && Number.isInteger(pull.number))
         .map((pull) => [keyOf(pull), pull]),
     ).values(),
-  ].filter((pull) => stale(cache.pulls[keyOf(pull)], start, pull.t3));
+  ].filter((pull) => stale(cache.pulls[keyOf(pull)], start, pull.host));
   const batches: PullKey[][] = [];
   for (let index = 0; index < wanted.length; index += BATCH)
     batches.push(wanted.slice(index, index + BATCH));
@@ -370,9 +371,14 @@ export const refreshPulls = async (
   };
 };
 
-/** The GitHub pull requests T3 Code's agents opened on this machine; none when it has no database. */
-const t3PullKeys = async (place: Place): Promise<PullKey[]> => {
-  const rows = await querySqlite(`${place.home}/.t3/userdata/statev2.sqlite`, PULL_KEYS_QUERY, {});
+/** The GitHub pull requests the hosts' agents opened on this machine; none for a host with no database. */
+const hostPullKeys = async (place: Place): Promise<PullKey[]> =>
+  (await Promise.all(hostAdapters.map((adapter) => pullKeysOf(adapter, place)))).flat();
+
+const pullKeysOf = async (adapter: HostAdapter, place: Place): Promise<PullKey[]> => {
+  const stateDb = adapter.paths(place.home).stateDb;
+  if (stateDb === undefined) return [];
+  const rows = await querySqlite(stateDb, adapter.sessions.queries.pullKeys, {});
   if (typeof rows === "string") return [];
   return rows.flatMap((row) =>
     typeof row.repo === "string" &&
@@ -382,7 +388,7 @@ const t3PullKeys = async (place: Place): Promise<PullKey[]> => {
             repo: row.repo,
             number: Number(row.number),
             ...(typeof row.state === "string" && typeof row.synced === "string"
-              ? { t3: { state: row.state, syncedAt: row.synced } }
+              ? { host: { state: row.state, syncedAt: row.synced } }
               : {}),
           },
         ]
@@ -391,7 +397,7 @@ const t3PullKeys = async (place: Place): Promise<PullKey[]> => {
 };
 
 /**
- * `--github` for this machine: lists T3's pull requests, asks GitHub, and says how it went on
+ * `--github` for this machine: lists the hosts' pull requests, asks GitHub, and says how it went on
  * `write`, with a progress line when `tty`.
  */
 export const githubRefresh = async (
@@ -399,9 +405,9 @@ export const githubRefresh = async (
   write: (text: string) => void,
   tty: boolean,
 ): Promise<void> => {
-  const keys = await t3PullKeys(place);
+  const keys = await hostPullKeys(place);
   if (!keys.length) {
-    write("--github: T3 Code lists no pull request on this machine\n");
+    write("--github: no host lists a pull request on this machine\n");
     return;
   }
   const result = await refreshPulls(

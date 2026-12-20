@@ -1,12 +1,14 @@
 /**
  * What loadsheet reads from Codex's `config.toml`: table names and their `enabled` switch, the
- * selectors of `[[skills.config]]` entries, and two whole-number top-level keys; nothing else.
+ * selectors of `[[skills.config]]` entries, and whole-number top-level keys; nothing else.
  */
 export interface CodexConfig {
   /** `project_doc_max_bytes`: the most bytes of AGENTS.md Codex reads; absent when unset. */
   readonly projectDocMaxBytes?: number;
   /** `model_auto_compact_token_limit`: the tokens at which Codex compacts on its own; absent when unset. */
   readonly autoCompactTokenLimit?: number;
+  readonly modelContextWindow?: number;
+  readonly toolOutputTokenLimit?: number;
   /** MCP server name to whether it is enabled. */
   readonly mcpServers: ReadonlyMap<string, boolean>;
   /** Plugin id (`plugin@marketplace`) to whether it is enabled. */
@@ -113,7 +115,7 @@ const KEY_VALUE =
 const BOOLEAN = /^(true|false)\s*(?:#.*)?$/u;
 /** A top-level key Codex takes a whole number for, and its decimal value, `_` separators and all. */
 const TOP_NUMBER =
-  /^\s*(project_doc_max_bytes|model_auto_compact_token_limit)\s*=\s*\+?(\d(?:_?\d){0,15})\s*(?:#.*)?$/u;
+  /^\s*(project_doc_max_bytes|model_auto_compact_token_limit|model_context_window|tool_output_token_limit)\s*=\s*\+?(\d(?:_?\d){0,15})\s*(?:#.*)?$/u;
 /** A string, a comment or an array's closing bracket, in the text of a string array. */
 const ARRAY_TOKEN = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(#)[^\n]*|(\])/gu;
 
@@ -269,12 +271,16 @@ export const readCodexConfig = (source: string): CodexConfig => {
     ];
   });
   const projectDocMaxBytes = numbers.get("project_doc_max_bytes");
+  const modelContextWindow = numbers.get("model_context_window");
+  const toolOutputTokenLimit = numbers.get("tool_output_token_limit");
   const autoCompactTokenLimit = numbers.get("model_auto_compact_token_limit");
   return {
     mcpServers,
     plugins,
     skills,
     ...(projectDocMaxBytes === undefined ? {} : { projectDocMaxBytes }),
+    ...(modelContextWindow === undefined ? {} : { modelContextWindow }),
+    ...(toolOutputTokenLimit === undefined ? {} : { toolOutputTokenLimit }),
     ...(autoCompactTokenLimit === undefined ? {} : { autoCompactTokenLimit }),
   };
 };

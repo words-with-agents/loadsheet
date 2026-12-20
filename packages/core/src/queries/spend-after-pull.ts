@@ -13,6 +13,10 @@ export interface PullSpend {
 
 const threadKey = (harness: string, id: string) => `${harness} ${id}`;
 
+/** The first pulls take one extra each until the remainder is spent. */
+const split = (total: number, count: number, index: number) =>
+  Math.floor(total / count) + (index < total % count ? 1 : 0);
+
 /** The share of a run from `first` to `last` inside `[from, to)`: by its time, or all or nothing for one instant. */
 const shareIn = (first: number, last: number, from: number, to: number) => {
   if (last <= first) return first >= from && first < to ? 1 : 0;
@@ -82,11 +86,13 @@ export const pullSpends = (
         last = Math.max(last, Math.min(row.last, end));
       }
       const shared = pulls.filter((pull) => pull.linkedAt === at);
-      for (const pull of shared) {
+      const totalTokens = Math.round(tokens);
+      const totalRequests = Math.round(requests);
+      for (const [position, pull] of shared.entries()) {
         spends.push({
           pull,
-          tokens: Math.round(tokens / shared.length),
-          requests: Math.round(requests / shared.length),
+          tokens: split(totalTokens, shared.length, position),
+          requests: split(totalRequests, shared.length, position),
           runs: counted,
           seconds: last - at,
         });
@@ -195,7 +201,7 @@ export const spendAfterPull = defineQuery({
         "Counted: the thread's runs, main and subagent, between the link and the user's next prompt in the thread or its next pull request's link. A wake is no prompt.",
         "A thread from a harness that records no prompt times is left out rather than charged for turns the user may have started; the last coverage line counts them.",
         `A run spanning a link counts in proportion to its time after it: ${Math.round(spanning).toLocaleString("en-US")} tokens were in such runs.`,
-        "Pull requests come from T3 Code's database; one whose thread T3 keeps no provider thread for, or whose transcript is gone or out of range, joins to no runs.",
+        "Pull requests come from the host's database; one whose thread the host keeps no provider thread for, or whose transcript is gone or out of range, joins to no runs.",
       ],
     };
   },

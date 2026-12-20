@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/kit",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Transcript reader, scan fold and the test kit for writing harness adapters.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
@@ -29,7 +29,8 @@
     "prepack": "pnpm --filter @loadsheet/kit... build"
   },
   "dependencies": {
-    "@loadsheet/schema": "workspace:*"
+    "@loadsheet/schema": "workspace:*",
+    "whohosts": "catalog:"
   },
   "devDependencies": {
     "@loadsheet/fixtures": "workspace:*"

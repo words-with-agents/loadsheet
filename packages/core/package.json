@@ -1,6 +1,6 @@
 {
   "name": "@loadsheet/core",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Turns Scans into a weighed sheet, findings and a Report; runs in Node and the browser.",
   "homepage": "https://loadsheet.dev",
   "license": "MIT",
@@ -28,7 +28,8 @@
     "prepack": "pnpm --filter @loadsheet/core... build"
   },
   "dependencies": {
-    "@loadsheet/schema": "workspace:*"
+    "@loadsheet/schema": "workspace:*",
+    "whohosts": "catalog:"
   },
   "engines": {
     "node": ">=22.20.0"
