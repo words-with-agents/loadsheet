@@ -3,7 +3,7 @@
 import { compare, fit, pad } from "../common.ts";
 import { tokens as tokenText } from "../usage-view.ts";
 import type { QueryAnswer, QueryRow } from "./query.ts";
-import type { QueryTables, ThreadTokenRow } from "./tables.ts";
+import type { QueryTables, ThreadLinkRow, ThreadTokenRow } from "./tables.ts";
 
 /** Subagents and tools `usage thread` lists before "n more", and with `--full`, all. */
 const TOP_SUBAGENTS = 10;
@@ -148,17 +148,19 @@ const delegatesOf = (
     (link) => link.harness === thread.harness && link.id === thread.id,
   );
   if (!own) return [];
-  const byThread = groupBy(tables.threadLinks, (link) => link.thread);
   const children = groupBy(
     tables.threadLinks.filter((link) => link.opener !== null && link.relation === "subagent"),
     (link) => link.opener!,
   );
+  if (!children.has(own.thread)) return [];
+  const byThread = groupBy(tables.threadLinks, (link) => link.thread);
   const bySession = groupBy(tables.threadTokens, (row) => keyOf(row.harness, row.id));
   const byAgent = groupBy(
     tables.threadTokens.filter((row) => row.agent !== null),
     (row) => keyOf(row.harness, row.agent!),
   );
   const delegates: Delegate[] = [];
+  const targets: { link: ThreadLinkRow; delegate: Delegate }[] = [];
   const seen = new Set([own.thread]);
   let level = [own.thread];
   for (let depth = 1; level.length > 0; depth += 1) {
@@ -181,24 +183,35 @@ const delegatesOf = (
         if (!primary) continue;
         const rows = [...new Set(matching.flatMap((match) => match.rows))];
         for (const row of rows) countedRows.add(row);
-        delegates.push({
+        const delegate: Delegate = {
           harness: primary.link.harness,
           id: primary.link.id,
           idKind: primary.idKind,
-          title:
-            tables.titles.find((title) =>
-              matching.some(({ link }) => link.harness === title.harness && link.id === title.id),
-            )?.title ??
-            links.find((link) => link.title !== null)?.title ??
-            null,
+          title: links.find((link) => link.title !== null)?.title ?? null,
           relation: "subagent",
           depth,
           models: [...new Set(rows.map((row) => row.model))].sort(),
           ...sumRows(rows),
-        });
+        };
+        delegates.push(delegate);
+        for (const { link } of matching) targets.push({ link, delegate });
       }
     }
     level = next;
+  }
+  if (targets.length === 0) return [];
+  const byId = groupBy(targets, ({ link }) => link.id);
+  // The first transcript title across all matching sessions wins over the host's title.
+  const titled = new Set<Delegate>();
+  for (const { id, harness, title } of tables.titles) {
+    const matches = byId.get(id);
+    if (!matches) continue;
+    for (const { link, delegate } of matches) {
+      if (link.harness !== harness || titled.has(delegate)) continue;
+      delegate.title = title;
+      titled.add(delegate);
+    }
+    if (titled.size === delegates.length) break;
   }
   return delegates.sort((a, b) => a.depth - b.depth || b.usd - a.usd || compare(a.id, b.id));
 };
