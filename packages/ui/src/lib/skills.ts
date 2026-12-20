@@ -114,7 +114,7 @@ export const md = (s: string) =>
     .replace(/`([^`]+)`/g, "<code>$1</code>");
 
 const inPack = (p: SkillPack, path: string) => (p.dir ? `${p.dir}/${path}` : path);
-export const githubUrl = (p: SkillPack) =>
+export const githubUrl = (p: Pick<SkillPack, "repo" | "dir">) =>
   `https://github.com/${p.repo}${p.dir ? `/tree/HEAD/${p.dir}` : ""}`;
 /** A file at the commit the pack was measured at. */
 const blobUrl = (p: SkillPack, path: string) =>
