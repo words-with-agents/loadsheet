@@ -13,6 +13,10 @@ export interface PullSpend {
 
 const threadKey = (harness: string, id: string) => `${harness} ${id}`;
 
+/** The first pulls take one extra each until the remainder is spent. */
+const split = (total: number, count: number, index: number) =>
+  Math.floor(total / count) + (index < total % count ? 1 : 0);
+
 /** The share of a run from `first` to `last` inside `[from, to)`: by its time, or all or nothing for one instant. */
 const shareIn = (first: number, last: number, from: number, to: number) => {
   if (last <= first) return first >= from && first < to ? 1 : 0;
@@ -82,11 +86,13 @@ export const pullSpends = (
         last = Math.max(last, Math.min(row.last, end));
       }
       const shared = pulls.filter((pull) => pull.linkedAt === at);
-      for (const pull of shared) {
+      const totalTokens = Math.round(tokens);
+      const totalRequests = Math.round(requests);
+      for (const [position, pull] of shared.entries()) {
         spends.push({
           pull,
-          tokens: Math.round(tokens / shared.length),
-          requests: Math.round(requests / shared.length),
+          tokens: split(totalTokens, shared.length, position),
+          requests: split(totalRequests, shared.length, position),
           runs: counted,
           seconds: last - at,
         });

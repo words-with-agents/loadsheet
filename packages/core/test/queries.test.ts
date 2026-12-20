@@ -388,6 +388,25 @@ describe("thread queries", () => {
     ]);
   });
 
+  it.each([
+    { count: 2, total: 101, shares: [51, 50], requests: [1, 0] },
+    { count: 3, total: 100, shares: [34, 33, 33], requests: [1, 0, 0] },
+  ])(
+    "spend-after-pull keeps totals across $count pulls linked together",
+    ({ count, total, shares, requests }) => {
+      const run = { ...threadTables.runs[0]!, first: t0, last: t0, tokens: total, requests: 1 };
+      const linked = { ...pull, thread: "t1", state: "open", linkedAt: t0 };
+      const answer = findQuery("spend-after-pull")!.run(
+        { ...threadTables, runs: [run], pulls: Array.from({ length: count }, () => linked) },
+        {},
+      );
+      expect(answer.sections[0]!.rows[0]).toMatchObject({ tokens: total });
+      const rows = answer.sections[1]!.rows;
+      expect(rows.map((row) => row.tokens)).toEqual(shares);
+      expect(rows.map((row) => row.requests)).toEqual(requests);
+    },
+  );
+
   it("ruleUsage carries what subagent-cost, wakes and spend-after-pull count, as Scan cells", () => {
     const parts = ruleUsage(
       [threadPart],
