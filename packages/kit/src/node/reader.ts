@@ -1,8 +1,8 @@
-// Ported from the host's apps/server/src/usage/usageTranscriptReader.ts
+// Ported from vite-hub/t3code apps/server/src/usage/usageTranscriptReader.ts
 //
 // MIT License
 //
-// Copyright (c) 2026 the host Tools Inc.
+// Copyright (c) 2026 T3 Tools Inc.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
