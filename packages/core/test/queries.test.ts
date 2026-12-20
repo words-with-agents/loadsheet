@@ -730,6 +730,23 @@ describe("one thread's stats", () => {
         requests: 2,
       },
     ]);
+    // A second session on the same delegate can have the first title in the transcripts.
+    const resumed = threadStats(
+      {
+        ...linked,
+        threadLinks: linked.threadLinks.map((link) =>
+          link.thread === "t3-e" ? { ...link, thread: "t3-c", relation: "subagent" } : link,
+        ),
+        titles: [
+          { harness: "codex", id: "eeeeeeeeeeeeeeee", title: "Another harness" },
+          { harness: "claude-code", id: "eeeeeeeeeeeeeeee", title: "First title" },
+          { harness: "codex", id: "cccccccccccccccc", title: "Primary session" },
+          ...linked.titles,
+        ],
+      },
+      { harness: "claude-code", id: "aaaaaaaaaaaaaaaa" },
+    );
+    expect(resumed.delegates[0]).toMatchObject({ id: "cccccccccccccccc", title: "First title" });
     const delegated = stats.delegates.reduce((sum, each) => sum + each.usd, 0);
     expect(delegated).toBeGreaterThan(0);
     expect(stats.usdWithDelegates).toBeCloseTo(stats.totals.usd + delegated);
