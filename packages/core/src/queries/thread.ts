@@ -135,6 +135,9 @@ interface Delegate extends Sums {
   models: string[];
 }
 
+const titleOf = (tables: QueryTables, { harness, id }: { harness: string; id: string }) =>
+  tables.titles.find((row) => row.harness === harness && row.id === id)?.title;
+
 /**
  * The host subagent threads this thread opened, and the ones they opened, each with the tokens of its
  * sessions and their subagents. A thread is the sessions `thread_links` gives one `thread`.
@@ -200,6 +203,11 @@ const delegatesOf = (
     level = next;
   }
   if (targets.length === 0) return [];
+  if (targets.length === 1) {
+    const { link, delegate } = targets[0]!;
+    delegate.title = titleOf(tables, link) ?? delegate.title;
+    return delegates;
+  }
   const byId = groupBy(targets, ({ link }) => link.id);
   // The first transcript title across all matching sessions wins over the host's title.
   const titled = new Set<Delegate>();
@@ -311,7 +319,7 @@ export const threadStats = (
   return {
     harness,
     id,
-    title: tables.titles.find((row) => row.harness === harness && row.id === id)?.title ?? null,
+    title: titleOf(tables, thread) ?? null,
     via: [...new Set(rows.map((row) => row.via))].sort(),
     project: [...new Set(rows.map((row) => row.project))].sort(),
     first,
