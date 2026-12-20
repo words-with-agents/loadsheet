@@ -730,6 +730,15 @@ describe("one thread's stats", () => {
         requests: 2,
       },
     ]);
+    const single = threadStats(
+      {
+        ...linked,
+        threadLinks: linked.threadLinks.filter((link) => link.thread !== "t3-b"),
+        titles: [{ harness: "claude-code", id: "cccccccccccccccc", title: "Another harness" }],
+      },
+      { harness: "claude-code", id: "aaaaaaaaaaaaaaaa" },
+    );
+    expect(single.delegates).toEqual([stats.delegates[0]]);
     // A second session on the same delegate can have the first title in the transcripts.
     const resumed = threadStats(
       {
