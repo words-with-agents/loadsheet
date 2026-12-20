@@ -257,11 +257,14 @@ const parseTitle = (text: string, start: number): { end: number } | null => {
   return null;
 };
 
-const tryParseDefinition = (text: string): { id: string; url: string; consumed: number } | null => {
-  if (text.charCodeAt(0) !== 91) return null;
-  let i = 1;
+const tryParseDefinition = (
+  text: string,
+  start: number,
+): { id: string; url: string; end: number } | null => {
+  if (text.charCodeAt(start) !== 91) return null;
+  let i = start + 1;
   let hasNonWs = false;
-  while (i < text.length && i <= 1000) {
+  while (i < text.length && i <= start + 1000) {
     const ch = text.charCodeAt(i);
     if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
       hasNonWs = true;
@@ -275,7 +278,7 @@ const tryParseDefinition = (text: string): { id: string; url: string; consumed: 
   }
   if (!hasNonWs || i >= text.length || text.charCodeAt(i) !== 93) return null;
   if (text.charCodeAt(i + 1) !== 58) return null;
-  const label = text.slice(1, i);
+  const label = text.slice(start + 1, i);
   i += 2;
   let newlines = 0;
   while (i < text.length) {
@@ -323,7 +326,7 @@ const tryParseDefinition = (text: string): { id: string; url: string; consumed: 
         return {
           id: normalizeLabel(label),
           url: dest.url,
-          consumed: tail < text.length ? tail + 1 : tail,
+          end: tail < text.length ? tail + 1 : tail,
         };
       }
     }
@@ -332,7 +335,7 @@ const tryParseDefinition = (text: string): { id: string; url: string; consumed: 
     return {
       id: normalizeLabel(label),
       url: dest.url,
-      consumed: destLineEnd < text.length ? destLineEnd + 1 : destLineEnd,
+      end: destLineEnd < text.length ? destLineEnd + 1 : destLineEnd,
     };
   }
   return null;
@@ -578,6 +581,31 @@ type Container =
   | { kind: "quote" }
   | { kind: "list"; indent: number; startedBlank: boolean; seenContent: boolean };
 
+// CommonMark §4.6. Block tags and standalone tags end at a blank line.
+const blankLine = /^[ \t]*$/u;
+const htmlBlockEnd = (line: string, inParagraph: boolean): RegExp | null => {
+  if (/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/iu.test(line))
+    return /<\/(?:script|pre|style|textarea)>/iu;
+  if (line.startsWith("<!--")) return /-->/u;
+  if (line.startsWith("<?")) return /\?>/u;
+  if (line.startsWith("<![CDATA[")) return /\]\]>/u;
+  if (/^<![a-z]/iu.test(line)) return />/u;
+  if (
+    /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t>]|\/>|$)/iu.test(
+      line,
+    )
+  )
+    return blankLine;
+  if (
+    !inParagraph &&
+    /^<(?:\/[a-z][\w-]*|[a-z][\w-]*(?:[ \t]+[a-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^ \t"'=<>\x60]+))?)*[ \t]*\/?)>[ \t]*$/iu.test(
+      line,
+    )
+  )
+    return blankLine;
+  return null;
+};
+
 /**
  * Strips CommonMark code blocks and inline code spans from `source` (keeping other text verbatim)
  * and, when `extractLinks` is true, collects every inline and resolved reference link/image URL.
@@ -607,7 +635,7 @@ export const scanMarkdown = (
 
   const containers: Container[] = [];
   let fence: Fence | null = null;
-  let inHtmlComment: number | null = null;
+  let html: { depth: number; end: RegExp } | null = null;
   let inParagraph = false;
   const codeRanges: CodeRange[] = [];
   const definitions = new Map<string, string>();
@@ -617,31 +645,24 @@ export const scanMarkdown = (
   const flushBlock = () => {
     if (currentBlock.length === 0) return;
     if (extractLinks) {
-      while (currentBlock.length > 0) {
-        const firstSeg = currentBlock[0]!;
-        const firstText = source.slice(firstSeg.start, firstSeg.end);
-        const ws = measureIndent(firstText, 0, 0, 0);
-        if (ws.spaces > 3 || firstText.charCodeAt(ws.pos) !== 91) break;
-        const joined = currentBlock
-          .map((seg, idx) =>
-            idx === 0
-              ? source.slice(seg.start + ws.pos, seg.end)
-              : source.slice(seg.start, seg.end),
-          )
-          .join("\n");
-        const def = tryParseDefinition(joined);
+      let joined: string | undefined;
+      let cursor = 0;
+      let index = 0;
+      while (index < currentBlock.length) {
+        const first = currentBlock[index]!;
+        const line = source.slice(first.start, first.end);
+        const ws = measureIndent(line, 0, 0, 0);
+        if (ws.spaces > 3 || line.charCodeAt(ws.pos) !== 91) break;
+        joined ??= currentBlock.map((seg) => source.slice(seg.start, seg.end)).join("\n");
+        const def = tryParseDefinition(joined, cursor + ws.pos);
         if (!def) break;
         if (!definitions.has(def.id)) definitions.set(def.id, def.url);
-        let consumed = def.consumed;
-        let linesEaten = 0;
-        for (let idx = 0; idx < currentBlock.length && consumed > 0; idx++) {
-          const seg = currentBlock[idx]!;
-          const segLen = (idx === 0 ? seg.end - (seg.start + ws.pos) : seg.end - seg.start) + 1;
-          consumed -= segLen;
-          linesEaten += 1;
+        while (cursor < def.end) {
+          const seg = currentBlock[index++]!;
+          cursor += seg.end - seg.start + 1;
         }
-        currentBlock = currentBlock.slice(linesEaten);
       }
+      if (index) currentBlock = currentBlock.slice(index);
     }
     if (currentBlock.length > 0) {
       inlineBlocks.push(currentBlock);
@@ -714,12 +735,12 @@ export const scanMarkdown = (
       }
     }
 
-    if (inHtmlComment !== null) {
-      if (matched < inHtmlComment) {
-        inHtmlComment = null;
+    if (html !== null) {
+      if (matched < html.depth) {
+        html = null;
         containers.length = matched;
       } else {
-        if (line.indexOf("-->", pos) !== -1) inHtmlComment = null;
+        if (html.end.test(line.slice(pos))) html = null;
         continue;
       }
     }
@@ -769,7 +790,12 @@ export const scanMarkdown = (
         continue;
       }
       if (isThematicBreak(line, ws.pos)) break;
-      const list = matchListMarker(line, ws.pos, ws.col, inParagraph && !openedContainer);
+      const list = matchListMarker(
+        line,
+        ws.pos,
+        ws.col,
+        inParagraph && !openedContainer && containers[matched]?.kind !== "list",
+      );
       if (list) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
@@ -826,12 +852,12 @@ export const scanMarkdown = (
         continue;
       }
 
-      // CommonMark §4.6 type 2 HTML comment block (can interrupt a paragraph).
-      if (line.startsWith("<!--", ws.pos)) {
+      const end = line[ws.pos] === "<" ? htmlBlockEnd(line.slice(ws.pos), inParagraph) : null;
+      if (end) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
-        if (line.indexOf("-->", ws.pos + 4) === -1) inHtmlComment = containers.length;
+        if (!end.test(line.slice(ws.pos))) html = { depth: containers.length, end };
         continue;
       }
 
