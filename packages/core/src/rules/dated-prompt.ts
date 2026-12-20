@@ -23,19 +23,24 @@ export const datedPrompt = defineRule({
     });
     const findings: Finding[] = [];
     for (const [item, group] of hits) {
-      const most = (key: keyof DatedPrompt) =>
-        Math.max(...group.flatMap(({ installs }) => installs.map(({ item }) => item.dated![key])));
+      let pressure = 0;
+      let scaffolds = 0;
+      let fossils = 0;
+      for (const { installs } of group) {
+        for (const { item: copy } of installs) {
+          const dated = copy.dated!;
+          if (dated.pressure > pressure) pressure = dated.pressure;
+          if (dated.scaffolds > scaffolds) scaffolds = dated.scaffolds;
+          if (dated.fossils > fossils) fossils = dated.fossils;
+        }
+      }
       const finding: Finding = {
         id: `dated-prompt:${item}`,
         rule: "dated-prompt",
         level: "info",
         item,
         where: [],
-        evidence: {
-          pressure: most("pressure"),
-          scaffolds: most("scaffolds"),
-          fossils: most("fossils"),
-        },
+        evidence: { pressure, scaffolds, fossils },
         fixes: [],
       };
       placeByInstalls(mode, finding, group);

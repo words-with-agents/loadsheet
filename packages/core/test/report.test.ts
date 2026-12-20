@@ -29,6 +29,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { expensiveDescription } from "../src/rules/expensive-description.ts";
+import { NOTHING_UNFILTERED, type RuleSheet } from "../src/rules/rule.ts";
 import {
   buildReport,
   fixPrompt,
@@ -979,6 +981,126 @@ describe("expensive-description", () => {
       ]);
     },
   );
+
+  it("reads each line's installs once when judging effective descriptions", () => {
+    const deploySkill = skill("deploy", {
+      path: "~/.claude/skills/deploy",
+      chars: { listed: 400, body: 0 },
+    });
+    const deployCmd = skill("deploy", {
+      path: "~/.claude/commands/deploy.md",
+      chars: { listed: 800, body: 0 },
+    });
+    const soloSkill = skill("solo", {
+      path: "~/.claude/skills/solo",
+      chars: { listed: 500, body: 0 },
+    });
+    const calls = new Map<string, number>();
+    const installsByItem = new Map([
+      [
+        "skill:deploy",
+        [
+          { machine: "laptop", item: deploySkill },
+          { machine: "laptop", item: deployCmd },
+          { machine: "server", item: deploySkill },
+        ],
+      ],
+      [
+        "skill:solo",
+        [
+          { machine: "laptop", item: soloSkill },
+          { machine: "server", item: soloSkill },
+        ],
+      ],
+    ]);
+    const sheet: RuleSheet = {
+      harness: "claude-code",
+      sessions: 60,
+      days: 30,
+      history: 30,
+      machines: ["laptop", "server"],
+      sessionsOn: () => 30,
+      historyOn: () => 30,
+      signals: EXACT,
+      lines: [
+        {
+          item: "skill:deploy",
+          ref: { kind: "skill", name: "deploy" },
+          machines: ["laptop", "server"],
+          chars: { listed: 800, body: 0 },
+          tokens: { value: 200, basis: "estimated" },
+          exposure: { sessions: 60, share: 1, bare: 0 },
+          use: { byModel: 2, byUser: 0 },
+        },
+        {
+          item: "skill:solo",
+          ref: { kind: "skill", name: "solo" },
+          machines: ["laptop", "server"],
+          chars: { listed: 500, body: 0 },
+          tokens: { value: 125, basis: "estimated" },
+          exposure: { sessions: 60, share: 1, bare: 0 },
+          use: { byModel: 1, byUser: 0 },
+        },
+      ],
+      installs: (id) => {
+        calls.set(id, (calls.get(id) ?? 0) + 1);
+        return installsByItem.get(id) ?? [];
+      },
+      itemsOn: () => [],
+      loadsOn: () => 0,
+      usageOn: () => undefined,
+      settingsOn: () => undefined,
+    };
+    const findings = expensiveDescription.run({
+      mode: "fleet",
+      sheets: [sheet],
+      options: { maxChars: 300 },
+      config: resolveConfig(),
+      unfiltered: NOTHING_UNFILTERED,
+    });
+    expect(calls).toEqual(
+      new Map([
+        ["skill:deploy", 1],
+        ["skill:solo", 1],
+      ]),
+    );
+    expect(findings.find((f) => f.item === "skill:deploy")).toMatchObject({
+      evidence: { listedChars: 800, maxChars: 300, sessions: 60, uses: 2, tokensPerUse: 3000 },
+      savesTokens: { value: 25, basis: "estimated" },
+    });
+    expect(findings.find((f) => f.item === "skill:solo")).toMatchObject({
+      evidence: { listedChars: 500, maxChars: 300, sessions: 60, uses: 1, tokensPerUse: 7500 },
+      savesTokens: { value: 50, basis: "estimated" },
+    });
+  });
+
+  it("treats duplicate non-claude-code copies on one machine as ambiguous", () => {
+    const { findings } = findingsOf(
+      [
+        scan("laptop", {
+          coverage: [coverage("laptop", "codex")],
+          sessions: sessions(30, {}, "codex"),
+          items: [
+            skill("deploy", {
+              harnesses: ["codex"],
+              path: "~/.codex/skills/deploy",
+              chars: { listed: 400, body: 0 },
+            }),
+            skill("deploy", {
+              harnesses: ["codex"],
+              path: "~/.agents/skills/deploy",
+              chars: { listed: 500, body: 0 },
+            }),
+          ],
+          cells: [cell("deploy", 30, { harness: "codex", byModel: 1 })],
+        }),
+      ],
+      "expensive-description",
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toEqual({ listedChars: 500, maxChars: 300 });
+    expect(findings[0]!.savesTokens).toBeUndefined();
+  });
 
   it("keeps one edit for a skill file shared by two harnesses", () => {
     const { findings } = findingsOf(

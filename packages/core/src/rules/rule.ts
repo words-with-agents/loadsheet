@@ -141,7 +141,13 @@ export const groupByItem = <H extends Hit>(
   for (const sheet of sheets) {
     for (const line of sheet.lines) {
       const hit = judge(sheet, line);
-      if (hit) hits.set(line.item, [...(hits.get(line.item) ?? []), hit]);
+      if (!hit) continue;
+      let group = hits.get(line.item);
+      if (!group) {
+        group = [];
+        hits.set(line.item, group);
+      }
+      group.push(hit);
     }
   }
   return hits;
@@ -162,26 +168,52 @@ export interface InstallHit extends Hit {
   installs: Install[];
 }
 
+/** A line over a listing limit, retaining all installs on its machines to avoid re-walking them. */
+export interface ListedHit extends InstallHit {
+  all: Install[];
+  listed: number;
+}
+
+const CLAUDE_COMMAND_PATH = /^(.*\/)?commands\/(.+)\.md$/u;
+
 /** The skill copy on each machine where its usage can be attributed to one install. */
-export const effectiveSkillInstalls = (sheet: RuleSheet, line: Line) => {
-  const machines = new Map<string, Install[]>();
-  for (const install of installsOf(sheet, line)) {
-    const copies = machines.get(install.machine) ?? [];
-    copies.push(install);
-    machines.set(install.machine, copies);
+export const effectiveSkillInstalls = (
+  sheet: RuleSheet,
+  line: Line,
+  all: readonly Install[] = installsOf(sheet, line),
+): Install[] => {
+  if (all.length <= 1) return all.length === 1 ? [all[0]!] : [];
+  const machines = new Map<string, Install | Install[]>();
+  for (const install of all) {
+    const existing = machines.get(install.machine);
+    if (!existing) machines.set(install.machine, install);
+    else if (Array.isArray(existing)) existing.push(install);
+    else machines.set(install.machine, [existing, install]);
   }
-  return [...machines.values()].flatMap((copies) => {
-    if (sheet.harness === "claude-code") {
-      const paths = new Set(copies.map(({ item }) => item.path));
-      copies = copies.filter(({ item }) => {
-        const command = /^(.*\/)?commands\/(.+)\.md$/u.exec(item.path);
-        if (!command) return true;
-        const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
-        return !paths.has(skill) && !paths.has(`${skill}/SKILL.md`);
-      });
+  const effective: Install[] = [];
+  const isClaude = sheet.harness === "claude-code";
+  for (const entry of machines.values()) {
+    if (!Array.isArray(entry)) {
+      effective.push(entry);
+      continue;
     }
-    return copies.length === 1 ? copies : [];
-  });
+    if (!isClaude) continue;
+    const paths = new Set<string>();
+    for (const { item } of entry) paths.add(item.path);
+    let survivor: Install | undefined;
+    let count = 0;
+    for (const install of entry) {
+      const command = CLAUDE_COMMAND_PATH.exec(install.item.path);
+      if (command) {
+        const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
+        if (paths.has(skill) || paths.has(`${skill}/SKILL.md`)) continue;
+      }
+      survivor = install;
+      if (++count > 1) break;
+    }
+    if (count === 1) effective.push(survivor!);
+  }
+  return effective;
 };
 
 /** Group the installs over the limit, using the line's own size when it has no install. */
@@ -190,14 +222,24 @@ export const overListedLimit = (
   kind: "instructions" | "skill",
   maxChars: number,
 ) =>
-  groupByItem(sheets, (sheet, line) => {
+  groupByItem<ListedHit>(sheets, (sheet, line) => {
     if (line.ref.kind !== kind) return;
     const all = installsOf(sheet, line);
-    const installs = all.filter(({ item }) => item.chars.listed > maxChars);
-    const listed = all.length
-      ? Math.max(0, ...installs.map(({ item }) => item.chars.listed))
-      : line.chars.listed;
-    return listed > maxChars ? { sheet, line, installs, listed } : undefined;
+    if (!all.length) {
+      return line.chars.listed > maxChars
+        ? { sheet, line, all, installs: all, listed: line.chars.listed }
+        : undefined;
+    }
+    const installs: Install[] = [];
+    let listed = 0;
+    for (const install of all) {
+      const chars = install.item.chars.listed;
+      if (chars > maxChars) {
+        installs.push(install);
+        if (chars > listed) listed = chars;
+      }
+    }
+    return listed > maxChars ? { sheet, line, all, installs, listed } : undefined;
   });
 
 /**
@@ -210,14 +252,27 @@ export const placeByInstalls = (
   group: InstallHit[],
 ) => {
   if (mode === "pack") return;
-  finding.where = group.flatMap(({ line, sheet, installs }) => {
-    const machines = installs.length
-      ? [...new Set(installs.map(({ machine }) => machine))]
-      : line.machines;
-    return machines.map((machine) => ({ machine, harness: sheet.harness }));
-  });
-  if (finding.where.length === sum(group, ({ line }) => line.machines.length))
-    finding.evidence.sessions = sum(group, ({ line }) => line.exposure.sessions);
+  const where: Finding["where"] = [];
+  let totalMachines = 0;
+  let totalSessions = 0;
+  for (const { line, sheet, installs } of group) {
+    totalMachines += line.machines.length;
+    totalSessions += line.exposure.sessions;
+    if (installs.length === 0) {
+      for (const machine of line.machines) where.push({ machine, harness: sheet.harness });
+    } else if (installs.length === 1) {
+      where.push({ machine: installs[0]!.machine, harness: sheet.harness });
+    } else {
+      const seen = new Set<string>();
+      for (const { machine } of installs) {
+        if (seen.has(machine)) continue;
+        seen.add(machine);
+        where.push({ machine, harness: sheet.harness });
+      }
+    }
+  }
+  finding.where = where;
+  if (where.length === totalMachines) finding.evidence.sessions = totalSessions;
 };
 
 /** A sum over hits. */

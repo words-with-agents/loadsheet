@@ -893,6 +893,95 @@ describe("one thread's stats", () => {
     expect(text).toMatch(/mcp:t3-code\/t3_background_wait +2 +0 +0\n/u);
   });
 
+  it("indexes subagent metadata across runs and threadTokens and tracks UTC days across boundaries", () => {
+    const nextDay = t0 + 86_400;
+    const multiPart: TallyPart = {
+      harness: "claude-code",
+      items: [],
+      tally: {
+        sessions: [],
+        cells: [],
+        usage: {
+          sessions: [],
+          tokens: [],
+          agents: [
+            { harness: "claude-code", id: "t1", agent: "a1", type: "Explore" },
+            { harness: "claude-code", id: "t1", agent: "a2", type: "Plan" },
+            { harness: "codex", id: "t1", agent: "a1", type: "OtherHarness" },
+          ],
+          agentTree: [
+            { harness: "claude-code", id: "t1", agent: "a2", parent: "a1" },
+            { harness: "claude-code", id: "t1", agent: "a3", parent: "a2" },
+            // Later entry without parent clears an earlier parent for the same agent.
+            { harness: "claude-code", id: "t1", agent: "a4", parent: "a1" },
+            { harness: "claude-code", id: "t1", agent: "a4" },
+          ],
+        },
+        spend: [
+          {
+            harness: "claude-code",
+            id: "t1",
+            via: "t3-code",
+            project: "brewery",
+            model: "claude-opus-5-5",
+            runs: [
+              t0,
+              t0 + 10,
+              1,
+              100,
+              80,
+              t0 - 5,
+              nextDay,
+              nextDay + 10,
+              2,
+              200,
+              160,
+              nextDay - 5,
+              t0 + 20,
+              t0 + 30,
+              1,
+              150,
+              120,
+              -1,
+            ],
+          },
+          {
+            harness: "claude-code",
+            id: "t1",
+            agent: "a2",
+            via: "t3-code",
+            project: "brewery",
+            model: "claude-opus-5-5",
+            runs: [t0, t0 + 10, 1, 50, 40, 0],
+          },
+        ],
+        threadTokens: [
+          { ...base, ...counts, day: "2026-11-21", id: "t1", first: t0, last: t0 + 10 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a1", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a2", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a3", first: t0, last: t0 },
+          { ...base, ...counts, day: "2026-11-21", id: "t1", agent: "a4", first: t0, last: t0 },
+        ],
+      },
+    };
+    const built = queryTables([multiPart], { since: "2026-11-21", until: "2026-11-22" });
+    expect(
+      built.runs.map((r) => [r.day, r.thread, r.agent, r.agentType, r.parent, r.since]),
+    ).toEqual([
+      ["2026-11-21", "main", null, null, null, t0 - 5],
+      ["2026-11-22", "main", null, null, null, nextDay - 5],
+      ["2026-11-21", "main", null, null, null, null],
+      ["2026-11-21", "subagent", "a2", "Plan", "a1", null],
+    ]);
+    expect(built.threadTokens.map((r) => [r.thread, r.agent, r.agentType, r.parent])).toEqual([
+      ["main", null, null, null],
+      ["subagent", "a1", "Explore", null],
+      ["subagent", "a2", "Plan", "a1"],
+      ["subagent", "a3", null, "a2"],
+      ["subagent", "a4", null, null],
+    ]);
+  });
+
   it("distinguishes untracked tool errors from a measured zero", () => {
     const id = "aaaaaaaaaaaaaaaa";
     const claude = threadStats(threads, { harness: "claude-code", id });

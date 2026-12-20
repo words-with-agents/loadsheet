@@ -12,16 +12,15 @@ export const heavyInstructions = defineRule({
     const hits = overListedLimit(sheets, "instructions", options.maxChars);
     const findings: Finding[] = [];
     for (const [item, group] of hits) {
+      let chars = 0;
+      for (const hit of group) if (hit.listed > chars) chars = hit.listed;
       const finding: Finding = {
         id: `heavy-instructions:${item}`,
         rule: "heavy-instructions",
         level: "info",
         item,
         where: [],
-        evidence: {
-          chars: Math.max(...group.map((hit) => hit.listed)),
-          maxChars: options.maxChars,
-        },
+        evidence: { chars, maxChars: options.maxChars },
         fixes: [],
       };
       placeByInstalls(mode, finding, group);

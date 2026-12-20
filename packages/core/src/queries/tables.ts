@@ -3,7 +3,7 @@
 // the last days of activity only. A column holds a counter, a day or a name the cache or an Item
 // or a local session store already holds.
 import type { Cell, Day, Item, SessionCell, Usage } from "@loadsheet/schema";
-import { addRuns, addThreads, addUsage, type Keep } from "./table-rows.ts";
+import { addRuns, addThreads, addUsage, indexAgents, type Keep } from "./table-rows.ts";
 
 /** One harness's transcripts summed: the parts of kit's Tally a query reads. */
 export interface TallyPart {
@@ -684,8 +684,9 @@ export const queryTables = (
       const { day, via, project, id, kind, wakes } = cell;
       tables.wakes.push({ day, harness: cell.harness, via, project, id, kind, wakes });
     }
-    addRuns(tables, tally, keep);
-    addThreads(tables, tally, keep);
+    const agents = tally.spend?.length || tally.threadTokens?.length ? indexAgents(tally) : null;
+    addRuns(tables, tally, keep, agents);
+    addThreads(tables, tally, keep, agents);
     for (const title of tally.usage?.titles ?? []) addTitle(title);
     if (tally.usage) addUsage(tables, part, tally.usage, keep);
   }

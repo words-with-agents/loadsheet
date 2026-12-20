@@ -32,9 +32,17 @@ export const heavySkill = defineRule({
       }
     }
     const findings: { finding: Finding; weight: number }[] = [];
+    const minLoads = Math.max(1, options.minLoads);
     for (const [item, group] of hits) {
-      const loads = group.reduce((total, hit) => total + hit.loads, 0);
-      if (loads < Math.max(1, options.minLoads)) continue;
+      let loads = 0;
+      let chars = 0;
+      let weight = 0;
+      for (const hit of group) {
+        loads += hit.loads;
+        if (hit.chars > chars) chars = hit.chars;
+        weight += hit.chars * hit.loads;
+      }
+      if (loads < minLoads) continue;
       const finding: Finding = {
         id: `heavy-skill:${item}`,
         rule: "heavy-skill",
@@ -45,14 +53,13 @@ export const heavySkill = defineRule({
             ? []
             : group.map(({ machine, sheet }) => ({ machine, harness: sheet.harness })),
         evidence: {
-          chars: Math.max(...group.map((hit) => hit.chars)),
+          chars,
           loads,
           maxChars: options.maxChars,
           minLoads: options.minLoads,
         },
         fixes: [],
       };
-      const weight = group.reduce((total, hit) => total + hit.chars * hit.loads, 0);
       findings.push({ finding, weight });
     }
     return findings

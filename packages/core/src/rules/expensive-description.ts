@@ -1,4 +1,4 @@
-import type { Finding } from "@loadsheet/schema";
+import type { Finding, Line } from "@loadsheet/schema";
 import { bareEntry, shortenFixes } from "../fixes.ts";
 import {
   defineRule,
@@ -8,25 +8,23 @@ import {
   overListedLimit,
   placeByInstalls,
   type Hit,
-  type InstallHit,
+  type ListedHit,
 } from "./rule.ts";
 
 const usesOf = (hits: Hit[]) => sum(hits, ({ line }) => line.use.byModel + line.use.byUser);
 
-/**
- * A line of a sheet over maxChars: its installs over it, and the largest of their listing entries.
- * A line with no install, such as one in pack mode, is judged by the line's own characters.
- */
-interface Over extends InstallHit {
-  listed: number;
-}
-
-const effectiveListing = ({ sheet, line, installs, listed }: Over, maxChars: number) => {
+const effectiveListing = ({ sheet, line, all, installs, listed }: ListedHit, maxChars: number) => {
   if (!installs.length) return { listed, everyMachine: true };
-  const over = effectiveSkillInstalls(sheet, line)
-    .map(({ item }) => item.chars.listed)
-    .filter((chars) => chars > maxChars);
-  return { listed: Math.max(0, ...over), everyMachine: over.length === line.machines.length };
+  let maxListed = 0;
+  let overCount = 0;
+  for (const { item } of effectiveSkillInstalls(sheet, line, all)) {
+    const chars = item.chars.listed;
+    if (chars > maxChars) {
+      overCount++;
+      if (chars > maxListed) maxListed = chars;
+    }
+  }
+  return { listed: maxListed, everyMachine: overCount === line.machines.length };
 };
 
 /**
@@ -34,7 +32,7 @@ const effectiveListing = ({ sheet, line, installs, listed }: Over, maxChars: num
  * bare, `- name`, over the times it was invoked (at least one), so a long description nobody
  * invokes comes first.
  */
-const tokensPerUse = (hits: Over[], uses: number) => {
+const tokensPerUse = (hits: { line: Line; listed: number }[], uses: number) => {
   let paid = 0;
   for (const { line, listed } of hits) {
     const { sessions, bare } = line.exposure;
@@ -52,7 +50,8 @@ export const expensiveDescription = defineRule({
     const hits = overListedLimit(sheets, "skill", options.maxChars);
     const found: Finding[] = [];
     for (const [item, group] of hits) {
-      const listedChars = Math.max(...group.map(({ listed }) => listed));
+      let listedChars = 0;
+      for (const hit of group) if (hit.listed > listedChars) listedChars = hit.listed;
       const finding: Finding = {
         id: `expensive-description:${item}`,
         rule: "expensive-description",
@@ -73,17 +72,24 @@ export const expensiveDescription = defineRule({
         }
       } else {
         placeByInstalls(mode, finding, group);
-        const effective = group.map((hit) => ({
-          ...hit,
-          ...effectiveListing(hit, options.maxChars),
-        }));
-        savingsChars = Math.max(...effective.map(({ listed }) => listed));
+        let maxSavings = 0;
+        let allEffective = finding.evidence.sessions !== undefined;
+        const effectiveHits: { line: Line; listed: number }[] | undefined = allEffective
+          ? []
+          : undefined;
+        for (const hit of group) {
+          const { listed, everyMachine } = effectiveListing(hit, options.maxChars);
+          if (listed > maxSavings) maxSavings = listed;
+          if (!everyMachine) allEffective = false;
+          else if (effectiveHits && allEffective) effectiveHits.push({ line: hit.line, listed });
+        }
+        savingsChars = maxSavings;
         if (finding.evidence.sessions !== undefined) {
-          if (!effective.every(({ everyMachine }) => everyMachine))
-            delete finding.evidence.sessions;
+          if (!allEffective) delete finding.evidence.sessions;
           else {
-            finding.evidence.uses = usesOf(effective);
-            finding.evidence.tokensPerUse = tokensPerUse(effective, finding.evidence.uses);
+            const uses = usesOf(group);
+            finding.evidence.uses = uses;
+            finding.evidence.tokensPerUse = tokensPerUse(effectiveHits!, uses);
           }
         }
         finding.fixes = shortenFixes(group);

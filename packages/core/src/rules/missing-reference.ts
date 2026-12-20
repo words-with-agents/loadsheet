@@ -21,17 +21,19 @@ export const missingReference = defineRule({
     });
     const findings: Finding[] = [];
     for (const [item, group] of hits) {
+      let missing = 0;
+      for (const { installs } of group) {
+        for (const { item: copy } of installs) {
+          if (copy.missingReferences! > missing) missing = copy.missingReferences!;
+        }
+      }
       const finding: Finding = {
         id: `missing-reference:${item}`,
         rule: "missing-reference",
         level: "fix",
         item,
         where: [],
-        evidence: {
-          missing: Math.max(
-            ...group.flatMap(({ installs }) => installs.map(({ item }) => item.missingReferences!)),
-          ),
-        },
+        evidence: { missing },
         fixes: [],
       };
       placeByInstalls(mode, finding, group);
