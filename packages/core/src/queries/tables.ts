@@ -110,14 +110,31 @@ export interface StoreThreadLink {
 
 export type ColumnType = "text" | "integer" | "real";
 
-/** One request or several, summed by day, harness, entrypoint, project, thread and model. */
-export interface TokenRow {
+interface ProjectKey {
   day: Day;
   harness: string;
   via: string;
   /** The project as the transcript has it: `owner/repo`, a folder key such as `~/work/site`, or `unknown`. */
   project: string;
+}
+
+interface ConversationKey extends ProjectKey {
   thread: "main" | "subagent";
+}
+
+interface ThreadIdentity {
+  /** The thread's key, a hash of its session id; a subagent's is its parent's. */
+  id: string;
+  /** A subagent's own key, a hash of its id; null for the main conversation. */
+  agent: string | null;
+  /** The subagent's type, such as `Explore`, when the call that started it said. */
+  agentType: string | null;
+  /** The key of the subagent that opened this one, as another row's `agent`; null for the main conversation and for a subagent the thread itself opened. */
+  parent: string | null;
+}
+
+/** One request or several, summed by day, harness, entrypoint, project, thread and model. */
+export interface TokenRow extends ConversationKey {
   model: string;
   requests: number;
   input: number;
@@ -134,12 +151,7 @@ export interface TokenRow {
 }
 
 /** Conversations started, a session's main one or a subagent's, by day, harness, entrypoint, project and thread. */
-export interface ConversationRow {
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
-  thread: "main" | "subagent";
+export interface ConversationRow extends ConversationKey {
   sessions: number;
   compacted: number;
   compactions: number;
@@ -159,12 +171,7 @@ export interface SessionRow {
 }
 
 /** Skill invocations, by the model or the user, on the day their session started. */
-export interface SkillCallRow {
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
-  thread: "main" | "subagent";
+export interface SkillCallRow extends ConversationKey {
   /** `skill:<name>`. */
   item: string;
   calls: number;
@@ -197,23 +204,10 @@ export interface ItemRow {
 
 /**
  * One run of a conversation's requests: requests at most `RUN_GAP_SECONDS` apart, within one turn
- * of the main conversation. Times are whole seconds since the epoch.
+ * of the main conversation. The day is the UTC day of the run's first request.
+ * Times are whole seconds since the epoch.
  */
-export interface RunRow {
-  /** The UTC day of the run's first request. */
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
-  thread: "main" | "subagent";
-  /** The thread's key, a hash of its session id; a subagent's is its parent's. */
-  id: string;
-  /** A subagent's own key, a hash of its id; null for the main conversation. */
-  agent: string | null;
-  /** The subagent's type, such as `Explore`, when the call that started it said. */
-  agentType: string | null;
-  /** The key of the subagent that opened this one, as another run's `agent`; null for the main conversation and for a subagent the thread itself opened. */
-  parent: string | null;
+export interface RunRow extends ConversationKey, ThreadIdentity {
   model: string;
   first: number;
   last: number;
@@ -230,40 +224,13 @@ export interface RunRow {
 }
 
 /**
- * One conversation's tokens on one day, by project and model, from the requests that name their
+ * One conversation's tokens on one UTC day, by project and model, from the requests that name their
  * thread: what `loadsheet usage thread` reads.
  */
-export interface ThreadTokenRow {
-  /** The UTC day of the requests. */
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
-  thread: "main" | "subagent";
-  /** The thread's key, a hash of its session id; a subagent's is its parent's. */
-  id: string;
-  /** A subagent's own key, a hash of its id; null for the main conversation. */
-  agent: string | null;
-  /** The subagent's type, such as `Explore`, when the call that started it said. */
-  agentType: string | null;
-  /** The key of the subagent that opened this one; null for the main conversation and for a subagent the thread itself opened. */
-  parent: string | null;
-  model: string;
-  requests: number;
-  input: number;
-  output: number;
-  reasoning: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheWrite5m: number;
-  cacheWrite1h: number;
-  unsplit: number;
-  activeSeconds: number;
+export interface ThreadTokenRow extends TokenRow, ThreadIdentity {
   /** The day's first and last request, in whole seconds since the epoch. */
   first: number;
   last: number;
-  /** At list prices (`PRICES`); null for a model with none. */
-  usd: number | null;
 }
 
 /** Calls of one tool by one conversation on one day, and how many returned an error. `tool` is a built-in tool's name, `mcp:<server>/<tool>` for a verified server's tool, or `mcp:<server>`. */
@@ -314,11 +281,7 @@ export interface TitleRow {
 }
 
 /** One main thread's first request. */
-export interface FirstTurnRow {
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
+export interface FirstTurnRow extends ProjectKey {
   id: string;
   /** Whole seconds since the epoch. */
   at: number;
@@ -329,24 +292,15 @@ export interface FirstTurnRow {
 }
 
 /** Turns a notification its harness wrote started, by day, thread and kind. */
-export interface WakeRow {
-  day: Day;
-  harness: string;
-  via: string;
-  project: string;
+export interface WakeRow extends ProjectKey {
   id: string;
   /** One of kit's `WAKE_KINDS`: pull, schedule, agent, relay, delegate, task, cancelled. */
   kind: string;
   wakes: number;
 }
 
-/** One pull request an agent opened, by the day it was opened, with the thread that linked it. */
-export interface PullLinkRow {
-  day: Day;
-  /** The harness of the thread that linked it. */
-  harness: string;
-  via: string;
-  project: string;
+/** One pull request an agent opened, by opening day, with the harness and thread that linked it. */
+export interface PullLinkRow extends ProjectKey {
   model: string;
   state: string;
   /** The linking thread's key, as `runs.id` has it; null when the store did not say. */
@@ -372,13 +326,18 @@ export interface QueryTables {
   titles: TitleRow[];
 }
 
-const TOKEN_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
-  thread: "text",
+const PROJECT_KEY = { day: "text", harness: "text", via: "text", project: "text" } as const;
+const CONVERSATION_KEY = { ...PROJECT_KEY, thread: "text" } as const;
+const REQUEST_COLUMNS = {
+  ...CONVERSATION_KEY,
+  id: "text",
+  agent: "text",
+  agentType: "text",
+  parent: "text",
   model: "text",
+} as const;
+
+const TOKEN_COUNTS = {
   requests: "integer",
   input: "integer",
   output: "integer",
@@ -389,15 +348,17 @@ const TOKEN_COLUMNS = {
   cacheWrite1h: "integer",
   unsplit: "integer",
   activeSeconds: "integer",
+} as const;
+
+const TOKEN_COLUMNS = {
+  ...CONVERSATION_KEY,
+  model: "text",
+  ...TOKEN_COUNTS,
   usd: "real",
 } as const satisfies Record<keyof TokenRow, ColumnType>;
 
 const CONVERSATION_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
-  thread: "text",
+  ...CONVERSATION_KEY,
   sessions: "integer",
   compacted: "integer",
   compactions: "integer",
@@ -414,11 +375,7 @@ const SESSION_COLUMNS = {
 } as const satisfies Record<keyof SessionRow, ColumnType>;
 
 const SKILL_CALL_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
-  thread: "text",
+  ...CONVERSATION_KEY,
   item: "text",
   calls: "integer",
 } as const satisfies Record<keyof SkillCallRow, ColumnType>;
@@ -441,16 +398,7 @@ const ITEM_COLUMNS = {
 } as const satisfies Record<keyof ItemRow, ColumnType>;
 
 const RUN_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
-  thread: "text",
-  id: "text",
-  agent: "text",
-  agentType: "text",
-  parent: "text",
-  model: "text",
+  ...REQUEST_COLUMNS,
   first: "integer",
   last: "integer",
   requests: "integer",
@@ -460,10 +408,7 @@ const RUN_COLUMNS = {
 } as const satisfies Record<keyof RunRow, ColumnType>;
 
 const FIRST_TURN_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
+  ...PROJECT_KEY,
   id: "text",
   at: "integer",
   time: "text",
@@ -471,20 +416,14 @@ const FIRST_TURN_COLUMNS = {
 } as const satisfies Record<keyof FirstTurnRow, ColumnType>;
 
 const WAKE_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
+  ...PROJECT_KEY,
   id: "text",
   kind: "text",
   wakes: "integer",
 } as const satisfies Record<keyof WakeRow, ColumnType>;
 
 const PULL_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
+  ...PROJECT_KEY,
   model: "text",
   state: "text",
   thread: "text",
@@ -492,26 +431,8 @@ const PULL_COLUMNS = {
 } as const satisfies Record<keyof PullLinkRow, ColumnType>;
 
 const THREAD_TOKEN_COLUMNS = {
-  day: "text",
-  harness: "text",
-  via: "text",
-  project: "text",
-  thread: "text",
-  id: "text",
-  agent: "text",
-  agentType: "text",
-  parent: "text",
-  model: "text",
-  requests: "integer",
-  input: "integer",
-  output: "integer",
-  reasoning: "integer",
-  cacheRead: "integer",
-  cacheWrite: "integer",
-  cacheWrite5m: "integer",
-  cacheWrite1h: "integer",
-  unsplit: "integer",
-  activeSeconds: "integer",
+  ...REQUEST_COLUMNS,
+  ...TOKEN_COUNTS,
   first: "integer",
   last: "integer",
   usd: "real",
