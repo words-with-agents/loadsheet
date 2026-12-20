@@ -110,17 +110,21 @@ const sqlAnswer = (columns: string[], rows: (string | number | null)[][]): Query
   return { sections: [section], coverage: [], notes: [`${rows.length} rows`] };
 };
 
-const OPTIONS = {
+const THREAD_OPTIONS = {
   since: { type: "string" },
   until: { type: "string" },
-  "split-at": { type: "string" },
   harness: { type: "string", multiple: true },
-  sql: { type: "string" },
   json: { type: "boolean" },
   ...READER_OPTIONS,
   full: { type: "boolean" },
   "no-cache": { type: "boolean" },
   help: { type: "boolean", short: "h" },
+} as const;
+
+const OPTIONS = {
+  ...THREAD_OPTIONS,
+  "split-at": { type: "string" },
+  sql: { type: "string" },
 } as const;
 
 const parse = (argv: string[]) => {
@@ -330,7 +334,7 @@ export async function runThread(argv: string[]): Promise<void> {
   const failThread: (message: string) => never = usageError("loadsheet usage thread");
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: THREAD_OPTIONS });
   } catch (error) {
     return failThread(messageOf(error));
   }
