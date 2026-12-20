@@ -36,11 +36,15 @@ export const usageTokens = (
       const gap = minute - state.minute;
       if (gap >= REWRITE_MINUTES[0] && gap < REWRITE_MINUTES[1]) cacheRewrite = cacheWrite5m;
     }
-    state.minute = minute;
+    // A line written out of order is not the request the next one follows.
+    if (state.minute === undefined || minute >= state.minute) {
+      state.minute = minute;
+      state.requestModel = modelName;
+    }
   } else {
     delete state.minute;
+    state.requestModel = modelName;
   }
-  state.requestModel = modelName;
   return {
     type: "usage-tokens",
     day,

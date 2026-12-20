@@ -541,6 +541,22 @@ describe("Claude Code usage", () => {
     expect(tokens(facts).find((cell) => cell.cacheWrite === 32)?.thread).toBe("subagent");
   });
 
+  it("measures a request's cache gap from the latest request, not from a line written out of order", () => {
+    const write = (tokens: number) => ({
+      cache_creation_input_tokens: tokens,
+      cache_creation: { ephemeral_5m_input_tokens: tokens },
+    });
+    const { facts } = parseLines(
+      [
+        request("a", "2026-03-02T11:00:00Z", write(1)),
+        request("b", "2026-03-02T10:54:00Z", write(2)),
+        request("c", "2026-03-02T11:01:00Z", write(4)),
+      ],
+      jo,
+    );
+    expect(tokens(facts).map(({ cacheRewrite }) => cacheRewrite)).toEqual([0, 0, 0]);
+  });
+
   it("counts automatic and manual compactions, the first one marked", () => {
     const { facts, state } = parseLines(
       [
