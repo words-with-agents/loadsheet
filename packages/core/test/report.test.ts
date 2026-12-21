@@ -2941,6 +2941,18 @@ describe("fixes", () => {
     expect(built.findings).toMatchObject([{ id: "dead-skill:skill:idle", fixes: [] }]);
   });
 
+  it("rechecks fleetrc source names when rebuilding from a reused scan", () => {
+    const laptop = scan("laptop", {
+      items: [skill("idle", { managedBy: "fleetrc", pack: "mine" })],
+      cells: [cell("idle", 25)],
+    });
+    const commands = () =>
+      report([laptop, scan("server")]).findings.flatMap((f) => f.fixes.map((fix) => fix.run));
+    expect(commands()).toContain("fleetrc remove idle");
+    laptop.items.push(skill("other", { managedBy: "fleetrc", pack: "idle" }));
+    expect(commands()).not.toContain("fleetrc remove idle");
+  });
+
   it("gives `fleetrc remove` only in a fleet Report that read every machine and found no use", () => {
     const linked = skill("idle", { managedBy: "fleetrc", pack: "mine" });
     const laptop = scan("laptop", { items: [linked], cells: [cell("idle", 25)] });

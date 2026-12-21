@@ -206,16 +206,21 @@ interface MachineItemsIndex {
   fleetrcPacks: Set<string>;
 }
 
-const machineItemsIndex = new WeakMap<readonly Item[], MachineItemsIndex>();
+const machineItemsIndex = new WeakMap<Unfiltered, Map<string | undefined, MachineItemsIndex>>();
 
-const indexMachineItems = (items: readonly Item[]): MachineItemsIndex => {
-  let cached = machineItemsIndex.get(items);
+const indexMachineItems = (unfiltered: Unfiltered, machine?: string): MachineItemsIndex => {
+  let indexes = machineItemsIndex.get(unfiltered);
+  if (!indexes) {
+    indexes = new Map();
+    machineItemsIndex.set(unfiltered, indexes);
+  }
+  const cached = indexes.get(machine);
   if (cached) return cached;
   const byPath = new Map<string, Item[]>();
   const byId = new Map<Item["id"], Item[]>();
   const fleetrcByKey = new Map<string, Item[]>();
   const fleetrcPacks = new Set<string>();
-  for (const item of items) {
+  for (const item of unfiltered.items(machine)) {
     let atPath = byPath.get(item.path);
     if (!atPath) {
       atPath = [];
@@ -239,20 +244,19 @@ const indexMachineItems = (items: readonly Item[]): MachineItemsIndex => {
       fleetrcPacks.add(fleetrcKey(item.pack ?? ""));
     }
   }
-  cached = { byPath, byId, fleetrcByKey, fleetrcPacks };
-  machineItemsIndex.set(items, cached);
-  return cached;
+  const index = { byPath, byId, fleetrcByKey, fleetrcPacks };
+  indexes.set(machine, index);
+  return index;
 };
 
 /**
- * The Items among `items`, one machine's, that removing `item` reaches: those at its path, those
+ * The Items in `index`, one machine's, that removing `item` reaches: those at its path, those
  * the Scan says it would take or break, and those with its id, since use is counted per id and
  * cannot be placed on one copy. Undefined when the Scan does not say what it reaches, or names a
  * path none of its Items is at: then nothing is known, and nothing is removed.
  */
-const reachOf = (items: Item[], item: Item) => {
+const reachOf = (index: MachineItemsIndex, item: Item) => {
   if (!item.reaches) return undefined;
-  const index = indexMachineItems(items);
   for (const path of item.reaches) {
     if (!index.byPath.has(path)) return undefined;
   }
@@ -286,8 +290,7 @@ const removeOne = (
     table && item.modelInvocable
       ? withMachine(machine, table.hide(item) ?? table.off?.(item, sheet, machine))
       : undefined;
-  const items = unfiltered.items(machine);
-  const index = indexMachineItems(items);
+  const index = indexMachineItems(unfiltered, machine);
   // This harness used it in sessions the filters left out, under this id or another one its file
   // had, so nothing about it is dead there.
   if (
@@ -306,7 +309,7 @@ const removeOne = (
       : undefined;
   // A remove is offered only when what it reaches is known and none of it is in use or out of
   // sight; everything else is hidden or turned off.
-  const reach = reachOf(items, item);
+  const reach = reachOf(index, item);
   // Some harness uses something the removal reaches, whether or not the Scan lists a copy for
   // it: a harness can read a skill it does not load. Or one that loads it cannot tell use on this
   // machine. Hide the skill from this harness, or turn it off here.
@@ -342,8 +345,8 @@ const removeOne = (
     case "fleetrc": {
       const key = fleetrcKey(baseName(item.path));
       const inUse = unfiltered.machines.some((other) => {
-        const all = unfiltered.items(other);
-        const starts = indexMachineItems(all).fleetrcByKey.get(key);
+        const all = indexMachineItems(unfiltered, other);
+        const starts = all.fleetrcByKey.get(key);
         if (!starts) return false;
         return starts.some(
           (start) =>
@@ -359,9 +362,9 @@ const removeOne = (
       const source =
         unfiltered.machines.length > 0
           ? unfiltered.machines.some((other) =>
-              indexMachineItems(unfiltered.items(other)).fleetrcPacks.has(key),
+              indexMachineItems(unfiltered, other).fleetrcPacks.has(key),
             )
-          : indexMachineItems(unfiltered.items()).fleetrcPacks.has(key);
+          : indexMachineItems(unfiltered).fleetrcPacks.has(key);
       return source ? undefined : command(`fleetrc remove ${name}`);
     }
     // A plugin's skills come and go with the plugin, and an update replaces its files.
