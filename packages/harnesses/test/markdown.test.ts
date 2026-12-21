@@ -25,3 +25,11 @@ it("resolves consecutive definitions and preserves trailing inline content", () 
   );
   expect([...result.destinations]).toEqual(["0.md", "1999.md", "last.md"]);
 });
+
+it("counts the remaining tab columns as indentation after each block quote marker", () => {
+  const source = ">\t  [first](one.md)\n>\t  [next](two.md)\n>\t [real](real.md)";
+  const { prose, destinations } = scanMarkdown(source);
+  expect(prose).toBe(">\t\n>\t\n>\t [real](real.md)");
+  expect([...destinations]).toEqual(["real.md"]);
+  expect(scanMarkdown(source, false).prose).toBe(prose);
+});

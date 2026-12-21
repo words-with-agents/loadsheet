@@ -123,6 +123,10 @@ const consumeColumns = (line: string, pos: number, col: number, pending: number,
   return { pos: p, col: c, pending: pend };
 };
 
+// A block quote marker consumes the `>` and at most one column of following whitespace.
+const consumeQuoteMarker = (line: string, pos: number, col: number) =>
+  consumeColumns(line, pos + 1, col + 1, 0, 1);
+
 const isThematicBreak = (line: string, pos: number): boolean => {
   const ch = line.charCodeAt(pos);
   if (ch !== 45 && ch !== 95 && ch !== 42) return false;
@@ -679,43 +683,20 @@ export const scanMarkdown = (
     let matched = 0;
     for (; matched < containers.length; matched++) {
       const container = containers[matched]!;
+      const ws = measureIndent(line, pos, col, pending);
       if (container.kind === "quote") {
-        const ws = measureIndent(line, pos, col, pending);
-        if (ws.spaces <= 3 && line.charCodeAt(ws.pos) === 62) {
-          pos = ws.pos + 1;
-          col = ws.col + 1;
-          pending = 0;
-          if (pos < line.length) {
-            const nextCh = line.charCodeAt(pos);
-            if (nextCh === 32) {
-              pos += 1;
-              col += 1;
-            } else if (nextCh === 9) {
-              const step = 4 - (col % 4);
-              pos += 1;
-              col += step;
-              pending = step - 1;
-            }
-          }
-        } else {
-          break;
-        }
+        if (ws.spaces > 3 || line[ws.pos] !== ">") break;
+        ({ pos, col, pending } = consumeQuoteMarker(line, ws.pos, ws.col));
+      } else if (ws.pos >= line.length) {
+        if (container.startedBlank && !container.seenContent) break;
+        pos = ws.pos;
+        col = ws.col;
+        pending = 0;
+      } else if (ws.spaces >= container.indent) {
+        ({ pos, col, pending } = consumeColumns(line, pos, col, pending, container.indent));
+        container.seenContent = true;
       } else {
-        const ws = measureIndent(line, pos, col, pending);
-        if (ws.pos >= line.length) {
-          if (container.startedBlank && !container.seenContent) break;
-          pos = ws.pos;
-          col = ws.col;
-          pending = 0;
-        } else if (ws.spaces >= container.indent) {
-          const adv = consumeColumns(line, pos, col, pending, container.indent);
-          pos = adv.pos;
-          col = adv.col;
-          pending = adv.pending;
-          container.seenContent = true;
-        } else {
-          break;
-        }
+        break;
       }
     }
 
@@ -764,27 +745,12 @@ export const scanMarkdown = (
     for (;;) {
       ws = measureIndent(line, pos, col, pending);
       if (ws.spaces > 3 || ws.pos >= line.length) break;
-      const ch = line.charCodeAt(ws.pos);
-      if (ch === 62) {
+      if (line[ws.pos] === ">") {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
         openedContainer = true;
-        pos = ws.pos + 1;
-        col = ws.col + 1;
-        pending = 0;
-        if (pos < line.length) {
-          const nextCh = line.charCodeAt(pos);
-          if (nextCh === 32) {
-            pos += 1;
-            col += 1;
-          } else if (nextCh === 9) {
-            const step = 4 - (col % 4);
-            pos += 1;
-            col += step;
-            pending = step - 1;
-          }
-        }
+        ({ pos, col, pending } = consumeQuoteMarker(line, ws.pos, ws.col));
         containers.push({ kind: "quote" });
         matched = containers.length;
         continue;
@@ -811,10 +777,7 @@ export const scanMarkdown = (
         } else if (list.ws.spaces >= 5) {
           const indent = list.afterCol + 1 - containerStartCol;
           containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
-          const adv = consumeColumns(line, list.markerEnd, list.afterCol, 0, 1);
-          pos = adv.pos;
-          col = adv.col;
-          pending = adv.pending;
+          ({ pos, col, pending } = consumeColumns(line, list.markerEnd, list.afterCol, 0, 1));
         } else {
           const indent = list.afterCol + list.ws.spaces - containerStartCol;
           containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
