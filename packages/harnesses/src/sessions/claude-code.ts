@@ -2,6 +2,7 @@
 // each with the message's usage, so the last line of a message id carries the request's tokens.
 import { isRecord, wakeKind } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
+import { textOf } from "../claude-code-transcripts/messages.ts";
 import {
   SYNTHETIC_MODEL,
   count,
@@ -32,18 +33,6 @@ const tokensOf = (usage: Record<string, unknown>): SessionUsage => {
   };
 };
 
-const promptText = (content: unknown): string => {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .flatMap((block) =>
-      isRecord(block) && block.type === "text" && typeof block.text === "string"
-        ? [block.text]
-        : [],
-    )
-    .join("\n");
-};
-
 const queuedPrompt = (attachment: unknown): { text: string } | undefined => {
   if (
     !isRecord(attachment) ||
@@ -57,7 +46,7 @@ const queuedPrompt = (attachment: unknown): { text: string } | undefined => {
   }
   const first = userText(message);
   if (first !== undefined && wakeKind(first) !== undefined) return undefined;
-  return { text: promptText(message.content) };
+  return { text: textOf(message.content) };
 };
 
 /** One Claude Code transcript file's text, read into a session. Unmarked fork copies cannot be distinguished. */
@@ -119,7 +108,7 @@ export const readClaudeCodeSession = (text: string): Session => {
         if (!Number.isNaN(at)) call.endedAt = at;
       }
       if (notPrompt(record) === undefined) {
-        const prompt = promptText(message.content);
+        const prompt = textOf(message.content);
         if (prompt.trim()) session.steps.push({ ...place, type: "user", text: prompt });
         if (thread === "main") delete session.error;
       } else if (thread === "main" && stopsTurn(record)) {

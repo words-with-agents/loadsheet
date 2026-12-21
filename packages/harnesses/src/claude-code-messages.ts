@@ -6,6 +6,7 @@ import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loads
 import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
 import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
+import { textOf } from "./claude-code-transcripts/messages.ts";
 import {
   asciiEnd,
   CLOSE_BRACKET,
@@ -116,19 +117,6 @@ const ends = (record: Json, message: Json): TurnMark["state"] | undefined => {
   if (record.isApiErrorMessage === true) return "error";
   if (message.model === SYNTHETIC_MODEL) return undefined;
   return message.stop_reason === END_TURN ? "done" : "open";
-};
-
-/** The text of every text block in `content`, or `content` itself when it is a string. */
-const textOf = (content: unknown): string => {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .flatMap((block) =>
-      isRecord(block) && block.type === "text" && typeof block.text === "string"
-        ? [block.text]
-        : [],
-    )
-    .join("\n");
 };
 
 const COMMAND_NAME = /<command-name>\s*\/?([^<]*?)\s*<\/command-name>/u;
