@@ -17,6 +17,7 @@ import {
 } from "../lib/context";
 import { harnessName } from "../lib/report";
 import { esc, hideTip, onKey, showTip, tipBeside } from "../lib/ui";
+import TableArrow from "./TableArrow.vue";
 
 /**
   The same segments as rows. Skills open into where they come from; every list shows its top five and folds the
@@ -203,22 +204,7 @@ watch(
             @keydown="onKey($event, () => toggleGrp(r.s, r.canOpen))"
           >
             <td>
-              <span class="car"
-                ><svg
-                  v-if="r.canOpen"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 12 12"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M4.5 2.5 8 6 4.5 9.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  /></svg></span
+              <span class="car"><TableArrow v-if="r.canOpen" /></span
               ><span class="sw" :style="{ background: KVAR[r.s.id] }" />{{ r.s.label }}
               <template v-if="r.s.id === 'harness'"
                 ><span class="note">{{ r.s.sub }}</span
@@ -252,17 +238,8 @@ watch(
             @keydown="onKey($event, () => toggle(st.src, r.key.slice(4)))"
           >
             <td>
-              <span class="car"
-                ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M4.5 2.5 8 6 4.5 9.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  /></svg></span
-              >{{ r.name }}<span v-if="r.note" class="note">{{ r.note }}</span>
+              <span class="car"><TableArrow /></span>{{ r.name
+              }}<span v-if="r.note" class="note">{{ r.note }}</span>
             </td>
             <td class="r num">{{ r.off ? "0" : short(r.tokens) }}</td>
             <td class="c-bar">
@@ -291,16 +268,7 @@ watch(
             @keydown="r.desc && onKey($event, () => toggle(st.desc, `${r.s.id}:${r.i.id}`))"
           >
             <td>
-              <span v-if="r.desc" class="car ic"
-                ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M4.5 2.5 8 6 4.5 9.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  /></svg></span
+              <span v-if="r.desc" class="car ic"><TableArrow /></span
               ><span class="nm">{{ r.i.name }}</span
               ><span
                 v-if="r.i.project && r.s.id !== 'pskill'"
@@ -345,17 +313,7 @@ watch(
                   st.flash = null;
                 "
               >
-                <span class="mi" :class="{ up: r.t === 'fewer' }"
-                  ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                    <path
-                      d="M2.5 4.5 6 8l3.5-3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    /></svg
-                ></span>
+                <span class="mi" :class="{ up: r.t === 'fewer' }"><TableArrow down /></span>
                 <template v-if="r.t === 'more'"
                   >Show {{ r.n }} more<span class="mv num">{{ tok(r.tokens) }}</span></template
                 >
