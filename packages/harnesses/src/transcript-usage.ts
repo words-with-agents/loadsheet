@@ -40,3 +40,61 @@ export const CLOSE = 0x7d;
 export const BRACKET = 0x5b;
 export const isSpace = (code: number | undefined) =>
   code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09;
+
+/** The first index from `at` on that is not JSON whitespace. */
+export const skipSpace = (bytes: Uint8Array, at: number) => {
+  while (at < bytes.length && isSpace(bytes[at])) at += 1;
+  return at;
+};
+
+/** Whether the bytes from `at` on are `ascii`'s. */
+export const holdsAt = (bytes: Uint8Array, at: number, ascii: string) => {
+  if (at < 0 || at + ascii.length > bytes.length) return false;
+  for (let index = 0; index < ascii.length; index += 1) {
+    if (bytes[at + index] !== ascii.charCodeAt(index)) return false;
+  }
+  return true;
+};
+
+/** Where the string token at `at` closes when it has no escapes; -1 when it has or does not close. */
+export const plainEnd = (bytes: Uint8Array, at: number) => {
+  if (bytes[at] !== QUOTE) return -1;
+  for (let index = at + 1; index < bytes.length; index += 1) {
+    const code = bytes[index];
+    if (code === QUOTE) return index;
+    if (code === BACKSLASH) return -1;
+  }
+  return -1;
+};
+
+/** Whether the plain string token from `at` to `close` is `name`. */
+export const isToken = (bytes: Uint8Array, at: number, close: number, name: string) =>
+  close - at - 1 === name.length && holdsAt(bytes, at + 1, name);
+
+/** A string token that is none of the names it was compared with. */
+export const OTHER = "";
+
+/** Which of `names` the plain string token from `at` to `close` is, else OTHER. */
+export const tokenIn = (bytes: Uint8Array, at: number, close: number, names: readonly string[]) => {
+  for (const name of names) if (isToken(bytes, at, close, name)) return name;
+  return OTHER;
+};
+
+/** Where the string token at `at` closes, escapes and all; -1 when it does not in `bytes`. */
+export const stringEnd = (bytes: Uint8Array, at: number) => {
+  for (let close = at + 1; close < bytes.length; close += 1) {
+    const code = bytes[close];
+    if (code === BACKSLASH) close += 1;
+    else if (code === QUOTE) return close;
+  }
+  return -1;
+};
+
+/** Where the number or literal at `at` ends: at whitespace, `,` or `}`. */
+export const scalarEnd = (bytes: Uint8Array, at: number) => {
+  for (; at < bytes.length; at += 1) {
+    const code = bytes[at];
+    if (code === COMMA || code === CLOSE || isSpace(code)) break;
+  }
+  return at;
+};

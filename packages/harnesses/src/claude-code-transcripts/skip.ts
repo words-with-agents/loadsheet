@@ -1,15 +1,23 @@
 // Reading a line's head and tail without parsing it, to skip the lines that count nothing.
 import type { LineBytes } from "@loadsheet/kit";
 import {
-  BACKSLASH,
   BRACKET,
   CLOSE,
   COLON,
   COMMA,
+  holdsAt,
   isSpace,
+  isToken,
   OPEN,
+  OTHER,
+  plainEnd,
   QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
 } from "../transcript-usage.ts";
+export { isToken, OTHER };
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { ASYNC_LAUNCH_TOKEN, RESUME_HINT_TOKEN } from "./agents.ts";
 import {
@@ -58,61 +66,6 @@ const COMPACT_TOKEN = quoted(COMPACT_BOUNDARY);
 const USAGE = '"usage"';
 export const HEAD_BYTES = 512;
 export const TAIL_BYTES = 1024;
-
-/** The first index from `at` on that is not JSON whitespace. */
-const skipSpace = (bytes: Uint8Array, at: number) => {
-  while (at < bytes.length && isSpace(bytes[at])) at += 1;
-  return at;
-};
-/** Whether the bytes from `at` on are `ascii`'s. */
-const holdsAt = (bytes: Uint8Array, at: number, ascii: string) => {
-  if (at < 0 || at + ascii.length > bytes.length) return false;
-  for (let index = 0; index < ascii.length; index += 1) {
-    if (bytes[at + index] !== ascii.charCodeAt(index)) return false;
-  }
-  return true;
-};
-/** Where the string token at `at` closes when it has no escapes; -1 when it has or does not close. */
-const plainEnd = (bytes: Uint8Array, at: number) => {
-  if (bytes[at] !== QUOTE) return -1;
-  for (let index = at + 1; index < bytes.length; index += 1) {
-    const code = bytes[index];
-    if (code === QUOTE) return index;
-    if (code === BACKSLASH) return -1;
-  }
-  return -1;
-};
-/** Whether the plain string token from `at` to `close` is `name`. */
-export const isToken = (bytes: Uint8Array, at: number, close: number, name: string) =>
-  close - at - 1 === name.length && holdsAt(bytes, at + 1, name);
-/** A string token that is none of the names it was compared with. */
-export const OTHER = "";
-/** Which of `names` the plain string token from `at` to `close` is, else OTHER. */
-const tokenIn = (bytes: Uint8Array, at: number, close: number, names: readonly string[]) => {
-  for (const name of names) if (isToken(bytes, at, close, name)) return name;
-  return OTHER;
-};
-/**
- * Where the string token at `at` closes, escapes and all; -1 when it does not in `bytes`. Loops
- * here and below read bytes one by one: a search method call costs more than the few bytes it
- * would pass over.
- */
-const stringEnd = (bytes: Uint8Array, at: number) => {
-  for (let close = at + 1; close < bytes.length; close += 1) {
-    const code = bytes[close];
-    if (code === BACKSLASH) close += 1;
-    else if (code === QUOTE) return close;
-  }
-  return -1;
-};
-/** Where the number or literal at `at` ends: at whitespace, `,` or `}`. */
-const scalarEnd = (bytes: Uint8Array, at: number) => {
-  for (; at < bytes.length; at += 1) {
-    const code = bytes[at];
-    if (code === COMMA || code === CLOSE || isSpace(code)) break;
-  }
-  return at;
-};
 
 interface Head {
   /** The top-level `type`, when a string: one of HEAD_TYPES, or OTHER. */
@@ -256,7 +209,10 @@ export const tailType = (bytes: Uint8Array) => {
   return undefined;
 };
 
-export const isEmpty = (record: Record<string, unknown>) => Object.keys(record).length === 0;
+export const isEmpty = (record: Record<string, unknown>) => {
+  for (const _ in record) return false;
+  return true;
+};
 
 /**
  * True only when `parse` would return no Facts and leave `state` as it is. Reads the line's head and
