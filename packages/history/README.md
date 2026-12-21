@@ -39,6 +39,7 @@ Each JSONL line is one row. Undelivered messages, subagents, other agents, notif
 | `--since`          | `7d`                                  | Start: durations (`30d`, `12h`) or dates (`2026-11-01`). |
 | `--until`          | now                                   | End, in the same formats.                                |
 | `--out`            | terminal `history.jsonl`, pipe stdout | New file or `-` for stdout. Existing files exit `1`.     |
+| `-v`, `--version`  | off                                   | Prints version and exits `0`.                            |
 | `-h`, `--help`     | off                                   | Prints usage and exits `0`.                              |
 | `--json`, `--full` | off                                   | Diagnostics on stderr while stdout stays JSONL.          |
 

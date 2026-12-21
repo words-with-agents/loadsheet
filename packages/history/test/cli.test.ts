@@ -102,3 +102,36 @@ it("isolates Pi sessions from an inherited session directory", async () => {
   const result = run({ ...process.env, PI_CODING_AGENT_SESSION_DIR: override });
   expect(result.status, result.stderr).toBe(0);
 });
+
+it("prints the package version for --version and -v", async () => {
+  const { version } = JSON.parse(
+    await NodeFS.readFile(new URL("../package.json", import.meta.url), "utf8"),
+  ) as { version: string };
+  for (const flag of ["--version", "-v"]) {
+    const result = spawnSync(process.execPath, [CLI, flag], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(version);
+  }
+});
+
+it("reports unknown flags, extra arguments, bad times, and reversed ranges with exit 2", async () => {
+  const runRaw = (...args: string[]) =>
+    spawnSync(process.execPath, [CLI, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    });
+
+  for (const [args, message] of [
+    [["--bogus"], "Unknown option '--bogus'"],
+    [["extra"], "Unexpected argument 'extra'"],
+    [["--since", "nope"], "Not a time: nope"],
+    [["--until", "nope"], "Not a time: nope"],
+    [["--since", "2026-01-12", "--until", "2026-01-10", "--out", out], "is after --until"],
+  ] as const) {
+    const result = runRaw(...args);
+    expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(2);
+    expect(result.stderr).toContain(message);
+    expect(result.stderr).toContain("loadsheet-history --help");
+  }
+  await expect(NodeFS.stat(out)).rejects.toThrow();
+});
