@@ -66,45 +66,73 @@ interface Usage {
   machines: Set<string>;
 }
 
+const EMPTY_STRINGS: string[] = [];
+
 /** The Scans as they are, before the harness, entrypoint and ignore filters. */
 const unfilteredOf = (
   scans: Scan[],
   wholeFleet: boolean,
   inWindow: (day: Day) => boolean,
+  usersByItem: Map<Id, Set<string>>,
 ): Unfiltered => {
-  const users = new Map<Id, Set<string>>();
+  const tells = new Map<string, Set<string>>();
   for (const scan of scans) {
-    for (const cell of scan.cells) {
-      if (cell.byModel + cell.byUser === 0) continue;
-      users.set(cell.item, (users.get(cell.item) ?? new Set()).add(cell.harness));
+    for (const c of scan.coverage) {
+      if (c.signals.modelUse === "none" || c.signals.userUse === "none") continue;
+      let set = tells.get(c.machine);
+      if (!set) {
+        set = new Set();
+        tells.set(c.machine, set);
+      }
+      set.add(c.harness);
     }
   }
-  const tells = new Set(
-    scans.flatMap((scan) =>
-      scan.coverage
-        .filter((c) => c.signals.modelUse !== "none" && c.signals.userUse !== "none")
-        .map((c) => JSON.stringify([c.machine, c.harness])),
-    ),
-  );
   const byMachine = new Map(scans.map((scan) => [scan.machine, scan]));
+  const usedByCache = new Map<Id, string[]>();
+  const cellsByMachine = new Map<string, Scan["cells"]>();
+  const sessionsCache = new Map<string, number | undefined>();
+  let allItems: Item[] | undefined;
   const harnessSessions = (machine: string, harness: string) => {
+    const cacheKey = `${machine}\0${harness}`;
+    if (sessionsCache.has(cacheKey)) return sessionsCache.get(cacheKey);
     const scan = byMachine.get(machine);
     const row = scan?.coverage.find((c) => c.harness === harness);
-    if (!scan || !row || row.signals.listing === "none") return undefined;
-    return scan.sessions
-      .filter((cell) => cell.harness === harness && inWindow(cell.day))
-      .reduce((total, cell) => total + cell.sessions, 0);
+    if (!scan || !row || row.signals.listing === "none") {
+      sessionsCache.set(cacheKey, undefined);
+      return undefined;
+    }
+    let total = 0;
+    for (const cell of scan.sessions) {
+      if (cell.harness === harness && inWindow(cell.day)) total += cell.sessions;
+    }
+    sessionsCache.set(cacheKey, total);
+    return total;
   };
   return {
     wholeFleet,
     machines: scans.map((scan) => scan.machine),
-    usedBy: (item) => [...(users.get(item) ?? [])].sort(compare),
-    tellsUse: (machine, harness) => tells.has(JSON.stringify([machine, harness])),
-    items: (machine) =>
-      machine === undefined
-        ? scans.flatMap((scan) => scan.items)
-        : (byMachine.get(machine)?.items ?? []),
-    cells: (machine) => (byMachine.get(machine)?.cells ?? []).filter((cell) => inWindow(cell.day)),
+    usedBy: (item) => {
+      const cached = usedByCache.get(item);
+      if (cached) return cached;
+      const set = usersByItem.get(item);
+      if (!set) return EMPTY_STRINGS;
+      const sorted = [...set].sort(compare);
+      usedByCache.set(item, sorted);
+      return sorted;
+    },
+    tellsUse: (machine, harness) => tells.get(machine)?.has(harness) ?? false,
+    items: (machine) => {
+      if (machine !== undefined) return byMachine.get(machine)?.items ?? [];
+      return (allItems ??= scans.flatMap((scan) => scan.items));
+    },
+    cells: (machine) => {
+      let cached = cellsByMachine.get(machine);
+      if (cached) return cached;
+      const raw = byMachine.get(machine)?.cells;
+      cached = raw ? raw.filter((cell) => inWindow(cell.day)) : [];
+      cellsByMachine.set(machine, cached);
+      return cached;
+    },
     sessions: harnessSessions,
   };
 };
@@ -133,12 +161,20 @@ const harnessInstalls = (harness: string, scans: Scan[]) => {
   const installs = new Map<Id, Install[]>();
   const itemsOn = new Map<string, Item[]>();
   for (const scan of scans) {
+    let onMachine = itemsOn.get(scan.machine);
     for (const item of scan.items) {
       if (!item.harnesses.includes(harness)) continue;
-      installs.set(item.id, [...(installs.get(item.id) ?? []), { machine: scan.machine, item }]);
-      const onMachine = itemsOn.get(scan.machine) ?? [];
+      let list = installs.get(item.id);
+      if (!list) {
+        list = [];
+        installs.set(item.id, list);
+      }
+      list.push({ machine: scan.machine, item });
+      if (!onMachine) {
+        onMachine = [];
+        itemsOn.set(scan.machine, onMachine);
+      }
       onMachine.push(item);
-      itemsOn.set(scan.machine, onMachine);
     }
   }
   for (const list of installs.values()) {
@@ -148,105 +184,178 @@ const harnessInstalls = (harness: string, scans: Scan[]) => {
   return { installs, itemsOn };
 };
 
-/** The harness's sessions the report keeps, and each item's use in them. */
-const keptSessions = (
-  harness: string,
+interface KeptSessionsResult {
+  sessions: number;
+  perMachine: Map<string, number>;
+  firstOn: Map<string, Day>;
+  firstDay: Day | undefined;
+  lastDay: Day | undefined;
+  usage: Map<Id, Usage>;
+  listingUsage: Map<string, Map<Id, { sessions: number; chars: number }>>;
+  skillLoads: Map<string, Map<Id, number>>;
+  startsWith: number | undefined;
+}
+
+/**
+ * Each requested harness's kept sessions and per-item usage, plus unfiltered item users across all
+ * harnesses, collected in a single pass over every Scan's sessions and cells.
+ */
+const collectKeptSessions = (
+  harnesses: readonly string[],
   scans: Scan[],
   keep: (cell: { day: Day; via?: string }) => boolean,
   last: Day,
-) => {
-  let sessions = 0;
-  const perMachine = new Map<string, number>();
-  const firstOn = new Map<string, Day>();
-  let fixedTokens = 0;
-  let measured = 0;
-  const recentByDay = new Map<Day, { tokens: number; measured: number }>();
+): { byHarness: Map<string, KeptSessionsResult>; unfilteredUsers: Map<Id, Set<string>> } => {
   const recentSince = new Date(Date.parse(`${last}T00:00:00Z`) - (RECENT_DAYS - 1) * DAY_MS)
     .toISOString()
     .slice(0, 10);
-  let firstDay: Day | undefined;
-  let lastDay: Day | undefined;
-  const usage = new Map<Id, Usage>();
-  const listingUsage = new Map<string, Map<Id, { sessions: number; chars: number }>>();
-  const skillLoads = new Map<string, Map<Id, number>>();
+  interface HarnessAccumulator {
+    sessions: number;
+    perMachine: Map<string, number>;
+    firstOn: Map<string, Day>;
+    fixedTokens: number;
+    measured: number;
+    recentByDay: Map<Day, { tokens: number; measured: number }>;
+    firstDay: Day | undefined;
+    lastDay: Day | undefined;
+    usage: Map<Id, Usage>;
+    listingUsage: Map<string, Map<Id, { sessions: number; chars: number }>>;
+    skillLoads: Map<string, Map<Id, number>>;
+    localUsage?: Map<Id, { sessions: number; chars: number }>;
+    loads?: Map<Id, number>;
+  }
+  const states = new Map<string, HarnessAccumulator>();
+  for (const harness of harnesses) {
+    states.set(harness, {
+      sessions: 0,
+      perMachine: new Map(),
+      firstOn: new Map(),
+      fixedTokens: 0,
+      measured: 0,
+      recentByDay: new Map(),
+      firstDay: undefined,
+      lastDay: undefined,
+      usage: new Map(),
+      listingUsage: new Map(),
+      skillLoads: new Map(),
+    });
+  }
+  const unfilteredUsers = new Map<Id, Set<string>>();
   for (const scan of scans) {
-    const localUsage = listingUsage.get(scan.machine) ?? new Map();
-    listingUsage.set(scan.machine, localUsage);
-    const loads = skillLoads.get(scan.machine) ?? new Map<Id, number>();
-    skillLoads.set(scan.machine, loads);
-    for (const cell of scan.sessions) {
-      if (cell.harness !== harness || !keep(cell)) continue;
-      if (cell.sessions > 0) {
-        const first = firstOn.get(scan.machine);
-        if (!first || cell.day < first) firstOn.set(scan.machine, cell.day);
-        if (!firstDay || cell.day < firstDay) firstDay = cell.day;
-        if (!lastDay || cell.day > lastDay) lastDay = cell.day;
+    const machine = scan.machine;
+    for (const state of states.values()) {
+      let localUsage = state.listingUsage.get(machine);
+      if (!localUsage) {
+        localUsage = new Map();
+        state.listingUsage.set(machine, localUsage);
       }
-      sessions += cell.sessions;
-      perMachine.set(scan.machine, (perMachine.get(scan.machine) ?? 0) + cell.sessions);
-      fixedTokens += cell.fixedTokens;
-      measured += cell.measured;
+      state.localUsage = localUsage;
+      let loads = state.skillLoads.get(machine);
+      if (!loads) {
+        loads = new Map();
+        state.skillLoads.set(machine, loads);
+      }
+      state.loads = loads;
+    }
+    for (const cell of scan.sessions) {
+      const state = states.get(cell.harness);
+      if (!state || !keep(cell)) continue;
+      if (cell.sessions > 0) {
+        const first = state.firstOn.get(machine);
+        if (!first || cell.day < first) state.firstOn.set(machine, cell.day);
+        if (!state.firstDay || cell.day < state.firstDay) state.firstDay = cell.day;
+        if (!state.lastDay || cell.day > state.lastDay) state.lastDay = cell.day;
+      }
+      state.sessions += cell.sessions;
+      state.perMachine.set(machine, (state.perMachine.get(machine) ?? 0) + cell.sessions);
+      state.fixedTokens += cell.fixedTokens;
+      state.measured += cell.measured;
       if (cell.day >= recentSince) {
-        const day = recentByDay.get(cell.day) ?? { tokens: 0, measured: 0 };
+        let day = state.recentByDay.get(cell.day);
+        if (!day) {
+          day = { tokens: 0, measured: 0 };
+          state.recentByDay.set(cell.day, day);
+        }
         day.tokens += cell.fixedTokens;
         day.measured += cell.measured;
-        recentByDay.set(cell.day, day);
       }
     }
     for (const cell of scan.cells) {
-      if (cell.harness !== harness || !keep(cell)) continue;
-      const local = localUsage.get(cell.item) ?? { sessions: 0, chars: 0 };
+      const usedCount = cell.byModel + cell.byUser;
+      if (usedCount > 0) {
+        let users = unfilteredUsers.get(cell.item);
+        if (!users) {
+          users = new Set();
+          unfilteredUsers.set(cell.item, users);
+        }
+        users.add(cell.harness);
+      }
+      const state = states.get(cell.harness);
+      if (!state || !keep(cell)) continue;
+      const localUsage = state.localUsage!;
+      let local = localUsage.get(cell.item);
+      if (!local) {
+        local = { sessions: 0, chars: 0 };
+        localUsage.set(cell.item, local);
+      }
       local.sessions += cell.sessions;
       local.chars += cell.chars;
-      localUsage.set(cell.item, local);
-      const known = usage.get(cell.item) ?? {
-        sessions: 0,
-        bare: 0,
-        chars: 0,
-        byModel: 0,
-        byUser: 0,
-        machines: new Set<string>(),
-      };
+      let known = state.usage.get(cell.item);
+      if (!known) {
+        known = {
+          sessions: 0,
+          bare: 0,
+          chars: 0,
+          byModel: 0,
+          byUser: 0,
+          machines: new Set<string>(),
+        };
+        state.usage.set(cell.item, known);
+      }
       known.sessions += cell.sessions;
       known.bare += cell.bare;
       known.chars += cell.chars;
       known.byModel += cell.byModel;
       known.byUser += cell.byUser;
-      if (cell.item.startsWith("skill:") && cell.byModel + cell.byUser > 0) {
-        loads.set(cell.item, (loads.get(cell.item) ?? 0) + cell.byModel + cell.byUser);
+      if (usedCount > 0) {
+        if (cell.item.startsWith("skill:")) {
+          const loads = state.loads!;
+          loads.set(cell.item, (loads.get(cell.item) ?? 0) + usedCount);
+        }
+        if (!known.lastUsed || cell.day > known.lastUsed) known.lastUsed = cell.day;
       }
-      if (cell.byModel + cell.byUser > 0 && (!known.lastUsed || cell.day > known.lastUsed)) {
-        known.lastUsed = cell.day;
-      }
-      known.machines.add(scan.machine);
-      usage.set(cell.item, known);
+      known.machines.add(machine);
     }
   }
-  // The newest days' sessions, as the setup is now; the whole window's when none of those reported.
-  let recentTokens = 0;
-  let recentMeasured = 0;
-  for (const [, day] of [...recentByDay].sort(([a], [b]) => compare(b, a))) {
-    if (recentMeasured >= RECENT_SESSIONS) break;
-    recentTokens += day.tokens;
-    recentMeasured += day.measured;
+  const byHarness = new Map<string, KeptSessionsResult>();
+  for (const [harness, state] of states) {
+    // The newest days' sessions, as the setup is now; the whole window's when none of those reported.
+    let recentTokens = 0;
+    let recentMeasured = 0;
+    for (const [, day] of [...state.recentByDay].sort(([a], [b]) => compare(b, a))) {
+      if (recentMeasured >= RECENT_SESSIONS) break;
+      recentTokens += day.tokens;
+      recentMeasured += day.measured;
+    }
+    const startsWith =
+      recentMeasured > 0
+        ? Math.round(recentTokens / recentMeasured)
+        : state.measured > 0
+          ? Math.round(state.fixedTokens / state.measured)
+          : undefined;
+    byHarness.set(harness, {
+      sessions: state.sessions,
+      perMachine: state.perMachine,
+      firstOn: state.firstOn,
+      firstDay: state.firstDay,
+      lastDay: state.lastDay,
+      usage: state.usage,
+      listingUsage: state.listingUsage,
+      skillLoads: state.skillLoads,
+      startsWith,
+    });
   }
-  const startsWith =
-    recentMeasured > 0
-      ? Math.round(recentTokens / recentMeasured)
-      : measured > 0
-        ? Math.round(fixedTokens / measured)
-        : undefined;
-  return {
-    sessions,
-    perMachine,
-    firstOn,
-    firstDay,
-    lastDay,
-    usage,
-    listingUsage,
-    skillLoads,
-    startsWith,
-  };
+  return { byHarness, unfilteredUsers };
 };
 
 /**
@@ -258,7 +367,7 @@ const sheetLines = (
   installs: Map<Id, Install[]>,
   usage: Map<Id, Usage>,
   sessions: number,
-  listingUsage: ReturnType<typeof keptSessions>["listingUsage"],
+  listingUsage: KeptSessionsResult["listingUsage"],
 ) => {
   const ids = new Set(
     [...installs.keys(), ...usage.keys()].filter((id) => !id.startsWith("memory:")),
@@ -329,6 +438,7 @@ const buildSheet = (
   keep: (cell: { day: Day; via?: string }) => boolean,
   last: Day,
   omitPullSpend: boolean,
+  kept: KeptSessionsResult,
 ): { sheet: Sheet; rules: RuleSheet } => {
   const { installs, itemsOn } = harnessInstalls(harness, scans);
   const {
@@ -341,7 +451,7 @@ const buildSheet = (
     listingUsage,
     skillLoads,
     startsWith,
-  } = keptSessions(harness, scans, keep, last);
+  } = kept;
   const lines = sheetLines(installs, usage, sessions, listingUsage);
 
   const coverage = scans.flatMap((scan) => scan.coverage.filter((c) => c.harness === harness));
@@ -461,18 +571,20 @@ export const buildReport = ({
     [...wanted].some((harness) =>
       scan.coverage.every((each) => each.harness !== harness || each.signals.usage === "none"),
     );
-  const built = [...harnesses]
+  const selectedHarnesses = [...harnesses]
     .filter((harness) => !wanted || wanted.has(harness))
-    .sort(compare)
-    .map((harness) =>
-      buildSheet(
-        harness,
-        scans,
-        keep,
-        last,
-        filterEntrypoints || narrowedSpendHarnesses.has(harness),
-      ),
-    );
+    .sort(compare);
+  const { byHarness, unfilteredUsers } = collectKeptSessions(selectedHarnesses, scans, keep, last);
+  const built = selectedHarnesses.map((harness) =>
+    buildSheet(
+      harness,
+      scans,
+      keep,
+      last,
+      filterEntrypoints || narrowedSpendHarnesses.has(harness),
+      byHarness.get(harness)!,
+    ),
+  );
 
   const reportMode = mode ?? (names.length > 1 ? "fleet" : "local");
   // Every machine the report names has a Scan: one listed without, reachable or not, is unknown.
@@ -481,7 +593,7 @@ export const buildReport = ({
     mode: reportMode,
     sheets: built.map(({ rules }) => rules),
     config,
-    unfiltered: unfilteredOf(scans, wholeFleet, inWindow),
+    unfiltered: unfilteredOf(scans, wholeFleet, inWindow, unfilteredUsers),
   });
 
   // Usage history is not cut by the window, only by `usageWindow` when one is set; the rules

@@ -82,8 +82,10 @@ export const deadOverride = defineRule({
       const candidates = new Map<Id, Where[]>();
       const ignored = new Set(config.ignore);
       for (const machine of sheet.machines) {
+        const overrides = sheet.settingsOn(machine)?.skillOverrides;
+        if (!overrides?.length) continue;
         const live = liveSkills(unfiltered, machine);
-        for (const name of sheet.settingsOn(machine)?.skillOverrides ?? []) {
+        for (const name of overrides) {
           const item: Id = `skill:${name}`;
           if (live.has(name) || ignored.has(item)) continue;
           const where = candidates.get(item) ?? [];
