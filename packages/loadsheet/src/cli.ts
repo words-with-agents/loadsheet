@@ -2,16 +2,28 @@
 // `loadsheet usage query ...` answers a question from the scan cache, `loadsheet usage audit`
 // every one and `loadsheet usage thread ...` one thread's cost; anything else is loadsheet's.
 import { availableParallelism } from "node:os";
-import { validateReader } from "./common.ts";
+import pkg from "../package.json" with { type: "json" };
+
+const argv = process.argv.slice(2);
+const [first, ...rest] = argv;
+
+// Fast-path bare `-v` / `--version` before loading readerly or workspace packages.
+if (
+  argv.length === 1 &&
+  (first === "--version" || first === "-v") &&
+  process.env.LOADSHEET_FORMAT === undefined
+) {
+  process.stdout.write(`${pkg.version}\n`);
+  process.exit(0);
+}
 
 // A scan makes thousands of metadata calls; libuv's default 4 threads serve them one cold inode at a time.
 process.env.UV_THREADPOOL_SIZE ??= String(Math.min(16, availableParallelism()));
 
-const argv = process.argv.slice(2);
-const [first, ...rest] = argv;
 // After `--` a word is a pack, whatever it looks like.
 const options = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
 
+const { validateReader } = await import("./common.ts");
 validateReader();
 
 if (first === "usage" && rest[0] === "query")

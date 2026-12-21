@@ -2,31 +2,9 @@
 // scan cache's Tally and the installed Items of this machine; `loadsheet usage audit`: every named
 // query, one after another. Nothing here leaves the machine.
 import { parseArgs } from "node:util";
-import { splitRecordedProject, sumTallies, threadHash, type Tally } from "@loadsheet/kit";
-import {
-  candidatesAnswer,
-  findQuery,
-  findThreads,
-  queries,
-  queryTables,
-  renderQuery,
-  renderQueryList,
-  threadAnswer,
-  threadStats,
-  type QueryAnswer,
-  type QuerySection,
-  type QueryTables,
-  type Style,
-  type TallyPart,
-} from "@loadsheet/core";
-import {
-  harnesses,
-  hostLineage,
-  hostPullStores,
-  hostTitles,
-  sessionDrivers,
-} from "@loadsheet/harnesses";
-import { scanMachine, type StoresQueried } from "@loadsheet/kit/node";
+import type { Tally } from "@loadsheet/kit";
+import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
+import type { StoresQueried } from "@loadsheet/kit/node";
 import pkg from "../package.json" with { type: "json" };
 import {
   answer as print,
@@ -40,13 +18,17 @@ import {
   TOOL,
   usageError,
 } from "./common.ts";
-import { runSql, SqlError, sqlSchema } from "./sql.ts";
 
 /** Days a query reads when --since is not given, as the default report's window. */
 const DEFAULT_DAYS = 30;
 const DAY = /^\d{4}-\d{2}-\d{2}$/u;
 
-const usage = `loadsheet ${pkg.version}
+const usageText = async () => {
+  const { queries, QUERY_TABLES } = await import("@loadsheet/core");
+  const schema = QUERY_TABLES.map(
+    (table) => `  ${table.name}(${Object.keys(table.columns).join(", ")})`,
+  ).join("\n");
+  return `loadsheet ${pkg.version}
 Answers a question about this machine's usage history from loadsheet's scan cache.
 
 Usage: loadsheet usage thread <match> [options]  One thread's cost, tokens, subagents and tools
@@ -73,7 +55,7 @@ Options:
 Tables (days are UTC; tokens are counted on the day of the request, runs on the day of their first
 request, wakes on the day they were written, pulls on the day they were opened, and sessions, skill
 calls and first turns on the day the session started; project is as the transcript has it):
-${sqlSchema()}
+${schema}
 
 thread_tokens is one conversation's tokens a day (id is the thread's hash, agent the subagent's,
 null for the main one), with usd; thread_tools its tool calls and how many errored; thread_compactions its compactions;
@@ -82,6 +64,7 @@ thread_links the host's thread of a session and the one that opened it; titles e
 
 Every answer says how much of each join found its other side.
 `;
+};
 
 const fail: (message: string) => never = usageError("loadsheet usage query");
 
@@ -139,7 +122,11 @@ type Values = ReturnType<typeof parse>["values"];
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Use the recorded repository in queries, and sum cells that only differed by checkout. */
-const queryTally = (tally: Tally): Tally => {
+const queryTally = (
+  tally: Tally,
+  splitRecordedProject: typeof import("@loadsheet/kit").splitRecordedProject,
+  sumTallies: typeof import("@loadsheet/kit").sumTallies,
+): Tally => {
   const repositories = new Map<string, string>();
   const recordedNames = <Cell extends { project: string }>(cells: Cell[]) =>
     cells.map((cell) => {
@@ -173,6 +160,17 @@ async function scanTables(
   range: { since: string; until: string; includeAllThreadLinks?: boolean },
   days: number,
 ): Promise<QueryTables> {
+  const [
+    { splitRecordedProject, sumTallies },
+    { queryTables },
+    { harnesses, hostLineage, hostPullStores, hostTitles, sessionDrivers },
+    { scanMachine },
+  ] = await Promise.all([
+    import("@loadsheet/kit"),
+    import("@loadsheet/core"),
+    import("@loadsheet/harnesses"),
+    import("@loadsheet/kit/node"),
+  ]);
   let parts: (TallyPart & { readonly tally: Tally })[] = [];
   let stores: StoresQueried = { pulls: [], titles: [], threadLinks: [] };
   const progress = reader.progress(PROGRESS);
@@ -200,7 +198,9 @@ async function scanTables(
   progress.stop();
   return queryTables(
     parts.map((part) =>
-      part.harness === "codex" ? { ...part, tally: queryTally(part.tally) } : part,
+      part.harness === "codex"
+        ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies) }
+        : part,
     ),
     { ...range, ...(values.harness ? { harnesses: values.harness } : {}) },
     stores,
@@ -213,6 +213,10 @@ async function printSql(
   range: { since: string; until: string },
   style: Style | undefined,
 ): Promise<number> {
+  const [{ renderQuery }, { runSql, SqlError }] = await Promise.all([
+    import("@loadsheet/core"),
+    import("./sql.ts"),
+  ]);
   let result;
   try {
     result = await runSql(tables, sql);
@@ -241,7 +245,7 @@ async function printSql(
 export async function run(argv: string[], { audit = false } = {}): Promise<void> {
   const { values, positionals } = parse(argv);
   if (values.help) {
-    process.exitCode = print(usage);
+    process.exitCode = print(await usageText());
     return;
   }
   const style = terminalStyle();
@@ -254,6 +258,7 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   if (id !== undefined && values.sql !== undefined) fail("Give a query id or --sql, not both");
   if (values.sql !== undefined && values["split-at"] !== undefined)
     fail("--split-at is for a named query; with --sql, compare days in the SELECT");
+  const { findQuery, queries, renderQuery, renderQueryList } = await import("@loadsheet/core");
   if (!audit && id === undefined && values.sql === undefined) {
     process.exitCode = print(
       reader.profile.format === "json"
@@ -267,8 +272,11 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   const query = id === undefined ? undefined : findQuery(id);
   if (id !== undefined && !query)
     fail(`Unknown query ${id}; the named queries are ${queries.map((each) => each.id).join(", ")}`);
-  for (const harness of values.harness ?? [])
-    if (!harnesses.some((each) => each.id === harness)) fail(`Unknown harness ${harness}`);
+  if (values.harness?.length) {
+    const { harnesses } = await import("@loadsheet/harnesses");
+    for (const harness of values.harness)
+      if (!harnesses.some((each) => each.id === harness)) fail(`Unknown harness ${harness}`);
+  }
 
   const currentDay = today();
   const until = dayFlag("until", values.until) ?? currentDay;
@@ -346,17 +354,28 @@ export async function runThread(argv: string[]): Promise<void> {
   if (positionals.length !== 1)
     failThread("Give one thread to match: an id, an id prefix or part of its title");
   const [match] = positionals as [string];
-  for (const harness of values.harness ?? [])
-    if (!harnesses.some((each) => each.id === harness)) failThread(`Unknown harness ${harness}`);
+  if (values.harness?.length) {
+    const { harnesses } = await import("@loadsheet/harnesses");
+    for (const harness of values.harness)
+      if (!harnesses.some((each) => each.id === harness)) failThread(`Unknown harness ${harness}`);
+  }
   const until = dayFlag("until", values.until) ?? today();
   const since = dayFlag("since", values.since) ?? daysBefore(until, DEFAULT_DAYS - 1);
   if (since > until) failThread(`--since ${since} is after --until ${until}`);
   const range = { since, until };
-  const tables = await scanTables(
-    values,
-    { ...range, includeAllThreadLinks: true },
-    Math.max(1, daysFrom(since, today())),
-  );
+  const [
+    tables,
+    { threadHash },
+    { candidatesAnswer, findThreads, renderQuery, threadAnswer, threadStats },
+  ] = await Promise.all([
+    scanTables(
+      values,
+      { ...range, includeAllThreadLinks: true },
+      Math.max(1, daysFrom(since, today())),
+    ),
+    import("@loadsheet/kit"),
+    import("@loadsheet/core"),
+  ]);
 
   const found = findThreads(tables, { hash: threadHash(match), text: match });
   const meta = { tool: `loadsheet ${pkg.version}`, range: `${since} to ${until}` };
