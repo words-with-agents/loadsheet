@@ -2,42 +2,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import {
-  buildReport,
-  packReport,
-  PROMPT_DOC,
-  renderSummary,
-  renderText,
-  renderUsage,
-  withRuleUsage,
-  type StorePull,
-  type TallyPart,
-} from "@loadsheet/core";
-import {
-  fleetEntryProblem,
-  recordedHosts,
-  resolveHosts,
-  runOnHosts,
-  type RunResult,
-  standardPlaces,
-} from "fleethosts";
-import {
-  claudeCode,
-  findHarness,
-  harnesses,
-  sessionDrivers,
-  sessionStores,
-} from "@loadsheet/harnesses";
+import type { StorePull, TallyPart } from "@loadsheet/core";
+import type { RunResult } from "fleethosts";
 import type { Files } from "@loadsheet/kit";
-import { dirFiles, githubFiles, githubUrl, scanMachine } from "@loadsheet/kit/node";
-import {
-  parseConfig,
-  resolveConfig,
-  RULES,
-  type Config,
-  type Report,
-  type Scan,
-} from "@loadsheet/schema";
+import type { Config, Report, Scan } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import {
   answer,
@@ -53,13 +21,15 @@ import {
   TOOL,
   usageError,
 } from "./common.ts";
-import { fleetScans } from "./fleet.ts";
-import { githubRefresh } from "./github.ts";
-import { openPage, pageBox, shouldOpen, tildify, writePage } from "./page.ts";
 
-const ids = harnesses.map((h) => h.id).join(", ");
-
-const usage = `loadsheet ${pkg.version}
+const usageText = async () => {
+  const [{ PROMPT_DOC }, { claudeCode, harnesses }, { RULES }] = await Promise.all([
+    import("@loadsheet/core"),
+    import("@loadsheet/harnesses"),
+    import("@loadsheet/schema"),
+  ]);
+  const ids = harnesses.map((h) => h.id).join(", ");
+  return `loadsheet ${pkg.version}
 Reports which skills, instruction files and MCP servers cost your coding agents context without being used.
 
 Usage: loadsheet [options]                     Scan this machine's sessions: how much of each
@@ -131,21 +101,34 @@ neither, run \`npx fleetrc sync\` once or pass --fleet a,b. LOADSHEET_FLEET_COMM
 loadsheet changes none of your files. To have your agent apply the fixes you accept,
 paste it the prompt in ${PROMPT_DOC}
 `;
+};
 
 const fail: (message: string) => never = usageError("loadsheet");
 
-/** Words after `--fleet` that are a view or a harness, not hosts. */
-const notHosts = new Set([
-  "usage",
-  ...harnesses.flatMap((harness) => [harness.id, harness.id.split("-")[0]!]),
-]);
+const hasFleetFlag = (words: readonly string[]) => {
+  for (const word of words) {
+    if (word === "--") return false;
+    if (word === "--fleet" || word.startsWith("--fleet=")) return true;
+  }
+  return false;
+};
 
 /**
  * The hosts `--fleet` names, taken out of `words`: parseArgs has no option with an optional value.
  * A list follows `=`, or is the next word when that is no option, view or harness. Two lists join.
  */
-const takeFleetList = (words: readonly string[]) => {
+const takeFleetList = async (words: readonly string[]) => {
   const rest = [...words];
+  if (!hasFleetFlag(rest)) return { words: rest, list: undefined };
+  const [{ fleetEntryProblem }, { harnesses }] = await Promise.all([
+    import("fleethosts"),
+    import("@loadsheet/harnesses"),
+  ]);
+  /** Words after `--fleet` that are a view or a harness, not hosts. */
+  const notHosts = new Set([
+    "usage",
+    ...harnesses.flatMap((harness) => [harness.id, harness.id.split("-")[0]!]),
+  ]);
   let list: string[] | undefined;
   for (let index = 0; index < rest.length && rest[index] !== "--"; index += 1) {
     const word = rest[index]!;
@@ -181,8 +164,8 @@ const defaultConfigPath = () => {
 const RULE_TOGGLE = /^([a-z][a-z-]*)=(off|on)$/u;
 const RULE_OPTION = /^([a-z][a-z-]*)\.([A-Za-z]+)=(.+)$/u;
 
-const parseMainArgs = (rawArgv: readonly string[]) => {
-  const fleetList = takeFleetList(rawArgv);
+const parseMainArgs = async (rawArgv: readonly string[]) => {
+  const fleetList = await takeFleetList(rawArgv);
   const fleetHosts = fleetList.list?.join(",");
   const fleetFlag =
     fleetHosts === undefined
@@ -236,10 +219,13 @@ const parseMainArgs = (rawArgv: readonly string[]) => {
   return { values, positionals, usageView, fleetList, fleetFlag };
 };
 
-type MainValues = ReturnType<typeof parseMainArgs>["values"];
+type MainValues = Awaited<ReturnType<typeof parseMainArgs>>["values"];
 
 /** The config file, or none when the default file is missing. */
-const readConfigFile = async (configPath: string | undefined): Promise<Config> => {
+const readConfigFile = async (
+  configPath: string | undefined,
+  parseConfig: typeof import("@loadsheet/schema").parseConfig,
+): Promise<Config> => {
   const path = configPath ?? defaultConfigPath();
   let text: string;
   try {
@@ -263,7 +249,11 @@ const readConfigFile = async (configPath: string | undefined): Promise<Config> =
 };
 
 /** The config file with the flags laid over it. */
-const withFlags = (file: Config, values: MainValues): Config => {
+const withFlags = (
+  file: Config,
+  values: MainValues,
+  parseConfig: typeof import("@loadsheet/schema").parseConfig,
+): Config => {
   const config: Config = structuredClone(file);
   if (values.days !== undefined) {
     const days = Number(values.days);
@@ -318,16 +308,19 @@ const print = async (
     process.exitCode = answer(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
+  const { renderSummary, renderText, renderUsage } = await import("@loadsheet/core");
   const style = terminalStyle();
   let page: string | undefined;
+  let pageModule: typeof import("./page.ts") | undefined;
   if (!values.full && !values["no-cache"]) {
+    pageModule = await import("./page.ts");
     const route = usageView
       ? "/report/usage"
       : breakdown === undefined
         ? undefined
         : `/report?h=${encodeURIComponent(breakdown)}`;
     try {
-      page = await writePage(report, route);
+      page = await pageModule.writePage(report, route);
     } catch {
       warn("Cannot write the report's web page.");
     }
@@ -341,25 +334,25 @@ const print = async (
           fleetFlag,
           harness: breakdown,
           all: values.all,
-          pagePath: page === undefined ? undefined : tildify(page),
+          pagePath: page === undefined ? undefined : pageModule!.tildify(page),
         });
   // A link only on a terminal: piped text never holds the file's URL, and with it the home path.
   const box =
     page === undefined
       ? ""
-      : `\n${pageBox(page, style ?? ((_, text) => text), reader.profile.detection.stdout.isTTY)}`;
+      : `\n${pageModule!.pageBox(page, style ?? ((_, text) => text), reader.profile.detection.stdout.isTTY)}`;
   process.exitCode = answer(text + box);
   if (
     page !== undefined &&
     !values.json &&
-    shouldOpen({
+    pageModule!.shouldOpen({
       reader: reader.profile.detection.reader,
       format: reader.profile.format,
       env: process.env,
       noOpen: values["no-open"],
     })
   )
-    openPage(page);
+    pageModule!.openPage(page);
 };
 
 /**
@@ -369,11 +362,12 @@ const print = async (
  */
 const askFleet = async (options: {
   fleetHosts: readonly string[] | undefined;
-  config: ReturnType<typeof resolveConfig>;
+  config: ReturnType<typeof import("@loadsheet/schema").resolveConfig>;
   noCache: boolean;
   timeoutMs: number;
   warn: (message: string) => void;
 }): Promise<RunResult[] | undefined> => {
+  const { recordedHosts, resolveHosts, runOnHosts, standardPlaces } = await import("fleethosts");
   const { fleetHosts, config, noCache, timeoutMs, warn: emitWarn } = options;
   const custom = process.env.LOADSHEET_FLEET_COMMAND?.trim().split(/\s+/u).filter(Boolean);
   const [program, ...args] = custom?.length ? custom : ["npx", "-y", TOOL];
@@ -436,17 +430,22 @@ const execute = async (
     showProgress: boolean;
   },
 ): Promise<RunOutcome> => {
-  const { values, positionals, usageView, fleetList, fleetFlag } = parseMainArgs(rawArgv);
+  const { values, positionals, usageView, fleetList, fleetFlag } = await parseMainArgs(rawArgv);
 
   if (values.version) {
     process.stdout.write(`${pkg.version}\n`);
     process.exit(0);
   }
   if (values.help) {
-    process.stdout.write(usage);
+    process.stdout.write(await usageText());
     process.exit(0);
   }
   if (positionals.length > 1) fail(`Expected at most one pack, got ${positionals.length}`);
+
+  const [
+    { claudeCode, findHarness, harnesses, sessionDrivers, sessionStores },
+    { parseConfig, resolveConfig },
+  ] = await Promise.all([import("@loadsheet/harnesses"), import("@loadsheet/schema")]);
 
   /** The harness `loadsheet <harness>` breaks down: its id, or the part before its dash. */
   const breakdown = harnesses.find(
@@ -468,7 +467,9 @@ const execute = async (
   if (!/^\d+$/u.test(values.timeout ?? "300") || timeoutMs < 1000 || timeoutMs > 86_400_000)
     fail(`--timeout takes a whole number of seconds from 1 to 86400, got ${values.timeout}`);
 
-  const config = resolveConfig(withFlags(await readConfigFile(values.config), values));
+  const config = resolveConfig(
+    withFlags(await readConfigFile(values.config, parseConfig), values, parseConfig),
+  );
   // Usage history holds every day the machine has a record of, unless `loadsheet usage --days` bounds it.
   if (usageView && values.days !== undefined) config.usageWindow = config.window;
 
@@ -478,6 +479,7 @@ const execute = async (
       if (!findHarness(id)) fail(`Unknown harness ${id}`);
     }
     if (values.github) {
+      const { githubRefresh } = await import("./github.ts");
       await githubRefresh(
         { home: homedir(), env: process.env },
         (text) => process.stderr.write(text),
@@ -493,6 +495,10 @@ const execute = async (
           warn: options.warn,
         })
       : undefined;
+    const [{ buildReport, withRuleUsage }, { scanMachine }] = await Promise.all([
+      import("@loadsheet/core"),
+      import("@loadsheet/kit/node"),
+    ]);
     let scan;
     let parts: TallyPart[] = [];
     let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
@@ -531,7 +537,7 @@ const execute = async (
     if (values.scan) return { kind: "scan", scan };
     const results = await fleet;
     const { scans, machines } = results
-      ? fleetScans(scan, results)
+      ? (await import("./fleet.ts")).fleetScans(scan, results)
       : { scans: [scan], machines: [] };
     if (results) {
       const total = scans.length + machines.length;
@@ -555,6 +561,10 @@ const execute = async (
   const harness = findHarness(harnessId);
   if (!harness) fail(`Unknown harness ${harnessId}`);
 
+  const [{ packReport }, { dirFiles, githubFiles, githubUrl }] = await Promise.all([
+    import("@loadsheet/core"),
+    import("@loadsheet/kit/node"),
+  ]);
   const isUrl = /^[a-z][a-z\d+.-]*:\/\//iu.test(target);
   let files: Files;
   try {

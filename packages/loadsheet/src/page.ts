@@ -8,7 +8,6 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Style } from "@loadsheet/core";
-import { defaultCacheDir } from "@loadsheet/kit/node";
 import type { Report } from "@loadsheet/schema";
 
 /**
@@ -50,6 +49,7 @@ export const writePage = async (report: Report, route?: string): Promise<string 
   const web = webDir();
   if (web === undefined) return undefined;
   const html = injectReport(await readFile(join(web, "index.html"), "utf8"), report, route);
+  const { defaultCacheDir } = await import("@loadsheet/kit/node");
   const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   // Through a temporary file, so a browser that opens the page never reads half of it.

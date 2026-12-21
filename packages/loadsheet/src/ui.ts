@@ -9,9 +9,8 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import type { Report } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import { answer, exit, fieldsOf, messageOf, reader, usageError } from "./common.ts";
-import { createReport } from "./main.ts";
 import { injectReport, tildify, webDir } from "./page.ts";
-import { localSkills, readSkillFolder, readSkillMains, type LocalSkills } from "./skill-files.ts";
+import type { LocalSkills } from "./skill-files.ts";
 
 /** @internal */
 export { injectReport };
@@ -98,7 +97,8 @@ const parse = (argv: string[]) => {
 };
 
 /** The Report the default command builds for these flags, in-process. */
-const buildReport = (forward: string[]): Promise<Report> => {
+const buildReport = async (forward: string[]): Promise<Report> => {
+  const { createReport } = await import("./main.ts");
   const note = (message: string) => {
     process.stderr.write(`${message}\n`);
   };
@@ -254,6 +254,8 @@ const serve = (
   html: string,
   report: Report,
   local: LocalSkills,
+  readSkillMains: typeof import("./skill-files.ts").readSkillMains,
+  readSkillFolder: typeof import("./skill-files.ts").readSkillFolder,
   port: number,
   hash = "",
 ) => {
@@ -370,8 +372,18 @@ export async function run(argv: string[]): Promise<void> {
         : `Wrote the report to ${tildify(path)}\n`,
     );
   } else {
+    const { localSkills, readSkillFolder, readSkillMains } = await import("./skill-files.ts");
     // The skills of this machine's own scan, not the Report's lines: a fleet's are other machines'.
     const local = report.mode === "pack" ? new Map() : await localSkills();
-    serve(web, html, report, local, portNumber, wrapped ? "#/wrapped" : "");
+    serve(
+      web,
+      html,
+      report,
+      local,
+      readSkillMains,
+      readSkillFolder,
+      portNumber,
+      wrapped ? "#/wrapped" : "",
+    );
   }
 }

@@ -85,9 +85,3 @@ export const runSql = async (tables: QueryTables, sql: string): Promise<SqlResul
     db.close();
   }
 };
-
-/** The tables and their columns, for the help. */
-export const sqlSchema = () =>
-  QUERY_TABLES.map((table) => `  ${table.name}(${Object.keys(table.columns).join(", ")})`).join(
-    "\n",
-  );
