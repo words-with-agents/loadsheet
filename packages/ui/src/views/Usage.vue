@@ -22,6 +22,7 @@ import SkillCoverage from "../components/SkillCoverage.vue";
 import SkillSunburst from "../components/SkillSunburst.vue";
 import SortHeader from "../components/SortHeader.vue";
 import StateBox from "../components/StateBox.vue";
+import TableArrow from "../components/TableArrow.vue";
 import TableBar from "../components/TableBar.vue";
 import TableHeat from "../components/TableHeat.vue";
 import TableSpark from "../components/TableSpark.vue";
@@ -346,17 +347,7 @@ const compactHelpId = useId();
                         :aria-expanded="r.open"
                         @click="r.open ? more.delete(r.list) : more.add(r.list)"
                       >
-                        <span class="mi" :class="{ up: r.open }"
-                          ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                            <path
-                              d="M2.5 4.5 6 8l3.5-3.5"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            /></svg
-                        ></span>
+                        <span class="mi" :class="{ up: r.open }"><TableArrow down /></span>
                         <template v-if="r.open">Show less</template>
                         <template v-else
                           >Show {{ r.n }} more<span class="mv num"
@@ -383,22 +374,7 @@ const compactHelpId = useId();
                     @keydown="r.t === 'grp' && r.canOpen && onKey($event, () => toggle(r.key))"
                   >
                     <td>
-                      <span v-if="r.t === 'grp'" class="car"
-                        ><svg
-                          v-if="r.canOpen"
-                          width="12"
-                          height="12"
-                          viewBox="0 0 12 12"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M4.5 2.5 8 6 4.5 9.5"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          /></svg></span
+                      <span v-if="r.t === 'grp'" class="car"><TableArrow v-if="r.canOpen" /></span
                       ><span class="nm">{{ r.label }}</span>
                     </td>
                     <td class="r num">{{ fmt(r.row.sessions) }}</td>
@@ -449,17 +425,7 @@ const compactHelpId = useId();
                           : (threadsShown = THREADS_TOP)
                       "
                     >
-                      <span class="mi" :class="{ up: !threadsRest.n }"
-                        ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                          <path
-                            d="M2.5 4.5 6 8l3.5-3.5"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          /></svg
-                      ></span>
+                      <span class="mi" :class="{ up: !threadsRest.n }"><TableArrow down /></span>
                       <template v-if="threadsRest.n"
                         >Show {{ threadsRest.n }} more<span class="mv num"
                           >{{ usageTokens(threadsRest.tokens) }} tokens in the rest</span
