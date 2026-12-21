@@ -21,6 +21,7 @@ import type {
   UsageTurnCell,
   UsageWakeCell,
 } from "@loadsheet/schema";
+import { PULL_COUNTS } from "./pulls.ts";
 
 const SEP = "\u0000";
 const sessionKey = (cell: UsageSessionCell) =>
@@ -78,21 +79,6 @@ const HOUR_COUNTS = ["requests", "turns"] as const;
 const SKILL_COUNTS = ["calls"] as const;
 const THREAD_COUNTS = ["requests", "tokens"] as const;
 const TURN_TONE = ["spoke", "yelled", "shouted", "swore", "thanked"] as const;
-const PULL_COUNTS = [
-  "pulls",
-  "merged",
-  "closed",
-  "open",
-  "stale",
-  "mergeSeconds",
-  "mergedIn1h",
-  "mergedIn1d",
-  "checked",
-  "checkedMerged",
-  "commits",
-  "commitsAfterOpen",
-  "oneShot",
-] as const;
 
 const sorted = <T>(cells: Map<string, T>): T[] =>
   [...cells.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, cell]) => cell);

@@ -32,7 +32,7 @@ export interface PullTotals {
   harnesses: PullRow[];
 }
 
-const COUNTERS = [
+export const PULL_COUNTS = [
   "pulls",
   "merged",
   "closed",
@@ -72,7 +72,7 @@ const rowsBy = (cells: readonly UsagePullCell[], key: (cell: UsagePullCell) => s
     const name = key(cell);
     let row = rows.get(name);
     if (!row) rows.set(name, (row = blank(name)));
-    for (const counter of COUNTERS) row[counter] += cell[counter];
+    for (const counter of PULL_COUNTS) row[counter] += cell[counter];
     if (!row.harnesses.includes(cell.harness)) row.harnesses.push(cell.harness);
   }
   for (const row of rows.values()) row.harnesses.sort();
@@ -83,7 +83,7 @@ const rowsBy = (cells: readonly UsagePullCell[], key: (cell: UsagePullCell) => s
 export const sumPullRows = (rows: readonly PullRow[], name: string): PullRow => {
   const sum = blank(name);
   for (const row of rows) {
-    for (const counter of COUNTERS) sum[counter] += row[counter];
+    for (const counter of PULL_COUNTS) sum[counter] += row[counter];
     for (const harness of row.harnesses)
       if (!sum.harnesses.includes(harness)) sum.harnesses.push(harness);
   }
