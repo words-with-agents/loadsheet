@@ -273,27 +273,27 @@ const parseCodexRecord = (
  * duplicate keys and no escaped printable ASCII.
  */
 const skipCodexMessage = (line: LineBytes, state: CodexMessagesState): boolean => {
-  const head = readHead(line.slice(0, HEAD_BYTES));
+  const head = readHead(line.bytes.subarray(0, HEAD_BYTES));
   const { type } = head;
   if (type === undefined) return false;
   if (type === "session_meta") return state.started;
   if (type === "event_msg") {
-    const kind = head.payload.get("type");
+    const kind = head.payloadType;
     if (kind === undefined) return false;
     if (kind === "task_started" || kind === "task_complete" || kind === "turn_aborted")
       return false;
     return kind !== "item_completed" || state.copying || !line.includes(`"${ACTIVITY}"`);
   }
   if (type === "response_item") {
-    const kind = head.payload.get("type");
+    const kind = head.payloadType;
     if (kind === undefined) return false;
     if (kind === "agent_message") return false;
     if (kind === "message") {
-      const role = head.payload.get("role");
+      const { role } = head;
       return role !== undefined && role !== "user" && role !== "assistant";
     }
     if (kind === "function_call") {
-      const name = head.payload.get("name");
+      const { name } = head;
       return name !== undefined && name !== SPAWN_AGENT;
     }
     return true;

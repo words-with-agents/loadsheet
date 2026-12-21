@@ -22,6 +22,8 @@ export {
 export { requestOf } from "./codex-transcripts/skip.ts";
 export { codexSession, endsCopy, recordsTurnErrors, taskEnded } from "./codex-transcripts/usage.ts";
 
+const encoder = new TextEncoder();
+
 /** The folders Codex keeps its rollouts under: its sessions, and the ones it archived. */
 export const codexRoots = (place: Place): string[] => {
   const { home } = agentLocations("codex", place);
@@ -156,9 +158,15 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
     turn: [],
   }),
   skip,
+  quick(line, state) {
+    // A compaction's line holds the whole history it replaced, megabytes of it: avoid decoding it.
+    if (readHead(line.bytes.subarray(0, HEAD_BYTES)).type === "compacted") return compaction(state);
+    return undefined;
+  },
   parse(line, state, place) {
-    // A compaction's line holds the whole history it replaced, megabytes of it: only its type is read.
-    if (readHead(line.slice(0, HEAD_BYTES)).type === "compacted") return compaction(state);
+    const head = line.slice(0, HEAD_BYTES);
+    if (head.includes('"compacted"') && readHead(encoder.encode(head)).type === "compacted")
+      return compaction(state);
     // A line cut off mid-write counts nothing.
     const value = jsonRecord(line);
     if (value?.type === "compacted") return compaction(state);

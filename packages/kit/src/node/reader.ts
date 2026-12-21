@@ -215,6 +215,8 @@ export async function listTranscriptFiles(
  * meets the rest, as latin1 strings of their UTF-8 bytes, so one regex over a latin1 view matches
  * bytes exactly, without decoding the line.
  */
+const HEAD_GATE_BYTES = 512;
+
 export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer) => boolean {
   const [first, ...rest] = markers;
   const marker = Buffer.from(first);
@@ -228,7 +230,10 @@ export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer
       )
       .join("|"),
   );
-  return (line) => line.lastIndexOf(marker) !== -1 || pattern.test(line.toString("latin1"));
+  return (line) =>
+    line.lastIndexOf(marker) !== -1 ||
+    (line.length > HEAD_GATE_BYTES && pattern.test(line.toString("latin1", 0, HEAD_GATE_BYTES))) ||
+    pattern.test(line.toString("latin1"));
 }
 
 const gates = new WeakMap<LineFormat<unknown, unknown>, (line: Buffer) => boolean>();

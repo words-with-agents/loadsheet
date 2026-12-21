@@ -1,121 +1,177 @@
 // Reading a line's head without parsing it, to skip the lines that count nothing.
 import type { LineBytes } from "@loadsheet/kit";
 import {
-  BACKSLASH,
   BRACKET,
-  CLOSE,
   COLON,
   COMMA,
-  isSpace,
+  isToken,
   OPEN,
+  OTHER,
+  plainEnd,
   QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
 } from "../transcript-usage.ts";
 import type { CodexState } from "../codex-transcripts.ts";
-import { isCall } from "./listing.ts";
+import { isCall, SPAWN_AGENT } from "./listing.ts";
 
 /** The line types `parse` reads; it returns nothing for any other. */
-const READ = new Set([
+const READ = [
   "session_meta",
   "world_state",
   "turn_context",
   "event_msg",
   "response_item",
   "compacted",
-]);
+] as const;
+const PAYLOAD_TYPES = [
+  "token_count",
+  "task_started",
+  "mcp_tool_call_end",
+  "task_complete",
+  "turn_aborted",
+  "item_completed",
+  "agent_message",
+  "message",
+  "custom_tool_call",
+  "function_call",
+  "local_shell_call",
+  "web_search_call",
+  "tool_search_call",
+] as const;
+const ROLES = ["user", "assistant", "developer"] as const;
+const NAMES = [SPAWN_AGENT] as const;
+
 export const HEAD_BYTES = 256;
-const skipSpace = (text: string, at: number) => {
-  while (at < text.length && isSpace(text.charCodeAt(at))) at += 1;
-  return at;
-};
-/** Where the string token at `at` closes, escapes and all; -1 when it is none or does not close. */
-const stringEnd = (text: string, at: number) => {
-  if (text.charCodeAt(at) !== QUOTE) return -1;
-  for (let close = text.indexOf('"', at + 1); close !== -1; close = text.indexOf('"', close + 1)) {
-    let escapes = 0;
-    while (text.charCodeAt(close - 1 - escapes) === BACKSLASH) escapes += 1;
-    if (escapes % 2 === 0) return close;
-  }
-  return -1;
-};
-/** The string token from `at` to `close`, when it holds no escapes. */
-const plain = (text: string, at: number, close: number) => {
-  const value = text.slice(at + 1, close);
-  return value.includes("\\") ? undefined : value;
-};
 
-/**
- * Reads the object at `open` member by member, keeping the plain string values of the `wanted`
- * keys, until `enough` says so, a member it cannot read, or the first object or array member.
- * Returns that member's key and where its value starts.
- */
-const leading = (
-  text: string,
-  open: number,
-  wanted: ReadonlySet<string>,
-  into: Map<string, string>,
-  enough: (into: Map<string, string>) => boolean,
-): { key: string; at: number } | undefined => {
-  let at = open;
-  for (;;) {
-    at = skipSpace(text, at + 1);
-    const keyEnd = stringEnd(text, at);
-    const key = keyEnd === -1 ? undefined : plain(text, at, keyEnd);
-    if (key === undefined) return undefined;
-    at = skipSpace(text, keyEnd + 1);
-    if (text.charCodeAt(at) !== COLON) return undefined;
-    at = skipSpace(text, at + 1);
-    const first = text.charCodeAt(at);
-    if (first === OPEN || first === BRACKET) return { key, at };
-    if (first === QUOTE) {
-      const close = stringEnd(text, at);
-      if (close === -1) return undefined;
-      if (wanted.has(key)) {
-        const value = plain(text, at, close);
-        if (value !== undefined) into.set(key, value);
-        if (enough(into)) return undefined;
-      }
-      at = close + 1;
-    } else {
-      while (at < text.length) {
-        const code = text.charCodeAt(at);
-        if (code === COMMA || code === CLOSE || isSpace(code)) break;
-        at += 1;
-      }
-    }
-    at = skipSpace(text, at);
-    if (text.charCodeAt(at) !== COMMA) return undefined;
-  }
-};
-
-interface Head {
-  /** The line's `type`, when a plain string member before its first object. */
+export interface CodexHead {
+  /** The line's `type`, when a plain string member before its first object: one of READ, or OTHER. */
   type?: string;
-  /** The payload's `type`, and its `role` or `name`, when plain string members before its first object. */
-  payload: Map<string, string>;
+  /** The payload's `type`, when a plain string member before its first object: one of PAYLOAD_TYPES, or OTHER. */
+  payloadType?: string;
+  /** The payload's `role`, when a plain string member before its first object: one of ROLES, or OTHER. */
+  role?: string;
+  /** The payload's `name`, when a plain string member before its first object: one of NAMES, or OTHER. */
+  name?: string;
 }
 
-const TOP = new Set(["type"]);
-const PAYLOAD = new Set(["type", "role", "name"]);
-const never = () => false;
-/** Read until the payload's type, and a message's role or a call's name, are known. */
-const known = (payload: Map<string, string>) => {
-  const kind = payload.get("type");
-  if (kind === "message") return payload.has("role");
-  if (kind === "custom_tool_call" || kind === "function_call") return payload.has("name");
+const payloadKnown = (head: CodexHead) => {
+  const kind = head.payloadType;
+  if (kind === "message") return head.role !== undefined;
+  if (kind === "custom_tool_call" || kind === "function_call") return head.name !== undefined;
   return kind !== undefined;
 };
 
-/** What a line's first members say: Codex writes `type` before `payload`, and a payload's `type` first. */
-export const readHead = (text: string): Head => {
-  const top = new Map<string, string>();
-  const payload = new Map<string, string>();
-  const start = skipSpace(text, 0);
-  if (text.charCodeAt(start) !== OPEN) return { payload };
-  const next = leading(text, start, TOP, top, never);
-  if (next?.key === "payload" && text.charCodeAt(next.at) === OPEN) {
-    leading(text, next.at, PAYLOAD, payload, known);
+const readPayload = (bytes: Uint8Array, open: number, head: CodexHead) => {
+  let at = open;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET || at >= bytes.length) return;
+    if (first === QUOTE) {
+      if (isToken(bytes, key, keyEnd, "type")) {
+        const close = plainEnd(bytes, at);
+        if (close !== -1) head.payloadType = tokenIn(bytes, at, close, PAYLOAD_TYPES);
+        else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+          at = skipSpace(bytes, at);
+          if (bytes[at] !== COMMA) return;
+          continue;
+        }
+        if (payloadKnown(head)) return;
+        at = close + 1;
+      } else if (isToken(bytes, key, keyEnd, "role")) {
+        const close = plainEnd(bytes, at);
+        if (close !== -1) head.role = tokenIn(bytes, at, close, ROLES);
+        else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+          at = skipSpace(bytes, at);
+          if (bytes[at] !== COMMA) return;
+          continue;
+        }
+        if (payloadKnown(head)) return;
+        at = close + 1;
+      } else if (isToken(bytes, key, keyEnd, "name")) {
+        const close = plainEnd(bytes, at);
+        if (close !== -1) head.name = tokenIn(bytes, at, close, NAMES);
+        else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+          at = skipSpace(bytes, at);
+          if (bytes[at] !== COMMA) return;
+          continue;
+        }
+        if (payloadKnown(head)) return;
+        at = close + 1;
+      } else {
+        const close = stringEnd(bytes, at);
+        if (close === -1) return;
+        at = close + 1;
+      }
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return;
   }
-  return { type: top.get("type"), payload };
+};
+
+/** What a line's first members say: Codex writes `type` before `payload`, and a payload's `type` first. */
+export const readHead = (bytes: Uint8Array): CodexHead => {
+  const head: CodexHead = {};
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return head;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return head;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return head;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN) {
+      if (isToken(bytes, key, keyEnd, "payload")) readPayload(bytes, at, head);
+      return head;
+    }
+    if (first === BRACKET || at >= bytes.length) return head;
+    if (first === QUOTE) {
+      if (isToken(bytes, key, keyEnd, "type")) {
+        const close = plainEnd(bytes, at);
+        if (close !== -1) {
+          head.type = tokenIn(bytes, at, close, READ);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else {
+        const close = stringEnd(bytes, at);
+        if (close === -1) return head;
+        at = close + 1;
+      }
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return head;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return head;
+  }
 };
 
 /** Whether the running task's prompt is still to come: the first user message that is not context. */
@@ -161,10 +217,10 @@ const quietMessage = (line: LineBytes, state: CodexState, role: string | undefin
  * that is not JSON is a no-op either way.
  */
 export const skip = (line: LineBytes, state: CodexState): boolean => {
-  const head = readHead(line.slice(0, HEAD_BYTES));
+  const head = readHead(line.bytes.subarray(0, HEAD_BYTES));
   const { type } = head;
   if (type === undefined) return false;
-  if (!READ.has(type)) return true;
+  if (type === OTHER) return true;
   if (type === "session_meta") return state.started;
   if (state.day === undefined || state.via === undefined) return true;
   // A copied compaction is the parent's; a `turn_context` may name a new model.
@@ -177,7 +233,7 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
       (state.mcp || !line.includes('"tools"'))
     );
   }
-  const kind = head.payload.get("type");
+  const kind = head.payloadType;
   const is = (name: string) => (kind === undefined ? line.includes(`"${name}"`) : kind === name);
   if (type === "event_msg") {
     // Every `token_count` moves the running totals, a copied one too, and every `task_started`
@@ -193,5 +249,5 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
   const message = kind === undefined || kind === "message";
   // Every tool call of the session's own counts.
   if (!state.copying && (kind === undefined || isCall(kind))) return false;
-  return !message || quietMessage(line, state, head.payload.get("role"));
+  return !message || quietMessage(line, state, head.role);
 };
