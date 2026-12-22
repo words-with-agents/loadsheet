@@ -2,32 +2,12 @@
 // `@loadsheet/kit/messages` that hands them to the local program that called it. It classifies a
 // user line with the usage reader's own `notPrompt` and `writtenBy`, so both agree on who wrote it.
 // Nothing here makes a Fact, and nothing the scan, the CLI or the web imports reaches this file.
-import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
+import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
 import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
 import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
 import { textOf } from "./claude-code-transcripts/messages.ts";
-import {
-  asciiEnd,
-  CLOSE_BRACKET,
-  isTrue,
-  members,
-  skipSpace,
-  unproven,
-  valueEnd,
-} from "./claude-code-transcripts/results.ts";
-import {
-  AI_TITLE,
-  CUSTOM_TITLE,
-  HEAD_BYTES,
-  isToken,
-  OTHER,
-  readHead,
-  TAIL_BYTES,
-  tailType,
-} from "./claude-code-transcripts/skip.ts";
 import { jsonRecord, recordOf } from "./json.ts";
-import { BRACKET, COMMA, OPEN, QUOTE } from "./transcript-usage.ts";
 import {
   isAuthored,
   messageLine,
@@ -370,180 +350,6 @@ const parseClaudeRecord = (
   return lines;
 };
 
-type Span = readonly [start: number, end: number];
-
-/** Where a `content` array of only `tool_result` blocks ends; throws `unproven` for any other. */
-const readToolResultOnly = (bytes: Uint8Array, at: number): number => {
-  if (bytes[at] !== BRACKET) unproven();
-  at = skipSpace(bytes, at + 1);
-  if (bytes[at] === CLOSE_BRACKET) unproven();
-  for (;;) {
-    let result: true | undefined;
-    at = skipSpace(
-      bytes,
-      members(bytes, at, (key, keyEnd, value) => {
-        const end = valueEnd(bytes, value);
-        if (isToken(bytes, key, keyEnd, "type")) {
-          if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "tool_result")) unproven();
-          result = true;
-        }
-        return end;
-      }),
-    );
-    if (result === undefined) unproven();
-    if (bytes[at] === CLOSE_BRACKET) return at + 1;
-    if (bytes[at] !== COMMA) unproven();
-    at = skipSpace(bytes, at + 1);
-  }
-};
-
-/**
- * True only when `parse` would return no lines and leave `state` as it is. It assumes, as `skip` in
- * `claude-code-transcripts/skip.ts` does, the JSON its harness writes with `JSON.stringify`: no
- * duplicate keys and no escaped printable ASCII.
- */
-const skipClaudeMessage = (line: LineBytes, state: ClaudeMessagesState): boolean => {
-  if (state.via === undefined || state.command !== undefined) return false;
-  const { bytes } = line;
-  const head = readHead(bytes.subarray(0, HEAD_BYTES));
-  const type = head.type ?? tailType(bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES)));
-  if (type === "system" || type === CUSTOM_TITLE || type === AI_TITLE) return true;
-  if (type === OTHER) return !line.includes(`"${QUEUE}"`);
-  if (type === "attachment") {
-    if (head.attachment !== undefined && head.attachment !== OTHER) return true;
-    return !line.includes('"queued_command"');
-  }
-  return false;
-};
-
-/**
- * The lines of a user line that holds only tool results, read from its bytes; undefined where the
- * bytes do not prove what `parse` would return.
- */
-const quickClaudeMessage = (
-  line: LineBytes,
-  state: ClaudeMessagesState,
-  { source, file, lineIndex }: MessageContext,
-): readonly MessageLine[] | undefined => {
-  if (state.via === undefined || state.command !== undefined) return undefined;
-  const { bytes } = line;
-  let seen = 0;
-  let user: true | undefined;
-  let hasToolResult: true | undefined;
-  let side: boolean | undefined;
-  let stampSpan: Span | undefined;
-  let sessionSpan: Span | undefined;
-  let agentSpan: Span | undefined;
-  let uuidSpan: Span | undefined;
-  const hasCalls = state.calls !== undefined && state.calls.length > 0;
-  try {
-    const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
-      if (!user && (bytes[value] === OPEN || bytes[value] === BRACKET)) return -1;
-      if (isToken(bytes, key, keyEnd, "message")) {
-        if (seen & 64) unproven();
-        seen |= 64;
-        let hasContent = false;
-        return members(bytes, value, (inner, innerEnd, blocks) => {
-          if (!isToken(bytes, inner, innerEnd, "content")) return valueEnd(bytes, blocks);
-          if (hasContent) unproven();
-          hasContent = true;
-          hasToolResult = true;
-          return readToolResultOnly(bytes, blocks);
-        });
-      }
-      if (isToken(bytes, key, keyEnd, "toolUseResult")) {
-        if (seen & 128) unproven();
-        seen |= 128;
-        if (bytes[value] !== OPEN) return valueEnd(bytes, value);
-        return members(bytes, value, (inner, innerEnd, result) => {
-          if (hasCalls && isToken(bytes, inner, innerEnd, "agentId")) unproven();
-          if (isToken(bytes, inner, innerEnd, "interrupted") && isTrue(bytes, result)) unproven();
-          return valueEnd(bytes, result);
-        });
-      }
-      const end = valueEnd(bytes, value);
-      if (isToken(bytes, key, keyEnd, "type")) {
-        if (seen & 1) unproven();
-        seen |= 1;
-        if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "user")) unproven();
-        user = true;
-      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
-        if (seen & 2) unproven();
-        seen |= 2;
-        if (bytes[value] !== QUOTE || asciiEnd(bytes, value) !== end - 1) unproven();
-        stampSpan = [value + 1, end - 1];
-      } else if (isToken(bytes, key, keyEnd, "sessionId")) {
-        if (seen & 4) unproven();
-        seen |= 4;
-        if (bytes[value] === QUOTE) {
-          if (asciiEnd(bytes, value) !== end - 1) unproven();
-          sessionSpan = [value + 1, end - 1];
-        }
-      } else if (isToken(bytes, key, keyEnd, "agentId")) {
-        if (seen & 8) unproven();
-        seen |= 8;
-        if (bytes[value] === QUOTE) {
-          if (asciiEnd(bytes, value) !== end - 1) unproven();
-          agentSpan = [value + 1, end - 1];
-        }
-      } else if (isToken(bytes, key, keyEnd, "uuid")) {
-        if (seen & 16) unproven();
-        seen |= 16;
-        if (bytes[value] === QUOTE) {
-          if (asciiEnd(bytes, value) !== end - 1) unproven();
-          uuidSpan = [value + 1, end - 1];
-        }
-      } else if (isToken(bytes, key, keyEnd, "isSidechain")) {
-        if (seen & 32) unproven();
-        seen |= 32;
-        side = isTrue(bytes, value);
-      } else if (
-        isToken(bytes, key, keyEnd, "isCompactSummary") ||
-        isToken(bytes, key, keyEnd, "isMeta") ||
-        isToken(bytes, key, keyEnd, "origin")
-      ) {
-        unproven();
-      }
-      return end;
-    });
-    if (
-      end === -1 ||
-      skipSpace(bytes, end) !== bytes.length ||
-      user === undefined ||
-      hasToolResult === undefined ||
-      stampSpan === undefined
-    ) {
-      return undefined;
-    }
-  } catch {
-    return undefined;
-  }
-  const stamp = line.slice(stampSpan[0], stampSpan[1]);
-  const at = Date.parse(stamp);
-  if (Number.isNaN(at)) return [];
-  const session = sessionSpan ? line.slice(sessionSpan[0], sessionSpan[1]) : "";
-  const own = agentSpan ? line.slice(agentSpan[0], agentSpan[1]) : "";
-  const child = side === true || source?.child === true;
-  const thread = session ? threadHash(session) : source?.thread;
-  const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
-  const uuid = uuidSpan ? line.slice(uuidSpan[0], uuidSpan[1]) : "";
-  const key = uuid || `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|user|${lineIndex}`;
-  return [
-    messageLine(
-      {
-        via: state.via,
-        project: state.folder ?? "unknown",
-        child,
-        ...(thread === undefined ? {} : { thread }),
-        ...(agent === undefined ? {} : { agent }),
-      },
-      threadHash(`user-metadata|${key}`),
-      at,
-      { by: "harness", reason: "tool-result" },
-    ),
-  ];
-};
-
 /**
  * Claude Code's messages. Each user line is one message: a prompt the user wrote (an image alone
  * has no text), a slash command (`/name args`) or shell line (`!cmd`) they typed, an agent's, a
@@ -613,8 +419,6 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   // The usage reader's own gate, so both read the same lines, and the queue's records beside.
   markers: ['"entrypoint"', `"${QUEUE}"`],
   initial: () => ({}),
-  skip: skipClaudeMessage,
-  quick: quickClaudeMessage,
   parseRecord: parseClaudeRecord,
   parse(line, state, context) {
     return parseClaudeRecord(jsonRecord(line), state, context);
