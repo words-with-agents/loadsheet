@@ -54,7 +54,7 @@ export interface LineFormat<State, Entry> {
    */
   skip?(line: LineBytes, state: State): boolean;
   /** Records for a line `skip` and the gate kept, read from its bytes; undefined to parse it. */
-  quick?(line: LineBytes, state: State, lineIndex?: number): readonly Entry[] | undefined;
+  quick?(line: LineBytes, state: State): readonly Entry[] | undefined;
   /**
    * May mutate `state`. A throw fails the whole read (null), so catch malformed lines inside.
    * `place` is the one the read was given. The splitter supplies the zero-based line index
@@ -482,7 +482,7 @@ class LineSplitter<State, Entry> {
       collecting.parent.collect(bytes.toString("utf8"), collecting.names);
     const content = this.#kept(bytes);
     if (content === undefined) return;
-    const quick = this.#format.quick?.(this.#view, this.#state, this.#lineIndex);
+    const quick = this.#format.quick?.(this.#view, this.#state);
     if (quick !== undefined) {
       for (const record of quick) this.records.push(record);
       return;
@@ -616,12 +616,7 @@ const placed = <State, Entry>(
   initial: () => format.initial(),
   ...(format.forkState ? { forkState: (state: State) => format.forkState!(state) } : {}),
   ...(format.skip ? { skip: (line: LineBytes, state: State) => format.skip!(line, state) } : {}),
-  ...(format.quick
-    ? {
-        quick: (line: LineBytes, state: State, lineIndex?: number) =>
-          format.quick!(line, state, lineIndex),
-      }
-    : {}),
+  ...(format.quick ? { quick: (line: LineBytes, state: State) => format.quick!(line, state) } : {}),
   parse: (line, state, _place, _parentNames, lineIndex) =>
     format.parse(line, state, place, parentNames, lineIndex),
   ...(format.provisional ? { provisional: (state: State) => format.provisional!(state) } : {}),

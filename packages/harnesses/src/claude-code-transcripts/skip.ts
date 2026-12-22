@@ -9,7 +9,6 @@ import {
   isSpace,
   isToken,
   OPEN,
-  OTHER,
   plainEnd,
   QUOTE,
   scalarEnd,
@@ -17,7 +16,7 @@ import {
   stringEnd,
   tokenIn,
 } from "../transcript-usage.ts";
-export { isToken, OTHER };
+export { isToken };
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { ASYNC_LAUNCH_TOKEN, RESUME_HINT_TOKEN } from "./agents.ts";
 import {
@@ -64,8 +63,8 @@ const COMMAND_MESSAGE = "<command-message>";
 export const COMPACT_BOUNDARY = "compact_boundary";
 const COMPACT_TOKEN = quoted(COMPACT_BOUNDARY);
 const USAGE = '"usage"';
-export const HEAD_BYTES = 512;
-export const TAIL_BYTES = 1024;
+const HEAD_BYTES = 512;
+const TAIL_BYTES = 1024;
 
 interface Head {
   /** The top-level `type`, when a string: one of HEAD_TYPES, or OTHER. */
@@ -107,7 +106,7 @@ const readId = (bytes: Uint8Array, at: number): Head["id"] => {
  * What the top-level members at the start of a line say, read up to the first object or array
  * member, or the end of `bytes`. Anything it cannot read for sure stays undefined.
  */
-export const readHead = (bytes: Uint8Array): Head => {
+const readHead = (bytes: Uint8Array): Head => {
   const head: Head = {};
   let at = skipSpace(bytes, 0);
   if (bytes[at] !== OPEN) return head;
@@ -200,7 +199,7 @@ const lastTypeKey = (bytes: Uint8Array, from: number) => {
 };
 
 /** The top-level `type` read from a line's last bytes, when only scalar members follow it. */
-export const tailType = (bytes: Uint8Array) => {
+const tailType = (bytes: Uint8Array) => {
   for (let key = lastTypeKey(bytes, bytes.length); key !== -1; key = lastTypeKey(bytes, key - 1)) {
     const type = lastMembersType(bytes, key);
     if (type !== undefined) return type;

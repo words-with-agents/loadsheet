@@ -3,9 +3,8 @@
 // session's start, its copied history and a prompt's context with the usage reader's own functions,
 // so both agree on whose a line is. Nothing here makes a Fact, and nothing the scan, the CLI or the
 // web imports reaches this file.
-import { byAgent, threadHash, viaHost, wakeKind, type LineBytes } from "@loadsheet/kit";
+import { byAgent, threadHash, viaHost, wakeKind } from "@loadsheet/kit";
 import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
-import { HEAD_BYTES, readHead } from "./codex-transcripts/skip.ts";
 import {
   codexRoots,
   codexSession,
@@ -268,40 +267,6 @@ const parseCodexRecord = (
 };
 
 /**
- * True only when `parse` would return no lines and leave `state` as it is. It assumes, as `skip` in
- * `claude-code-transcripts/skip.ts` does, the JSON its harness writes with `JSON.stringify`: no
- * duplicate keys and no escaped printable ASCII.
- */
-const skipCodexMessage = (line: LineBytes, state: CodexMessagesState): boolean => {
-  const head = readHead(line.bytes.subarray(0, HEAD_BYTES));
-  const { type } = head;
-  if (type === undefined) return false;
-  if (type === "session_meta") return state.started;
-  if (type === "event_msg") {
-    const kind = head.payloadType;
-    if (kind === undefined) return false;
-    if (kind === "task_started" || kind === "task_complete" || kind === "turn_aborted")
-      return false;
-    return kind !== "item_completed" || state.copying || !line.includes(`"${ACTIVITY}"`);
-  }
-  if (type === "response_item") {
-    const kind = head.payloadType;
-    if (kind === undefined) return false;
-    if (kind === "agent_message") return false;
-    if (kind === "message") {
-      const { role } = head;
-      return role !== undefined && role !== "user" && role !== "assistant";
-    }
-    if (kind === "function_call") {
-      const { name } = head;
-      return name !== undefined && name !== SPAWN_AGENT;
-    }
-    return true;
-  }
-  return true;
-};
-
-/**
  * Codex's messages, from its rollout files. Each `response_item` message of the user's role is one
  * message: a prompt the user wrote (an image alone has no text), an agent's, a notification, or a
  * line Codex wrote, with a reason and no text. The text of a prompt is the request `requestOf`
@@ -367,7 +332,6 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
     `"${ACTIVITY}"`,
   ],
   initial: () => ({ started: false, copying: false }),
-  skip: skipCodexMessage,
   parseRecord: parseCodexRecord,
   parse(line, state, context) {
     if (COMPACTED.test(line.slice(0, 256))) return [];

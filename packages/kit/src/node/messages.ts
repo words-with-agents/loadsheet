@@ -164,13 +164,6 @@ export async function* readMessages(
       const lineFormat: LineFormat<unknown, MessageLine> = {
         markers: format.markers,
         initial: () => format.initial(),
-        ...(format.skip ? { skip: (line, state) => format.skip!(line, state) } : {}),
-        ...(format.quick
-          ? {
-              quick: (line, state, lineIndex = 0) =>
-                format.quick!(line, state, { ...context, lineIndex }),
-            }
-          : {}),
         parse: (line, state, _place, _parentNames, lineIndex = 0) =>
           format.parse(line, state, { ...context, lineIndex }),
       };
