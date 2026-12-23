@@ -2,7 +2,17 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { batchQuery, keptOf, pageQuery, readCache, refreshPulls, stale } from "../src/github.ts";
+import { createProgress } from "readerly";
+import {
+  batchQuery,
+  GITHUB_PROGRESS,
+  keptOf,
+  pageQuery,
+  readCache,
+  refreshPulls,
+  stale,
+  tellRefresh,
+} from "../src/github.ts";
 
 const NOW = new Date("2026-11-24T15:00:00.000Z");
 const pull = (createdAt: string, authored: string[], extra: object = {}) => ({
@@ -354,5 +364,42 @@ describe("--github", () => {
       retry: 1,
     });
     expect(Object.keys((await readCache(path)).pulls)).toEqual(["acme/app#0"]);
+  });
+
+  it("shows readerly's progress off a terminal while it asks, then says how it went", async () => {
+    let clock = 0;
+    const said: string[] = [];
+    const ask = async (query: string) => {
+      clock += 3000;
+      const aliases = [...query.matchAll(/(p\d+): repository/gu)].map((match) => match[1]!);
+      return {
+        data: Object.fromEntries(
+          aliases.map((alias) => [alias, { pullRequest: pull("2026-11-24T10:00:00Z", []) }]),
+        ),
+      };
+    };
+    const keys = Array.from({ length: 90 }, (_, number) => ({ repo: "acme/app", number }));
+    let started = 0;
+    const startProgress = () => {
+      started++;
+      return createProgress(GITHUB_PROGRESS, {
+        unit: "pull requests",
+        stderr: { write: (text: string) => said.push(text), isTTY: false },
+        now: () => clock,
+      });
+    };
+
+    await tellRefresh(keys, path, (text) => said.push(text), startProgress, {
+      ask,
+      now: () => NOW,
+    });
+    expect(said).toHaveLength(2);
+    expect(said[0]).toMatch(/^--github: asking GitHub: \d+ of 90 pull requests, \d+%.*\n$/u);
+    expect(said[1]).toBe("--github: asked GitHub about 90 pull requests, 90 found\n");
+
+    said.length = 0;
+    await tellRefresh([], path, (text) => said.push(text), startProgress);
+    expect(said).toEqual(["--github: no host lists a pull request on this machine\n"]);
+    expect(started).toBe(1);
   });
 });

@@ -6,6 +6,7 @@ import type { StorePull, TallyPart } from "@loadsheet/core";
 import type { RunResult } from "fleethosts";
 import type { Files } from "@loadsheet/kit";
 import type { Config, Report, Scan } from "@loadsheet/schema";
+import { createProgress, type Progress } from "readerly";
 import pkg from "../package.json" with { type: "json" };
 import {
   answer,
@@ -21,6 +22,9 @@ import {
   TOOL,
   usageError,
 } from "./common.ts";
+
+/** For a run that shows no progress: a Scan sent over ssh, or a Report another command builds. */
+const NO_PROGRESS: Progress = { update: () => {}, stop: () => {} };
 
 const usageText = async () => {
   const [{ PROMPT_DOC }, { claudeCode, harnesses }, { RULES }] = await Promise.all([
@@ -479,11 +483,16 @@ const execute = async (
       if (!findHarness(id)) fail(`Unknown harness ${id}`);
     }
     if (values.github) {
-      const { githubRefresh } = await import("./github.ts");
+      const { githubRefresh, GITHUB_PROGRESS } = await import("./github.ts");
+      // `reader.progress` counts files; this is its own gate with the unit named.
+      const shown =
+        options.showProgress &&
+        reader.profile.format === "text" &&
+        reader.profile.verbosity !== "quiet";
       await githubRefresh(
         { home: homedir(), env: process.env },
         (text) => process.stderr.write(text),
-        process.stderr.isTTY === true,
+        () => (shown ? createProgress(GITHUB_PROGRESS, { unit: "pull requests" }) : NO_PROGRESS),
       );
     }
     const fleet = values.fleet
@@ -503,10 +512,7 @@ const execute = async (
     let parts: TallyPart[] = [];
     let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
     // A fleet host's --scan runs over ssh, where no one reads stderr.
-    const progress =
-      !options.showProgress || values.scan
-        ? { update: () => {}, stop: () => {} }
-        : reader.progress(PROGRESS);
+    const progress = !options.showProgress || values.scan ? NO_PROGRESS : reader.progress(PROGRESS);
     try {
       // Every harness is read, whatever --harness says: whether a path is safe to remove depends on
       // every harness that loads it. The Report keeps only the wanted harnesses' sheets.
