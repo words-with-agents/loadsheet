@@ -32,7 +32,7 @@
   "dependencies": {
     "@loadsheet/harnesses": "workspace:*",
     "@loadsheet/kit": "workspace:*",
-    "readerly": "^0.1.2"
+    "readerly": "^0.3.0"
   },
   "engines": {
     "node": ">=22.20.0"

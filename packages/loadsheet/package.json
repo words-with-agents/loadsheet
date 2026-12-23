@@ -33,8 +33,8 @@
     "@loadsheet/harnesses": "workspace:*",
     "@loadsheet/kit": "workspace:*",
     "@loadsheet/schema": "workspace:*",
-    "fleethosts": "^0.1.0",
-    "readerly": "^0.1.1"
+    "fleethosts": "^0.4.1",
+    "readerly": "^0.3.0"
   },
   "devDependencies": {
     "@loadsheet/fixtures": "workspace:*",
