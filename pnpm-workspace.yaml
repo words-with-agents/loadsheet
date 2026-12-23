@@ -68,9 +68,9 @@ minimumReleaseAgeExclude:
   - nuxt-nightly@5.0.0-2611251439-b19192b
   - vite-hub@0.7.0
   - vite-doctor@0.3.3
-  - fleethosts@0.1.0
+  - fleethosts@0.4.1
   # glosslint checks the words of the docs (lint:words).
   - glosslint@0.2.3
-  - readerly@0.1.2
+  - readerly@0.3.0
   # words-with-agents publishes whohosts.
   - whohosts@0.1.2
