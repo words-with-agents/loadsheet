@@ -14,6 +14,7 @@ import {
 } from "@loadsheet/harnesses";
 import type { Place } from "@loadsheet/kit";
 import { querySqlite } from "@loadsheet/kit/node";
+import type { Progress } from "readerly";
 import { fieldsOf, messageOf } from "./common.ts";
 
 /** Pull requests asked about in one GraphQL query: about 16 of GitHub's 5,000 points an hour. */
@@ -396,33 +397,48 @@ const pullKeysOf = async (adapter: HostAdapter, place: Place): Promise<PullKey[]
   );
 };
 
+/** The label of the progress line while GitHub answers. */
+export const GITHUB_PROGRESS = "--github: asking GitHub";
+
 /**
- * `--github` for this machine: lists the hosts' pull requests, asks GitHub, and says how it went on
- * `write`, with a progress line when `tty`.
+ * Asks GitHub about `keys` and says how it went on `write`. `startProgress` is called only when
+ * there is something to ask; `options` go to `refreshPulls`.
+ * @internal
  */
-export const githubRefresh = async (
-  place: Place,
+export const tellRefresh = async (
+  keys: readonly PullKey[],
+  path: string,
   write: (text: string) => void,
-  tty: boolean,
+  startProgress: () => Progress,
+  options: { ask?: Ask; now?: () => Date } = {},
 ): Promise<void> => {
-  const keys = await hostPullKeys(place);
   if (!keys.length) {
     write("--github: no host lists a pull request on this machine\n");
     return;
   }
-  const result = await refreshPulls(
-    keys,
-    githubPullsPath(place),
-    tty
-      ? {
-          onProgress: (done: number, total: number) =>
-            write(`\r--github: asked about ${done} of ${total} pull requests`),
-        }
-      : {},
-  );
-  if (tty && result.asked) write("\n");
+  const progress = startProgress();
+  let result;
+  try {
+    result = await refreshPulls(keys, path, {
+      ...options,
+      onProgress: (done, total) => progress.update({ done, total }),
+    });
+  } finally {
+    progress.stop();
+  }
   const told = result.asked
     ? `asked GitHub about ${result.asked} pull requests, ${result.answered} found${result.retry ? `, ${result.retry} to ask again` : ""}`
     : "every pull request is up to date";
   write(`--github: ${told}${result.stopped ? `; stopped: ${result.stopped}` : ""}\n`);
 };
+
+/**
+ * `--github` for this machine: lists the hosts' pull requests, asks GitHub, and says how it went on
+ * `write`, with the progress `startProgress` gives.
+ */
+export const githubRefresh = async (
+  place: Place,
+  write: (text: string) => void,
+  startProgress: () => Progress,
+): Promise<void> =>
+  tellRefresh(await hostPullKeys(place), githubPullsPath(place), write, startProgress);
