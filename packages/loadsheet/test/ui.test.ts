@@ -649,7 +649,8 @@ process.exit(run.status ?? 1);
     writeFileSync(
       remote,
       `import { spawnSync } from "node:child_process";
-const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { encoding: "utf8" });
+// It edits the Scan as JSON, so it does not pass on the ask for gzip.
+const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { encoding: "utf8", env: { ...process.env, LOADSHEET_SCAN_GZIP: "" } });
 const scan = JSON.parse(run.stdout);
 const item = scan.items.find((item) => item.id === "skill:box-kit");
 item.path = "~/private";
