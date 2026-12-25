@@ -126,7 +126,7 @@ const skillItem = async (
     scope: entry.plugin ? "plugin" : "user",
     managedBy: manager.managedBy,
     path: dir || entry.file,
-    digest: await sha256(source),
+    digest: await once(files, sha256, source),
     chars: {
       listed: hidden ? 0 : codexListedChars(name, description, `${alias}/${rel}`),
       body: skill.bodyChars,
