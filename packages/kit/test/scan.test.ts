@@ -783,6 +783,12 @@ describe("the scan cache", () => {
     const missing = await adapters("missing", "1.0.2", "2", false);
     expect(await read("loadsheet@1.0.2", missing)).toBe(all);
     expect(await read("loadsheet@1.0.2", missing)).toBe(all);
+    // Nor for an adapter module that is in no package; without a cache its code is not looked at.
+    await NodeFSP.writeFile(NodePath.join(tmp, "loose.mjs"), "");
+    const loose = [NodeURL.pathToFileURL(NodePath.join(tmp, "loose.mjs")).href];
+    expect(await read("loadsheet@1.0.2", loose)).toBe(all);
+    expect(await read("loadsheet@1.0.2", loose)).toBe(all);
+    expect(await scan(home, false, expected.tool, ["not-a-module-url"])).toEqual(expected);
   });
 
   it("leaves the cache file alone on a run that read nothing", async () => {

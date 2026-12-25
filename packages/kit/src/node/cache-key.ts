@@ -8,11 +8,12 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The directory of the package that holds a file. */
-const packageOf = (file: string) => {
-  let dir = dirname(file);
-  while (!existsSync(join(dir, "package.json"))) dir = dirname(dir);
-  return realpathSync(dir);
+/** The directory of the package that holds a module, given its URL. */
+const packageOf = (module: string) => {
+  for (let dir = dirname(fileURLToPath(module)); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "package.json"))) return realpathSync(dir);
+    if (dir === dirname(dir)) return undefined;
+  }
 };
 
 /** Where a package finds one it imports by name, as Node looks it up. */
@@ -51,12 +52,11 @@ export const codeKey = (modules: readonly string[]): string => {
   const id = modules.join("\n");
   const kept = keys.get(id);
   if (kept !== undefined) return kept;
-  const kit = packageOf(fileURLToPath(import.meta.url));
-  const hashed = new Set([
-    kit,
-    installed("@loadsheet/schema", kit),
-    ...modules.map((module) => packageOf(fileURLToPath(module))),
-  ]);
+  const adapters = modules.map(packageOf);
+  const kit = packageOf(import.meta.url);
+  // Code in no package cannot be told, so it matches no cache.
+  if (kit === undefined || adapters.includes(undefined)) return randomUUID();
+  const hashed = new Set([kit, installed("@loadsheet/schema", kit), ...adapters]);
   const hash = createHash("sha256");
   const seen = new Set<string>();
   const missing: string[] = [];

@@ -405,7 +405,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       machines,
       place,
       since,
-      { code: cacheCode(options), cacheDir, concurrency },
+      { code: cacheDir === false ? "" : cacheCode(options), cacheDir, concurrency },
       driven,
       (plan) => growPool(state, plan, options, maxWorkers),
     );
