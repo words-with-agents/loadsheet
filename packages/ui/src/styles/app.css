@@ -2157,10 +2157,33 @@
 :where(.loadsheet) .sb-arcs path {
   cursor: pointer;
   outline: none;
+}
+/* The mask over the arcs: all of them at 0.32, and the lit shapes add the rest back, so shapes that swap sum to 1. */
+:where(.loadsheet) .sb-dim {
+  fill: #fff;
+  opacity: 0.32;
+}
+:where(.loadsheet) .sb-lit {
+  isolation: isolate;
+}
+:where(.loadsheet) .sb-lit > * {
+  fill: #fff;
+  opacity: 0;
+  mix-blend-mode: plus-lighter;
   transition: opacity 0.12s var(--ease);
 }
-:where(.loadsheet) .sb-arcs path.dim {
-  opacity: 0.32;
+/* The outer half of a focused arc's 2px ring lies outside its sector. */
+:where(.loadsheet) .sb-lit > path.ring {
+  stroke: #fff;
+  stroke-width: 2px;
+}
+:where(.loadsheet) .sb-lit > .on {
+  opacity: 1;
+}
+@starting-style {
+  :where(.loadsheet) .sb-lit > path.on {
+    opacity: 0;
+  }
 }
 :where(.loadsheet) .sb-arcs path:focus-visible {
   stroke: var(--acc);
