@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import type { RunResult } from "fleethosts";
 import { parseScan, ScanSchema, type Machine, type Scan } from "@loadsheet/schema";
 import { fieldsOf } from "./common.ts";
@@ -47,8 +48,14 @@ export const scanOf = (result: RunResult): Scan | Unread => {
   // The end of an output that was cut is not what the host printed, even when it reads as a Scan.
   if (result.truncated) return "sent no Scan";
   try {
+    // A host that asked for gzip sends base64; an older loadsheet sends JSON. Inflating stops at the
+    // 64 MiB fleethosts keeps of a host's output.
+    const text = result.stdout.trimStart();
+    const json = text.startsWith("{")
+      ? text
+      : gunzipSync(Buffer.from(text, "base64"), { maxOutputLength: 64 * 1024 * 1024 }).toString();
     // known only drops keys from what parseScan already returned as a Scan.
-    return known(ScanSchema, parseScan(JSON.parse(result.stdout))) as Scan;
+    return known(ScanSchema, parseScan(JSON.parse(json))) as Scan;
   } catch {
     return "sent no Scan";
   }

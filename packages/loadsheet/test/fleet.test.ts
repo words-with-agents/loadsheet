@@ -11,6 +11,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { recordHosts } from "fleethosts";
 import { parseReport, parseScan } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -104,11 +105,14 @@ import { appendFileSync } from "node:fs";
 const host = process.env.FLEET_HOST;
 if (process.env.FLEET_ARGV) appendFileSync(process.env.FLEET_ARGV, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (host === "box") {
-  const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { stdio: "inherit" });
+  const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] });
+  if (process.env.FLEET_SENT) appendFileSync(process.env.FLEET_SENT, JSON.stringify({ ask: process.env.LOADSHEET_SCAN_GZIP, bytes: run.stdout.length, json: run.stdout.startsWith("{") }) + "\\n");
+  process.stdout.write(run.stdout);
   process.exit(run.status ?? 1);
 }
 if (host === "extra") {
-  const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { encoding: "utf8" });
+  // An older loadsheet ignores the ask and prints JSON.
+  const run = spawnSync(process.execPath, [${JSON.stringify(cli)}, ...process.argv.slice(2)], { encoding: "utf8", env: { ...process.env, LOADSHEET_SCAN_GZIP: "" } });
   const scan = JSON.parse(run.stdout);
   scan.note = "${SECRET}";
   scan.items[0].note = "${SECRET}";
@@ -246,6 +250,39 @@ describe("loadsheet with a fleet", () => {
       "30",
     ]);
     expect(sent(["usage", "--fleet", "--json"])).toEqual(["--scan", "--days", "3650"]);
+  });
+
+  it("asks each host for a gzipped Scan, and reads the JSON an older host sends too", () => {
+    recorded(["box", "extra"]);
+    const sent = join(root, "sent.log");
+    rmSync(sent, { force: true });
+    const plain = loadsheet(["--scan", "--days", "3650", "--no-cache"]).stdout;
+    const result = loadsheet(["--fleet", "--json", "--no-cache", ...findings], {
+      FLEET_SENT: sent,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("Read 3 of 3 machines\n");
+    const [box, ...rest] = readFileSync(sent, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rest).toEqual([]);
+    expect(box.ask).toBe("1");
+    expect(box.json).toBe(false);
+    expect(box.bytes).toBeLessThan(plain.length / 4);
+    expect(
+      parseReport(JSON.parse(result.stdout)).machines.map(({ reachable }) => reachable),
+    ).toEqual([true, true, true]);
+  }, 30_000);
+
+  it("--scan prints JSON for a person, and gzipped base64 only when LOADSHEET_SCAN_GZIP=1", () => {
+    const args = ["--scan", "--days", "3650", "--no-cache"];
+    const plain = JSON.parse(loadsheet(args).stdout);
+    const gzipped = loadsheet(args, { LOADSHEET_SCAN_GZIP: "1" });
+    expect(gzipped.status, gzipped.stderr).toBe(0);
+    expect(gzipped.stdout).toMatch(/^[A-Za-z0-9+/]+=*\n$/u);
+    const unzipped = JSON.parse(gunzipSync(Buffer.from(gzipped.stdout, "base64")).toString());
+    expect({ ...unzipped, scannedAt: 0 }).toEqual({ ...plain, scannedAt: 0 });
   });
 
   it("reports this machine alone, exit 0, when no other machine answers", () => {
@@ -495,6 +532,34 @@ describe("a host's Scan", () => {
   const example = JSON.parse(
     readFileSync(new URL("../../../examples/scan.example.json", import.meta.url), "utf8"),
   ) as Record<string, unknown>;
+
+  it("reads a gzipped Scan as the JSON it holds, and no Scan from a cut, corrupted or oversized one", () => {
+    const json = JSON.stringify(example);
+    const sent = (stdout: string, extra: object = {}) => ({
+      host: "box",
+      reachable: true,
+      exitCode: 0,
+      stdout,
+      stderr: "",
+      ...extra,
+    });
+    const gzipped = gzipSync(json).toString("base64");
+    expect(scanOf(sent(`${gzipped}\n`))).toEqual(scanOf(sent(json)));
+    expect(typeof scanOf(sent(json))).toBe("object");
+    const unread = "sent no Scan";
+    // Cut short, one byte changed, a banner first, the output cut by fleethosts, no gzip at all.
+    expect(scanOf(sent(gzipped.slice(0, gzipped.length / 2)))).toBe(unread);
+    const bytes = gzipSync(json);
+    bytes[bytes.length >> 1]! ^= 0xff;
+    expect(scanOf(sent(bytes.toString("base64")))).toBe(unread);
+    expect(scanOf(sent(`Welcome, 3 updates can be applied\n${gzipped}\n`))).toBe(unread);
+    expect(scanOf(sent(`${gzipped}\n`, { truncated: true }))).toBe(unread);
+    expect(scanOf(sent(Buffer.from(json).toString("base64")))).toBe(unread);
+    // 65 MiB of spaces inflates past the 64 MiB fleethosts keeps of an output.
+    const bomb = gzipSync(Buffer.alloc(65 * 1024 * 1024, " ")).toString("base64");
+    expect(bomb.length).toBeLessThan(200_000);
+    expect(scanOf(sent(bomb))).toBe(unread);
+  });
 
   it("keeps usage, settings and both new signals, and drops keys the schema does not name", () => {
     const sent = structuredClone(example) as ReturnType<typeof parseScan> & Record<string, unknown>;

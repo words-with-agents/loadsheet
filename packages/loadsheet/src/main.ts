@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { gzipSync } from "node:zlib";
 import type { StorePull, TallyPart } from "@loadsheet/core";
 import type { RunResult } from "fleethosts";
 import type { Files } from "@loadsheet/kit";
@@ -16,6 +17,7 @@ import {
   PROGRESS,
   READER_OPTIONS,
   reader,
+  SCAN_GZIP,
   SCAN_WORKER,
   warn,
   terminalStyle,
@@ -376,6 +378,8 @@ const askFleet = async (options: {
   const custom = process.env.LOADSHEET_FLEET_COMMAND?.trim().split(/\s+/u).filter(Boolean);
   const [program, ...args] = custom?.length ? custom : ["npx", "-y", TOOL];
   const argv: [string, ...string[]] = [
+    "env",
+    `${SCAN_GZIP}=1`,
     program!,
     ...args,
     // A bounded `loadsheet usage` bounds each host's usage too, so the hosts vouch for a skill call
@@ -615,7 +619,9 @@ export async function run(argv: readonly string[]): Promise<void> {
     showProgress: true,
   });
   if (outcome.kind === "scan") {
-    process.stdout.write(`${JSON.stringify(outcome.scan)}\n`);
+    const json = JSON.stringify(outcome.scan);
+    const wire = process.env[SCAN_GZIP] === "1" ? gzipSync(json).toString("base64") : json;
+    process.stdout.write(`${wire}\n`);
     return;
   }
   await print(outcome.report, outcome);
