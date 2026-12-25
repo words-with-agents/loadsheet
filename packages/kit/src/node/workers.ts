@@ -216,6 +216,9 @@ export interface TranscriptPool {
  */
 const READS_PER_WORKER = 2;
 
+/** A read's objects die young, so a larger young generation only adds memory to every thread. */
+const READER_LIMITS = { maxYoungGenerationSizeMb: 4 };
+
 export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool => {
   type Queued = {
     readonly request: Request;
@@ -295,7 +298,10 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
   };
 
   const start = (): Slot => {
-    const slot: Slot = { worker: new Worker(url), pending: new Map() };
+    const slot: Slot = {
+      worker: new Worker(url, { resourceLimits: READER_LIMITS }),
+      pending: new Map(),
+    };
     slot.worker.on("message", (response: Response) => {
       const waiting = slot.pending.get(response.id);
       if (!waiting) return;

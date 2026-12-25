@@ -1,7 +1,7 @@
 // What the inventory-only adapters share: finding skill folders, naming them as the full adapters
 // do, and building Items. Pure string work on the Files kit reads: nothing here touches the
 // filesystem.
-import { sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
+import { once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Grade, Item, Scope, Signal } from "@loadsheet/schema";
 import { mcpToolName } from "./claude-code-machine.ts";
 import { baseOf, dirOf, envDir, normalPath, trimSlash } from "whohosts/paths";
@@ -222,7 +222,7 @@ export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSk
     if (nested(candidate.path)) continue;
     const source = await files.text(candidate.file);
     if (source === undefined) continue;
-    const skill = readSkillMd(source);
+    const skill = once(files, readSkillMd, source);
     const declared = skill.name;
     const name = claude
       ? declared !== undefined && SKILL_NAME.test(declared)
@@ -275,7 +275,7 @@ export const skillItem = async (
     ...(manager.pack === undefined ? {} : { pack: manager.pack }),
     managedBy: manager.managedBy,
     path: found.path,
-    digest: await sha256(found.source),
+    digest: await once(files, sha256, found.source),
     chars: { listed: chars.listed, body: found.skill.bodyChars },
     modelInvocable: chars.modelInvocable,
     ...(await promptScan(files, found.file, found.source)),
@@ -301,7 +301,7 @@ export const instructionItem = async (
   ...(entry.pack === undefined ? {} : { pack: entry.pack }),
   managedBy: entry.pack === undefined ? "hand" : "plugin",
   path: entry.path,
-  digest: await sha256(entry.source),
+  digest: await once(files, sha256, entry.source),
   chars,
   modelInvocable,
   ...(await promptScan(files, entry.path, entry.source)),

@@ -1,4 +1,4 @@
-import type { Files } from "@loadsheet/kit";
+import { once, type Files } from "@loadsheet/kit";
 import type { Item } from "@loadsheet/schema";
 import { dirOf, normalPath } from "whohosts/paths";
 import { datedPrompt } from "./dated-prompt.ts";
@@ -35,6 +35,12 @@ const missingReferences = async (files: Files, file: string, destinations: Itera
   return found.filter((exists) => !exists).length;
 };
 
+/** One Markdown scan of a text: its dated prompt patterns and the link targets it names. */
+const scanned = (source: string) => {
+  const { prose, destinations } = scanMarkdown(source);
+  return { dated: datedPrompt(source, prose), destinations };
+};
+
 /**
  * What loadsheet keeps of a skill's or instruction file's text, from one Markdown scan: its dated
  * prompt patterns and how many relative paths it names that are missing, as counts.
@@ -44,7 +50,7 @@ export const promptScan = async (
   file: string,
   source: string,
 ): Promise<Pick<Item, "dated" | "missingReferences">> => {
-  const { prose, destinations } = scanMarkdown(source);
+  const { dated, destinations } = once(files, scanned, source);
   const missing = await missingReferences(files, file, destinations);
-  return { ...datedPrompt(source, prose), ...(missing ? { missingReferences: missing } : {}) };
+  return { ...dated, ...(missing ? { missingReferences: missing } : {}) };
 };
