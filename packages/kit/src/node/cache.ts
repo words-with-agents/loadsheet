@@ -672,7 +672,8 @@ export const openCache = async (
   /**
    * Appends to the file what it lacks, or compacts it. Returns whether the file now holds `next`.
    * A write that is not `final` leaves alone a file another process changed: two runs that both
-   * checkpoint would else each rewrite the whole file every time.
+   * checkpoint would else each rewrite the whole file every time. Two that write the first file at
+   * once can still replace each other's, which costs an interrupted run reads and nothing else.
    */
   const write = async (
     next: ReadonlyMap<string, CachedFile>,
