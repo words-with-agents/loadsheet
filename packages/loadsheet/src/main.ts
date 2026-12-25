@@ -10,6 +10,7 @@ import type { Config, Report, Scan } from "@loadsheet/schema";
 import { createProgress, type Progress } from "readerly";
 import pkg from "../package.json" with { type: "json" };
 import {
+  ADAPTER_MODULES,
   answer,
   codeOf,
   exit,
@@ -527,6 +528,7 @@ const execute = async (
         days: config.window,
         ...(config.usageWindow === undefined ? {} : { usageDays: config.usageWindow }),
         tool: TOOL,
+        adapterModules: ADAPTER_MODULES,
         onProgress: (read) => progress.update(read),
         worker: SCAN_WORKER,
         storeWorker: SCAN_WORKER,

@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { CANARY, findCanary, findCanaryInDir } from "@loadsheet/fixtures";
 import { parseScan, type Cell, type Item, type Scan, type SessionCell } from "@loadsheet/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -211,7 +212,7 @@ const editCache = async (
   const all = await readLines(file);
   const sums = all.map((fields) => fields.at(-1)!);
   const lines = all.map((fields) => fields.slice(0, -1));
-  const { generation } = JSON.parse(lines[0]![2]!) as { generation: string };
+  const { generation } = JSON.parse(lines[0]![1]!) as { generation: string };
   const strings = lines
     .filter((fields) => fields[0] === "S")
     .flatMap((fields) => JSON.parse(fields[2]!) as string[]);
@@ -236,11 +237,17 @@ const editEntry = (lines: string[][], at: number, edit: (value: unknown[]) => vo
   line[at] = JSON.stringify(value);
 };
 
-const scan = (home: string, cacheDir: string | false, tool = "loadsheet@0.0.0-test") =>
+const scan = (
+  home: string,
+  cacheDir: string | false,
+  tool = "loadsheet@0.0.0-test",
+  adapterModules?: readonly string[],
+) =>
   scanMachine({
     harnesses: [fake as Harness],
     days: DAYS,
     tool,
+    ...(adapterModules ? { adapterModules } : {}),
     machine: "test-machine",
     now: NOW,
     place: { home, env: {} },
@@ -728,6 +735,54 @@ describe("the scan cache", () => {
       tool: "loadsheet@9.9.9",
     });
     expect(parsed).toBe(all);
+  });
+
+  it("stays warm on a new tool version until the adapters' code or a dependency changes", async () => {
+    const home = await makeHome("code", SESSIONS);
+    const expected = await cold(home);
+    const all = parsed;
+    // An installed adapters package: its version, a helper its entry imports, and a dependency.
+    const adapters = async (
+      name: string,
+      version = "1.0.0",
+      helper = "1",
+      dependency: string | false = "1.0.0",
+    ) => {
+      const modules = NodePath.join(tmp, name, "node_modules");
+      const files = {
+        "adapters/package.json": { name: "adapters", version, dependencies: { reader: "^1.0.0" } },
+        "adapters/dist/index.mjs": 'export * from "./helper.mjs";',
+        "adapters/dist/helper.mjs": `export const helper = ${helper};`,
+        ...(dependency ? { "reader/package.json": { name: "reader", version: dependency } } : {}),
+      };
+      for (const [path, content] of Object.entries(files)) {
+        const file = NodePath.join(modules, path);
+        await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true });
+        await NodeFSP.writeFile(
+          file,
+          typeof content === "string" ? content : JSON.stringify(content),
+        );
+      }
+      return [NodeURL.pathToFileURL(NodePath.join(modules, "adapters/dist/index.mjs")).href];
+    };
+    const read = async (tool: string, modules: readonly string[]) => {
+      parsed = 0;
+      expect(await scan(home, cacheDir(), tool, modules)).toEqual({ ...expected, tool });
+      return parsed;
+    };
+
+    expect(await read("loadsheet@1.0.0", await adapters("first"))).toBe(all);
+    // The next release, installed elsewhere, with the same code.
+    expect(await read("loadsheet@1.0.1", await adapters("release", "1.0.1"))).toBe(0);
+    expect(await read("loadsheet@1.0.2", await adapters("helper", "1.0.2", "2"))).toBe(all);
+    expect(await read("loadsheet@1.0.2", await adapters("again", "1.0.2", "2"))).toBe(0);
+    expect(await read("loadsheet@1.0.2", await adapters("dependency", "1.0.2", "2", "1.0.1"))).toBe(
+      all,
+    );
+    // A dependency that cannot be found: nothing says which code it is, so no cache is trusted.
+    const missing = await adapters("missing", "1.0.2", "2", false);
+    expect(await read("loadsheet@1.0.2", missing)).toBe(all);
+    expect(await read("loadsheet@1.0.2", missing)).toBe(all);
   });
 
   it("leaves the cache file alone on a run that read nothing", async () => {
