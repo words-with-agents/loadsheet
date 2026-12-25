@@ -231,7 +231,7 @@ The Vue views (`Landing`, `ReportShell`, `Report`, `Fixes`, `Pack`) and their co
 ### Apps
 
 - `apps/page` is the single static HTML file. `src/main.ts` reads the inlined Report or a share code from the hash, then mounts the views on a hash router (`src/routes.ts`). When the CLI inlines a Report, the Share button links to a path on loadsheet.dev.
-- `apps/site` is loadsheet.dev on Nuxt and ViteHub. `app/pages` mounts the same views on path routes. `server/api/resolve.get.ts` is `GET /api/resolve?source=…`, rate-limited, calling `resolvePack`. `/mcp` is the docs MCP server, served by the ViteHub docs module. `content/docs` holds the docs that the ViteHub CMS edits. Its D1 database stores CMS editor sessions.
+- `apps/site` is loadsheet.dev on Nuxt and ViteHub. `app/pages` mounts the same views on path routes. `server/api/resolve.get.ts` is `GET /api/resolve?source=…`, rate-limited, calling `resolvePack` through ViteHub's `defineCachedFunction`, which keeps each source's Report for five minutes in the Worker's memory; the pack page's server render calls the same route. `/mcp` is the docs MCP server, served by the ViteHub docs module. `content/docs` holds the docs that the ViteHub CMS edits. Its D1 database stores CMS editor sessions.
 
 ### Test and build support
 

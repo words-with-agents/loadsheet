@@ -73,7 +73,12 @@ export default defineNuxtConfig({
       { name: "Geist Mono", src: "/fonts/geist-mono.woff2", weight: "100 900", global: true },
     ],
   },
-  nitro: { publicAssets: [{ dir: uiFonts, baseURL: "/fonts", maxAge: 31_536_000 }] },
+  nitro: {
+    publicAssets: [{ dir: uiFonts, baseURL: "/fonts", maxAge: 31_536_000 }],
+    // The packs /api/resolve keeps for five minutes live in each Worker's memory: a Report is some tens of kilobytes, so
+    // this holds hundreds and drops the least recently used. A Report past the limit is not kept.
+    cache: { memory: { maxBytes: 8 * 1024 * 1024, maxSize: 500 } },
+  },
   // loadsheet's pages and the kit read the theme from `data-theme` on <html>, and Nuxt UI from its class; one stored
   // choice, under the key loadsheet's theme button writes, sets both.
   colorMode: { storageKey: "theme", dataValue: "theme" },
