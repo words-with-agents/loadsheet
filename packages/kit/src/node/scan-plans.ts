@@ -113,6 +113,8 @@ export interface TranscriptPlan {
   readonly sidecar: Tally | undefined;
   readonly drivenByThread: ReadonlyMap<string, string>;
   readonly cache: HarnessCache | undefined;
+  /** Whether every transcript was listed, so the cache forgets the files that are not `kept`. */
+  readonly whole: boolean;
   readonly kept: Map<string, CachedFile>;
   readonly keptParents: Map<string, ParentContext>;
   readonly keptSidecars: Map<string, SidecarEntry>;
@@ -345,6 +347,7 @@ export const planTranscripts = async (
     listed,
     drivenByThread,
     cache,
+    whole: since.listMs === 0,
     kept,
     keptParents,
     keptSidecars,

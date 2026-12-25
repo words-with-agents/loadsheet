@@ -733,6 +733,84 @@ describe("the scan cache file", () => {
     expect(back.get("f4")).toEqual(cachedFile(4));
   });
 
+  describe("a save that is not whole", () => {
+    const parents = new Map([
+      ["p1", { stamp: "[1,2,3]", hash: hashOf, names: new Set(["files"]) }],
+    ]);
+    const sidecars = new Map([["c1", { stamp: "[7,8,9]" }]]);
+    const none = new Map<string, never>();
+
+    /** Entries 1 to `count`, a parent and a sidecar. */
+    const fillAll = async (count: number) => {
+      await fill(count);
+      const { cache, files } = await openAll(count);
+      await cache.save(files, parents, sidecars);
+    };
+
+    const expectRest = async (seeds: number[]) => {
+      const cache = await open();
+      for (const seed of seeds) expect(cache.get(`f${seed}`)).toEqual(cachedFile(seed));
+      expect(cache.getParent("p1")).toEqual(parents.get("p1"));
+      expect(cache.getSidecar("c1")).toEqual(sidecars.get("c1"));
+    };
+
+    it("appends what changed and deletes nothing it leaves out", async () => {
+      await fillAll(8);
+      const before = await NodeFSP.stat(cacheFile());
+      const was = await lines();
+      await (await open()).save(new Map([["f3", cachedFile(30)]]), none, none, false);
+      expect((await NodeFSP.stat(cacheFile())).ino).toBe(before.ino);
+      expect((await lines()).slice(was.length).map((fields) => fields[0])).toEqual(["S", "F"]);
+      expect((await open()).get("f3")).toEqual(cachedFile(30));
+      await expectRest([1, 2, 4, 5, 6, 7, 8]);
+
+      // Given nothing, it writes nothing.
+      const size = (await NodeFSP.stat(cacheFile())).size;
+      await (await open()).save(new Map(), none, none, false);
+      expect((await NodeFSP.stat(cacheFile())).size).toBe(size);
+    });
+
+    it("keeps what it leaves out when it compacts, and the file stays bounded", async () => {
+      await fillAll(4);
+      const first = await NodeFSP.stat(cacheFile());
+      let compactions = 0;
+      let largest = first.size;
+      let now = first;
+      // Rewrites of one entry, every third save a whole one, until the file has compacted twice.
+      for (let round = 1; round <= 40 && compactions < 2; round += 1) {
+        const cache = await open();
+        const changed = ["f1", cachedFile(10 + round)] as const;
+        if (round % 3 === 0) {
+          const { files } = await openAll(4);
+          await cache.save(new Map([...files, changed]), parents, sidecars);
+        } else await cache.save(new Map([changed]), none, none, false);
+        const next = await NodeFSP.stat(cacheFile());
+        if (next.ino !== now.ino) compactions += 1;
+        largest = Math.max(largest, next.size);
+        now = next;
+      }
+      expect(compactions).toBe(2);
+      expect(largest).toBeLessThan(first.size * 3);
+      expect(new Set(fileKeys(await lines()))).toEqual(new Set(["f1", "f2", "f3", "f4"]));
+      await expectRest([2, 3, 4]);
+    });
+
+    it("keeps the lines before a torn one, as a save killed while it appended leaves it", async () => {
+      await fillAll(4);
+      const before = await NodeFSP.stat(cacheFile());
+      await (await open()).save(new Map([["f5", cachedFile(5)]]), none, none, false);
+      const bytes = await NodeFSP.readFile(cacheFile());
+      await NodeFSP.writeFile(cacheFile(), bytes.subarray(0, bytes.length - 100));
+
+      await (await open()).save(new Map([["f1", cachedFile(11)]]), none, none, false);
+      expect((await NodeFSP.stat(cacheFile())).ino).not.toBe(before.ino);
+      const cache = await open();
+      expect(cache.get("f1")).toEqual(cachedFile(11));
+      expect(cache.get("f5")).toBeUndefined();
+      await expectRest([2, 3, 4]);
+    });
+  });
+
   it("round-trips parents and sidecars, with deletes, and writes nothing when they are unchanged", async () => {
     const parent = (stamp: string, ...names: string[]) => ({
       stamp,
