@@ -9,7 +9,7 @@
 // newline, so no field holds one): a save appends the entries that changed, and rewrites the file
 // only when dead lines pass half of it.
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Tally, TranscriptFormat, UsageAgentFact } from "../index.ts";
 import { isRecord } from "../helpers.ts";
@@ -79,6 +79,16 @@ export interface HarnessCache {
     parents?: ReadonlyMap<string, ParentContext>,
     sidecars?: ReadonlyMap<string, SidecarEntry>,
     whole?: boolean,
+  ): Promise<void>;
+  /**
+   * Saves what a run has read so far, so a run that is interrupted resumes from it; `save` then
+   * appends only the rest. Does nothing once a write failed or another process wrote the file.
+   * The caller awaits it before the next `checkpoint` or `save`.
+   */
+  checkpoint(
+    files: ReadonlyMap<string, CachedFile>,
+    parents: ReadonlyMap<string, ParentContext>,
+    sidecars: ReadonlyMap<string, SidecarEntry>,
   ): Promise<void>;
 }
 
@@ -367,12 +377,11 @@ const readStored = async (file: string, tool: string, fingerprint: string): Prom
     mustCompact: true,
   };
   let bytes: Buffer;
-  let ino: number;
-  let size: number;
   try {
     const handle = await open(file, "r");
     try {
-      ({ ino, size } = await handle.stat());
+      const { ino, size } = await handle.stat();
+      Object.assign(stored, { ino, size });
       bytes = await handle.readFile();
     } finally {
       await handle.close();
@@ -403,7 +412,7 @@ const readStored = async (file: string, tool: string, fingerprint: string): Prom
     return stored;
   }
   const { generation, salt } = header;
-  Object.assign(stored, { bytes, ino, size, salt, generation, mustCompact: false });
+  Object.assign(stored, { bytes, salt, generation, mustCompact: false });
   stored.live = headerEnd + 1;
   let at = headerEnd + 1;
   walk: while (at < bytes.length) {
@@ -490,7 +499,7 @@ export const openCache = async (
   const file = join(dir, `${name}.cache`);
   const fingerprint = formatFingerprint(format);
   const stored = await readStored(file, tool, fingerprint);
-  const { bytes, ranges, parents, sidecars, mustCompact } = stored;
+  const { bytes, ranges, parents, sidecars } = stored;
   const decoder = new Decoder(stored.strings);
   // A fresh salt per cold cache, so keys cannot be matched against a guessed path's hash.
   const keySalt = stored.salt ?? randomBytes(16).toString("hex");
@@ -504,7 +513,23 @@ export const openCache = async (
   /** The tally `keep` encoded into `table` for each CachedFile it returned. */
   const kept = new WeakMap<CachedFile, unknown[]>();
 
-  /** An entry's state and tally encoded into `target`, a table that holds `table`'s strings or none. */
+  /** The cache file as this run last read or wrote it. */
+  let disk = {
+    ino: stored.ino,
+    size: stored.size ?? 0,
+    generation: stored.generation,
+    mustCompact: stored.mustCompact,
+    /** The table its lines are encoded with, and how many of its strings the file holds. */
+    table,
+    strings: stored.strings.length,
+    /** Bytes of lines superseded or deleted. */
+    dead: bytes.length - stored.live,
+  };
+  /** The entries, parents and sidecars this run has written. */
+  const written = new Set<object>();
+  let checkpoints = true;
+
+  /** An entry's state and tally encoded into `target`. */
   const encodeEntry = (entry: CachedFile, target: StringTable) => {
     const from = held.get(entry);
     if (from) {
@@ -565,14 +590,14 @@ export const openCache = async (
 
   /**
    * Writes the cache anew, with what `next` and the parents and sidecars hold, and, unless they
-   * are `whole`, the entries of the file they leave out.
+   * are `whole`, the entries of the file they leave out. Returns whether it did.
    */
   const compact = async (
     next: ReadonlyMap<string, CachedFile>,
     nextParents: ReadonlyMap<string, ParentContext>,
     nextSidecars: ReadonlyMap<string, SidecarEntry>,
     whole: boolean,
-  ) => {
+  ): Promise<boolean> => {
     const generation = randomBytes(16).toString("hex");
     const target = new StringTable();
     const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
@@ -581,49 +606,151 @@ export const openCache = async (
       // A directory that was already there keeps its mode, so the names in it could be listed.
       await chmod(dir, 0o700);
       const handle = await open(temporary, "w", 0o600);
+      const added: object[] = [];
+      let ino: number;
+      let bytesWritten: number;
       try {
         let pending = header(generation);
         let chunk: string[] = [];
         let size = 0;
-        let written = 0;
+        let strings = 0;
         const flush = async () => {
-          const fresh = target.strings.slice(written);
+          const fresh = target.strings.slice(strings);
           if (fresh.length > 0)
-            pending += lineOf(generation, `S\t${written}\t${JSON.stringify(fresh)}`);
-          written = target.strings.length;
+            pending += lineOf(generation, `S\t${strings}\t${JSON.stringify(fresh)}`);
+          strings = target.strings.length;
           await handle.writeFile(Buffer.from(pending + chunk.join("")));
           pending = "";
           chunk = [];
           size = 0;
         };
-        const add = async (body: string) => {
+        const add = async (body: string, entry: object) => {
+          added.push(entry);
           const line = lineOf(generation, body);
           chunk.push(line);
           size += line.length;
           if (size >= CHUNK_BYTES) await flush();
         };
-        for (const [key, entry] of next) await add(fileBody(key, entry, target));
-        for (const [key, context] of nextParents) await add(parentBody(key, context));
-        for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry));
+        for (const [key, entry] of next) await add(fileBody(key, entry, target), entry);
+        for (const [key, context] of nextParents) await add(parentBody(key, context), context);
+        for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry), entry);
         if (!whole) {
           for (const key of ranges.F.keys()) {
             const entry = next.has(key) ? undefined : get(key);
-            if (entry) await add(fileBody(key, entry, target));
+            if (entry) await add(fileBody(key, entry, target), entry);
           }
           for (const [key, context] of parents) {
-            if (!nextParents.has(key)) await add(parentBody(key, context));
+            if (!nextParents.has(key)) await add(parentBody(key, context), context);
           }
           for (const [key, entry] of sidecars) {
-            if (!nextSidecars.has(key)) await add(sidecarBody(key, entry));
+            if (!nextSidecars.has(key)) await add(sidecarBody(key, entry), entry);
           }
         }
         await flush();
+        ({ ino, size: bytesWritten } = await handle.stat());
       } finally {
         await handle.close();
       }
       await rename(temporary, file);
+      disk = {
+        ino,
+        size: bytesWritten,
+        generation,
+        mustCompact: false,
+        table: target,
+        strings: target.strings.length,
+        dead: 0,
+      };
+      for (const entry of added) written.add(entry);
+      return true;
     } catch {
       await rm(temporary, { force: true }).catch(() => undefined);
+      return false;
+    }
+  };
+
+  /**
+   * Appends to the file what it lacks, or compacts it. Returns whether the file now holds `next`.
+   * A write that is not `final` leaves alone a file another process changed: two runs that both
+   * checkpoint would else each rewrite the whole file every time.
+   */
+  const write = async (
+    next: ReadonlyMap<string, CachedFile>,
+    nextParents: ReadonlyMap<string, ParentContext>,
+    nextSidecars: ReadonlyMap<string, SidecarEntry>,
+    whole: boolean,
+    final: boolean,
+  ): Promise<boolean> => {
+    try {
+      if (!disk.mustCompact) {
+        const bodies: string[] = [];
+        const added: object[] = [];
+        let { dead } = disk;
+        let deleted = 0;
+        const put = (kind: Kind, key: string, entry: object, body: string) => {
+          added.push(entry);
+          const range = ranges[kind].get(key);
+          // Once compacted, the file's indices are no longer those of the lines first read.
+          if (range && disk.table === table && sameBody(range, body)) return;
+          if (range) dead += range[1] - range[0] + 1;
+          bodies.push(body);
+        };
+        const drop = (kind: Kind, key: string) => {
+          const [start, end] = ranges[kind].get(key)!;
+          dead += end - start + 1;
+          const body = `D\t${kind}\t${key}`;
+          deleted += body.length + SUM_BYTES + 1;
+          bodies.push(body);
+        };
+        for (const [key, entry] of next) {
+          if (opened.get(key) !== entry && !written.has(entry))
+            put("F", key, entry, fileBody(key, entry, disk.table));
+        }
+        for (const [key, context] of nextParents) {
+          if (parents.get(key) !== context && !written.has(context))
+            put("P", key, context, parentBody(key, context));
+        }
+        for (const [key, entry] of nextSidecars) {
+          if (sidecars.get(key) !== entry && !written.has(entry))
+            put("C", key, entry, sidecarBody(key, entry));
+        }
+        if (whole) {
+          for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
+          for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
+          for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
+        }
+        const strings = disk.table.strings.length;
+        if (strings > disk.strings) {
+          const fresh = disk.table.strings.slice(disk.strings);
+          bodies.unshift(`S\t${disk.strings}\t${JSON.stringify(fresh)}`);
+        }
+        if (bodies.length === 0) return true;
+        const batch = Buffer.from(bodies.map((body) => lineOf(disk.generation, body)).join(""));
+        if ((dead + deleted) * 2 <= disk.size + batch.length) {
+          const handle = await open(file, "a", 0o600);
+          try {
+            const { ino, size } = await handle.stat();
+            if (ino === disk.ino && size === disk.size) {
+              // One write on an O_APPEND descriptor, so another process's lines stay whole. A
+              // short write leaves a torn last line, which the next open compacts.
+              await handle.write(batch);
+              disk = { ...disk, size: size + batch.length, strings, dead };
+              for (const entry of added) written.add(entry);
+              return true;
+            }
+          } finally {
+            await handle.close();
+          }
+        }
+      }
+      if (!final) {
+        const now = await stat(file).catch(() => undefined);
+        if (now?.ino !== disk.ino || (now?.size ?? 0) !== disk.size) return false;
+      }
+      return await compact(next, nextParents, nextSidecars, whole);
+    } catch {
+      // The cache only saves time: a run that cannot write it still returns its Scan.
+      return false;
     }
   };
 
@@ -654,71 +781,11 @@ export const openCache = async (
         addTally(sum, openTally(raw, decoder.strings), decoder.strings);
       } else sum.tally(entry.tally);
     },
-    async save(
-      next,
-      nextParents = new Map<string, ParentContext>(),
-      nextSidecars = new Map<string, SidecarEntry>(),
-      whole = true,
-    ) {
-      try {
-        const bodies: string[] = [];
-        let dead = stored.mustCompact ? 0 : bytes.length - stored.live;
-        let deleted = 0;
-        const put = (kind: Kind, key: string, body: string) => {
-          const range = ranges[kind].get(key);
-          if (range && sameBody(range, body)) return;
-          if (range) dead += range[1] - range[0] + 1;
-          bodies.push(body);
-        };
-        const drop = (kind: Kind, key: string) => {
-          const [start, end] = ranges[kind].get(key)!;
-          dead += end - start + 1;
-          const body = `D\t${kind}\t${key}`;
-          deleted += body.length + SUM_BYTES + 1;
-          bodies.push(body);
-        };
-        if (!mustCompact) {
-          for (const [key, entry] of next) {
-            if (opened.get(key) !== entry) put("F", key, fileBody(key, entry, table));
-          }
-          if (whole) for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
-          for (const [key, context] of nextParents) {
-            if (parents.get(key) !== context) put("P", key, parentBody(key, context));
-          }
-          if (whole) for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
-          for (const [key, entry] of nextSidecars) {
-            if (sidecars.get(key) !== entry) put("C", key, sidecarBody(key, entry));
-          }
-          if (whole) for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
-        }
-        const grown = table.strings.length > stored.strings.length;
-        if (bodies.length === 0 && !grown && !mustCompact) return;
-        let appended = false;
-        if (!mustCompact) {
-          if (grown) {
-            const fresh = table.strings.slice(stored.strings.length);
-            bodies.unshift(`S\t${stored.strings.length}\t${JSON.stringify(fresh)}`);
-          }
-          const batch = Buffer.from(bodies.map((body) => lineOf(stored.generation, body)).join(""));
-          if ((dead + deleted) * 2 <= bytes.length + batch.length) {
-            const handle = await open(file, "a", 0o600);
-            try {
-              const { ino, size } = await handle.stat();
-              if (ino === stored.ino && size === stored.size) {
-                // One write on an O_APPEND descriptor, so another process's lines stay whole. A
-                // short write leaves a torn last line, which the next open compacts.
-                await handle.write(batch);
-                appended = true;
-              }
-            } finally {
-              await handle.close();
-            }
-          }
-        }
-        if (!appended) await compact(next, nextParents, nextSidecars, whole);
-      } catch {
-        // The cache only saves time: a run that cannot write it still returns its Scan.
-      }
+    async save(next, nextParents = new Map(), nextSidecars = new Map(), whole = true) {
+      await write(next, nextParents, nextSidecars, whole, true);
+    },
+    async checkpoint(next, nextParents, nextSidecars) {
+      checkpoints &&= await write(next, nextParents, nextSidecars, false, false);
     },
   };
 };
