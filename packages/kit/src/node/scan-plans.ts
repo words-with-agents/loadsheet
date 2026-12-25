@@ -32,6 +32,9 @@ import {
   type TranscriptPool,
 } from "./workers.ts";
 
+/** Bytes read between checkpoints of the cache: about what an interrupted run reads again. */
+const CHECKPOINT_BYTES = 32 * 1024 * 1024;
+
 /** Runs `task` on every item, at most `limit` at a time. */
 const eachLimited = async <T>(
   items: readonly T[],
@@ -421,7 +424,8 @@ const inheritActivityVia = (tally: Tally, drivenByThread: ReadonlyMap<string, st
  * Reads every plan's files that the cache does not hold, largest first across harnesses, so the
  * last reads of a run are small ones. A subagent waiting on its parent is sorted once that parent
  * has been read, and read then if it must be. Each read is summed into its plan's `sums` as it
- * arrives, from the encoding the worker sent, and its cache entry is kept in that encoding.
+ * arrives, from the encoding the worker sent, and its cache entry is kept in that encoding. Every
+ * CHECKPOINT_BYTES the entries kept so far are saved, so an interrupted run resumes from them.
  */
 export const readPlans = async (
   plans: readonly TranscriptPlan[],
@@ -456,6 +460,20 @@ export const readPlans = async (
 
   const { pool } = options;
   const limited = limiter(options.concurrency);
+  let unsavedBytes = 0;
+  let checkpoint: Promise<unknown> | undefined;
+  const checkpointAfter = (bytes: number) => {
+    unsavedBytes += bytes;
+    if (unsavedBytes < CHECKPOINT_BYTES || checkpoint) return;
+    unsavedBytes = 0;
+    checkpoint = Promise.all(
+      plans.flatMap(({ cache, kept, keptParents, keptSidecars }) =>
+        cache && kept.size ? [cache.checkpoint(kept, keptParents, keptSidecars)] : [],
+      ),
+    ).finally(() => {
+      checkpoint = undefined;
+    });
+  };
   const readOne = async (
     plan: TranscriptPlan,
     { file, id, key, resume, bytes, order, old, via, parentContext, asParent }: ToRead,
@@ -529,6 +547,7 @@ export const readPlans = async (
             committed.strings,
           ),
         );
+        checkpointAfter(bytes);
       }
     } finally {
       progress.done += 1;
@@ -559,6 +578,7 @@ export const readPlans = async (
       ...plan.waiting.map((waiting) => sortWaiting(plan, waiting)),
     ]),
   ]);
+  await checkpoint;
 };
 
 /** The tallies of the files a plan read and of those its cache holds unchanged, summed within the windows. */
