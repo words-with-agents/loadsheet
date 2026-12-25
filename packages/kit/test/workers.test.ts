@@ -1,7 +1,8 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { Worker } from "node:worker_threads";
+import { once } from "node:events";
+import { Worker, type ResourceLimits } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { defineHarness, foldFacts, type Harness } from "../src/index.ts";
 import {
@@ -205,6 +206,29 @@ describe("worker failures", () => {
       );
     } finally {
       await pool.close();
+    }
+  });
+});
+
+describe("worker memory", () => {
+  it("limits a reader's young generation and leaves its old generation as Node sets it", async () => {
+    const source = `import { parentPort, resourceLimits } from "node:worker_threads";
+      parentPort.on("message", ({ id }) => parentPort.postMessage({ id, read: resourceLimits }));`;
+    const url = new URL(`data:text/javascript,${encodeURIComponent(source)}`);
+    const plain = new Worker(url);
+    const pool = openTranscriptPool(url, 1);
+    try {
+      plain.postMessage({ id: 0 });
+      const [{ read: unlimited }] = (await once(plain, "message")) as [{ read: ResourceLimits }];
+      const limits = (await pool.read(
+        { harness: "counting", path: "unused.jsonl" },
+        1,
+      )) as ResourceLimits;
+      expect(limits.maxYoungGenerationSizeMb).toBe(4);
+      expect(unlimited.maxYoungGenerationSizeMb).toBeGreaterThan(4);
+      expect(limits.maxOldGenerationSizeMb).toBe(unlimited.maxOldGenerationSizeMb);
+    } finally {
+      await Promise.all([plain.terminate(), pool.close()]);
     }
   });
 });
