@@ -1,7 +1,7 @@
 // Where Claude Code keeps what is installed for the user, and the Items in it. Pure string work on
 // the Files kit reads: nothing here touches the filesystem.
 import type { Files, Place, ProjectHint } from "@loadsheet/kit";
-import { sha256, isRecord } from "@loadsheet/kit";
+import { once, sha256, isRecord } from "@loadsheet/kit";
 import { isRepositoryKey, type Item, type Kind, type Settings } from "@loadsheet/schema";
 import {
   claudeCodeAgentChars,
@@ -159,7 +159,7 @@ const fileItem = async (
 ): Promise<Item | undefined> => {
   const source = await files.text(file);
   if (source === undefined) return undefined;
-  const md = readSkillMd(source);
+  const md = once(files, readSkillMd, source);
   const { kind, name, override } = entry;
   const hidden = override === "off" || override === "user-invocable-only";
   const listed =
@@ -179,7 +179,7 @@ const fileItem = async (
     ...(entry.manager.pack === undefined ? {} : { pack: entry.manager.pack }),
     managedBy: entry.manager.managedBy,
     path: entry.path,
-    digest: await sha256(source),
+    digest: await once(files, sha256, source),
     chars: { listed, body: md.bodyChars },
     modelInvocable: kind === "subagent" || (!hidden && !md.disableModelInvocation),
     ...(description ? { description } : {}),
@@ -340,7 +340,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
         } else {
           // A skill and a subagent go by their frontmatter name. Claude Code refuses one it cannot
           // show, such as a name with two spaces in a row, and goes by the folder or file instead.
-          const declared = readSkillMd((await files.text(file)) ?? "").name;
+          const declared = once(files, readSkillMd, (await files.text(file)) ?? "").name;
           name = declared && SKILL_NAME.test(declared) ? declared : relative.split("/").pop()!;
           path = kind === "skill" ? `${dir}/${relative}` : file;
         }

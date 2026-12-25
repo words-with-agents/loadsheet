@@ -1,4 +1,4 @@
-import { defineHarness, sha256, type Files, type Place } from "@loadsheet/kit";
+import { defineHarness, once, sha256, type Files, type Place } from "@loadsheet/kit";
 import type { Id, Item, Settings } from "@loadsheet/schema";
 import { parse } from "tinyaml";
 import { codexNames, codexStateDb } from "./codex-state.ts";
@@ -106,7 +106,7 @@ const skillItem = async (
 ): Promise<Item | undefined> => {
   const source = await files.text(entry.file);
   if (source === undefined) return undefined;
-  const skill = readSkillMd(source);
+  const skill = once(files, readSkillMd, source);
   const description = codexDescription(skill);
   const dir = dirOf(entry.file);
   const folder = baseOf(dir) || baseOf(pack ?? "") || "skill";
@@ -126,7 +126,7 @@ const skillItem = async (
     scope: entry.plugin ? "plugin" : "user",
     managedBy: manager.managedBy,
     path: dir || entry.file,
-    digest: await sha256(source),
+    digest: await once(files, sha256, source),
     chars: {
       listed: hidden ? 0 : codexListedChars(name, description, `${alias}/${rel}`),
       body: skill.bodyChars,
