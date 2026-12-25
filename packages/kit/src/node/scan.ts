@@ -31,7 +31,7 @@ import { defaultCacheDir } from "./cache.ts";
 import { createProjectResolver } from "./projects.ts";
 import { reachesOf, withReach } from "./reach.ts";
 import { summedTallies, planTranscripts, readPlans, type TranscriptPlan } from "./scan-plans.ts";
-import { harnessFiles } from "./scan-sources.ts";
+import { harnessFiles, scanReads, type ScanReads } from "./scan-sources.ts";
 import {
   readDrivers,
   readStores,
@@ -198,10 +198,11 @@ export const machineItems = async (
   place: Place = herePlace(),
 ): Promise<Item[]> => {
   const projectPlace = await withGitRoots(place);
+  const reads = scanReads();
   const lists = await Promise.all(
     harnesses.map(async ({ machine }) => {
       if (!machine) return [];
-      const { files } = await harnessFiles(machine, projectPlace);
+      const { files } = await harnessFiles(machine, projectPlace, reads);
       return files ? machine.inventory(files, projectPlace) : [];
     }),
   );
@@ -244,8 +245,12 @@ const growPool = (
 };
 
 /** What is installed for one harness, and what its files say of its settings and projects. */
-const inventoryOf = async ({ harness, machine }: MachineHarness, place: Place) => {
-  const { installed, files } = await harnessFiles(machine, place);
+const inventoryOf = async (
+  { harness, machine }: MachineHarness,
+  place: Place,
+  reads: ScanReads,
+) => {
+  const { installed, files } = await harnessFiles(machine, place, reads);
   const rejectedSkills: NonNullable<HarnessScan["rejectedSkills"]>[number][] = [];
   const [items, contextWindow, settings, projects] = files
     ? await Promise.all([
@@ -370,7 +375,8 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   try {
     // What is installed for every harness is read at once, beside the listing and the reads: it
     // waits on the disk, and once the stores are being read this thread is seldom free.
-    const inventoried = Promise.all(machines.map((machine) => inventoryOf(machine, place)));
+    const reads = scanReads();
+    const inventoried = Promise.all(machines.map((machine) => inventoryOf(machine, place, reads)));
     // Awaited below; this only keeps a rejection before then from going unhandled.
     inventoried.catch(() => {});
     // The drivers' records are read on the store reader's thread, while the plans list the files;

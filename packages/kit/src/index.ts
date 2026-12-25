@@ -51,7 +51,16 @@ export interface Files {
   modified?(path: string): Promise<number | undefined>;
   /** Whether a globbed source path can be reached without links below the glob's fixed root. */
   isDirect?(path: string): Promise<boolean | undefined>;
+  /**
+   * `work(text)`, worked out once per text for every harness of one scan. `work` depends on its
+   * text alone, and nobody changes what it returns. Absent where no scan shares the files.
+   */
+  once?<T>(work: (text: string) => T, text: string): T;
 }
+
+/** `work(text)`, shared with the scan's other harnesses when `files` are a scan's. */
+export const once = <T>(files: Files, work: (text: string) => T, text: string): T =>
+  files.once ? files.once(work, text) : work(text);
 
 /** What every Fact carries: the session it is about, the way a Scan's cells are keyed. */
 interface FactOfSession {
