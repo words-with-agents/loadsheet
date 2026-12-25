@@ -16,6 +16,13 @@ import pkg from "../package.json" with { type: "json" };
 /** The Report's and the scan cache's `tool`: every command shares one cache. */
 export const TOOL = `loadsheet@${pkg.version}`;
 
+/**
+ * What a fleet run sets on a host to get its Scan gzipped, as base64, instead of JSON. It is a
+ * variable and no flag because `--scan` parses strictly: an older loadsheet fails on a flag it does
+ * not know, and ignores a variable, so it prints JSON, which a fleet run reads too.
+ */
+export const SCAN_GZIP = "LOADSHEET_SCAN_GZIP";
+
 /** The worker `scanMachine` reads transcripts on: built next to this module, or beside its source when run from it. */
 export const SCAN_WORKER = new URL(
   `./scan-worker.${import.meta.url.endsWith(".ts") ? "ts" : "mjs"}`,
