@@ -445,8 +445,8 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // The cache is saved while the stores are read.
     const saved = reading.then(() =>
       Promise.all(
-        [...plans.values()].flatMap(({ cache, kept, keptParents, keptSidecars }) =>
-          cache ? [cache.save(kept, keptParents, keptSidecars)] : [],
+        [...plans.values()].flatMap(({ cache, kept, keptParents, keptSidecars, whole }) =>
+          cache ? [cache.save(kept, keptParents, keptSidecars, whole)] : [],
         ),
       ),
     );
@@ -474,8 +474,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
 
     stored = await storesRead;
     parts.push(...transcripted.map((part) => withStores(part, stored)));
-    // Files no longer listed, deleted or older than the usage window, leave the cache with their
-    // counters.
+    // Deleted files leave the cache with their counters, once a run lists every transcript.
     await saved;
     parts.push(...unownedParts(parts, stored));
   } finally {

@@ -42,6 +42,9 @@ const props = defineProps<{ usage: Usage | undefined; sheets: readonly Sheet[] }
 
 const RAD = 300;
 const SIZE = 2 * (RAD + 20);
+const BOX = { x: -SIZE / 2, y: -SIZE / 2, width: SIZE, height: SIZE };
+/** How long a shape that went out stays in the mask: a little past the fade in `app.css`. */
+const FADED = 200;
 const TOP = 5;
 /** Harness colour slots in `tokens.css`; any harness past them reuses one. */
 const SLOTS = ["claude-code", "codex", "grok", "antigravity", "gemini", "cursor"];
@@ -77,6 +80,8 @@ const to = ref<string | null>(null);
 const t = ref(1);
 const sel = ref<string | null>(null);
 const hover = shallowRef<SunNode | null>(null);
+/** The arc that has keyboard focus: its ring is drawn round it and the mask has to cover the ring. */
+const focused = shallowRef<SunNode | null>(null);
 const rimHover = shallowRef<{ h: string; dead: number; installed: number } | null>(null);
 const rowSkill = ref<string | null>(null);
 const moreSkills = ref(false);
@@ -154,15 +159,14 @@ const stops = computed(() => {
   return a.map((s, i) => s + (b[i]! - s) * e);
 });
 const r = (y: number) => radiusAt(stops.value, RAD, y);
-const arcs = computed(() => {
+/** Where a node's arc sits now, part way through a zoom included. */
+const place = computed(() => {
   const a = findNode(root.value, from.value);
   const b = focus.value;
   const e = ease(t.value);
-  return nodes.value.map((n) => ({
-    n,
-    c: e >= 1 ? arcIn(n, b) : lerpArc(arcIn(n, a), arcIn(n, b), e),
-  }));
+  return (n: SunNode) => (e >= 1 ? arcIn(n, b) : lerpArc(arcIn(n, a), arcIn(n, b), e));
 });
+const arcs = computed(() => nodes.value.map((n) => ({ n, c: place.value(n) })));
 const labels = computed(() =>
   moving.value
     ? []
@@ -184,25 +188,46 @@ const fill = (n: SunNode) => {
 };
 const solid = (n: SunNode) => n.depth === 1 || (flip.value && n.ring === "s");
 
-/** Whether `b` is `a` or one of its ancestors. */
-const under = (a: SunNode, b: SunNode) => {
-  for (let x: SunNode | undefined = a; x; x = x.parent) if (x === b) return true;
-  return false;
-};
-const ancestorIs = (n: SunNode, skill: string) => {
-  for (let x: SunNode | undefined = n; x; x = x.parent)
-    if (x.ring === "s" && x.id === skill) return true;
-  return false;
-};
-const subtreeHas = (n: SunNode, skill: string): boolean =>
-  n.children.some((c) => (c.ring === "s" && c.id === skill) || subtreeHas(c, skill));
-const holds = (n: SunNode, skill: string) => ancestorIs(n, skill) || subtreeHas(n, skill);
 const selected = computed(() => (sel.value ? findNode(root.value, sel.value) : null));
-const lit = (n: SunNode) => {
-  if (hover.value) return under(n, hover.value) || under(hover.value, n);
-  if (rowSkill.value) return holds(n, rowSkill.value);
-  return selected.value ? under(selected.value, n) : true;
-};
+/** The arcs that stay lit while the rest dims, each with its ancestors and all it holds; null when none dims. */
+const litRoots = computed(() => {
+  if (hover.value) return [hover.value];
+  if (rowSkill.value) return nodes.value.filter((n) => n.ring === "s" && n.id === rowSkill.value);
+  return selected.value && [selected.value];
+});
+/**
+  The lit arcs as shapes in the mask over the arcs, by key: a wedge from each lit arc out to the edge covers all it
+  holds, and a sector covers each ancestor. A hover changes these few shapes and leaves every arc as it is.
+*/
+const lit = computed(() => {
+  const out = new Map<string, string>();
+  for (const top of litRoots.value ?? []) {
+    const c = place.value(top);
+    const wedge = sectorPath(c.x0, c.x1, r(c.y0), SIZE / 2, 0);
+    if (wedge) out.set(`${top.key}\u0000`, wedge);
+    for (let n = top.parent; n?.depth; n = n.parent) {
+      const p = place.value(n);
+      if (shows(p)) out.set(n.key, sectorPath(p.x0, p.x1, r(p.y0), r(p.y1), 0));
+    }
+  }
+  return out;
+});
+/** The mask's shapes: the lit ones, then those that went out a moment ago and are still fading. */
+const shapes = shallowRef<{ key: string; d: string; out?: number }[]>([]);
+watch(lit, (now) => {
+  const at = performance.now();
+  const had = new Set<string>();
+  const kept = shapes.value.flatMap((s) => {
+    had.add(s.key);
+    const d = now.get(s.key);
+    if (d) return [{ key: s.key, d }];
+    const out = s.out ?? at;
+    return at - out < FADED ? [{ ...s, out }] : [];
+  });
+  // Shapes keep their place in the list: moving an element would restart its fade.
+  for (const [key, d] of now) if (!had.has(key)) kept.push({ key, d });
+  shapes.value = kept;
+});
 
 const hubR = computed(() => r(1) - 4);
 const hub = computed(() => {
@@ -376,6 +401,21 @@ const deadTokens = computed(() =>
           <rect width="5" height="5" class="sb-hatch-bg" />
           <rect width="2" height="5" class="sb-hatch-fg" />
         </pattern>
+        <mask id="sb-lit" maskUnits="userSpaceOnUse" v-bind="BOX">
+          <rect class="sb-dim" v-bind="BOX" />
+          <g class="sb-lit">
+            <rect v-bind="BOX" :class="{ on: !litRoots }" />
+            <path
+              v-for="s in shapes"
+              :key="s.key"
+              :d="s.d"
+              :class="{
+                on: s.out === undefined,
+                ring: focused && s.key === `${focused.key}\u0000`,
+              }"
+            />
+          </g>
+        </mask>
       </defs>
       <g
         class="sb-hub"
@@ -391,7 +431,7 @@ const deadTokens = computed(() =>
         <text class="num a" :class="{ dead: hub.dead }" y="-4">{{ hub.a }}</text>
         <text class="b" y="18">{{ hub.b }}</text>
       </g>
-      <g ref="arcsEl" class="sb-arcs">
+      <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs" mask="url(#sb-lit)">
         <path
           v-for="{ n, c } in arcs"
           v-show="shows(c)"
@@ -399,14 +439,13 @@ const deadTokens = computed(() =>
           :data-key="n.key"
           :d="pathOf(c)"
           :style="{ fill: fill(n) }"
-          :class="{ dim: !lit(n) }"
           tabindex="0"
           role="button"
           :aria-label="`${fullName(n)}, ${plural(n.value, 'call')}`"
           @mouseenter="hover = n"
           @mouseleave="hover = null"
-          @focus="hover = n"
-          @blur="hover = null"
+          @focus="hover = focused = n"
+          @blur="hover = focused = null"
           @click="onArc(n)"
           @keydown="onKey($event, () => onArc(n, true))"
         />

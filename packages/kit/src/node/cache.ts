@@ -67,13 +67,15 @@ export interface HarnessCache {
   /** Adds a cached file to a sum without building its Tally when still encoded. */
   add(sum: Accumulator, entry: CachedFile): void;
   /**
-   * Makes `files` the whole cache; files it leaves out are forgotten. Appends the entries that
-   * changed, and writes nothing when none did.
+   * Saves `files`, appending the entries that changed and writing nothing when none did. When
+   * they are `whole`, every transcript on disk, the entries they leave out are forgotten; when the
+   * run looked at only some, those stay as they are.
    */
   save(
     files: ReadonlyMap<string, CachedFile>,
     parents?: ReadonlyMap<string, ParentContext>,
     sidecars?: ReadonlyMap<string, SidecarEntry>,
+    whole?: boolean,
   ): Promise<void>;
 }
 
@@ -520,11 +522,32 @@ export const openCache = async (
     return `${text}\t${sha256(text)}\n`;
   };
 
-  /** Writes the cache anew, with only what `next` and the parents and sidecars hold. */
+  const get = (key: string): CachedFile | undefined => {
+    let entry = opened.get(key);
+    const range = ranges.F.get(key);
+    if (entry === undefined && range) {
+      try {
+        const decoded = decodeFile(bytes, range, decoder);
+        held.set(decoded.file, decoded.held);
+        entry = decoded.file;
+      } catch {
+        // Malformed: read the transcript again, as if it were not cached.
+        entry = null;
+      }
+      opened.set(key, entry);
+    }
+    return entry ?? undefined;
+  };
+
+  /**
+   * Writes the cache anew, with what `next` and the parents and sidecars hold, and, unless they
+   * are `whole`, the entries of the file they leave out.
+   */
   const compact = async (
     next: ReadonlyMap<string, CachedFile>,
     nextParents: ReadonlyMap<string, ParentContext>,
     nextSidecars: ReadonlyMap<string, SidecarEntry>,
+    whole: boolean,
   ) => {
     const generation = randomBytes(16).toString("hex");
     const target = new StringTable();
@@ -558,6 +581,18 @@ export const openCache = async (
         for (const [key, entry] of next) await add(fileBody(key, entry, target));
         for (const [key, context] of nextParents) await add(parentBody(key, context));
         for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry));
+        if (!whole) {
+          for (const key of ranges.F.keys()) {
+            const entry = next.has(key) ? undefined : get(key);
+            if (entry) await add(fileBody(key, entry, target));
+          }
+          for (const [key, context] of parents) {
+            if (!nextParents.has(key)) await add(parentBody(key, context));
+          }
+          for (const [key, entry] of sidecars) {
+            if (!nextSidecars.has(key)) await add(sidecarBody(key, entry));
+          }
+        }
         await flush();
       } finally {
         await handle.close();
@@ -586,22 +621,7 @@ export const openCache = async (
       kept.set(entry, raw);
       return entry;
     },
-    get(key) {
-      let entry = opened.get(key);
-      const range = ranges.F.get(key);
-      if (entry === undefined && range) {
-        try {
-          const decoded = decodeFile(bytes, range, decoder);
-          held.set(decoded.file, decoded.held);
-          entry = decoded.file;
-        } catch {
-          // Malformed: read the transcript again, as if it were not cached.
-          entry = null;
-        }
-        opened.set(key, entry);
-      }
-      return entry ?? undefined;
-    },
+    get,
     add(sum, entry) {
       const cached = held.get(entry);
       // `get` checked these bytes, so the sum builds the tally without checking them again.
@@ -614,6 +634,7 @@ export const openCache = async (
       next,
       nextParents = new Map<string, ParentContext>(),
       nextSidecars = new Map<string, SidecarEntry>(),
+      whole = true,
     ) {
       try {
         const bodies: string[] = [];
@@ -636,15 +657,15 @@ export const openCache = async (
           for (const [key, entry] of next) {
             if (opened.get(key) !== entry) put("F", key, fileBody(key, entry, table));
           }
-          for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
+          if (whole) for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
           for (const [key, context] of nextParents) {
             if (parents.get(key) !== context) put("P", key, parentBody(key, context));
           }
-          for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
+          if (whole) for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
           for (const [key, entry] of nextSidecars) {
             if (sidecars.get(key) !== entry) put("C", key, sidecarBody(key, entry));
           }
-          for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
+          if (whole) for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
         }
         const grown = table.strings.length > stored.strings.length;
         if (bodies.length === 0 && !grown && !mustCompact) return;
@@ -670,7 +691,7 @@ export const openCache = async (
             }
           }
         }
-        if (!appended) await compact(next, nextParents, nextSidecars);
+        if (!appended) await compact(next, nextParents, nextSidecars, whole);
       } catch {
         // The cache only saves time: a run that cannot write it still returns its Scan.
       }

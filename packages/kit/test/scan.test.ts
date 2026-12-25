@@ -644,6 +644,50 @@ describe("the scan cache", () => {
     expect(deleted.sessions.map((cell) => cell.via)).toEqual(["cli"]);
   });
 
+  it("keeps the files a run with `usageDays` does not list, until a full run finds one deleted", async () => {
+    const home = await makeHome("bounded", SESSIONS);
+    const old = transcriptPath(home, SESSIONS[0]!.sid);
+    await NodeFSP.utimes(old, OLD, OLD);
+    const first = await scan(home, cacheDir());
+    const bounded = () =>
+      scanMachine({
+        harnesses: [fake as Harness],
+        days: DAYS,
+        usageDays: DAYS,
+        tool: "loadsheet@0.0.0-test",
+        machine: "test-machine",
+        now: NOW,
+        place: { home, env: {} },
+        cacheDir: cacheDir(),
+      });
+    /** The keys of the cache's live file entries. */
+    const cached = async () => {
+      const keys = new Set<string>();
+      const text = await NodeFSP.readFile(NodePath.join(cacheDir(), "fake.cache"), "utf8");
+      for (const line of text.split("\n")) {
+        const [kind, second, third] = line.split("\t");
+        if (kind === "F") keys.add(second!);
+        if (kind === "D" && second === "F") keys.delete(third!);
+      }
+      return keys;
+    };
+    const all = await cached();
+    expect(all.size).toBe(SESSIONS.length);
+
+    parsed = 0;
+    await bounded();
+    expect(await cached()).toEqual(all);
+    expect(await scan(home, cacheDir())).toEqual(first);
+    expect(parsed).toBe(0);
+
+    await NodeFSP.rm(old);
+    await bounded();
+    expect(await cached()).toEqual(all);
+    const full = await scan(home, cacheDir());
+    expect((await cached()).size).toBe(SESSIONS.length - 1);
+    expect(full).toEqual(await cold(home));
+  });
+
   it("reads again from the start a transcript rewritten in place at the same size", async () => {
     const home = await makeHome("same-size", SESSIONS);
     await scan(home, cacheDir());
