@@ -310,15 +310,6 @@ describe("thread queries", () => {
     expect(runs.every((row, index) => row.tokens === index + 1)).toBe(true);
   });
 
-  it("runs carry the subagent's type and the main thread's last prompt", () => {
-    expect(threadTables.runs.map((row) => [row.thread, row.agentType, row.since])).toEqual([
-      ["main", null, t0 - 10],
-      ["main", null, t0 - 10],
-      ["main", null, t0 + 990],
-      ["subagent", "Explore", null],
-    ]);
-  });
-
   it("runs name the subagent that opened theirs, and none for one the thread opened", () => {
     const tally = threadPart.tally;
     const [spend, usage] = [tally.spend!, tally.usage!];

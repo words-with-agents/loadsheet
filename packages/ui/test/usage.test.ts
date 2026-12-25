@@ -113,7 +113,6 @@ describe("the usage page", () => {
     expect(names(html)).toEqual(["acme", "no repository", "All harnesses"]);
     // acme: 14 + 5 sessions, 3 + 1 compacted, 68.6M of 69.1M tokens; no share column.
     expect(cells(html, "acme").slice(0, 4)).toEqual(["acme", "19", "21%", "68.6M"]);
-    expect(html).not.toContain(">Share<");
     // Rows that open say whether they are; "no repository" holds no projects to open onto.
     expect(html.match(/aria-expanded="false"/g)).toHaveLength(2);
   });

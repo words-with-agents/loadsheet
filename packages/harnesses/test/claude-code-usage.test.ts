@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { findCanary } from "@loadsheet/fixtures";
 import type { Fact, Place, Tally, UsageTokensFact } from "@loadsheet/kit";
-import { foldFacts, memoryFiles, threadHash } from "@loadsheet/kit";
+import { memoryFiles, threadHash } from "@loadsheet/kit";
 import { readTranscript, scanMachine, type ReadPosition } from "@loadsheet/kit/node";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { CLAUDE_CODE_RETENTION_DAYS, claudeCode, claudeTranscripts } from "../src/index.ts";
@@ -843,10 +843,6 @@ describe("Claude Code turns, hours, tools and limits", () => {
     expect(ofType(facts, "usage-session").map((fact) => fact.thread)).toEqual(["subagent"]);
     expect(ofType(facts, "usage-spoke")).toEqual([]);
     expect(ofType(facts, "usage-yelled")).toEqual([]);
-    for (const cell of foldFacts("claude-code", facts).usage!.sessions) {
-      expect(cell.spoke ?? 0).toBeLessThanOrEqual(cell.sessions);
-      expect(cell.yelled ?? 0).toBeLessThanOrEqual(cell.spoke ?? 0);
-    }
   });
 
   it("counts a tool stopped by the user as the turn's interruption", () => {

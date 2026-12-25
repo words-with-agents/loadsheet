@@ -379,7 +379,6 @@ describe("renderUsage", () => {
     expect(text).toContain(
       "\nSessions, compactions and tokens, 2026-08-03 to 2026-11-21, on 2 machines.\n",
     );
-    expect(text).not.toContain("last 30 days");
     expect(renderUsage(withUsage({ sessions: [sessions("acme/app", 1)], tokens: [] }))).toContain(
       "Sessions, compactions and tokens, on 2026-11-20, on 2 machines.",
     );

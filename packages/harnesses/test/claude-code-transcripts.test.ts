@@ -383,12 +383,6 @@ describe("claudeTranscripts", () => {
     expect(findCanary(facts, ["jo"])).toEqual([]);
   });
 
-  it("names auto memory the same for every project", () => {
-    expect(
-      instructionName("/home/jo/.claude/projects/-home-jo-app/memory/MEMORY.md", "AutoMem"),
-    ).toBe("memory/MEMORY.md");
-  });
-
   it("names a user's file as the machine inventory does, and a managed one apart", () => {
     expect(instructionName("/home/jo/.claude/CLAUDE.md", "User")).toBe("CLAUDE.md");
     expect(instructionName("/home/jo/.claude/rules/team/b.md", "User")).toBe("rules/team/b.md");

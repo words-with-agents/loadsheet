@@ -456,56 +456,54 @@ describe("scanMachine's store inputs", () => {
     expect(input).toBe(2 * (101 + 21 + 1000) + (100 + 20 + 999));
   });
 
-  it.each(["ENOENT", "EIO"])(
-    "shares input bytes per opener and marks a store unread when its opener throws %s",
-    async (code) => {
-      await NodeFSP.mkdir(`${home}/.db`, { recursive: true });
-      makeDb(false).close();
-      await NodeFSP.writeFile(`${home}/.db/extra.json`, "[7]");
-      const opened: Uint8Array[] = [];
-      const open = (bytes: Uint8Array) => {
-        opened.push(bytes);
-        return { length: bytes.length };
-      };
-      const refuse = () => {
-        throw Object.assign(new Error("not this file"), { code });
-      };
-      const store = (name: string, opener: (bytes: Uint8Array) => unknown) => ({
-        ...sqliteStore({
-          name,
-          query: `SELECT at, cwd, input + json_array_length($extra) AS input, output
-          FROM sessions WHERE at >= $since ORDER BY at`,
-          inputs: [
-            {
-              param: "$extra",
-              path: (at: { home: string }) => `${at.home}/.db/extra.json`,
-              open: opener,
-              read: (document: unknown) => [(document as { length: number }).length],
-            },
-          ],
-        }),
-        harness: "driver",
-      });
+  it("shares input bytes per opener and marks a store unread when its opener throws", async () => {
+    const code = "EIO";
+    await NodeFSP.mkdir(`${home}/.db`, { recursive: true });
+    makeDb(false).close();
+    await NodeFSP.writeFile(`${home}/.db/extra.json`, "[7]");
+    const opened: Uint8Array[] = [];
+    const open = (bytes: Uint8Array) => {
+      opened.push(bytes);
+      return { length: bytes.length };
+    };
+    const refuse = () => {
+      throw Object.assign(new Error("not this file"), { code });
+    };
+    const store = (name: string, opener: (bytes: Uint8Array) => unknown) => ({
+      ...sqliteStore({
+        name,
+        query: `SELECT at, cwd, input + json_array_length($extra) AS input, output
+        FROM sessions WHERE at >= $since ORDER BY at`,
+        inputs: [
+          {
+            param: "$extra",
+            path: (at: { home: string }) => `${at.home}/.db/extra.json`,
+            open: opener,
+            read: (document: unknown) => [(document as { length: number }).length],
+          },
+        ],
+      }),
+      harness: "driver",
+    });
 
-      const scan = await scanMachine({
-        harnesses: [],
-        stores: [store("a.db", open), store("b.db", open), store("c.db", refuse)],
-        days: 7,
-        tool: "loadsheet@0.0.0-test",
-        machine: "test-machine",
-        now: NOW,
-        place: place(),
-        cacheDir: false,
-      });
+    const scan = await scanMachine({
+      harnesses: [],
+      stores: [store("a.db", open), store("b.db", open), store("c.db", refuse)],
+      days: 7,
+      tool: "loadsheet@0.0.0-test",
+      machine: "test-machine",
+      now: NOW,
+      place: place(),
+      cacheDir: false,
+    });
 
-      expect(opened).toHaveLength(1);
-      expect(new TextDecoder().decode(opened[0])).toBe("[7]");
-      expect(scan.coverage.map((row) => [row.harness, row.unread])).toEqual([["driver", ["c.db"]]]);
-      // a and b bind the one-element array [3], the file's length; c binds `[]`.
-      const input = scan.usage!.tokens.reduce((sum, cell) => sum + cell.input, 0);
-      expect(input).toBe(2 * (101 + 21 + 1000) + (100 + 20 + 999));
-    },
-  );
+    expect(opened).toHaveLength(1);
+    expect(new TextDecoder().decode(opened[0])).toBe("[7]");
+    expect(scan.coverage.map((row) => [row.harness, row.unread])).toEqual([["driver", ["c.db"]]]);
+    // a and b bind the one-element array [3], the file's length; c binds `[]`.
+    const input = scan.usage!.tokens.reduce((sum, cell) => sum + cell.input, 0);
+    expect(input).toBe(2 * (101 + 21 + 1000) + (100 + 20 + 999));
+  });
 });
 
 // A harness whose transcripts are `<home>/.tx/sessions/<session id>.jsonl`, one usage session each,

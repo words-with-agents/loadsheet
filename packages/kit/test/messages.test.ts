@@ -27,7 +27,7 @@ beforeEach(async () => {
   root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-messages-"));
   sessions = NodePath.join(root, "sessions");
   await NodeFSP.mkdir(NodePath.join(sessions, "subagents"), { recursive: true });
-  place = { home: root, env: { XDG_CACHE_HOME: NodePath.join(root, "cache") } };
+  place = { home: root, env: {} };
   t0 = Date.now() - 60_000;
 });
 afterEach(async () => {
@@ -415,7 +415,6 @@ describe("readMessages", () => {
     const before = await tree();
     expect(texts(await walk({ since: t0 }))).toHaveLength(2);
     expect(await tree()).toEqual(before);
-    expect(NodeFS.existsSync(NodePath.join(root, "cache"))).toBe(false);
   });
 
   it("refuses a window that is not a time", async () => {

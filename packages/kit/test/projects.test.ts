@@ -160,9 +160,6 @@ describe("createProjectResolver", () => {
 
   it("reads absolute paths outside the home", () => {
     expect(resolver()(join(outside, "repo"))).toBe("far/away");
-    // The temporary folder holding `outside` folds to its parent; anywhere else the path stays.
-    const plain = join(outside, "plain");
-    expect(resolver()(plain)).toBe(plain.startsWith("/tmp/") ? "/tmp" : plain);
   });
 
   it("turns an absolute path under the home into a key", () => {

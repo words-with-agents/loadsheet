@@ -452,13 +452,15 @@ describe("no canary leaves the machine", () => {
     "cost-per-merged-pull",
     "memory-weight",
   ])("usage query %s, as text and --json", (id) => {
+    const stdout: string[] = [];
     for (const args of [[], ["--json"]]) {
       const result = run("usage", "query", id, ...since, ...args);
       expect(result.status).toBe(0);
       expect(leaks(result.stdout + result.stderr)).toEqual([]);
       expect(result.stdout).not.toContain(root);
+      stdout.push(result.stdout);
     }
-    const answer = JSON.parse(run("usage", "query", id, ...since, "--json").stdout);
+    const answer = JSON.parse(stdout[1]!);
     expect(answer.query).toBe(id);
     expect(answer.coverage.length).toBeGreaterThan(0);
     expect(findCanary(answer, canaries)).toEqual([]);

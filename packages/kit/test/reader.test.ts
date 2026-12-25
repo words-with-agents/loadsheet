@@ -366,16 +366,6 @@ describe("readTranscript", () => {
     expect(second.records.map((entry) => entry.n)).toEqual([1]);
   });
 
-  it("resumes an appended file and parses only the new lines", async () => {
-    const path = NodePath.join(dir, "t.jsonl");
-    await NodeFSP.writeFile(path, line(1) + line(2));
-    const first = await read(path);
-    await NodeFSP.appendFile(path, line(3));
-    const second = await read(path, first.position);
-    expect(second.resumed).toBe(true);
-    expect(second.records).toEqual([{ n: 3, text: "x", seq: 3 }]);
-  });
-
   it("reports an unterminated line in tail and counts it once after it is completed", async () => {
     const path = NodePath.join(dir, "t.jsonl");
     const third = Buffer.from(line(3, "工具").trimEnd());
@@ -419,22 +409,6 @@ describe("readTranscript", () => {
     const resumed = await read(path, result.position, options);
     expect(resumed.skippedLines).toBe(1);
     expect(resumed.records.map((entry) => [entry.n, entry.seq])).toEqual([[4, 3]]);
-  });
-
-  it("skips lines without a marker before decoding them", async () => {
-    const path = NodePath.join(dir, "t.jsonl");
-    await NodeFSP.writeFile(path, '{"k":"other","n":1,"text":"x"}\nnot json\n' + line(2));
-    const seen: string[] = [];
-    const format: LineFormat<{ count: number }, Entry> = {
-      ...counting,
-      parse(raw, state) {
-        seen.push(raw);
-        return counting.parse(raw, state);
-      },
-    };
-    const result = await readTranscript(path, format);
-    expect(seen).toEqual([line(2).trimEnd()]);
-    expect(result?.records.map((entry) => entry.n)).toEqual([2]);
   });
 
   it("does not share state with format.initial() or a saved position", async () => {

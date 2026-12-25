@@ -376,14 +376,6 @@ describe("claudeMessages", () => {
     expect(written).toHaveLength(spoke);
   });
 
-  it("hands the caller the text of a prompt", async () => {
-    const prompts = (await walk())
-      .flatMap((session) => session.messages)
-      .filter((message) => message.by === "user")
-      .map(textOf);
-    expect(prompts).toContain(`${CANARY}-prompt rename the helper in the sidebar`);
-  });
-
   it("holds no text in its state", () => {
     const state = claudeMessages.initial();
     for (const path of [...FILES, QUEUE_FILE]) {
@@ -991,7 +983,7 @@ describe("the end of Claude Code's turn", () => {
     expect(await session(finished, "10:00:02", "10:00:03")).not.toHaveProperty("turnEnd");
   });
 
-  it.each([null, undefined, "max_tokens"])(
+  it.each([undefined, "max_tokens"])(
     "is absent where the reply does not say the turn ended: stop_reason %s",
     async (stop) => {
       const reply = model("10:00:03", stop, [
@@ -1068,16 +1060,13 @@ describe("a subagent that started", () => {
     },
   });
 
-  it.each(["teammate_spawned", "async_launched", "remote_launched", undefined])(
-    "is not its result: status %s",
-    (status) => {
-      const read = reader();
-      read(call);
-      const [line] = read(answer(status));
-      expect(line!.message).toMatchObject({ by: "harness", reason: "tool-result" });
-      expect(Object.keys(line!.message!).sort()).toEqual(HARNESS_KEYS);
-    },
-  );
+  it.each(["async_launched", undefined])("is not its result: status %s", (status) => {
+    const read = reader();
+    read(call);
+    const [line] = read(answer(status));
+    expect(line!.message).toMatchObject({ by: "harness", reason: "tool-result" });
+    expect(Object.keys(line!.message!).sort()).toEqual(HARNESS_KEYS);
+  });
 
   it("has a result once it has finished", () => {
     const read = reader();

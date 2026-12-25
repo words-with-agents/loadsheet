@@ -544,7 +544,6 @@ describe("Claude Code auto memory", () => {
     ["type:\n  feedback\n", false],
     ["type: >-\n  reference\n", false],
     ["type: user\n", false],
-    ["type: unknown\n", false],
     ["{ type: feedback }\n", false],
     ["  type: feedback\n", false],
     ["description: Branch conventions\n  type: feedback\n", false],

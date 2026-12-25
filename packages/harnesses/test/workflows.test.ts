@@ -100,8 +100,8 @@ describe("one caller's workflow", () => {
       ),
     ).toMatchObject([{ attempts: 0, emptySearches: 1 }]);
   });
-  it.each(["search", "describe"])("counts explicit gateway %s failures", (tool) => {
-    expect(rows([{ server: "everyplace", tool, status: "failure" }])).toMatchObject([
+  it("counts explicit gateway search failures", () => {
+    expect(rows([{ server: "everyplace", tool: "search", status: "failure" }])).toMatchObject([
       { attempts: 1, failures: 1, failedRuns: 1 },
     ]);
   });

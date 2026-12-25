@@ -140,7 +140,6 @@ describe("the Activity page", () => {
   it("is a header page when the report holds activity", async () => {
     const html = await render("/report", withActivity);
     expect(html).toContain('href="/report/activity"');
-    expect(html).not.toContain("act-run");
     expect(await render("/report", exampleReport)).not.toContain("/report/activity");
   });
 

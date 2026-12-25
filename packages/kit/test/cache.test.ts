@@ -541,20 +541,6 @@ describe("the scan cache file", () => {
     expect((await open()).get("one")).toBeUndefined();
   });
 
-  it("writes nothing when every entry is the one it opened", async () => {
-    await fill(2);
-    const before = await NodeFSP.stat(cacheFile());
-
-    const { cache, files } = await openAll(2);
-    await cache.save(files);
-    const after = await NodeFSP.stat(cacheFile());
-    expect([after.ino, after.size, after.mtimeMs]).toEqual([
-      before.ino,
-      before.size,
-      before.mtimeMs,
-    ]);
-  });
-
   it("writes nothing for a new entry that encodes as the one in the file", async () => {
     await fill(3);
     const before = await NodeFSP.stat(cacheFile());

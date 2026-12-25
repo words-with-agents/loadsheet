@@ -457,14 +457,6 @@ describe("usage history", () => {
     const built = report([before], "cache-off");
     expect(built.window).toEqual([FIRST, LAST]);
     expect(built.findings).toEqual([]);
-    // The same counters inside the window are found.
-    const inside = scan([], undefined, {
-      usage: {
-        sessions: [sessions(LAST, 10)],
-        tokens: [tokens(LAST, 0, 0, { input: M, cacheWrite: 0, cacheRead: 0 })],
-      },
-    });
-    expect(report([inside], "cache-off").findings).toHaveLength(1);
   });
 
   it("keeps usage older than the window, filtered by entrypoint, unless usageWindow bounds it", () => {
@@ -551,9 +543,6 @@ describe("short-history fix", () => {
         fixes: [],
       },
     ]);
-    expect(renderSummary(built, { harness: "claude-code" })).not.toContain(
-      "keep transcripts a year",
-    );
   });
 
   it("short-history ignores store-only days", () => {

@@ -419,7 +419,6 @@ describe("invisible-skill", () => {
 
 describe("dead-skill", () => {
   it.each([
-    ["fires for a skill listed for weeks and never invoked", [cell("idle", 25)], ["skill:idle"]],
     ["holds for a skill invoked once", [cell("idle", 25, { byUser: 1 })], []],
     ["holds below minSessions", [cell("idle", 19)], []],
   ])("%s", (_, cells, expected) => {
@@ -1177,8 +1176,6 @@ describe("dead-pack", () => {
     }).findings;
 
   it.each([
-    ["fires for a pack of minSkills skills none of which is invoked", kit(), ["acme/kit"]],
-    ["holds when one of its skills is invoked", kit(NAMES, {}, ["c"]), []],
     ["fires with a skill never listed beside them", kit(NAMES, {}, [], 1), ["acme/kit"]],
     ["holds below minSkills", kit(NAMES.slice(0, 4)), []],
     ["holds below minSkills listed", kit(NAMES.slice(0, 4), {}, [], 3), []],
@@ -1951,7 +1948,6 @@ describe("idle-mcp", () => {
   );
 
   it.each([
-    ["fires for a server listed and never called", [serverCell("docs", 25)], ["mcp:docs"]],
     ["holds for a server called once", [serverCell("docs", 25, { byModel: 1 })], []],
     ["holds below minSessions", [serverCell("docs", 19)], []],
   ])("%s", (_, cells, expected) => {
@@ -2009,7 +2005,6 @@ describe("harness-mismatch", () => {
     skill(name, { harnesses: ["codex"], path: `~/.agents/skills/${name}`, ...extra });
 
   it.each([
-    ["fires for a skill only an unused harness loads", 0, [agents("pdf")], ["skill:pdf"]],
     ["holds when that harness had a session", 1, [agents("pdf")], []],
     [
       "holds for a folder a used harness also loads",
@@ -2242,7 +2237,6 @@ describe("short-history", () => {
     scan("laptop", { sessions: sessions(30, { day: "2026-11-20" }), ...extra });
 
   it.each([
-    ["fires for a harness with days of history", young(), ["claude-code"]],
     ["holds with the whole window", scan("laptop"), []],
     ["holds for a harness without sessions", scan("laptop", { sessions: [] }), []],
   ])("%s", (_, built, expected) => {

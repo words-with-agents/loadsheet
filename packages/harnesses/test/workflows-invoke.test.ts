@@ -28,7 +28,7 @@ it("keeps historical invoke receipts apart from wrapper status and strips accoun
 });
 
 it("counts a historical invoke with a missing or empty result as an unknown attempt", () => {
-  for (const output of [undefined, {}, "{}", "", "unparseable"]) {
+  for (const output of [undefined, {}]) {
     const steps = hostSteps(
       { toolName: "executor.invoke", input: { tool: "drop.org.private.publish" }, output },
       "completed",

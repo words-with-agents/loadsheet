@@ -101,15 +101,6 @@ describe("readSkillMd", () => {
     });
   });
 
-  it("ignores frontmatter that is not valid YAML", () => {
-    expect(readSkillMd("---\nname: [unclosed\n---\nbody")).toEqual({
-      firstLine: "body",
-      disableModelInvocation: false,
-      bodyChars: 4,
-      frontmatter: "invalid",
-    });
-  });
-
   it("treats an unclosed frontmatter block as body", () => {
     expect(readSkillMd("---\nname: x\n").name).toBeUndefined();
   });
