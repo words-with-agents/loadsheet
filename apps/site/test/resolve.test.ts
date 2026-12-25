@@ -51,11 +51,15 @@ describe("GET /api/resolve", () => {
     expect(report.mode).toBe("pack");
 
     vi.setSystemTime(Date.now() + 299_000);
-    expect(await (await get("acme/once")).json()).toEqual(report);
+    const cached = await get("acme/once");
+    expect(cached.headers.get("cache-control")).toBe("public, max-age=1");
+    expect(await cached.json()).toEqual(report);
     expect(downloads).toHaveLength(1);
 
     vi.setSystemTime(Date.now() + 2000);
-    expect((await get("acme/once")).status).toBe(200);
+    const refreshed = await get("acme/once");
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.headers.get("cache-control")).toBe("public, max-age=300");
     expect(downloads).toHaveLength(2);
   });
 

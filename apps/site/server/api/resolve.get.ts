@@ -22,8 +22,13 @@ const MAX_AGE = 300;
 // source, so two spellings of one repository, ref, folder and skill share an entry and nothing else does. A source that
 // throws is not stored.
 const weigh = defineCachedFunction(
-  (source: string) =>
-    resolvePack(source, { signal: AbortSignal.timeout(10_000), maxBytes: 32 * 1024 * 1024 }),
+  async (source: string) => {
+    const report = await resolvePack(source, {
+      signal: AbortSignal.timeout(10_000),
+      maxBytes: 32 * 1024 * 1024,
+    });
+    return { report, resolvedAt: Date.now() };
+  },
   {
     name: "pack",
     maxAge: MAX_AGE,
@@ -60,8 +65,10 @@ export default defineHandler(async (event) => {
     window: "1m",
   });
   try {
-    const report = await weigh(source);
-    event.res.headers.set("cache-control", `public, max-age=${MAX_AGE}`);
+    const { report, resolvedAt } = await weigh(source);
+    // Browser and Worker share the same five minutes.
+    const age = Math.max(0, Math.floor((Date.now() - resolvedAt) / 1000));
+    event.res.headers.set("cache-control", `public, max-age=${Math.max(0, MAX_AGE - age)}`);
     return report;
   } catch (error) {
     if (!(error instanceof ResolveError)) throw error;
