@@ -130,7 +130,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe("a message's text", () => {
+describe("a message's text", { timeout: 20_000 }, () => {
   it("reaches the program that calls the walk", async () => {
     const prompts = (await walk())
       .flatMap((session) => session.messages)

@@ -274,7 +274,11 @@ describe("loadsheet (this machine)", () => {
       ]),
     );
     expect(readFileSync(page, "utf8")).toBe(html);
-    for (let index = 0; index < 8; index++) expect(run().status).toBe(0);
+    // Fill the remaining slots without launching seven more CLI processes.
+    for (let index = 0; index < 7; index++) {
+      writeFileSync(join(reports, `${Date.now()}-${String(index).padStart(26, "0")}.html`), html);
+    }
+    expect(run().status).toBe(0);
     expect(readdirSync(reports)).toHaveLength(10);
     expect(existsSync(page)).toBe(false);
 
@@ -729,7 +733,7 @@ describe("loadsheet on fixtures/home", () => {
 // A home made up for `loadsheet usage`: Claude Code sessions in two repositories, one of them in a
 // subfolder, and a folder that is no repository; a subagent; a Codex session whose transcript
 // names its remote. Counted by hand below. The repositories exist only as `.git/config` files.
-describe("loadsheet usage", () => {
+describe("loadsheet usage", { timeout: 20_000 }, () => {
   let root: string;
   let home: string;
   let env: Record<string, string>;

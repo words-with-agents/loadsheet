@@ -173,16 +173,14 @@ export const planTranscripts = async (
   harness: string,
   place: Place,
   since: { listMs: number; windowMs: number; wholeSessions?: boolean },
-  options: { tool: string; cacheDir: string | false; concurrency: number },
+  options: { code: string; cacheDir: string | false; concurrency: number },
   drivenIds: Promise<ReadonlyMap<string, string> | undefined>,
 ): Promise<TranscriptPlan | undefined> => {
   const format = machine.transcripts;
   // An inventory-only harness: no transcripts to read, and no cache to open for it.
   if (!format || !machine.roots) return undefined;
   const [cache, allFiles] = await Promise.all([
-    options.cacheDir === false
-      ? undefined
-      : openCache(options.cacheDir, harness, options.tool, format),
+    options.cacheDir === false ? undefined : openCache(options.cacheDir, harness, options.code),
     transcriptFiles(
       machine.roots(place),
       format.threadFallback || since.wholeSessions ? 0 : since.listMs,

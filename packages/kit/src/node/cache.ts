@@ -11,7 +11,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Tally, TranscriptFormat, UsageAgentFact } from "../index.ts";
+import type { Tally, UsageAgentFact } from "../index.ts";
 import { isRecord } from "../helpers.ts";
 import type { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, StringTable } from "./cache-table.ts";
@@ -25,9 +25,6 @@ import {
   type EncodedTally,
 } from "./cache-tally.ts";
 import type { ParentContext, ReadPosition } from "./reader.ts";
-
-/** The layout of a cache file; a change here starts every cache cold. */
-const CACHE_LAYOUT = 26;
 
 /** What the cache keeps for one transcript file. */
 export interface CachedFile {
@@ -51,7 +48,7 @@ export interface SidecarEntry {
   readonly fact?: UsageAgentFact;
 }
 
-/** One harness's cache: its files by key, valid for one tool version and transcript format. */
+/** One harness's cache: its files by key, valid for the code its `key` stands for. */
 export interface HarnessCache {
   /** Hashes a transcript's absolute path into its key. */
   key(path: string): string;
@@ -101,7 +98,7 @@ export const defaultCacheDir = (place: {
 const sha256 = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
 
 // A cache file is lines of tab-separated fields, the last one a sha256: the header's
-// (`loadsheet-cache`, layout, {tool, format, salt, generation}) hashes its own text, every other
+// (`loadsheet-cache`, {code, salt, generation}) hashes its own text, every other
 // line (`S` strings from an index, `F` file entry, `P` parent, `C` sidecar, `D` delete of a kind
 // and key) the generation and its text. A file cut short, changed by anything else, or appended to
 // by a process that compacted it meanwhile therefore stops reading at the first line that fails.
@@ -126,23 +123,6 @@ const lineOf = (generation: string, body: string) =>
 type Kind = "F" | "P" | "C";
 /** Where a line's text starts and ends in the file, its newline excluded. */
 type Range = readonly [start: number, end: number];
-
-/** Changes with the transcript format, so a new format starts cold. */
-const formatFingerprint = (format: TranscriptFormat<unknown>) => {
-  return sha256(
-    JSON.stringify([
-      format.markers,
-      format.initial(),
-      format.parse.toString(),
-      format.skip ? format.skip.toString() : null,
-      format.parent?.markers,
-      format.parent?.path.toString(),
-      format.parent?.collect.toString(),
-      ...(format.provisional ? [format.provisional.toString()] : []),
-      ...(format.quick ? [format.quick.toString()] : []),
-    ]),
-  );
-};
 
 // The adapter's state is any JSON value, opaque to kit. Encoded, each JSON type stands for
 // another so no tags are needed: a string is its table index, a number its decimal string, an
@@ -362,7 +342,7 @@ interface Stored {
   mustCompact: boolean;
 }
 
-const readStored = async (file: string, tool: string, fingerprint: string): Promise<Stored> => {
+const readStored = async (file: string, code: string): Promise<Stored> => {
   const stored: Stored = {
     bytes: Buffer.alloc(0),
     ino: undefined,
@@ -391,11 +371,10 @@ const readStored = async (file: string, tool: string, fingerprint: string): Prom
   }
   const headerEnd = bytes.indexOf(10);
   const fields = headerEnd < 0 ? [] : bytes.toString("utf8", 0, headerEnd).split("\t");
-  const [magic, layout, json, sum] = fields;
+  const [magic, json, sum] = fields;
   if (
-    fields.length !== 4 ||
+    fields.length !== 3 ||
     magic !== MAGIC ||
-    layout !== String(CACHE_LAYOUT) ||
     sum !== sha256(bytes.subarray(0, headerEnd - SUM_BYTES))
   ) {
     return stored;
@@ -403,8 +382,7 @@ const readStored = async (file: string, tool: string, fingerprint: string): Prom
   const header = parseJson(json!);
   if (
     !isRecord(header) ||
-    header.tool !== tool ||
-    header.format !== fingerprint ||
+    header.code !== code ||
     typeof header.salt !== "string" ||
     typeof header.generation !== "string" ||
     !HEX32.test(header.generation)
@@ -485,20 +463,18 @@ const readStored = async (file: string, tool: string, fingerprint: string): Prom
 };
 
 /**
- * Opens one harness's cache in `dir`. A missing or stale cache (another tool version or
- * transcript format), and one whose contents are not what loadsheet wrote, opens empty, so the
- * run starts cold; a malformed entry opens as a miss.
+ * Opens one harness's cache in `dir`. A missing or stale cache (written by other code than
+ * `code` stands for, see `codeKey`), and one whose contents are not what loadsheet wrote, opens
+ * empty, so the run starts cold; a malformed entry opens as a miss.
  */
 export const openCache = async (
   dir: string,
   harness: string,
-  tool: string,
-  format: TranscriptFormat<unknown>,
+  code: string,
 ): Promise<HarnessCache> => {
   const name = harness.replace(/[^\w.-]/gu, "_");
   const file = join(dir, `${name}.cache`);
-  const fingerprint = formatFingerprint(format);
-  const stored = await readStored(file, tool, fingerprint);
+  const stored = await readStored(file, code);
   const { bytes, ranges, parents, sidecars } = stored;
   const decoder = new Decoder(stored.strings);
   // A fresh salt per cold cache, so keys cannot be matched against a guessed path's hash.
@@ -567,7 +543,7 @@ export const openCache = async (
   };
 
   const header = (generation: string) => {
-    const text = `${MAGIC}\t${CACHE_LAYOUT}\t${JSON.stringify({ tool, format: fingerprint, salt: keySalt, generation })}`;
+    const text = `${MAGIC}\t${JSON.stringify({ code, salt: keySalt, generation })}`;
     return `${text}\t${sha256(text)}\n`;
   };
 

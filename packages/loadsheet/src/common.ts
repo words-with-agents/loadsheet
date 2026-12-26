@@ -13,7 +13,7 @@ import {
 } from "readerly";
 import pkg from "../package.json" with { type: "json" };
 
-/** The Report's and the scan cache's `tool`: every command shares one cache. */
+/** The Report's and the Scan's `tool`. */
 export const TOOL = `loadsheet@${pkg.version}`;
 
 /**
@@ -22,6 +22,9 @@ export const TOOL = `loadsheet@${pkg.version}`;
  * not know, and ignores a variable, so it prints JSON, which a fleet run reads too.
  */
 export const SCAN_GZIP = "LOADSHEET_SCAN_GZIP";
+
+/** Where the adapters `scanMachine` reads with come from, for the scan cache's key: every command shares one cache. */
+export const ADAPTER_MODULES = [import.meta.resolve("@loadsheet/harnesses")];
 
 /** The worker `scanMachine` reads transcripts on: built next to this module, or beside its source when run from it. */
 export const SCAN_WORKER = new URL(
