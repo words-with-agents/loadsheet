@@ -244,6 +244,14 @@ const STATES: Record<string, CodexState> = {
 };
 
 describe("codexTranscripts.skip", () => {
+  it("skips escaped text only when the message role is known to be assistant", () => {
+    const escaped = (role: string) => message(role, "TEXT").replace("TEXT", "\\u003cskill>");
+    for (const state of Object.values(STATES))
+      expect(skipped(escaped("assistant"), state)).toBe(true);
+    expect(skipped(escaped("user"), STATES.started!)).toBe(false);
+    expect(skipped(escaped("developer"), STATES.started!)).toBe(false);
+  });
+
   it("skips only lines that parse to nothing and leave the state as it was", () => {
     let yes = 0;
     let all = 0;

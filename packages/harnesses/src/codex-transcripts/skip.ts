@@ -235,6 +235,7 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
     );
   }
   const kind = head.payloadType;
+  if (type === "response_item" && kind === "message" && head.role === "assistant") return true;
   if (
     (kind === undefined || kind === "message" || kind === "item_completed") &&
     line.includes("\\u")

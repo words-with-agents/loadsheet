@@ -6,6 +6,29 @@ import type { Fact, ListedFact, TranscriptFormat } from "@loadsheet/kit";
 import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts, instructionName, type ClaudeState } from "../src/index.ts";
+import { momentOf } from "../src/claude-code-transcripts/records.ts";
+
+it("keeps Claude timestamps in their UTC hour across offsets, invalid dates and rollovers", () => {
+  for (const timestamp of [
+    "1969-12-31T23:59:59.999Z",
+    "1970-01-01T00:00:00Z",
+    "2024-02-29T23:00:00.001Z",
+    "2024-03-01T00:59:59.999+01:00",
+    "invalid",
+    "2024-02-29T19:00:00-05:00",
+    "2024-02-29T23:59:59.999Z",
+    "2024-03-01T00:00:00Z",
+    "2024-03-01T01:00:00Z",
+  ]) {
+    const ms = Date.parse(timestamp);
+    const date = new Date(ms);
+    expect(momentOf(ms)).toEqual(
+      Number.isNaN(ms)
+        ? undefined
+        : { day: date.toISOString().slice(0, 10), hour: date.getUTCHours() },
+    );
+  }
+});
 
 const FIXTURE = NodePath.join(import.meta.dirname, "fixtures/claude-code/session.jsonl");
 

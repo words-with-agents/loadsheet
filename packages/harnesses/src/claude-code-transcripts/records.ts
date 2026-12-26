@@ -2,6 +2,7 @@
 import { isRecord, toolName, type ParentNames, type TranscriptParent } from "@loadsheet/kit";
 import { MCP_NAME, mcpToolName } from "../claude-code-names.ts";
 import { jsonRecord, stringList } from "../json.ts";
+import { instantOf } from "../store-facts.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 
 /**
@@ -239,9 +240,8 @@ export const stopsTurn = (record: Record<string, unknown>): boolean => {
 
 /** A line's UTC day and hour; undefined when it says no time. */
 export const momentOf = (time: number) => {
-  if (Number.isNaN(time)) return undefined;
-  const date = new Date(time);
-  return { day: date.toISOString().slice(0, 10), hour: date.getUTCHours() };
+  const moment = instantOf(time);
+  return moment && { day: moment.day, hour: moment.hour };
 };
 
 /** Where an instruction id names a project's file. */

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -81,6 +82,69 @@ const turnsOf = (facts: readonly Fact[]) =>
   );
 
 describe("VS Code chat sessions", () => {
+  it("reads large operations from bytes only when all retained fields are ASCII", () => {
+    const initial = parseAll([opening({ requests: [request("one", T0)] })]).state;
+    const check = (line: string, fast: boolean) => {
+      const bytes = Buffer.from(line);
+      const state = structuredClone(initial);
+      const expected = structuredClone(initial);
+      const facts = copilotChatTranscripts.quick!(
+        {
+          bytes,
+          length: bytes.length,
+          slice: (start, end) => bytes.toString("latin1", start, end),
+          includes: (ascii) => bytes.includes(ascii),
+        },
+        state,
+      );
+      expect(facts !== undefined).toBe(fast);
+      if (!fast) expect(state).toEqual(initial);
+      expect(facts ?? copilotChatTranscripts.parse(line, state)).toEqual(
+        copilotChatTranscripts.parse(line, expected),
+      );
+      expect(state).toEqual(expected);
+    };
+    const text = "日本語".repeat(500);
+    const tool = { kind: "toolInvocationSerialized", toolCallId: "first", toolId: "read", text };
+    const response = (extra: object) =>
+      entry({
+        kind: 2,
+        k: ["requests", 0, "response"],
+        v: [tool, { ...tool, toolCallId: "second", ...extra }],
+      });
+    const result = (model: string, timestamp: unknown = T0) =>
+      entry({
+        kind: 1,
+        k: ["requests", 0, "result"],
+        v: { metadata: { resolvedModel: model, toolCallRounds: [{ timestamp, text }] } },
+      });
+    check(
+      response({ source: { type: "mcp", label: "server" }, subAgentInvocationId: "agent" }),
+      true,
+    );
+    check(result("copilot/model"), true);
+    for (const extra of [
+      { toolCallId: "café" },
+      { toolId: "工具" },
+      { subAgentInvocationId: "á" },
+      { source: { type: "mcp", label: "café" } },
+      { startedAt: "é" },
+    ])
+      check(response(extra), false);
+    check(result("módèle"), false);
+    check(result("model", "é"), false);
+    check(response({}).slice(0, -1), false);
+    check(response({}).replace('"kind":2', '"kind":1'), false);
+    const small = entry({
+      kind: 1,
+      k: ["requests", 0, "result"],
+      v: { metadata: { resolvedModel: "model" } },
+    });
+    check(small.padEnd(4095), false);
+    check(small.padEnd(4096), true);
+    check(entry({ kind: 2, k: ["requests", 0, "response"], v: [] }), false);
+  });
+
   it("counts the session once, each request as a turn, and its output per model", async () => {
     const { facts } = parseAll(await fixtureLines());
     expect(ofType(facts, "session")).toEqual([

@@ -84,6 +84,31 @@ const summary = async (record: Record<string, string>) =>
   );
 
 describe("Claude Code machine inventory", () => {
+  it("bounds concurrent reads and keeps path order when later skills finish first", async () => {
+    const names = Array.from({ length: 70 }, (_, i) => `s${String(i).padStart(2, "0")}`);
+    const files = memoryFiles(
+      Object.fromEntries(
+        names.map((name) => [`~/.claude/skills/${name}/SKILL.md`, skill(name, name)]),
+      ),
+    );
+    let active = 0;
+    let peak = 0;
+    const items = await machine.inventory({
+      ...files,
+      async text(path) {
+        active += 1;
+        peak = Math.max(peak, active);
+        if (path === files.paths[0]) await new Promise((resolve) => setTimeout(resolve, 5));
+        const text = await files.text(path);
+        active -= 1;
+        return text;
+      },
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(32);
+    expect(items.map((item) => item.ref.name)).toEqual(names);
+  });
+
   it("finds the user's instructions, skills, commands, subagents, plugins and MCP servers", async () => {
     expect(await summary(home)).toEqual([
       {
