@@ -35,8 +35,11 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
   const exportButtons = ["copy", "download", ...NETWORKS].map((act) =>
     root.querySelector<HTMLButtonElement>(`[data-act=${act}]`)!,
   );
-  for (const button of exportButtons) button.disabled = true;
   let readyPromise: Promise<void> | null = null;
+
+  function setExportDisabled(disabled: boolean) {
+    for (const button of exportButtons) button.disabled = disabled;
+  }
 
   function paint() {
     draw(s);
@@ -44,11 +47,15 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
 
   function ensureReady() {
     if (!s.painted) paint();
-    // A redraw invalidates pending clipboard writes. Enable posting only after the last asset redraw.
-    return (readyPromise ??= whenReady(s).then(() => {
-      if (s.destroyed) return;
-      for (const button of exportButtons) button.disabled = false;
-    }));
+    if (!readyPromise) {
+      setExportDisabled(true);
+      // A redraw invalidates pending clipboard writes. Enable posting only after the last asset redraw.
+      readyPromise = whenReady(s).then(() => {
+        if (s.destroyed) return;
+        setExportDisabled(false);
+      });
+    }
+    return readyPromise;
   }
 
   root.addEventListener("change", (e) => {
@@ -79,10 +86,13 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     if (!target.closest(".lss-pop")) setPopover(s.dom, false);
     const net = NETWORKS.find((n) => n === act);
     if (act === "copy") {
+      if (!s.painted) paint();
       void copyStep(s);
     } else if (act === "download") {
+      if (!s.painted) paint();
       void download(s).then(() => toast(s, copy.downloaded));
     } else if (net) {
+      if (!s.painted) paint();
       void postTo(s, net);
     } else if (act === "close") close();
   });
