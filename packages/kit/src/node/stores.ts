@@ -1,10 +1,18 @@
 // Reads the session stores that are not JSONL transcripts: a SQLite database through node:sqlite,
-// or a folder of per-session JSON files. Nothing is cached: one SELECT bound to the window's start,
-// or a few small files per session changed in the window, costs less than a cache would. A SQLite
-// store's JSON inputs are read once per scan however many stores read one; an input with `open`,
+// or a folder of per-session JSON files. The scan caches the folded results separately.
+// A SQLite store's JSON inputs are read once per scan however many stores read one; an input with `open`,
 // such as the host's 100 MB usage cache, is held as its bytes rather than parsed whole. A session
 // driver's records, small JSON files too, are read the same way, uncached.
-import { close as closeFile, open, read, type Stats } from "node:fs";
+import {
+  close as closeFile,
+  closeSync,
+  fstatSync,
+  open,
+  openSync,
+  read,
+  readSync,
+  type Stats,
+} from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,8 +26,8 @@ import type {
   StoreFact,
   StoreInput,
   StoreRow,
-  VersionedFile,
 } from "../index.ts";
+import { pathOf, probeFolders, type Probe, type StoreCache } from "./store-cache.ts";
 import { isMissing } from "./missing.ts";
 
 /**
@@ -27,7 +35,7 @@ import { isMissing } from "./missing.ts";
  * does not exist. Facts with `unread` are what it gave without a JSON input it could not read.
  */
 export type StoreRead =
-  | { readonly facts: StoreFact[]; readonly unread?: true }
+  | { readonly facts: StoreFact[]; readonly unread?: true; readonly validUntilMs?: number }
   | { readonly unread: true }
   | undefined;
 
@@ -59,25 +67,6 @@ const isFile = (path: string) =>
     (info) => info.isFile(),
     () => false,
   );
-
-/** The file with the highest version in the folder; undefined when none matches. */
-const newestFile = async ({ dir, pattern }: VersionedFile): Promise<string | undefined> => {
-  const names = await readdir(dir).catch((error: unknown) => {
-    if (isMissing(error)) return [];
-    throw error;
-  });
-  let newest: { name: string; version: number } | undefined;
-  for (const name of names) {
-    const version = Number(pattern.exec(name)?.[1]);
-    if (Number.isInteger(version) && (!newest || version > newest.version)) {
-      newest = { name, version };
-    }
-  }
-  return newest && join(dir, newest.name);
-};
-
-const pathOf = async (where: string | VersionedFile): Promise<string | undefined> =>
-  typeof where === "string" ? where : newestFile(where);
 
 const parse = async (path: string, open: StoreInput["open"]): Promise<Parsed> => {
   const contents = await (open ? readFile(path) : readFile(path, "utf8")).catch(
@@ -213,6 +202,7 @@ export const querySqlite = async (
 
 // A store can join its reduced inputs in memory instead of binding them as JSON to SQLite.
 interface JoinedStore extends SqliteStore {
+  validUntilMs?(rows: readonly StoreRow[]): number | undefined;
   join?(
     rows: readonly StoreRow[],
     sinceMs: number,
@@ -283,7 +273,12 @@ const readSqlite = async (
   const facts = store.facts(joined, place);
   return () => {
     if (connection.unsafe) return fallback(true);
-    return unread ? { facts, unread } : { facts };
+    const validUntilMs = store.validUntilMs?.(joined);
+    return unread
+      ? { facts, unread }
+      : validUntilMs === undefined
+        ? { facts }
+        : { facts, validUntilMs };
   };
 };
 
@@ -305,6 +300,26 @@ const readSmall = async (path: string, known?: Stats): Promise<string | undefine
       next(0);
     });
   });
+};
+
+/** A dedicated reader can reuse the same buffer for every small record. */
+const readSmallSync = (path: string, buffer: Buffer): string | undefined => {
+  const fd = openSync(path, "r");
+  try {
+    const info = fstatSync(fd);
+    const { size } = info;
+    if (!info.isFile() || size > MAX_FOLDER_FILE_BYTES) return undefined;
+    const data = size <= buffer.length ? buffer : Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const count = readSync(fd, data, offset, size - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    return data.toString("utf8", 0, offset);
+  } finally {
+    closeSync(fd);
+  }
 };
 
 /** Limit outstanding filesystem operations while keeping results in input order. */
@@ -374,6 +389,33 @@ export class StoreBatch {
     this.documents = documents;
   }
 
+  async folders(
+    store: FolderStore,
+    harness: string,
+    place: Place,
+    sinceMs: number,
+    cache: StoreCache,
+    probeOnly: boolean,
+  ): Promise<Probe> {
+    const root = store.root(place);
+    const info = await stat(root).catch(() => undefined);
+    if (!info?.isDirectory()) return { hit: {} };
+    if (!cache.cacheDir) return {};
+    const folders = await foldersBelow(root, store.depth);
+    if (!folders) return {};
+    return probeFolders(
+      store,
+      harness,
+      place,
+      sinceMs,
+      cache.cacheDir,
+      cache.code,
+      folders,
+      probeOnly,
+      readSmallSync,
+    );
+  }
+
   async read(
     store: SessionStore,
     place: Place,
@@ -434,6 +476,7 @@ export const readDriver = async (
   driver: SessionDriver,
   place: Place,
   sinceMs: number,
+  { sync = false }: { sync?: boolean } = {},
 ): Promise<DriverRead> => {
   if ("query" in driver) {
     const rows = await querySqlite(driver.path(place), driver.query, {
@@ -460,11 +503,11 @@ export const readDriver = async (
   });
   const records = lists.flat();
   const input = driver.input && (await inputValue(driver.input, place, new Set(), new Map()));
+  const buffer = sync ? Buffer.allocUnsafe(64 * 1024) : undefined;
   const read = await parallel(records, async (path) => {
-    const text = await readSmall(path);
-    if (text === undefined) return undefined;
     try {
-      return driver.read(text, place, input);
+      const text = buffer ? readSmallSync(path, buffer) : await readSmall(path);
+      return text === undefined ? undefined : driver.read(text, place, input);
     } catch {
       // A record the driver cannot read names no session; the others still count.
       return undefined;

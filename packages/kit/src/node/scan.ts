@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { availableParallelism, homedir, hostname } from "node:os";
 import { posix } from "node:path";
 import { promisify } from "node:util";
@@ -402,14 +403,18 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   let stored: StoresRead = { unread: new Map(), backfill: new Map() };
   let reaches = new Map<string, string[] | undefined>();
   let resolve: ((key: string) => string) | undefined;
-  // One thread reads the drivers' records and then the stores, when explicitly requested.
-  const reader: StoreReader | undefined =
-    options.storeWorker &&
-    ((options.drivers ?? []).length ||
-      (options.stores ?? []).length ||
-      machines.some(({ machine }) => machine.stores !== undefined))
-      ? openStoreReader(options.storeWorker)
-      : undefined;
+  const cache = { cacheDir, code: cacheDir === false ? "" : cacheCode(options) } as const;
+  const drivers = options.drivers ?? [];
+  const worker = options.storeWorker;
+  let reader: StoreReader | undefined;
+  if (
+    worker &&
+    drivers.some((driver) =>
+      existsSync("query" in driver ? driver.path(place) : driver.root(place)),
+    )
+  ) {
+    reader = openStoreReader(worker);
+  }
   try {
     // What is installed for every harness is read at once, beside the listing and the reads: it
     // waits on the disk, and once the stores are being read this thread is seldom free.
@@ -421,11 +426,11 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // a plan waits for them only when it sorts its files.
     const driven = reader
       ? reader.drivers({
-          names: (options.drivers ?? []).map(({ name }) => name),
+          names: drivers.map(({ name }) => name),
           place,
           sinceMs: usage.sinceMs,
         })
-      : readDrivers(options.drivers ?? [], place, usage.sinceMs);
+      : readDrivers(drivers, place, usage.sinceMs);
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
     const concurrency = options.concurrency ?? 16;
@@ -434,8 +439,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       place,
       since,
       {
-        code: cacheDir === false ? "" : cacheCode(options),
-        cacheDir,
+        ...cache,
         concurrency,
         window,
         usageWindow: usage.window,
@@ -459,18 +463,23 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       );
       const extra = options.stores ?? [];
       const read = await driven;
-      if (reader) {
-        return reader.stores({
-          machines: machines.map(({ harness }) => harness.id),
-          extra: extra.map(({ harness, id, name }) => ({ harness, id: id ?? name })),
-          place,
-          usage,
-          listed: native,
-          withSessions,
-          driven: read,
-        });
-      }
-      return readStores(machines, extra, place, usage, native, withSessions, read);
+      const inWorker = worker
+        ? () => {
+            reader ??= openStoreReader(worker);
+            return reader.stores({
+              cache,
+              machines: machines.map(({ harness }) => harness.id),
+              extra: extra.map(({ harness, id, name }) => ({ harness, id: id ?? name })),
+              place,
+              usage,
+              listed: native,
+              withSessions,
+              driven: read,
+            });
+          }
+        : undefined;
+      if (reader && inWorker) return inWorker();
+      return readStores(machines, extra, place, usage, native, withSessions, read, cache, inWorker);
     });
     // Awaited below; this only keeps a rejection before then from going unhandled.
     storesRead.catch(() => {});

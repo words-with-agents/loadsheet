@@ -6,7 +6,7 @@ import { findCanary } from "@loadsheet/fixtures";
 import { threadHash, type Harness } from "@loadsheet/kit";
 import { readStore, scanMachine } from "@loadsheet/kit/node";
 import { parseScan, type Scan } from "@loadsheet/schema";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   claudeCode,
   codex,
@@ -14,6 +14,7 @@ import {
   opencode,
   pi,
   hostAdapters,
+  hostLineage,
   hostPullStores,
   hostUsageStores,
   sessionDrivers,
@@ -2791,6 +2792,164 @@ describe("Paseo's agent records", () => {
       });
     } finally {
       await NodeFSP.chmod(`${home}/blocked/agents`, 0o755);
+    }
+  });
+});
+
+describe("cached session stores", () => {
+  const options = () => ({
+    days: 7,
+    usageDays: 7,
+    now: NOW,
+    tool: "test",
+    machine: "test",
+    place: { home, env: {} },
+    cacheDir: `${tmp}/cache`,
+  });
+
+  it("appends only changed Grok folders, including edits and deletions of optional files", async () => {
+    const cwd = `${home}/code/app`;
+    const summary = {
+      created_at: IN.toISOString(),
+      current_model_id: "grok-4",
+      generated_title: SECRET,
+    };
+    for (let i = 0; i < 6; i++)
+      await grokSession(cwd, `id-canary-${i}`, { summary, usage: { turns: [] } });
+    const root = `${home}/.grok/sessions/${encodeURIComponent(cwd)}/id-canary-0`;
+    const read = async () => {
+      const result = await scanMachine({ ...options(), harnesses: [grok] });
+      expect(result).toEqual(
+        await scanMachine({ ...options(), harnesses: [grok], cacheDir: false }),
+      );
+      return result.usage;
+    };
+    const cold = await read();
+    expect(await read()).toEqual(cold);
+    const dir = options().cacheDir;
+    const journal = NodePath.join(
+      dir,
+      (await NodeFSP.readdir(dir)).find((name) => name.endsWith(".ndjson"))!,
+    );
+    const before = await NodeFSP.readFile(journal, "utf8");
+    expect(before).not.toContain("id-canary");
+    expect(before).not.toContain(home);
+    expect(before).not.toContain(SECRET);
+    await write(`${root}/usage.json`, {
+      turns: [{ endedAt: IN.toISOString(), inputTokens: 123, modelCalls: 1 }],
+    });
+    const changed = await read();
+    expect(changed).not.toEqual(cold);
+    const after = await NodeFSP.readFile(journal, "utf8");
+    expect(after.startsWith(before)).toBe(true);
+    expect(JSON.parse(after.slice(before.length))[1].rows).toHaveLength(1);
+    await write(`${root}/summary.json`, {
+      ...summary,
+      info: { cwd },
+      current_model_id: "grok-mini",
+    });
+    const renamed = await read();
+    expect(renamed).not.toEqual(changed);
+    await write(`${root}/signals.json`, { compactionCount: 7 });
+    expect(await read()).not.toEqual(renamed);
+    await NodeFSP.unlink(`${root}/signals.json`);
+    expect(await read()).toEqual(renamed);
+    await NodeFSP.rm(root, { recursive: true });
+    const removed = await read();
+    expect(removed).not.toEqual(renamed);
+    await NodeFSP.appendFile(journal, "truncated");
+    expect(await read()).toEqual(removed);
+  });
+
+  it("expires only pulls on a GitHub update or the earliest seven-day boundary", async () => {
+    const { db, add } = await makeT3();
+    const seen = Date.now() - 86_400_000;
+    const pullRequests = [seen + 5000, seen].map((time, i) => ({
+      host: "github.com",
+      repository: "acme/app",
+      number: i + 1,
+      source: "created",
+      url: `https://github.com/acme/app/pull/${i + 1}`,
+      linkedAt: IN.toISOString(),
+      title: SECRET,
+      snapshot: {
+        state: "open",
+        syncedAt: new Date(time).toISOString(),
+        title: SECRET,
+        author: { login: "id-canary-author" },
+      },
+    }));
+    add("id-canary-pull", "antigravity", IN.toISOString(), { pullRequests }, null, []);
+    const file = await piSession("id-canary-pi-session", IN);
+    add(
+      "id-canary-pi",
+      "pi-custom",
+      IN.toISOString(),
+      {},
+      null,
+      [[IN.toISOString(), piUsage(file, 1, 1)]],
+      piRef(file),
+    );
+    db.close();
+    await write(`${home}/.paseo/agents/app/id-canary.json`, {
+      id: "id-canary-paseo",
+      provider: "codex",
+      cwd: home,
+      createdAt: IN.toISOString(),
+      title: SECRET,
+      persistence: {
+        provider: "codex",
+        sessionId: "id-canary-native",
+        nativeHandle: "id-canary-native",
+      },
+    });
+    await scanCache({});
+    const input = hostUsage.inputs![0]!;
+    const reduce = vi.spyOn({ ...input }, "read");
+    const usage = vi.spyOn({ ...hostUsage }, "facts");
+    const pulls = vi.spyOn({ ...hostPulls }, "facts");
+    const lineage = vi.spyOn({ ...hostLineage[0]! }, "facts");
+    const read = () =>
+      scanMachine({
+        ...options(),
+        harnesses: [],
+        drivers: sessionDrivers,
+        stores: [
+          { ...hostUsage, inputs: [{ ...input, read: reduce }], facts: usage },
+          { ...hostPulls, facts: pulls },
+          { ...hostLineage[0]!, facts: lineage },
+        ],
+        onTallies: (_, stores) => expect(stores.threadLinks.length).toBeGreaterThan(0),
+      });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(seen + 10000);
+    try {
+      const cold = await read();
+      expect(cold.usage?.pulls?.length).toBeGreaterThan(0);
+      expect(await read()).toEqual(cold);
+      expect(pulls).toHaveBeenCalledTimes(1);
+      await write(`${home}/.cache/loadsheet/github-pulls.json`, { version: 2, pulls: {} });
+      await read();
+      expect(pulls).toHaveBeenCalledTimes(2);
+      const expiry = seen + 7 * 86_400_000;
+      clock.mockReturnValue(expiry - 1000);
+      await read();
+      expect(pulls).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(expiry + 1000);
+      await read();
+      expect(pulls).toHaveBeenCalledTimes(3);
+      expect(usage).toHaveBeenCalledTimes(1);
+      expect(reduce).toHaveBeenCalledTimes(1);
+      expect(lineage).toHaveBeenCalledTimes(5);
+      const dir = options().cacheDir;
+      const names = await NodeFSP.readdir(dir);
+      expect(names).toHaveLength(2);
+      for (const name of names) {
+        const text = await NodeFSP.readFile(NodePath.join(dir, name), "utf8");
+        for (const secret of [home, SECRET, "id-canary", "threadLinks", "opener", "usage-lineage"])
+          expect(text).not.toContain(secret);
+      }
+    } finally {
+      clock.mockRestore();
     }
   });
 });

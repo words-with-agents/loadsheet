@@ -167,7 +167,39 @@ describe("scanMachine on worker threads", () => {
 });
 
 describe("scanMachine's stores on a worker thread", () => {
+  it("only starts the store worker on a miss or for a driver on disk", async () => {
+    const read = (storeWorker: URL | string, cacheDir: string | false = `${home}/cache`) =>
+      scanMachine({
+        harnesses: [storedHarness],
+        stores: [driverStore],
+        drivers: [jsonDriver],
+        days: 7,
+        now: NOW,
+        tool: "test",
+        place: { home, env: {} },
+        storeWorker,
+        cacheDir,
+      });
+    // The Worker constructor itself rejects a bare filename, even if no request is sent.
+    const invalid = "invalid-worker";
+    await read(invalid, false);
+    await read(invalid);
+    const path = `${home}/.fold/a/meta.json`;
+    await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+    await NodeFSP.writeFile(path, JSON.stringify({ day: "2026-11-20" }));
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+    const cold = await read(worker);
+    expect(cold.usage?.sessions[0]?.sessions).toBe(1);
+    expect(await read(invalid)).toEqual(cold);
+    await NodeFSP.appendFile(path, " ");
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+    await read(worker);
+    await NodeFSP.mkdir(`${home}/.drive`);
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+  });
+
   it("rejects missing and duplicate store ids instead of reading another store", async () => {
+    await NodeFSP.mkdir(`${home}/.driver`, { recursive: true });
     const read = (storeWorker: URL) =>
       scanMachine({
         harnesses: [],

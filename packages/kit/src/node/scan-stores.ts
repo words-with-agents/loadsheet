@@ -10,6 +10,7 @@ import type {
   SessionDriver,
 } from "../index.ts";
 import { Accumulator } from "../sum.ts";
+import { probeSqlite, type Folded, type Probe, type StoreCache } from "./store-cache.ts";
 import type { MachineStore } from "./scan.ts";
 import { readDriver, StoreBatch, type DrivenId, type StoreRead } from "./stores.ts";
 
@@ -42,11 +43,14 @@ export const readDrivers = async (
   drivers: readonly SessionDriver[],
   place: Place,
   sinceMs: number,
+  options?: { sync?: boolean },
 ): Promise<DriversRead> => {
   const reads = await Promise.all(
     drivers.map(async (driver) => ({
       driver,
-      each: await readDriver(driver, place, sinceMs).catch(() => ({ unread: true }) as const),
+      each: await readDriver(driver, place, sinceMs, options).catch(
+        () => ({ unread: true }) as const,
+      ),
     })),
   );
   const read: DriversRead = { ids: new Map(), sessions: [], unread: new Map() };
@@ -81,6 +85,7 @@ export interface StoresRequest {
   readonly listed: ReadonlyMap<string, ReadonlySet<string>>;
   readonly withSessions: ReadonlyMap<string, ReadonlySet<string>>;
   readonly driven: DriversRead;
+  readonly cache?: StoreCache;
 }
 
 /** What the stores said: their usage, the stores not read, and what each backfilled, by harness. */
@@ -112,6 +117,8 @@ export const readStores = async (
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   withSessions: ReadonlyMap<string, ReadonlySet<string>>,
   driven: DriversRead,
+  cache?: StoreCache,
+  onMiss?: () => Promise<StoresRead>,
 ): Promise<StoresRead> => {
   const [firstDay, lastDay] = usageWindow.window;
   const stores = [
@@ -121,19 +128,47 @@ export const readStores = async (
     ...extra.map((store) => ({ harness: store.harness, store })),
   ];
   const batch = new StoreBatch();
+  const prepared = await Promise.all(
+    stores.map(async ({ store, harness }) => {
+      const native =
+        store.kind === "sqlite" && store.native ? [...(listed.get(store.native) ?? [])] : [];
+      const ids =
+        store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined;
+      const drivenIds: DrivenId[] = [...(ids ?? [])].map(([id, via]) => ({ id, via }));
+      let probe: Probe = {};
+      if (cache && (cache.cacheDir || onMiss)) {
+        try {
+          probe =
+            store.kind === "sqlite"
+              ? await probeSqlite(
+                  store,
+                  harness,
+                  place,
+                  usageWindow,
+                  listed,
+                  native,
+                  drivenIds,
+                  cache,
+                )
+              : await batch.folders(store, harness, place, usageWindow.sinceMs, cache, !!onMiss);
+        } catch {
+          // An unavailable cache or uncertain file stamp always falls through to a live read.
+        }
+      }
+      return { harness, store, native, drivenIds, probe };
+    }),
+  );
+  if (onMiss && prepared.some(({ probe }) => !probe.hit)) return onMiss();
   let reads;
   try {
     reads = await Promise.all(
-      stores.map(async ({ harness, store }) => {
-        const native =
-          store.kind === "sqlite" && store.native ? listed.get(store.native) : undefined;
-        const ids =
-          store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined;
-        const drivenIds: DrivenId[] = [...(ids ?? [])].map(([id, via]) => ({ id, via }));
-        const result = await batch
-          .read(store, place, usageWindow.sinceMs, [...(native ?? [])], drivenIds)
-          .catch(() => () => ({ unread: true }) as const);
-        return { harness, store, result };
+      prepared.map(async ({ harness, store, native, drivenIds, probe }) => {
+        const result = probe.hit
+          ? undefined
+          : await batch
+              .read(store, place, usageWindow.sinceMs, native, drivenIds)
+              .catch(() => () => ({ unread: true }) as const);
+        return { harness, store, result, probe };
       }),
     );
   } finally {
@@ -166,10 +201,20 @@ export const readStores = async (
     } else if (readHere.has(harness)) continue;
     for (const fact of facts) counters.fact(harness, fact);
   }
-  for (const { harness, store, result } of reads) {
+  const merge = (fold: Folded) => {
+    if (fold.usage) counters.usage(fold.usage);
+    for (const pull of fold.pulls ?? []) counters.link(pull);
+    for (const [about, each] of fold.backfill ?? [])
+      backfill.set(about, [...(backfill.get(about) ?? []), each]);
+  };
+  for (const { harness, store, result, probe } of reads) {
+    if (probe.hit) {
+      merge(probe.hit);
+      continue;
+    }
     let read: StoreRead;
     try {
-      read = result();
+      read = result?.();
     } catch {
       read = { unread: true };
     }
@@ -180,6 +225,10 @@ export const readStores = async (
         unread.set(about, [...new Set([...(unread.get(about) ?? []), store.name])]);
     }
     if (!("facts" in read)) continue;
+    const part =
+      !read.unread && probe.save
+        ? new Accumulator(undefined, undefined, undefined, false)
+        : counters;
     const added = new Map<string, Backfill>();
     for (const fact of read.facts) {
       const about = fact.harness ?? harness;
@@ -206,9 +255,20 @@ export const readStores = async (
           );
         }
       }
-      counters.fact(about, fact);
+      part.fact(about, fact);
     }
-    for (const [about, each] of added) backfill.set(about, [...(backfill.get(about) ?? []), each]);
+    if (part === counters) {
+      merge({ backfill: [...added] });
+      continue;
+    }
+    const usage = part.usageResult();
+    const fold = { ...(usage ? { usage } : {}), pulls: part.pullLinks(), backfill: [...added] };
+    merge(fold);
+    const links = part.threadLinks();
+    for (const link of links) counters.threadLink(link);
+    if (!links.length) {
+      await probe.save?.(fold, read.validUntilMs).catch(() => {});
+    }
   }
   const usage = counters.usageResult();
   const pulls = counters.pullLinks();

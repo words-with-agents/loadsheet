@@ -149,14 +149,29 @@ export const hostPulls = (stores: HostStores) => {
   };
 
   /** The host's database read for the pull requests its agents opened. */
-  const pulls: SqliteStore & { readonly harness: string } = {
+  const pulls: SqliteStore & {
+    readonly harness: string;
+    validUntilMs(rows: readonly StoreRow[]): number | undefined;
+  } = {
     kind: "sqlite",
     harness: host.id,
     id: `${stores.stateName}-pulls`,
     name: stores.stateName,
     path: stores.statePath,
     inputs: [{ param: "$github", path: githubPullsPath, read: githubRows }],
-    query: stores.sessions.queries.pulls,
+    // Also project the instant whohosts already chose for its stale check, in Julian days.
+    query: stores.sessions.queries.pulls.replace(" AS stale,", " AS stale, p.seen AS seen,"),
+    validUntilMs(rows) {
+      let earliest = Infinity;
+      for (const row of rows) {
+        if (row.state !== "open" || count(row.stale)) continue;
+        if (typeof row.seen !== "number") return 0;
+        earliest = Math.min(earliest, row.seen);
+      }
+      return earliest === Infinity
+        ? undefined
+        : Math.round((earliest - 2440587.5 + 7) * 86_400_000);
+    },
     since: "iso",
     facts: (rows) => {
       const hash = threadHashes();
