@@ -31,10 +31,22 @@ export const duplicate = defineRule({
         if (line.ref.kind !== "skill") continue;
         const byMachine = new Map<string, Install[]>();
         for (const install of sheet.installs(line.item)) {
-          byMachine.set(install.machine, [...(byMachine.get(install.machine) ?? []), install]);
+          let list = byMachine.get(install.machine);
+          if (!list) {
+            list = [];
+            byMachine.set(install.machine, list);
+          }
+          list.push(install);
         }
         const copies = [...byMachine.values()].filter(twice);
-        if (copies.length) hits.set(line.item, [...(hits.get(line.item) ?? []), { sheet, copies }]);
+        if (copies.length) {
+          let group = hits.get(line.item);
+          if (!group) {
+            group = [];
+            hits.set(line.item, group);
+          }
+          group.push({ sheet, copies });
+        }
       }
     }
     const findings: Finding[] = [];

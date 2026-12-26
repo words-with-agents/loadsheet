@@ -10,6 +10,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { cellUsd, fixPrompt, shareableWrapped, wrappedData, wrappedFixes } from "../src/index.ts";
 import type { ModelPrice, PriceTable } from "../src/index.ts";
+import { rhythmOf } from "../src/wrapped/usage.ts";
 
 const fleet = parseReport(
   JSON.parse(
@@ -677,5 +678,90 @@ describe("shareableWrapped", () => {
     expect(shared.favicons).toEqual({});
     expect(JSON.stringify(shared)).not.toContain("acme/app");
     expect(local.projects[0]?.project).toBe("acme/app");
+  });
+});
+
+describe("rhythmOf", () => {
+  const referenceRhythmOf = (input: Report, timeZone: string) => {
+    const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      hourCycle: "h23",
+    });
+    const requests = weekdays.map(() => Array.from({ length: 24 }, () => 0));
+    const worked = new Map<string, Set<number>>();
+    for (const cell of input.usage?.hours ?? []) {
+      if (cell.thread !== "main" || cell.requests <= 0) continue;
+      const parts = Object.fromEntries(
+        format
+          .formatToParts(Date.parse(`${cell.day}T${String(cell.hour).padStart(2, "0")}:00:00Z`))
+          .map((part) => [part.type, part.value]),
+      );
+      const weekday = weekdays.indexOf(parts.weekday!);
+      const hour = Number(parts.hour) % 24;
+      requests[weekday]![hour]! += cell.requests;
+      const day = `${parts.year}-${parts.month}-${parts.day}`;
+      const set = worked.get(day) ?? new Set<number>();
+      set.add(hour);
+      worked.set(day, set);
+    }
+    const activeHoursPerDay: Record<string, number> = {};
+    for (const day of [...worked.keys()].sort()) activeHoursPerDay[day] = worked.get(day)!.size;
+    return { requests, activeHoursPerDay };
+  };
+
+  it.each([
+    "UTC",
+    "Europe/Madrid",
+    "America/New_York",
+    "Asia/Kolkata",
+    "Australia/Lord_Howe",
+    "Pacific/Chatham",
+  ])("matches per-hour formatToParts across a full leap year with DST in %s", (timeZone) => {
+    const hours: UsageHourCell[] = [];
+    const start = Date.parse("2024-01-01T00:00:00Z");
+    for (let d = 0; d < 366; d++) {
+      const day = new Date(start + d * 86_400_000).toISOString().slice(0, 10);
+      for (let h = 0; h < 24; h++) {
+        // Vary sparsity and include multi-harness cells + subagent cells on the same UTC hour.
+        if ((d + h) % 5 === 0) continue;
+        hours.push({
+          day,
+          hour: h,
+          harness: "claude-code",
+          thread: "main",
+          requests: ((d * 7 + h) % 9) + 1,
+          turns: 1,
+        });
+        if (h % 6 === 0) {
+          hours.push({
+            day,
+            hour: h,
+            harness: "codex",
+            thread: "main",
+            requests: 2,
+            turns: 1,
+          });
+          hours.push({
+            day,
+            hour: h,
+            harness: "codex",
+            thread: "subagent",
+            requests: 99,
+            turns: 1,
+          });
+        }
+      }
+    }
+    const leapReport: Report = {
+      ...report,
+      usage: { ...report.usage!, hours },
+    };
+    expect(rhythmOf(leapReport, timeZone)).toEqual(referenceRhythmOf(leapReport, timeZone));
   });
 });

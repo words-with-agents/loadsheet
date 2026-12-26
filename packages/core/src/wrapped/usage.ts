@@ -157,13 +157,79 @@ export const add = (map: Map<string, number>, key: string, n: number) =>
   map.set(key, (map.get(key) ?? 0) + n);
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+interface LocalParts {
+  dayKey: Day;
+  weekday: number;
+  hour: number;
+  second: number;
+  offsetMin: number;
+}
+
+const localParts = (format: Intl.DateTimeFormat, utcMs: number): LocalParts => {
+  let yStr = "";
+  let mStr = "";
+  let dStr = "";
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  let weekday = 0;
+  for (const part of format.formatToParts(utcMs)) {
+    switch (part.type) {
+      case "year":
+        yStr = part.value;
+        year = Number(part.value);
+        break;
+      case "month":
+        mStr = part.value;
+        month = Number(part.value);
+        break;
+      case "day":
+        dStr = part.value;
+        day = Number(part.value);
+        break;
+      case "hour":
+        hour = Number(part.value) % 24;
+        break;
+      case "minute":
+        minute = Number(part.value);
+        break;
+      case "second":
+        second = Number(part.value);
+        break;
+      case "weekday":
+        weekday = WEEKDAYS.indexOf(part.value);
+        break;
+    }
+  }
+  const offsetMin = Math.round((Date.UTC(year, month - 1, day, hour, minute) - utcMs) / 60_000);
+  return { dayKey: `${yStr}-${mStr}-${dStr}`, weekday, hour, second, offsetMin };
+};
+
+const popcount = (mask: number) => {
+  let n = 0;
+  for (let m = mask; m; m &= m - 1) n++;
+  return n;
+};
 
 /** Requests per local weekday and hour, and local hours at work per local day. */
 export const rhythmOf = (report: Report, timeZone?: string): WrappedRhythm | undefined => {
-  const hours = (report.usage?.hours ?? []).filter(
-    (cell) => cell.thread === "main" && cell.requests > 0,
-  );
-  if (!hours.length) return undefined;
+  const byUtcDay = new Map<Day, number[]>();
+  for (const cell of report.usage?.hours ?? []) {
+    if (cell.thread !== "main" || cell.requests <= 0) continue;
+    let dayHours = byUtcDay.get(cell.day);
+    if (!dayHours) {
+      dayHours = Array.from({ length: 24 }, () => 0);
+      byUtcDay.set(cell.day, dayHours);
+    }
+    dayHours[cell.hour]! += cell.requests;
+  }
+  if (!byUtcDay.size) return undefined;
   const format = new Intl.DateTimeFormat("en-US", {
     timeZone,
     year: "numeric",
@@ -171,26 +237,46 @@ export const rhythmOf = (report: Report, timeZone?: string): WrappedRhythm | und
     day: "2-digit",
     weekday: "short",
     hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
     hourCycle: "h23",
   });
   const requests = WEEKDAYS.map(() => Array.from({ length: 24 }, () => 0));
-  const worked = new Map<Day, Set<number>>();
-  for (const cell of hours) {
-    const parts = Object.fromEntries(
-      format
-        .formatToParts(Date.parse(`${cell.day}T${String(cell.hour).padStart(2, "0")}:00:00Z`))
-        .map((part) => [part.type, part.value]),
-    );
-    const weekday = WEEKDAYS.indexOf(parts.weekday!);
-    const hour = Number(parts.hour) % 24;
-    requests[weekday]![hour]! += cell.requests;
-    const day = `${parts.year}-${parts.month}-${parts.day}`;
-    const set = worked.get(day) ?? new Set<number>();
-    set.add(hour);
-    worked.set(day, set);
+  const worked = new Map<Day, number>();
+  const record = (dayKey: Day, weekday: number, hour: number, count: number) => {
+    requests[weekday]![hour]! += count;
+    worked.set(dayKey, (worked.get(dayKey) ?? 0) | (1 << hour));
+  };
+  let prevEndMs = NaN;
+  let prevEnd: LocalParts | undefined;
+  for (const day of [...byUtcDay.keys()].sort()) {
+    const counts = byUtcDay.get(day)!;
+    const dayStartMs = Date.parse(`${day}T00:00:00Z`);
+    const dayEndMs = dayStartMs + DAY_MS;
+    const start =
+      prevEnd !== undefined && dayStartMs === prevEndMs ? prevEnd : localParts(format, dayStartMs);
+    const end = localParts(format, dayEndMs);
+    prevEndMs = dayEndMs;
+    prevEnd = end;
+    if (start.second === 0 && end.second === 0 && start.offsetMin === end.offsetMin) {
+      for (let h = 0; h < 24; h++) {
+        const count = counts[h]!;
+        if (!count) continue;
+        const sum = start.hour + h;
+        if (sum < 24) record(start.dayKey, start.weekday, sum, count);
+        else record(end.dayKey, end.weekday, sum - 24, count);
+      }
+    } else {
+      for (let h = 0; h < 24; h++) {
+        const count = counts[h]!;
+        if (!count) continue;
+        const p = h === 0 ? start : localParts(format, dayStartMs + h * HOUR_MS);
+        record(p.dayKey, p.weekday, p.hour, count);
+      }
+    }
   }
   const activeHoursPerDay: Record<Day, number> = {};
-  for (const day of [...worked.keys()].sort()) activeHoursPerDay[day] = worked.get(day)!.size;
+  for (const day of [...worked.keys()].sort()) activeHoursPerDay[day] = popcount(worked.get(day)!);
   return { requests, activeHoursPerDay };
 };
 

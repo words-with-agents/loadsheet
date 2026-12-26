@@ -13,7 +13,6 @@ import { type Line, day, fmt, harnessName, isDead, K, plural, uses } from "../li
 import { FRONT_MATTER } from "../lib/skills";
 import { useLoadsheet } from "../lib/state";
 import { compareBy, dropGoneFilter, useSort } from "../lib/table";
-import { esc } from "../lib/ui";
 
 /**
   Every skill of the current harness in the skill pack table: search, filter by source and use, sort by a column. A
@@ -42,11 +41,14 @@ interface Row {
   line: Line;
   name: string;
   description: string;
+  nameLo: string;
+  descLo: string;
   group: string;
   uses: number;
   /** Loaded in sessions the report can read calls of, and called in none. */
   never: boolean;
   last?: string;
+  lastMs: number;
   tokens: number;
   runs: number;
 }
@@ -57,10 +59,13 @@ const rows = computed<Row[]>(() =>
       line: l,
       name: l.ref.name,
       description: l.description ?? "",
+      nameLo: l.ref.name.toLowerCase(),
+      descLo: l.description?.toLowerCase() ?? "",
       group: groupOf(l),
       uses: uses(l),
       never: measured.value && isDead(l),
       last: l.use.lastUsed,
+      lastMs: l.use.lastUsed ? Date.parse(l.use.lastUsed) : 0,
       tokens: l.tokens.value,
       runs: estimateTokens(l.chars.listed + l.chars.body),
     })),
@@ -77,9 +82,13 @@ const never = computed(() => rows.value.filter((r) => r.never).length);
 */
 const counted = computed(() => used.value > 0 || never.value > 0);
 
-const mainOf = (r: Row) =>
-  mains.value.state === "ok" && r.line.path ? mains.value.mains[r.line.path] : undefined;
-const bodyOf = (r: Row) => mainOf(r)?.replace(FRONT_MATTER, "") ?? "";
+const bodies = computed(() => {
+  const byPath = new Map<string, string>();
+  if (mains.value.state === "ok")
+    for (const [path, text] of Object.entries(mains.value.mains))
+      byPath.set(path, text.replace(FRONT_MATTER, "").toLowerCase());
+  return byPath;
+});
 
 type Col = "uses" | "last" | "tokens" | "runs";
 const { sort, by } = useSort<Col>(counted.value ? "uses" : "tokens");
@@ -125,7 +134,7 @@ const sources = computed(() => {
 
 const VALUE: Record<Col, (r: Row) => number> = {
   uses: (r) => r.uses,
-  last: (r) => (r.last ? Date.parse(r.last) : 0),
+  last: (r) => r.lastMs,
   tokens: (r) => r.tokens,
   runs: (r) => r.runs,
 };
@@ -135,10 +144,10 @@ const compare = (a: Row, b: Row) =>
 const found = computed(() => {
   const q = st.q.trim().toLowerCase();
   const rank = (r: Row) => {
-    const n = r.name.toLowerCase();
+    const n = r.nameLo;
     if (n.includes(q)) return n.startsWith(q) || n.includes(`:${q}`) ? 4 : 3;
-    if (r.description.toLowerCase().includes(q)) return 2;
-    return bodyOf(r).toLowerCase().includes(q) ? 1 : 0;
+    if (r.descLo.includes(q)) return 2;
+    return r.line.path && bodies.value.get(r.line.path)?.includes(q) ? 1 : 0;
   };
   const ranked = q
     ? rows.value.map((r) => ({ r, k: rank(r) })).filter((x) => x.k)
@@ -152,18 +161,31 @@ const visible = computed(() =>
       (st.use === "all" || (st.use === "used" ? r.uses > 0 : r.never)),
   ),
 );
-const shown = computed(() => visible.value.slice(0, st.show));
+const shown = computed(() => {
+  const q = st.q.trim();
+  const needle = q.toLowerCase();
+  return visible.value.slice(0, st.show).map((r) => {
+    const at = needle ? r.descLo.indexOf(needle) : -1;
+    if (at < 0) return { r, before: r.description, match: "", after: "" };
+    return {
+      r,
+      before: r.description.slice(0, at),
+      match: r.description.slice(at, at + q.length),
+      after: r.description.slice(at + q.length),
+    };
+  });
+});
 
 /** A bar's full track is the largest value of its column among the rows the filters leave. */
-const maxOf = (col: Col) => visible.value.reduce((max, r) => Math.max(max, VALUE[col](r)), 0);
-
-/** A search hit in a description is set in the text colour at weight 500, with no fill. */
-const hit = (text: string) => {
-  const q = st.q.trim();
-  const at = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  if (at < 0) return esc(text);
-  return `${esc(text.slice(0, at))}<span class="sk-hit">${esc(text.slice(at, at + q.length))}</span>${esc(text.slice(at + q.length))}`;
-};
+const maxima = computed(() => {
+  const max = { uses: 0, tokens: 0, runs: 0 };
+  for (const r of visible.value) {
+    max.uses = Math.max(max.uses, r.uses);
+    max.tokens = Math.max(max.tokens, r.tokens);
+    max.runs = Math.max(max.runs, r.runs);
+  }
+  return max;
+});
 
 function toggle(r: Row, e: MouseEvent) {
   // Selecting a description's text is not a click.
@@ -307,7 +329,7 @@ useEventListener("keydown", slash);
             </tr>
           </thead>
           <tbody>
-            <template v-for="r in shown" :key="r.line.path ?? r.name">
+            <template v-for="{ r, before, match, after } in shown" :key="r.line.path ?? r.name">
               <tr :aria-expanded="st.open === r.name" @click="toggle(r, $event)">
                 <td class="sk-nm">
                   <button
@@ -319,8 +341,10 @@ useEventListener("keydown", slash);
                     {{ r.name }}
                   </button>
                   <span v-if="!r.tokens" class="chip">not loaded</span>
-                  <!-- hit() escapes the description before it marks the match. -->
-                  <span v-if="r.description" class="sk-what" v-html="hit(r.description)" />
+                  <span v-if="r.description" class="sk-what"
+                    >{{ before }}<span v-if="match" class="sk-hit">{{ match }}</span
+                    >{{ after }}</span
+                  >
                 </td>
                 <td class="muted sk-wide">{{ groupName(r.group) }}</td>
                 <template v-if="counted">
@@ -328,7 +352,7 @@ useEventListener("keydown", slash);
                     <TableBar
                       v-if="r.uses"
                       :value="r.uses"
-                      :max="maxOf('uses')"
+                      :max="maxima.uses"
                       :label="fmt(r.uses)"
                     />
                     <span v-else-if="r.never" class="chip no">never</span>
@@ -337,10 +361,10 @@ useEventListener("keydown", slash);
                   <td class="num r muted sk-wide">{{ r.last ? day(r.last) : "–" }}</td>
                 </template>
                 <td class="num r">
-                  <TableBar :value="r.tokens" :max="maxOf('tokens')" :label="fmt(r.tokens)" />
+                  <TableBar :value="r.tokens" :max="maxima.tokens" :label="fmt(r.tokens)" />
                 </td>
                 <td class="num r sk-wide">
-                  <TableBar :value="r.runs" :max="maxOf('runs')" :label="`≈${K(r.runs)}`" />
+                  <TableBar :value="r.runs" :max="maxima.runs" :label="`≈${K(r.runs)}`" />
                 </td>
               </tr>
               <tr v-if="st.open === r.name" :id="`sk-open-${r.name}`" class="sk-open">

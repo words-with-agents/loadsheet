@@ -1,4 +1,4 @@
-import type { Finding, Fix, Line, Report, Sheet } from "@loadsheet/schema";
+import type { Finding, Fix, Line, Report, Sheet, Where } from "@loadsheet/schema";
 import { plural, num } from "../common.ts";
 import { managedSource } from "../fixes.ts";
 import { estimateTokens } from "../rules/rule.ts";
@@ -115,17 +115,32 @@ export const exactSavings = (
   sheet: Sheet,
   options?: DescriptionSavingsOptions,
 ) => {
-  const edits = findings.flatMap((finding) =>
-    fixesFor(finding, sheet.harness).filter(
-      (edit) =>
-        !options?.everyInstall ||
-        finding.where.some(
-          ({ machine, harness }) => machine === edit.machine && harness === sheet.harness,
-        ),
-    ),
-  );
-  const descriptions = findings.filter((finding) => finding.rule === "expensive-description");
-  const other = findings.filter((finding) => finding.rule !== "expensive-description");
+  const descriptions: Finding[] = [];
+  const other: Finding[] = [];
+  for (const finding of findings) {
+    if (finding.rule === "expensive-description") descriptions.push(finding);
+    else other.push(finding);
+  }
+  if (!descriptions.length) {
+    return unionSavings(other, sheet, { exactRemovals: true }).tokensPerChat;
+  }
+  const edits: Fix[] = [];
+  const everyInstall = options?.everyInstall;
+  for (const finding of findings) {
+    const fixes = fixesFor(finding, sheet.harness);
+    if (!fixes.length) continue;
+    if (!everyInstall) {
+      for (const fix of fixes) edits.push(fix);
+      continue;
+    }
+    const whereMachines = new Set<string>();
+    for (const where of finding.where) {
+      if (where.harness === sheet.harness) whereMachines.add(where.machine);
+    }
+    for (const fix of fixes) {
+      if (fix.machine !== undefined && whereMachines.has(fix.machine)) edits.push(fix);
+    }
+  }
   return unionSavings(
     [...other, ...survivingDescriptions(descriptions, edits, sheet, options)],
     sheet,
@@ -133,50 +148,120 @@ export const exactSavings = (
   ).tokensPerChat;
 };
 
-/** Project only affected chats; the report does not count sessions by project install. */
-export const setupMonth = (report: Report, sheet: Sheet, findings: Finding[], exact: boolean) => {
-  if (!findings.length) return 0;
+interface ScopedMachine {
+  name: string;
+  sessions: number;
+  scoped: Sheet;
+}
+
+const scopedSheets = (report: Report, sheet: Sheet): ScopedMachine[] => {
   const machines = report.machines.filter((machine) => machine.reachable);
-  const tokens = machines.reduce((total, { name }) => {
-    const coverage = report.coverage.find(
-      (row) => row.machine === name && row.harness === sheet.harness,
-    );
-    const sessions = coverage?.sessions ?? (machines.length === 1 ? sheet.sessions : 0);
-    if (!sessions) return total;
-    const scoped = {
-      ...sheet,
-      lines: installed(sheet).flatMap((line): Line[] => {
-        if (line.listings === undefined) {
-          return line.machines.length === 1 && line.machines[0] === name && line.scope !== "project"
-            ? [line]
-            : [];
-        }
-        const local = line.listings.filter(({ machine }) => machine === name);
-        if (local.length !== 1 || local[0]!.scope === "project") return [];
-        const { path, pack, scope, listed } = local[0]!;
-        return [
-          {
-            ...line,
-            machines: [name],
-            listings: local,
-            path,
-            pack,
-            scope,
-            chars: { ...line.chars, listed },
-            tokens: { value: estimateTokens(listed), basis: "estimated" },
-          },
-        ];
-      }),
-    };
-    const maxChars = report.config.rules["expensive-description"].maxChars;
-    const applicable = findings.flatMap((finding) => {
-      const where = finding.where.filter(
-        ({ machine, harness }) => machine === name && harness === sheet.harness,
-      );
+  if (!machines.length) return [];
+  const coverageSessions = new Map<string, number>();
+  for (const row of report.coverage) {
+    if (row.harness === sheet.harness && !coverageSessions.has(row.machine)) {
+      coverageSessions.set(row.machine, row.sessions);
+    }
+  }
+  const active: ScopedMachine[] = [];
+  const linesByMachine = new Map<string, Line[]>();
+  for (const { name } of machines) {
+    const sessions = coverageSessions.get(name) ?? (machines.length === 1 ? sheet.sessions : 0);
+    if (!sessions) continue;
+    const lines: Line[] = [];
+    linesByMachine.set(name, lines);
+    active.push({ name, sessions, scoped: { ...sheet, lines } });
+  }
+  if (!active.length) return [];
+  for (const line of installed(sheet)) {
+    if (line.listings === undefined) {
+      if (line.machines.length === 1 && line.scope !== "project") {
+        linesByMachine.get(line.machines[0]!)?.push(line);
+      }
+      continue;
+    }
+    if (line.listings.length === 1) {
+      const listing = line.listings[0]!;
+      const target = linesByMachine.get(listing.machine);
+      if (target && listing.scope !== "project") {
+        target.push({
+          ...line,
+          machines: [listing.machine],
+          listings: [listing],
+          path: listing.path,
+          pack: listing.pack,
+          scope: listing.scope,
+          chars: { ...line.chars, listed: listing.listed },
+          tokens: { value: estimateTokens(listing.listed), basis: "estimated" },
+        });
+      }
+      continue;
+    }
+    const single = new Map<string, NonNullable<Line["listings"]>[number] | null>();
+    for (const listing of line.listings) {
+      if (!linesByMachine.has(listing.machine)) continue;
+      single.set(listing.machine, single.has(listing.machine) ? null : listing);
+    }
+    for (const [name, listing] of single) {
+      if (!listing || listing.scope === "project") continue;
+      linesByMachine.get(name)!.push({
+        ...line,
+        machines: [name],
+        listings: [listing],
+        path: listing.path,
+        pack: listing.pack,
+        scope: listing.scope,
+        chars: { ...line.chars, listed: listing.listed },
+        tokens: { value: estimateTokens(listing.listed), basis: "estimated" },
+      });
+    }
+  }
+  return active;
+};
+
+const setupMonthWithScoped = (
+  report: Report,
+  sheet: Sheet,
+  findings: Finding[],
+  exact: boolean,
+  scopedMachines: ScopedMachine[],
+) => {
+  if (!findings.length || !scopedMachines.length) return 0;
+  const maxChars = report.config.rules["expensive-description"].maxChars;
+  const scopedByMachine = new Map<string, Sheet>();
+  const applicableByMachine = new Map<string, Finding[]>();
+  for (const { name, scoped } of scopedMachines) {
+    scopedByMachine.set(name, scoped);
+    applicableByMachine.set(name, []);
+  }
+  for (const finding of findings) {
+    const whereByMachine = new Map<string, Where[]>();
+    for (const where of finding.where) {
+      if (where.harness !== sheet.harness || !scopedByMachine.has(where.machine)) continue;
+      let list = whereByMachine.get(where.machine);
+      if (!list) {
+        list = [];
+        whereByMachine.set(where.machine, list);
+      }
+      list.push(where);
+    }
+    if (!whereByMachine.size) continue;
+    const fixesByMachine = new Map<string, Fix[]>();
+    for (const fix of fixesFor(finding, sheet.harness)) {
+      if (fix.machine === undefined || !whereByMachine.has(fix.machine)) continue;
+      let list = fixesByMachine.get(fix.machine);
+      if (!list) {
+        list = [];
+        fixesByMachine.set(fix.machine, list);
+      }
+      list.push(fix);
+    }
+    for (const [name, where] of whereByMachine) {
+      const fixes = fixesByMachine.get(name) ?? [];
+      if (exact && !fixes.length) continue;
+      const scoped = scopedByMachine.get(name)!;
       const lines = linesOf(finding, scoped);
-      if (!where.length || !lines.length) return [];
-      const fixes = fixesFor(finding, sheet.harness).filter((fix) => fix.machine === name);
-      if (exact && !fixes.length) return [];
+      if (!lines.length) continue;
       const savings =
         !exact && finding.rule === "expensive-description"
           ? {
@@ -188,14 +273,25 @@ export const setupMonth = (report: Report, sheet: Sheet, findings: Finding[], ex
               },
             }
           : {};
-      return [{ ...finding, ...savings, where, fixes }];
-    });
+      applicableByMachine.get(name)!.push({ ...finding, ...savings, where, fixes });
+    }
+  }
+  let tokens = 0;
+  for (const { name, sessions, scoped } of scopedMachines) {
+    const applicable = applicableByMachine.get(name)!;
+    if (!applicable.length) continue;
     const saves = exact
       ? exactSavings(applicable, scoped, { maxCharsFallback: maxChars })
       : tally(applicable, scoped).saves;
-    return total + sessions * saves;
-  }, 0);
+    tokens += sessions * saves;
+  }
   return monthly(report, tokens);
+};
+
+/** Project only affected chats; the report does not count sessions by project install. */
+export const setupMonth = (report: Report, sheet: Sheet, findings: Finding[], exact: boolean) => {
+  if (!findings.length) return 0;
+  return setupMonthWithScoped(report, sheet, findings, exact, scopedSheets(report, sheet));
 };
 
 export const fixRows = (report: Report, sheet: Sheet, project = false): Row[] => {
@@ -204,8 +300,14 @@ export const fixRows = (report: Report, sheet: Sheet, project = false): Row[] =>
     if (!concerns(finding, sheet) || !fixesFor(finding, sheet.harness).length) continue;
     // A pack never used and a skill never used are hidden the same way, so they share a row.
     const key = finding.rule === "dead-pack" ? "dead-skill" : finding.rule;
-    groups.set(key, [...(groups.get(key) ?? []), finding]);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(finding);
   }
+  const scoped = project && groups.size ? scopedSheets(report, sheet) : undefined;
   return [...groups].map(([rule, findings]) => {
     const { count } = tally(findings, sheet);
     // The same per-chat figure the linked summary prints: a fix on one machine saves nothing in a fleet chat.
@@ -218,7 +320,7 @@ export const fixRows = (report: Report, sheet: Sheet, project = false): Row[] =>
     const actions = new Set(fixes.map(({ fix }) => fix.action));
     const action = actions.size === 1 ? [...actions][0]! : "set";
     const verb = action === "set" ? (VERB[rule] ?? "fix") : ACTION[action];
-    const month = project ? setupMonth(report, sheet, findings, true) : 0;
+    const month = scoped ? setupMonthWithScoped(report, sheet, findings, true, scoped) : 0;
     return { text: `${verb} ${noun}`, saves, month, places: [...places] };
   });
 };
@@ -229,6 +331,7 @@ const INSTALLER: Record<string, string> = { skills: "the skills CLI", fleetrc: "
 export const askRows = (report: Report, sheet: Sheet, project = false): AskRow[] => {
   const { include, exclude } = report.config.via;
   const filteredByEntrypoint = include.length > 0 || exclude.length > 0;
+  let usedPacks: Set<string | undefined> | undefined;
   const groups = new Map<
     string,
     { rule: string; source?: string; how?: string; findings: Finding[] }
@@ -242,9 +345,13 @@ export const askRows = (report: Report, sheet: Sheet, project = false): AskRow[]
     if (line?.managedBy === "plugin") {
       source = `${line.pack ?? "a"} plugin`;
       // Turning the plugin off would also take the skills of it in use.
-      const inUse = sheet.lines.some(
-        (other) => other.pack === line.pack && other.use.byModel + other.use.byUser > 0,
-      );
+      if (!usedPacks) {
+        usedPacks = new Set();
+        for (const other of sheet.lines) {
+          if (other.use.byModel + other.use.byUser > 0) usedPacks.add(other.pack);
+        }
+      }
+      const inUse = usedPacks.has(line.pack);
       if (inUse) {
         how = "it also ships skills in use, so keep it on and hide the unused ones at its source";
       } else if (!filteredByEntrypoint) {
@@ -255,14 +362,18 @@ export const askRows = (report: Report, sheet: Sheet, project = false): AskRow[]
       how = `change it with ${INSTALLER[line.managedBy]}`;
     }
     const key = `${rule}\0${source ?? ""}`;
-    const group = groups.get(key) ?? { rule, source, how, findings: [] };
+    let group = groups.get(key);
+    if (!group) {
+      group = { rule, source, how, findings: [] };
+      groups.set(key, group);
+    }
     group.findings.push(finding);
-    groups.set(key, group);
   }
+  const scoped = project && groups.size ? scopedSheets(report, sheet) : undefined;
   return [...groups.values()].map(({ rule, source, how, findings }) => {
     const { count, saves } = tally(findings, sheet);
     const noun = NOUN[rule]?.(count, report, true) ?? `${plural(count, "item")} (${rule})`;
-    const month = project ? setupMonth(report, sheet, findings, false) : 0;
+    const month = scoped ? setupMonthWithScoped(report, sheet, findings, false, scoped) : 0;
     return { text: visible(source ? `${source}: ${noun}` : noun), saves, month, how };
   });
 };

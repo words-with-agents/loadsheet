@@ -88,6 +88,57 @@ const sheets = [
 ];
 
 describe("coverage", () => {
+  it("reuses the skill links across harness changes and reads each new report", () => {
+    let reads = 0;
+    const report = {
+      ...usage,
+      get skills() {
+        reads++;
+        return usage.skills;
+      },
+    };
+    expect(coverage(report, sheets, null).cell("skill:nuxt", "o/c")?.n).toBe(3);
+    const first = reads;
+    expect(coverage(report, sheets, "codex").cell("skill:nuxt", "o/c")).toBeUndefined();
+    expect(reads).toBe(first);
+    expect(coverage({ ...usage, skills: [] }, sheets, null).called).toEqual([]);
+  });
+
+  it("counts shared folders across harnesses but keeps the grid on the selected harness", () => {
+    const shared = { ...line("skill:nuxt", 1), path: "~/.agents/skills/nuxt" };
+    const grid = coverage(
+      usage,
+      [sheet("codex", [shared]), sheet("claude-code", [shared, line("skill:nuxt", 3, 300)])],
+      "codex",
+      readings,
+    );
+    expect(grid.called.find((s) => s.s === shared.item)).toEqual({
+      s: shared.item,
+      calls: 4,
+      projects: [["o/a", 4]],
+      tokens: 100,
+      global: ["claude-code", "codex"],
+      reach: [
+        ["o/a", 4],
+        ["o/c", 3],
+      ],
+      saves: 700,
+      narrow: true,
+    });
+  });
+
+  it("rounds fractional tokens after adding each project's savings", () => {
+    const skill = line("skill:tiny", 1);
+    skill.exposure.share = 0.0005;
+    const data = {
+      sessions: Array.from({ length: 10 }, (_, i) => ran("codex", `o/p${i}`, 1)),
+      skills: [call("codex", "o/a", skill.item, 1)],
+      tokens: [],
+    };
+    const grid = coverage(data, [sheet("codex", [skill])], null, readings);
+    expect(grid.called[0]).toMatchObject({ saves: 0, narrow: false });
+  });
+
   it("orders project columns by sessions and keeps no repository last", () => {
     const all = coverage(usage, sheets, null, readings);
     expect(all.projects.map((p) => [p.id, p.sessions])).toEqual([

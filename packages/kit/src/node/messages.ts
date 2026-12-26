@@ -7,9 +7,9 @@ import * as NodePath from "node:path";
 import { threadHash, type Place, type StoreRow } from "../index.ts";
 import type {
   Message,
-  MessageContext,
   MessageFormat,
   MessageLine,
+  MessageSource,
   MessagesSummary,
   SessionMessages,
   SkippedLines,
@@ -34,6 +34,12 @@ export interface ReadMessagesOptions {
    * prompt with pasted screenshots is one line that can pass a scan's 8 MB.
    */
   readonly maxLineBytes?: number;
+  /**
+   * When given, only files for which it returns true are stat'd, opened and read. Receives what
+   * `format.fromPath` said of the file and its absolute path. Excluded files do not count toward
+   * `MessagesSummary.files`.
+   */
+  readonly filter?: (source: MessageSource | undefined, path: string) => boolean;
 }
 
 const UNKNOWN = "unknown";
@@ -49,7 +55,13 @@ const isGone = (error: unknown): boolean =>
  * margin. A folder or a file that is gone holds nothing; one that
  * cannot be listed or stat'd throws, naming its path.
  */
-const listFiles = async (dir: string, since: number, found: Set<string>): Promise<void> => {
+const listFiles = async (
+  dir: string,
+  since: number,
+  found: Map<string, MessageSource | undefined>,
+  format: MessageFormat,
+  filter: ReadMessagesOptions["filter"],
+): Promise<void> => {
   let entries;
   try {
     entries = await NodeFSP.readdir(dir, { withFileTypes: true });
@@ -59,8 +71,11 @@ const listFiles = async (dir: string, since: number, found: Set<string>): Promis
   }
   for (const entry of entries) {
     const path = NodePath.join(dir, entry.name);
-    if (entry.isDirectory()) await listFiles(path, since, found);
+    if (entry.isDirectory()) await listFiles(path, since, found, format, filter);
     else if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
+      if (found.has(path)) continue;
+      const source = format.fromPath?.(path);
+      if (filter && !filter(source, path)) continue;
       let stats;
       try {
         stats = await NodeFSP.stat(path);
@@ -70,7 +85,7 @@ const listFiles = async (dir: string, since: number, found: Set<string>): Promis
       }
       // A harness stamps a line as it writes it, so a file's mtime can sit just before its last
       // line's time; a file last written a whole margin before the window holds nothing in it.
-      if (stats.mtimeMs >= since - MTIME_MARGIN_MS) found.add(path);
+      if (stats.mtimeMs >= since - MTIME_MARGIN_MS) found.set(path, source);
     }
   }
 };
@@ -151,22 +166,39 @@ export async function* readMessages(
   let skippedLines = 0;
   const skipped: SkippedLines[] = [];
   for (const format of options.formats) {
-    const paths = new Set<string>();
+    const paths = new Map<string, MessageSource | undefined>();
     for (const root of format.roots(options.place))
-      await listFiles(NodePath.resolve(root), since, paths);
-    for (const path of [...paths].sort()) {
-      const source = format.fromPath?.(path);
-      const context: Omit<MessageContext, "lineIndex"> = {
-        place: options.place,
-        ...(source === undefined ? {} : { source }),
-        file: threadHash(path),
-      };
-      const lineFormat: LineFormat<unknown, MessageLine> = {
-        markers: format.markers,
-        initial: () => format.initial(),
-        parse: (line, state, _place, _parentNames, lineIndex = 0) =>
-          format.parse(line, state, { ...context, lineIndex }),
-      };
+      await listFiles(NodePath.resolve(root), since, paths, format, options.filter);
+    const context: {
+      readonly place: Place;
+      source?: MessageSource;
+      file: string;
+      lineIndex: number;
+    } = { place: options.place, file: "", lineIndex: 0 };
+    const window: {
+      readonly since: number;
+      readonly until: number;
+      source?: MessageSource;
+    } = { since, until };
+    const lineFormat: LineFormat<unknown, MessageLine> = {
+      markers: format.markers,
+      initial: () => format.initial(),
+      ...(format.skip ? { skip: (line, state) => format.skip!(line, state, window) } : {}),
+      parse: (line, state, _place, _parentNames, lineIndex = 0) => {
+        context.lineIndex = lineIndex;
+        return format.parse(line, state, context);
+      },
+    };
+    for (const path of [...paths.keys()].sort()) {
+      const source = paths.get(path);
+      if (source === undefined) {
+        delete context.source;
+        delete window.source;
+      } else {
+        context.source = source;
+        window.source = source;
+      }
+      context.file = threadHash(path);
       const read = await readTranscript(path, lineFormat, undefined, { wipe: true, maxLineBytes });
       if (!read) {
         if (await exists(path)) throw new Error(`readMessages: cannot read ${path}`);

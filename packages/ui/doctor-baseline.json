@@ -130,11 +130,6 @@
     },
     {
       "ruleId": "typescript/performance/no-array-filter-map",
-      "file": "src/components/ContextMap.vue",
-      "fingerprint": "94b82afafe5870e0d229d1c219e56782710de281fc3deffb5f8bc0401ea22650"
-    },
-    {
-      "ruleId": "typescript/performance/no-array-filter-map",
       "file": "src/lib/report.ts",
       "fingerprint": "7d3b8879653b0d53111891d95a26c7ec6a43fdbf34ab17ae1d7496dc57f76664"
     },
@@ -237,11 +232,6 @@
       "ruleId": "vue/security/restrict-v-html",
       "file": "src/components/Overlays.vue",
       "fingerprint": "1bbd64b854e24969781fbbb9f35975a7cb3f831995d0df18e0285f7d8a5ff477"
-    },
-    {
-      "ruleId": "vue/security/restrict-v-html",
-      "file": "src/views/MySkills.vue",
-      "fingerprint": "82af831dc7f370d48eee3d0d69642acebdf13dfb798ed4a8241d415afe312655"
     },
     {
       "ruleId": "vue/style/prefer-props-destructure-defaults",

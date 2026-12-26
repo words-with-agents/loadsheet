@@ -37,18 +37,25 @@ export interface SunNode extends Arc {
 /** @internal */
 export const TAU = Math.PI * 2;
 
+const skillLinksCache = new WeakMap<Usage, SkillLink[]>();
+
 /** Every skill call in the usage, summed by harness, project and skill. */
 export function skillLinks(usage: Usage | undefined): SkillLink[] {
+  if (!usage) return [];
+  const cached = skillLinksCache.get(usage);
+  if (cached) return cached;
   const by = new Map<string, SkillLink>();
-  for (const cell of usage?.skills ?? []) {
+  for (const cell of usage.skills ?? []) {
     if (!cell.calls) continue;
     const p = projectOf(cell.project);
-    const key = [cell.harness, p, cell.item].join("\u0000");
+    const key = `${cell.harness}\u0000${p}\u0000${cell.item}`;
     const known = by.get(key);
     if (known) known.n += cell.calls;
     else by.set(key, { h: cell.harness, p, s: cell.item, n: cell.calls });
   }
-  return [...by.values()];
+  const out = [...by.values()];
+  skillLinksCache.set(usage, out);
+  return out;
 }
 
 /**
@@ -68,6 +75,8 @@ export const ringLabel = (
   full = false,
 ) => (ring === "h" ? harnessName(id) : ring === "p" ? (full ? id : lastSegment(id)) : itemName(id));
 
+const childIndex = new WeakMap<SunNode, Map<string, SunNode>>();
+
 /**
   The links as a partitioned tree, rings in `order` from the centre out: each node's arc spans its share of its
   parent's calls, biggest first, and sits one ring further out.
@@ -86,12 +95,19 @@ export function sunTree(links: readonly SkillLink[], order: readonly [Ring, ...R
     y0: 0,
     y1: 1,
   };
+  const hDepth = order.indexOf("h");
+  const byHarness = new Map<SunNode, Map<string, number>>();
   for (const link of links) {
     let node = root;
     node.value += link.n;
     for (const [depth, ring] of order.entries()) {
       const id = link[ring];
-      let child = node.children.find((c) => c.id === id);
+      let map = childIndex.get(node);
+      if (!map) {
+        map = new Map<string, SunNode>();
+        childIndex.set(node, map);
+      }
+      let child = map.get(id);
       if (!child) {
         child = {
           key: node.key ? keyOf([node.key, id]) : id,
@@ -107,13 +123,38 @@ export function sunTree(links: readonly SkillLink[], order: readonly [Ring, ...R
           y0: depth + 1,
           y1: depth + 2,
         };
+        map.set(id, child);
         node.children.push(child);
       }
       child.value += link.n;
+      // A node at or under the harness ring takes that harness; one above it takes the busiest harness under it.
+      if (hDepth >= 0 && depth >= hDepth) {
+        child.harness = link.h;
+      } else {
+        let counts = byHarness.get(child);
+        if (!counts) {
+          counts = new Map<string, number>();
+          byHarness.set(child, counts);
+        }
+        counts.set(link.h, (counts.get(link.h) ?? 0) + link.n);
+      }
       node = child;
     }
   }
-  const byHarness = new Map<SunNode, Map<string, number>>();
+  for (const [node, counts] of byHarness) {
+    // The busiest harness; on a tie, the first by name.
+    let bestH = "";
+    let bestN = -Infinity;
+    let first = true;
+    for (const [h, n] of counts) {
+      if (first || n > bestN || (n === bestN && h < bestH)) {
+        first = false;
+        bestH = h;
+        bestN = n;
+      }
+    }
+    node.harness = bestH;
+  }
   const place = (node: SunNode) => {
     node.children.sort((a, b) => b.value - a.value || (a.id < b.id ? -1 : +(a.id > b.id)));
     let at = node.x0;
@@ -125,22 +166,6 @@ export function sunTree(links: readonly SkillLink[], order: readonly [Ring, ...R
     }
   };
   place(root);
-  // A node under a harness takes its colour; one above the harnesses takes the busiest harness under it.
-  for (const link of links) {
-    let node: SunNode | undefined = root;
-    for (const ring of order) {
-      node = node.children.find((c) => c.id === link[ring]);
-      if (!node) break;
-      const counts = byHarness.get(node) ?? new Map<string, number>();
-      counts.set(link.h, (counts.get(link.h) ?? 0) + link.n);
-      byHarness.set(node, counts);
-    }
-  }
-  for (const [node, counts] of byHarness)
-    // The busiest harness; on a tie, the first by name.
-    node.harness = [...counts].reduce((a, b) =>
-      b[1] > a[1] || (b[1] === a[1] && b[0] < a[0]) ? b : a,
-    )[0];
   return root;
 }
 
@@ -164,8 +189,18 @@ export const pathTo = (node: SunNode): SunNode[] => {
   return out;
 };
 
-export const findNode = (root: SunNode, key: string | null): SunNode =>
-  key ? (descendants(root).find((n) => n.key === key) ?? root) : root;
+export function findNode(root: SunNode, key: string | null): SunNode {
+  if (!key) return root;
+  let node = root;
+  for (const id of key.split("\u0000")) {
+    if (!node.children.length) return root;
+    const map = childIndex.get(node);
+    const next = map ? map.get(id) : node.children.find((c) => c.id === id);
+    if (!next) return root;
+    node = next;
+  }
+  return node;
+}
 
 /** `node`'s arc when `focus` fills the circle: its subtree spread over the full turn, its ring the innermost. */
 export function arcIn(node: SunNode, focus: SunNode): Arc {

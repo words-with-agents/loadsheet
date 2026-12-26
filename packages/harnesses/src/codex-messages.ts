@@ -3,8 +3,8 @@
 // session's start, its copied history and a prompt's context with the usage reader's own functions,
 // so both agree on whose a line is. Nothing here makes a Fact, and nothing the scan, the CLI or the
 // web imports reaches this file.
-import { byAgent, threadHash, viaHost, wakeKind } from "@loadsheet/kit";
-import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
+import { byAgent, threadHash, viaHost, wakeKind, type LineBytes } from "@loadsheet/kit";
+import type { MessageContext, MessageLine, MessageWindow, TurnMark } from "@loadsheet/kit/messages";
 import {
   codexRoots,
   codexSession,
@@ -17,7 +17,26 @@ import {
   taskEnded,
   texts,
 } from "./codex-transcripts.ts";
-import { messageLine, type RecordMessageFormat, type Written } from "./written-messages.ts";
+import {
+  BRACKET,
+  COLON,
+  COMMA,
+  isToken,
+  OPEN,
+  OTHER,
+  plainEnd,
+  QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
+} from "./transcript-usage.ts";
+import {
+  messageLine,
+  parseUtcIsoBytes,
+  type RecordMessageFormat,
+  type Written,
+} from "./written-messages.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 
 /**
@@ -266,6 +285,201 @@ const parseCodexRecord = (
   ];
 };
 
+const CODEX_TYPES = ["session_meta", "event_msg", "response_item"] as const;
+const CODEX_PAYLOAD_TYPES = [
+  "task_started",
+  "task_complete",
+  "turn_aborted",
+  "item_completed",
+  "message",
+  "function_call",
+  "agent_message",
+] as const;
+const CODEX_ROLES = ["user", "assistant"] as const;
+const CODEX_NAMES = [SPAWN_AGENT] as const;
+const CODEX_HEAD_BYTES = 512;
+
+interface CodexMessageHead {
+  type?: string;
+  at?: number;
+  hasOrdinal?: boolean;
+  payloadType?: string;
+  role?: string;
+  name?: string;
+  escapedName?: boolean;
+  hasId?: boolean;
+}
+
+const readCodexPayloadHead = (bytes: Uint8Array, open: number, head: CodexMessageHead): void => {
+  let at = open;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET || at >= bytes.length) return;
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (close !== -1) {
+          head.payloadType = tokenIn(bytes, at, close, CODEX_PAYLOAD_TYPES);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "role")) {
+        if (close !== -1) {
+          head.role = tokenIn(bytes, at, close, CODEX_ROLES);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "name")) {
+        if (close !== -1) {
+          head.name = tokenIn(bytes, at, close, CODEX_NAMES);
+          at = close + 1;
+        } else {
+          head.escapedName = true;
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "id") || isToken(bytes, key, keyEnd, "call_id")) {
+        if (close !== -1) {
+          if (close > at + 1) head.hasId = true;
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return;
+          if (end > at + 1) head.hasId = true;
+          at = end + 1;
+        }
+      } else {
+        const end = close === -1 ? stringEnd(bytes, at) : close;
+        if (end === -1) return;
+        at = end + 1;
+      }
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return;
+  }
+};
+
+const readCodexHead = (bytes: Uint8Array): CodexMessageHead => {
+  const head: CodexMessageHead = {};
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return head;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return head;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return head;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN) {
+      if (isToken(bytes, key, keyEnd, "payload")) readCodexPayloadHead(bytes, at, head);
+      return head;
+    }
+    if (first === BRACKET || at >= bytes.length) return head;
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (close !== -1) {
+          head.type = tokenIn(bytes, at, close, CODEX_TYPES);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+        if (close !== -1) {
+          const parsed = parseUtcIsoBytes(bytes, at + 1, close);
+          if (parsed !== undefined) head.at = parsed;
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else {
+        const end = close === -1 ? stringEnd(bytes, at) : close;
+        if (end === -1) return head;
+        at = end + 1;
+      }
+    } else {
+      const start = at;
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return head;
+      if (isToken(bytes, key, keyEnd, "ordinal")) {
+        const b = bytes[start];
+        if (b !== undefined && ((b >= 0x30 && b <= 0x39) || b === 0x2d)) head.hasOrdinal = true;
+      }
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return head;
+  }
+};
+
+/**
+ * True only when `parse` would return no records inside `[window.since, window.until)` and leave
+ * all state needed by later in-window lines unchanged. Assumes, as Codex's writer (`serde_json`)
+ * guarantees, no duplicate keys and no escaped printable ASCII.
+ */
+const skipCodexLine = (
+  line: LineBytes,
+  state: CodexMessagesState,
+  window: MessageWindow,
+): boolean => {
+  const head = readCodexHead(line.bytes.subarray(0, CODEX_HEAD_BYTES));
+  const { type } = head;
+  if (type === undefined) return false;
+  if (type === OTHER) return true;
+  if (type === "session_meta") return state.started;
+  const kind = head.payloadType;
+  if (type === "event_msg") {
+    if (kind === undefined) return false;
+    if (kind === "task_started") return false;
+    if (kind === "task_complete" || kind === "turn_aborted") return state.copying || !state.task;
+    if (kind === "item_completed") return state.copying || !line.includes(`"${ACTIVITY}"`);
+    return true;
+  }
+  // `response_item`
+  if (kind === undefined) return false;
+  if (kind === OTHER) return true;
+  const hasStableId = head.hasOrdinal === true || head.hasId === true;
+  const outside = head.at !== undefined && (head.at < window.since || head.at >= window.until);
+  if (kind === "message") {
+    if (head.role === undefined) return false;
+    if (head.role === OTHER) return true;
+    if (!hasStableId) return false;
+    return outside || (state.copying && head.role === "assistant");
+  }
+  if (kind === "function_call") {
+    if (head.name === OTHER) return true;
+    if (head.name === undefined) return !head.escapedName && !line.includes(`"${SPAWN_AGENT}"`);
+    return hasStableId && (state.copying || outside);
+  }
+  if (kind === "agent_message") {
+    if (!hasStableId) return false;
+    return state.copying || (outside && state.done === undefined);
+  }
+  return true;
+};
+
 /**
  * Codex's messages, from its rollout files. Each `response_item` message of the user's role is one
  * message: a prompt the user wrote (an image alone has no text), an agent's, a notification, or a
@@ -321,17 +535,18 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
   },
   // A role is matched without its key, so no spacing a writer chooses hides a prompt.
   markers: [
+    '"user"',
+    '"assistant"',
     '"session_meta"',
     '"task_started"',
     '"task_complete"',
     '"turn_aborted"',
-    '"user"',
-    '"assistant"',
     '"agent_message"',
     `"${SPAWN_AGENT}"`,
     `"${ACTIVITY}"`,
   ],
   initial: () => ({ started: false, copying: false }),
+  skip: skipCodexLine,
   parseRecord: parseCodexRecord,
   parse(line, state, context) {
     if (COMPACTED.test(line.slice(0, 256))) return [];

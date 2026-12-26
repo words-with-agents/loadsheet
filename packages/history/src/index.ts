@@ -59,6 +59,9 @@ export const readHistory = async (options: HistoryOptions): Promise<HistoryRow[]
     formats: options.formats ?? FORMATS,
     since: options.since,
     ...(options.until === undefined ? {} : { until: options.until }),
+    filter: (source) =>
+      source?.child !== true &&
+      (source?.thread === undefined || hosted.get(source.thread)?.relation !== "subagent"),
   })) {
     const metadata = hosted.get(session.thread);
     if (session.child || metadata?.relation === "subagent") continue;
