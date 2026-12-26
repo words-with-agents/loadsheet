@@ -90,9 +90,38 @@ const positive = (text: string) =>
 const nonEmpty = (text: string) => v.pipe(v.string(), v.minLength(1), v.description(text));
 const strings = (text: string) => describe(v.array(v.string()), text);
 
-const isCalendarDay = (day: string) => {
-  const date = new Date(`${day}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === day;
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const CALENDAR_DAY_CACHE_LIMIT = 4096;
+const validCalendarDays = new Set<string>();
+
+const digitAt = (value: string, index: number): number => {
+  const code = value.charCodeAt(index) - 48;
+  return code >= 0 && code <= 9 ? code : -1;
+};
+
+export const isCalendarDay = (day: string): boolean => {
+  if (validCalendarDays.has(day)) return true;
+  if (day.length !== 10 || day.charCodeAt(4) !== 45 || day.charCodeAt(7) !== 45) return false;
+  const y0 = digitAt(day, 0);
+  const y1 = digitAt(day, 1);
+  const y2 = digitAt(day, 2);
+  const y3 = digitAt(day, 3);
+  const m0 = digitAt(day, 5);
+  const m1 = digitAt(day, 6);
+  const d0 = digitAt(day, 8);
+  const d1 = digitAt(day, 9);
+  if ((y0 | y1 | y2 | y3 | m0 | m1 | d0 | d1) < 0) return false;
+  const month = m0 * 10 + m1;
+  const dayOfMonth = d0 * 10 + d1;
+  if (month < 1 || month > 12 || dayOfMonth < 1) return false;
+  let maxDay: number = DAYS_IN_MONTH[month]!;
+  if (month === 2) {
+    const year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+    if (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) maxDay = 29;
+  }
+  if (dayOfMonth > maxDay) return false;
+  if (validCalendarDays.size < CALENDAR_DAY_CACHE_LIMIT) validCalendarDays.add(day);
+  return true;
 };
 
 const DaySchema = v.pipe(

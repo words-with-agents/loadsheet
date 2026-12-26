@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import {
   ConfigSchema,
+  isCalendarDay,
   ReportSchema,
   RULES,
   SIGNALS,
@@ -199,8 +200,1006 @@ const parser =
     );
   };
 
-/** Validates a Scan; keys it does not know are kept. */
-export const parseScan: (input: unknown) => Scan = parser(ScanSchema, "Scan");
+const INVALID = Symbol("invalid");
+const REGEX_CACHE_LIMIT = 2048;
+const REGEX_CACHE_MAX_LENGTH = 256;
+
+type FastCheck = (input: unknown) => boolean;
+type FastParse = (input: unknown) => unknown;
+
+interface ValibotAction {
+  readonly kind?: string;
+  readonly type?: string;
+  readonly requirement?: unknown;
+}
+
+interface ValibotNode {
+  readonly kind?: string;
+  readonly type?: string;
+  readonly pipe?: readonly unknown[];
+  readonly entries?: Readonly<Record<string, unknown>>;
+  readonly item?: unknown;
+  readonly items?: readonly unknown[];
+  readonly wrapped?: unknown;
+  readonly key?: unknown;
+  readonly value?: unknown;
+  readonly literal?: unknown;
+  readonly options?: readonly unknown[];
+  readonly default?: unknown;
+}
+
+interface CompiledNode {
+  readonly parse: FastParse;
+  readonly check?: FastCheck;
+}
+
+interface CompiledEntry {
+  readonly key: string;
+  readonly optional: boolean;
+  readonly check?: FastCheck;
+  readonly parse: FastParse;
+}
+
+const isValibotNode = (value: unknown): value is ValibotNode =>
+  typeof value === "object" && value !== null;
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (value.constructor === Object) return true;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+const isCount = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= 0;
+
+const isNonEmpty = (value: unknown): value is string =>
+  typeof value === "string" && value.length >= 1;
+
+const isDay = (value: unknown): value is string =>
+  typeof value === "string" && isCalendarDay(value);
+
+const isThread = (value: unknown): value is "main" | "subagent" =>
+  value === "main" || value === "subagent";
+
+const hasKeyCount = (record: Record<string, unknown>, expected: number): boolean => {
+  let count = 0;
+  for (const _ in record) count++;
+  return count === expected;
+};
+
+const hasExactKeys = (keys: readonly string[], expected: readonly string[]): boolean => {
+  if (keys.length !== expected.length) return false;
+  for (let i = 0; i < keys.length; i++) if (keys[i] !== expected[i]) return false;
+  return true;
+};
+
+const unwrapPipe = (raw: unknown): { base: ValibotNode; actions: ValibotAction[] } | null => {
+  if (!isValibotNode(raw)) return null;
+  if (!Array.isArray(raw.pipe) || raw.pipe.length === 0) return { base: raw, actions: [] };
+  const inner = unwrapPipe(raw.pipe[0]);
+  if (!inner) return null;
+  for (let i = 1; i < raw.pipe.length; i++) {
+    const step = raw.pipe[i];
+    if (!isValibotNode(step)) return null;
+    if (step.kind === "metadata") continue;
+    if (step.kind !== "validation") return null;
+    inner.actions.push(step);
+  }
+  return inner;
+};
+
+const compileCheck = (raw: unknown): FastCheck | null => {
+  const unwrapped = unwrapPipe(raw);
+  if (!unwrapped) return null;
+  const { base, actions } = unwrapped;
+
+  if (base.type === "string") {
+    let minLen = 0;
+    let maxLen: number | undefined;
+    let exactLen: number | undefined;
+    const regexes: RegExp[] = [];
+    const checks: ((value: string) => boolean)[] = [];
+
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (action.type === "min_length") {
+        if (typeof action.requirement !== "number") return null;
+        minLen = Math.max(minLen, action.requirement);
+      } else if (action.type === "max_length") {
+        if (typeof action.requirement !== "number") return null;
+        maxLen = maxLen === undefined ? action.requirement : Math.min(maxLen, action.requirement);
+      } else if (action.type === "length") {
+        if (typeof action.requirement !== "number") return null;
+        exactLen = action.requirement;
+      } else if (action.type === "iso_date") {
+        const next = actions[i + 1];
+        if (next?.type === "check" && next.requirement === isCalendarDay) {
+          checks.push(isCalendarDay);
+          i++;
+        } else if (action.requirement instanceof RegExp) {
+          regexes.push(action.requirement);
+        } else {
+          return null;
+        }
+      } else if (action.type === "regex" || action.type === "iso_timestamp") {
+        if (!(action.requirement instanceof RegExp)) return null;
+        regexes.push(action.requirement);
+      } else if (action.type === "check") {
+        if (typeof action.requirement !== "function") return null;
+        checks.push(action.requirement as (value: string) => boolean);
+      } else {
+        return null;
+      }
+    }
+
+    if (maxLen === undefined && exactLen === undefined && regexes.length === 0) {
+      if (checks.length === 0) {
+        return minLen === 0
+          ? (value) => typeof value === "string"
+          : (value) => typeof value === "string" && value.length >= minLen;
+      }
+      if (minLen === 0 && checks.length === 1) {
+        const only = checks[0]!;
+        return (value) => typeof value === "string" && only(value);
+      }
+    }
+    if (
+      maxLen === undefined &&
+      exactLen === undefined &&
+      regexes.length === 1 &&
+      checks.length === 0
+    ) {
+      const re = regexes[0]!;
+      if (!re.global && !re.sticky) {
+        const cache = new Set<string>();
+        return (value) => {
+          if (typeof value !== "string") return false;
+          if (cache.has(value)) return true;
+          if (value.length < minLen || !re.test(value)) return false;
+          if (cache.size < REGEX_CACHE_LIMIT && value.length <= REGEX_CACHE_MAX_LENGTH)
+            cache.add(value);
+          return true;
+        };
+      }
+    }
+    return (value) => {
+      if (typeof value !== "string") return false;
+      if (value.length < minLen) return false;
+      if (maxLen !== undefined && value.length > maxLen) return false;
+      if (exactLen !== undefined && value.length !== exactLen) return false;
+      for (let i = 0; i < regexes.length; i++) if (!regexes[i]!.test(value)) return false;
+      for (let i = 0; i < checks.length; i++) if (!checks[i]!(value)) return false;
+      return true;
+    };
+  }
+
+  if (base.type === "number") {
+    let integer = false;
+    let min: number | undefined;
+    let max: number | undefined;
+    const checks: ((value: number) => boolean)[] = [];
+
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (action.type === "integer") {
+        integer = true;
+      } else if (action.type === "min_value") {
+        if (typeof action.requirement !== "number") return null;
+        min = min === undefined ? action.requirement : Math.max(min, action.requirement);
+      } else if (action.type === "max_value") {
+        if (typeof action.requirement !== "number") return null;
+        max = max === undefined ? action.requirement : Math.min(max, action.requirement);
+      } else if (action.type === "check") {
+        if (typeof action.requirement !== "function") return null;
+        checks.push(action.requirement as (value: number) => boolean);
+      } else {
+        return null;
+      }
+    }
+
+    if (integer && checks.length === 0) {
+      if (min === 0 && max === undefined) return isCount;
+      if (min !== undefined && max === undefined)
+        return (value) => Number.isInteger(value) && (value as number) >= min;
+      if (min !== undefined && max !== undefined)
+        return (value) =>
+          Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+    }
+    if (!integer && min !== undefined && max === undefined && checks.length === 0) {
+      return (value) => typeof value === "number" && !Number.isNaN(value) && value >= min;
+    }
+    return (value) => {
+      if (typeof value !== "number" || Number.isNaN(value)) return false;
+      if (integer && !Number.isInteger(value)) return false;
+      if (min !== undefined && value < min) return false;
+      if (max !== undefined && value > max) return false;
+      for (let i = 0; i < checks.length; i++) if (!checks[i]!(value)) return false;
+      return true;
+    };
+  }
+
+  if (base.type === "boolean") {
+    return actions.length === 0 ? (value) => typeof value === "boolean" : null;
+  }
+
+  if (base.type === "literal") {
+    if (actions.length !== 0) return null;
+    const expected = base.literal;
+    return (value) => value === expected;
+  }
+
+  if (base.type === "picklist") {
+    if (actions.length !== 0 || !Array.isArray(base.options)) return null;
+    const options = base.options;
+    if (options.length === 2) {
+      const a = options[0];
+      const b = options[1];
+      return (value) => value === a || value === b;
+    }
+    if (options.length === 3) {
+      const a = options[0];
+      const b = options[1];
+      const c = options[2];
+      return (value) => value === a || value === b || value === c;
+    }
+    const set = new Set<unknown>(options);
+    return (value) => set.has(value);
+  }
+
+  if (base.type === "nullable" && actions.length === 0 && base.default === undefined) {
+    const inner = compileCheck(base.wrapped);
+    if (!inner) return null;
+    return (value) => value === null || inner(value);
+  }
+
+  return null;
+};
+
+const SESSION_CELL_KEYS = ["day", "harness", "via", "sessions", "fixedTokens", "measured"] as const;
+const CELL_KEYS = [
+  "day",
+  "harness",
+  "via",
+  "item",
+  "sessions",
+  "bare",
+  "chars",
+  "byModel",
+  "byUser",
+] as const;
+const USAGE_SESSION_KEYS = [
+  "day",
+  "harness",
+  "via",
+  "project",
+  "thread",
+  "sessions",
+  "compacted",
+  "compactions",
+  "manualCompactions",
+  "spoke",
+  "yelled",
+] as const;
+const USAGE_TOKEN_KEYS = [
+  "day",
+  "harness",
+  "via",
+  "project",
+  "thread",
+  "model",
+  "requests",
+  "input",
+  "output",
+  "reasoning",
+  "cacheRead",
+  "cacheWrite",
+  "cacheWrite5m",
+  "cacheWrite1h",
+  "cacheRewrite",
+  "unsplit",
+  "activeSeconds",
+] as const;
+const USAGE_TURN_KEYS = [
+  "day",
+  "harness",
+  "via",
+  "project",
+  "thread",
+  "turns",
+  "interrupted",
+  "timed",
+  "durationMs",
+  "toolCalls",
+  "withSubagents",
+  "longer",
+  "spoke",
+  "yelled",
+  "shouted",
+  "swore",
+  "thanked",
+] as const;
+const USAGE_HOUR_KEYS = [
+  "day",
+  "hour",
+  "harness",
+  "thread",
+  "requests",
+  "turns",
+  "activeSeconds",
+] as const;
+const USAGE_TOOL_KEYS = ["day", "harness", "thread", "tool", "calls", "unattributedMcp"] as const;
+const USAGE_THREAD_KEYS = ["day", "harness", "via", "project", "id", "requests", "tokens"] as const;
+
+// Monomorphic fast paths for the 8 high-volume Scan cell shapes, guarded by exact schema key and
+// check counts and reusing each field's compiled regex check from ScanSchema so they cannot drift.
+const compileFastCell = (
+  keys: readonly string[],
+  entries: readonly CompiledEntry[],
+  checkCount: number,
+  strip: boolean,
+  fallbackKeep: FastParse,
+): FastParse | null => {
+  const entryCheck = (key: string): FastCheck => entries.find((entry) => entry.key === key)!.check!;
+
+  if (checkCount === 1 && hasExactKeys(keys, SESSION_CELL_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const sessions = input.sessions;
+      const fixedTokens = input.fixedTokens;
+      const measured = input.measured;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !isCount(sessions) ||
+        !isCount(fixedTokens) ||
+        !isCount(measured) ||
+        measured > sessions
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 6)) return fallbackKeep(input);
+      return { day, harness, via, sessions, fixedTokens, measured };
+    };
+  }
+
+  if (checkCount === 1 && hasExactKeys(keys, CELL_KEYS)) {
+    const checkItem = entryCheck("item");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const item = input.item;
+      const sessions = input.sessions;
+      const bare = input.bare;
+      const chars = input.chars;
+      const byModel = input.byModel;
+      const byUser = input.byUser;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !checkItem(item) ||
+        !isCount(sessions) ||
+        !isCount(bare) ||
+        !isCount(chars) ||
+        !isCount(byModel) ||
+        !isCount(byUser) ||
+        bare > sessions
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 9)) return fallbackKeep(input);
+      return { day, harness, via, item, sessions, bare, chars, byModel, byUser };
+    };
+  }
+
+  if (checkCount === 4 && hasExactKeys(keys, USAGE_SESSION_KEYS)) {
+    const checkProject = entryCheck("project");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const project = input.project;
+      const thread = input.thread;
+      const sessions = input.sessions;
+      const compacted = input.compacted;
+      const compactions = input.compactions;
+      const manualCompactions = input.manualCompactions;
+      const spoke = input.spoke;
+      const yelled = input.yelled;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !checkProject(project) ||
+        !isThread(thread) ||
+        !isCount(sessions) ||
+        !isCount(compacted) ||
+        !isCount(compactions) ||
+        !isCount(manualCompactions)
+      )
+        return INVALID;
+      let present = 9;
+      if (spoke !== undefined) {
+        if (!isCount(spoke)) return INVALID;
+        present++;
+      }
+      if (yelled !== undefined) {
+        if (!isCount(yelled)) return INVALID;
+        present++;
+      }
+      if (
+        compacted > compactions ||
+        (spoke ?? 0) > sessions ||
+        (yelled ?? 0) > (spoke ?? 0) ||
+        manualCompactions > compactions
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      const out: Record<string, unknown> = {
+        day,
+        harness,
+        via,
+        project,
+        thread,
+        sessions,
+        compacted,
+        compactions,
+        manualCompactions,
+      };
+      if (spoke !== undefined) out.spoke = spoke;
+      if (yelled !== undefined) out.yelled = yelled;
+      return out;
+    };
+  }
+
+  if (checkCount === 3 && hasExactKeys(keys, USAGE_TOKEN_KEYS)) {
+    const checkProject = entryCheck("project");
+    const checkModel = entryCheck("model");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const project = input.project;
+      const thread = input.thread;
+      const model = input.model;
+      const requests = input.requests;
+      const inputTokens = input.input;
+      const output = input.output;
+      const reasoning = input.reasoning;
+      const cacheRead = input.cacheRead;
+      const cacheWrite = input.cacheWrite;
+      const cacheWrite5m = input.cacheWrite5m;
+      const cacheWrite1h = input.cacheWrite1h;
+      const cacheRewrite = input.cacheRewrite;
+      const unsplit = input.unsplit;
+      const activeSeconds = input.activeSeconds;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !checkProject(project) ||
+        !isThread(thread) ||
+        !checkModel(model) ||
+        !isCount(requests) ||
+        !isCount(inputTokens) ||
+        !isCount(output) ||
+        !isCount(reasoning) ||
+        !isCount(cacheRead) ||
+        !isCount(cacheWrite) ||
+        !isCount(cacheWrite5m) ||
+        !isCount(cacheWrite1h) ||
+        !isCount(cacheRewrite)
+      )
+        return INVALID;
+      let present = 15;
+      if (unsplit !== undefined) {
+        if (!isCount(unsplit)) return INVALID;
+        present++;
+      }
+      if (activeSeconds !== undefined) {
+        if (!isCount(activeSeconds)) return INVALID;
+        present++;
+      }
+      if (
+        reasoning > output ||
+        cacheWrite5m + cacheWrite1h > cacheWrite ||
+        cacheRewrite > cacheWrite
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      const out: Record<string, unknown> = {
+        day,
+        harness,
+        via,
+        project,
+        thread,
+        model,
+        requests,
+        input: inputTokens,
+        output,
+        reasoning,
+        cacheRead,
+        cacheWrite,
+        cacheWrite5m,
+        cacheWrite1h,
+        cacheRewrite,
+      };
+      if (unsplit !== undefined) out.unsplit = unsplit;
+      if (activeSeconds !== undefined) out.activeSeconds = activeSeconds;
+      return out;
+    };
+  }
+
+  if (checkCount === 5 && hasExactKeys(keys, USAGE_TURN_KEYS)) {
+    const checkProject = entryCheck("project");
+    const longerLen = TURN_LENGTH_SECONDS.length;
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const project = input.project;
+      const thread = input.thread;
+      const turns = input.turns;
+      const interrupted = input.interrupted;
+      const timed = input.timed;
+      const durationMs = input.durationMs;
+      const toolCalls = input.toolCalls;
+      const withSubagents = input.withSubagents;
+      const longer = input.longer;
+      const spoke = input.spoke;
+      const yelled = input.yelled;
+      const shouted = input.shouted;
+      const swore = input.swore;
+      const thanked = input.thanked;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !checkProject(project) ||
+        !isThread(thread) ||
+        !isCount(turns) ||
+        !isCount(interrupted) ||
+        !isCount(timed) ||
+        !isCount(durationMs) ||
+        !isCount(toolCalls) ||
+        !isCount(withSubagents)
+      )
+        return INVALID;
+      let present = 11;
+      let longerOut: number[] | undefined;
+      if (longer !== undefined) {
+        if (!Array.isArray(longer) || longer.length !== longerLen) return INVALID;
+        let prev = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < longerLen; i++) {
+          const n = longer[i];
+          if (!isCount(n) || n > prev) return INVALID;
+          prev = n;
+        }
+        longerOut = (longer as number[]).slice();
+        present++;
+      }
+      if (spoke !== undefined) {
+        if (!isCount(spoke)) return INVALID;
+        present++;
+      }
+      if (yelled !== undefined) {
+        if (!isCount(yelled)) return INVALID;
+        present++;
+      }
+      if (shouted !== undefined) {
+        if (!isCount(shouted)) return INVALID;
+        present++;
+      }
+      if (swore !== undefined) {
+        if (!isCount(swore)) return INVALID;
+        present++;
+      }
+      if (thanked !== undefined) {
+        if (!isCount(thanked)) return INVALID;
+        present++;
+      }
+      if (
+        (longerOut?.[0] ?? 0) > timed ||
+        (spoke ?? 0) > turns ||
+        (yelled ?? 0) > (spoke ?? 0) ||
+        Math.max(shouted ?? 0, swore ?? 0) > (yelled ?? 0) ||
+        (thanked ?? 0) > turns
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      const out: Record<string, unknown> = {
+        day,
+        harness,
+        via,
+        project,
+        thread,
+        turns,
+        interrupted,
+        timed,
+        durationMs,
+        toolCalls,
+        withSubagents,
+      };
+      if (longerOut !== undefined) out.longer = longerOut;
+      if (spoke !== undefined) out.spoke = spoke;
+      if (yelled !== undefined) out.yelled = yelled;
+      if (shouted !== undefined) out.shouted = shouted;
+      if (swore !== undefined) out.swore = swore;
+      if (thanked !== undefined) out.thanked = thanked;
+      return out;
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_HOUR_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const hour = input.hour;
+      const harness = input.harness;
+      const thread = input.thread;
+      const requests = input.requests;
+      const turns = input.turns;
+      const activeSeconds = input.activeSeconds;
+      if (
+        !isDay(day) ||
+        !Number.isInteger(hour) ||
+        (hour as number) < 0 ||
+        (hour as number) > 23 ||
+        !isNonEmpty(harness) ||
+        !isThread(thread) ||
+        !isCount(requests) ||
+        !isCount(turns)
+      )
+        return INVALID;
+      let present = 6;
+      if (activeSeconds !== undefined) {
+        if (!isCount(activeSeconds)) return INVALID;
+        present++;
+      }
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      const out: Record<string, unknown> = { day, hour, harness, thread, requests, turns };
+      if (activeSeconds !== undefined) out.activeSeconds = activeSeconds;
+      return out;
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_TOOL_KEYS)) {
+    const checkTool = entryCheck("tool");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const thread = input.thread;
+      const tool = input.tool;
+      const calls = input.calls;
+      const unattributedMcp = input.unattributedMcp;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isThread(thread) ||
+        !checkTool(tool) ||
+        !isCount(calls)
+      )
+        return INVALID;
+      let present = 5;
+      if (unattributedMcp !== undefined) {
+        if (!isCount(unattributedMcp)) return INVALID;
+        present++;
+      }
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      const out: Record<string, unknown> = { day, harness, thread, tool, calls };
+      if (unattributedMcp !== undefined) out.unattributedMcp = unattributedMcp;
+      return out;
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_THREAD_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const day = input.day;
+      const harness = input.harness;
+      const via = input.via;
+      const project = input.project;
+      const id = input.id;
+      const requests = input.requests;
+      const tokens = input.tokens;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !isNonEmpty(project) ||
+        !isNonEmpty(id) ||
+        !isCount(requests) ||
+        !isCount(tokens)
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 7)) return fallbackKeep(input);
+      return { day, harness, via, project, id, requests, tokens };
+    };
+  }
+
+  return null;
+};
+
+const compileNode = (raw: unknown, strip: boolean): CompiledNode | null => {
+  const check = compileCheck(raw);
+  if (check) return { parse: (value) => (check(value) ? value : INVALID), check };
+
+  const unwrapped = unwrapPipe(raw);
+  if (!unwrapped) return null;
+  const { base, actions } = unwrapped;
+
+  if (base.type === "nullable" && actions.length === 0 && base.default === undefined) {
+    const inner = compileNode(base.wrapped, strip);
+    if (!inner) return null;
+    return { parse: (value) => (value === null ? null : inner.parse(value)) };
+  }
+
+  if (base.type === "array") {
+    const item = compileNode(base.item, strip);
+    if (!item) return null;
+    let minLen = 0;
+    let maxLen: number | undefined;
+    let exactLen: number | undefined;
+    const checks: ((value: unknown[]) => boolean)[] = [];
+    for (const action of actions) {
+      if (action.type === "min_length") {
+        if (typeof action.requirement !== "number") return null;
+        minLen = Math.max(minLen, action.requirement);
+      } else if (action.type === "max_length") {
+        if (typeof action.requirement !== "number") return null;
+        maxLen = maxLen === undefined ? action.requirement : Math.min(maxLen, action.requirement);
+      } else if (action.type === "length") {
+        if (typeof action.requirement !== "number") return null;
+        exactLen = action.requirement;
+      } else if (action.type === "check") {
+        if (typeof action.requirement !== "function") return null;
+        checks.push(action.requirement as (value: unknown[]) => boolean);
+      } else {
+        return null;
+      }
+    }
+    if (item.check !== undefined) {
+      const checkItem = item.check;
+      return {
+        parse: (input) => {
+          if (!Array.isArray(input)) return INVALID;
+          const len = input.length;
+          if (exactLen !== undefined && len !== exactLen) return INVALID;
+          if (len < minLen || (maxLen !== undefined && len > maxLen)) return INVALID;
+          for (let i = 0; i < len; i++) if (!checkItem(input[i])) return INVALID;
+          const out = input.slice();
+          for (let i = 0; i < checks.length; i++) if (!checks[i]!(out)) return INVALID;
+          return out;
+        },
+      };
+    }
+    const parseItem = item.parse;
+    return {
+      parse: (input) => {
+        if (!Array.isArray(input)) return INVALID;
+        const len = input.length;
+        if (exactLen !== undefined && len !== exactLen) return INVALID;
+        if (len < minLen || (maxLen !== undefined && len > maxLen)) return INVALID;
+        const out: unknown[] = [];
+        for (let i = 0; i < len; i++) {
+          const next = parseItem(input[i]);
+          if (next === INVALID) return INVALID;
+          out.push(next);
+        }
+        for (let i = 0; i < checks.length; i++) if (!checks[i]!(out)) return INVALID;
+        return out;
+      },
+    };
+  }
+
+  if (base.type === "strict_tuple" || base.type === "tuple") {
+    if (!Array.isArray(base.items)) return null;
+    const strictTuple = base.type === "strict_tuple";
+    const items: CompiledNode[] = [];
+    for (const entry of base.items) {
+      const compiled = compileNode(entry, strip);
+      if (!compiled) return null;
+      items.push(compiled);
+    }
+    const checks: ((value: unknown[]) => boolean)[] = [];
+    for (const action of actions) {
+      if (action.type !== "check" || typeof action.requirement !== "function") return null;
+      checks.push(action.requirement as (value: unknown[]) => boolean);
+    }
+    const count = items.length;
+    return {
+      parse: (input) => {
+        if (!Array.isArray(input)) return INVALID;
+        if (strictTuple ? input.length !== count : input.length < count) return INVALID;
+        const out: unknown[] = [];
+        for (let i = 0; i < count; i++) {
+          const next = items[i]!.parse(input[i]);
+          if (next === INVALID) return INVALID;
+          out.push(next);
+        }
+        for (let i = 0; i < checks.length; i++) if (!checks[i]!(out)) return INVALID;
+        return out;
+      },
+    };
+  }
+
+  if (base.type === "record") {
+    const keyCheck = compileCheck(base.key);
+    const valueNode = compileNode(base.value, strip);
+    if (!keyCheck || !valueNode) return null;
+    const checks: ((value: Record<string, unknown>) => boolean)[] = [];
+    for (const action of actions) {
+      if (action.type !== "check" || typeof action.requirement !== "function") return null;
+      checks.push(action.requirement as (value: Record<string, unknown>) => boolean);
+    }
+    return {
+      parse: (input) => {
+        if (!isPlainObject(input)) return INVALID;
+        const out: Record<string, unknown> = {};
+        for (const key in input) {
+          if (key === "__proto__" || key === "constructor" || key === "prototype") return INVALID;
+          if (!keyCheck(key)) return INVALID;
+          const next = valueNode.parse(input[key]);
+          if (next === INVALID) return INVALID;
+          out[key] = next;
+        }
+        for (let i = 0; i < checks.length; i++) if (!checks[i]!(out)) return INVALID;
+        return out;
+      },
+    };
+  }
+
+  if (base.type === "loose_object" || base.type === "object" || base.type === "strict_object") {
+    if (!base.entries) return null;
+    const checks: ((value: Record<string, unknown>) => boolean)[] = [];
+    for (const action of actions) {
+      if (action.type !== "check" || typeof action.requirement !== "function") return null;
+      checks.push(action.requirement as (value: Record<string, unknown>) => boolean);
+    }
+    const entries: CompiledEntry[] = [];
+    const keys: string[] = [];
+    for (const [key, entrySchema] of Object.entries(base.entries)) {
+      if (key in Object.prototype) return null;
+      const entryUnwrapped = unwrapPipe(entrySchema);
+      const isOptional =
+        entryUnwrapped !== null &&
+        entryUnwrapped.base.type === "optional" &&
+        entryUnwrapped.actions.length === 0;
+      if (isOptional && entryUnwrapped.base.default !== undefined) return null;
+      const compiled = compileNode(isOptional ? entryUnwrapped.base.wrapped : entrySchema, strip);
+      if (!compiled) return null;
+      keys.push(key);
+      entries.push({ key, optional: isOptional, check: compiled.check, parse: compiled.parse });
+    }
+
+    const entryCount = entries.length;
+    const checkCount = checks.length;
+    const dropUnknown = strip || base.type === "object";
+    const forbidUnknown = base.type === "strict_object";
+
+    const knownKeys = dropUnknown && !forbidUnknown ? null : new Set(keys);
+    const genericParse: FastParse =
+      dropUnknown && !forbidUnknown
+        ? (input) => {
+            if (!isPlainObject(input)) return INVALID;
+            const out: Record<string, unknown> = {};
+            for (let i = 0; i < entryCount; i++) {
+              const entry = entries[i]!;
+              const value = input[entry.key];
+              if (value === undefined) {
+                if (entry.optional) continue;
+                return INVALID;
+              }
+              if (entry.check !== undefined) {
+                if (!entry.check(value)) return INVALID;
+                out[entry.key] = value;
+              } else {
+                const next = entry.parse(value);
+                if (next === INVALID) return INVALID;
+                out[entry.key] = next;
+              }
+            }
+            for (let i = 0; i < checkCount; i++) if (!checks[i]!(out)) return INVALID;
+            return out;
+          }
+        : (input) => {
+            if (!isPlainObject(input)) return INVALID;
+            const out: Record<string, unknown> = {};
+            for (let i = 0; i < entryCount; i++) {
+              const entry = entries[i]!;
+              const value = input[entry.key];
+              if (value === undefined) {
+                if (entry.optional) {
+                  if (entry.key in input) out[entry.key] = undefined;
+                  continue;
+                }
+                return INVALID;
+              }
+              if (entry.check !== undefined) {
+                if (!entry.check(value)) return INVALID;
+                out[entry.key] = value;
+              } else {
+                const next = entry.parse(value);
+                if (next === INVALID) return INVALID;
+                out[entry.key] = next;
+              }
+            }
+            for (const key in input) {
+              if (knownKeys!.has(key)) continue;
+              if (forbidUnknown) return INVALID;
+              if (key === "__proto__" || key === "constructor" || key === "prototype")
+                return INVALID;
+              out[key] = input[key];
+            }
+            for (let i = 0; i < checkCount; i++) if (!checks[i]!(out)) return INVALID;
+            return out;
+          };
+
+    if (!forbidUnknown) {
+      const fastCell = compileFastCell(keys, entries, checkCount, dropUnknown, genericParse);
+      if (fastCell) return { parse: fastCell };
+    }
+    return { parse: genericParse };
+  }
+
+  return null;
+};
+
+const stripFallback = (raw: unknown, value: unknown): unknown => {
+  if (value === null || typeof value !== "object" || !isValibotNode(raw)) return value;
+  const unwrapped = unwrapPipe(raw);
+  const node = unwrapped ? unwrapped.base : raw;
+  if (node.entries) {
+    const out: Record<string, unknown> = {};
+    const record = value as Record<string, unknown>;
+    for (const [key, entry] of Object.entries(node.entries)) {
+      const val = record[key];
+      if (val !== undefined) out[key] = stripFallback(entry, val);
+    }
+    return out;
+  }
+  if (node.type === "record" && node.value) {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = stripFallback(node.value, entry);
+    }
+    return out;
+  }
+  if (Array.isArray(value) && node.item) {
+    return value.map((entry) => stripFallback(node.item, entry));
+  }
+  if (Array.isArray(value) && Array.isArray(node.items)) {
+    const items = node.items;
+    return value.map((entry, index) => stripFallback(items[index], entry));
+  }
+  if (node.wrapped) return stripFallback(node.wrapped, value);
+  return value;
+};
+
+const parseScanValibot = parser(ScanSchema, "Scan");
+const fastScanKeep = compileNode(ScanSchema, false)?.parse;
+const fastScanStrip = compileNode(ScanSchema, true)?.parse;
+
+/** Validates a Scan; keeps unknown keys by default, or strips them when `strip` is true. */
+export const parseScan = (input: unknown, options?: { strip?: boolean }): Scan => {
+  const strip = options?.strip === true;
+  const fast = strip ? fastScanStrip : fastScanKeep;
+  if (fast) {
+    const result = fast(input);
+    if (result !== INVALID) return result as Scan;
+  }
+  const parsed = parseScanValibot(input);
+  return strip ? (stripFallback(ScanSchema, parsed) as Scan) : parsed;
+};
 /** Validates a Report; keys it does not know are kept. */
 export const parseReport: (input: unknown) => Report = parser(ReportSchema, "Report");
 /** Validates a config file; a key it does not know is an error. */
