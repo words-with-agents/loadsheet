@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from "@ui-sdk/vue/tree";
-import { fmt } from "../lib/report";
+import { fmt } from "../lib/format";
 import { esc, hideTip, showTip } from "../lib/ui";
 
 export interface FileNode {

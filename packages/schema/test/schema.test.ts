@@ -1276,4 +1276,84 @@ describe("parseScan keep vs strip", () => {
     expect(Object.hasOwn(keptProto, "__proto__")).toBe(false);
     expect(keptProto.polluted).toBeUndefined();
   });
+
+  it("matches valibot on Report fast-path cells, home-path rejections, and bad ids", () => {
+    const valid = fleet();
+    valid.sheet[0]!.lines[0]!.listings = [
+      { machine: "laptop", scope: "user", path: "~/.claude/CLAUDE.md", listed: 120 },
+      {
+        machine: "server",
+        scope: "plugin",
+        path: "~/.claude/plugins/p/SKILL.md",
+        listed: 80,
+        pack: "acme/p",
+      },
+    ];
+    valid.usage = {
+      ...valid.usage!,
+      titles: [{ harness: "claude-code", id: "thread-1", title: "Fix parser" }],
+      agents: [{ harness: "claude-code", id: "thread-1", agent: "sub-1", type: "Explore" }],
+      agentTree: [
+        { harness: "claude-code", id: "thread-1", agent: "sub-1" },
+        { harness: "claude-code", id: "thread-1", agent: "sub-2", parent: "sub-1" },
+      ],
+    };
+    const fast = parseReport(valid);
+    const valibot = v.parse(ReportSchema, valid);
+    expect(fast).toEqual(valibot);
+
+    for (const badPath of [
+      "/home/alice/x",
+      "/Users/bob/x",
+      "/root/x",
+      "C:\\Users\\bob\\x",
+      "/var/home/a/x",
+    ]) {
+      const bad = clone(valid);
+      bad.sheet[0]!.lines[0]!.path = badPath;
+      expect(
+        issuesOf(() => parseReport(bad)),
+        badPath,
+      ).toContainEqual({
+        path: "$.sheet[0].lines[0].path",
+        message: expect.stringMatching(/home directory/u),
+      });
+    }
+
+    for (const badId of [
+      "skill:/home/alice/x",
+      "skill: /Users/bob/x",
+      "skill:C:/foo",
+      "unknown:foo",
+      "skill:",
+      "skill:foo\nbar",
+      "skill:foo\u2028bar",
+    ]) {
+      const bad = clone(valid);
+      bad.sheet[0]!.lines[0]!.item = badId as Report["sheet"][number]["lines"][number]["item"];
+      expect(() => parseReport(bad), badId).toThrow(SchemaError);
+    }
+
+    const badExposure = clone(valid);
+    badExposure.sheet[0]!.lines[0]!.exposure.bare =
+      badExposure.sheet[0]!.lines[0]!.exposure.sessions + 1;
+    expect(issuesOf(() => parseReport(badExposure))).toContainEqual({
+      path: "$.sheet[0].lines[0].exposure",
+      message: expect.stringMatching(/bare must not exceed sessions/u),
+    });
+
+    const badBasis = clone(valid);
+    (badBasis.sheet[0]!.lines[0]!.tokens as { basis: string }).basis = "guessed";
+    expect(issuesOf(() => parseReport(badBasis))).toContainEqual({
+      path: "$.sheet[0].lines[0].tokens.basis",
+      message: expect.any(String),
+    });
+
+    const badLastUsed = clone(valid);
+    badLastUsed.sheet[0]!.lines[0]!.use.lastUsed = "2026-02-31";
+    expect(issuesOf(() => parseReport(badLastUsed))).toContainEqual({
+      path: "$.sheet[0].lines[0].use.lastUsed",
+      message: expect.stringMatching(/calendar day/u),
+    });
+  });
 });

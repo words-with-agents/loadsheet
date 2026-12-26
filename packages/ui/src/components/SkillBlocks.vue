@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { fmt } from "../lib/report";
+import { fmt } from "../lib/format";
 import { BUDGET, type SkillPack, packTotals } from "../lib/skills";
 import { esc, hideTip, showTip } from "../lib/ui";
 

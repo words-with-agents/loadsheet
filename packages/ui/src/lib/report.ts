@@ -7,8 +7,34 @@ import {
   type Report,
   type Sheet,
 } from "@loadsheet/schema";
+import {
+  day,
+  fmt,
+  harnessName,
+  itemName,
+  K,
+  lastSegment,
+  packRoute,
+  packSlug,
+  plural,
+  routeSlug,
+  type Kind,
+} from "./format";
 import { shareCode } from "./share";
 
+export {
+  day,
+  fmt,
+  harnessName,
+  itemName,
+  K,
+  lastSegment,
+  packRoute,
+  packSlug,
+  plural,
+  routeSlug,
+  type Kind,
+};
 export type { Finding, Line, Report, Sheet };
 
 export interface Pack {
@@ -21,23 +47,6 @@ export interface PackError {
   code: string;
   message: string;
 }
-/** `github.com/owner/repo`, `owner/repo` or `github.com/owner/repo/tree/main/dir` → `owner/repo[/dir]`. */
-/** What follows the last `/`: a path's file name, a slug's last folder, a project's repository. */
-export const lastSegment = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-export function packSlug(input: string): string | undefined {
-  const m = input
-    .trim()
-    .replace(/^https?:\/\//, "")
-    .replace(/^github\.com\//, "")
-    .match(/^([\w.-]+)\/([\w.-]+)(?:\/tree\/[^/]+((?:\/[\w.-]+)+))?/);
-  return m ? `${m[1]}/${m[2]!.replace(/\.git$/, "")}${m[3] ?? ""}` : undefined;
-}
-/** The pack page for `owner/repo[/dir]`, by route name, one `slug` segment per folder. */
-export const packRoute = (slug: string) => ({ name: "pack", params: { slug: slug.split("/") } });
-/** `owner/repo[/dir]` back from a route's `slug` param, the inverse of {@link packRoute}. */
-export const routeSlug = (param: string | string[] | undefined) =>
-  [param ?? []].flat().filter(Boolean).join("/");
 /** Tokens a pack adds to every session once installed: what the model is shown before it uses anything. */
 export const packTokens = (r: Report) => r.sheet[0]!.lines.reduce((n, l) => n + l.tokens.value, 0);
 
@@ -100,33 +109,6 @@ export async function shareLink(
 
 // ─── words ───
 
-const HARNESS: Record<string, string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  gemini: "Gemini CLI",
-  grok: "Grok",
-  copilot: "Copilot CLI",
-  "copilot-chat": "Copilot Chat",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  pi: "Pi",
-  windsurf: "Windsurf",
-};
-export const harnessName = (h: string) => HARNESS[h] ?? h;
-
-const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export const day = (d: string) => {
-  const [, m, dd] = d.split("-");
-  return `${Number(dd)} ${MON[Number(m) - 1]}`;
-};
-export const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
-export const K = (n: number) =>
-  n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(Math.round(n));
-export const plural = (n: number, one: string, many = `${one}s`) =>
-  `${fmt(n)} ${n === 1 ? one : many}`;
-
 const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${fmt(n)} times`);
 const list = (xs: string[]) =>
   xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? "");
@@ -135,8 +117,6 @@ export const uses = (l: Line) => l.use.byModel + l.use.byUser;
 const isUsed = (l: Line) => uses(l) > 0;
 /** What a line adds to the average session: its tokens times the share of sessions it was in. */
 const perSession = (l: Line) => l.tokens.value * l.exposure.share;
-export const itemName = (id: string) =>
-  id.replace(/^(skill|mcp|subagent|instructions|memory):/, "");
 export const findingName = (f: Finding) =>
   f.item ? itemName(f.item) : (f.pack ?? (f.where[0] ? harnessName(f.where[0].harness) : f.rule));
 /** A usage project as the usage table names it: its repository, or "no repository". */
@@ -152,7 +132,6 @@ export const shortName = (l: Line) =>
 
 // ─── kinds: each loaded thing is a block in the colour of its kind ───
 
-export type Kind = "mcp" | "instr" | "skill" | "agent";
 /** In the order the map, the legend and the filters show them. */
 const KINDS: { id: Kind; many: string }[] = [
   { id: "mcp", many: "MCP servers" },

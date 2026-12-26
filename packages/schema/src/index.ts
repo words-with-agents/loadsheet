@@ -381,6 +381,47 @@ const compileCheck = (raw: unknown): FastCheck | null => {
     ) {
       const re = regexes[0]!;
       if (!re.global && !re.sticky) {
+        const src = re.source;
+        // `NOT_HOME` and `NOT_HOME_PATH` only reject strings starting with `/` or `<drive>:`.
+        // Fast-pathing the 99.9% of home-relative paths (`~/...`) and plain names skips both
+        // Set hashing and RegExp execution while falling back to `re.test` on any `/` or `X:`.
+        if (src.startsWith("^(?!(?:") && !src.endsWith("$")) {
+          return (value) => {
+            if (typeof value !== "string" || value.length < minLen) return false;
+            const c0 = value.charCodeAt(0);
+            if (c0 !== 47 && (value.length < 2 || value.charCodeAt(1) !== 58)) return true;
+            return re.test(value);
+          };
+        }
+        // `IdSchema` (`^(skill|instructions|mcp|subagent|memory):(?!\s*HOME).+$`): fast-path
+        // valid ASCII ids with no leading whitespace, `/` or drive letter, and no line breaks.
+        if (src.startsWith("^(skill|instructions|mcp|subagent|memory):")) {
+          return (value) => {
+            if (typeof value !== "string" || value.length < 5) return false;
+            const colon = value.indexOf(":");
+            if (colon < 3 || colon > 12 || colon === value.length - 1) return false;
+            const c0 = value.charCodeAt(0);
+            const okKind =
+              (c0 === 115 && (value.startsWith("skill:") || value.startsWith("subagent:"))) ||
+              (c0 === 109 && (value.startsWith("mcp:") || value.startsWith("memory:"))) ||
+              (c0 === 105 && value.startsWith("instructions:"));
+            if (!okKind) return false;
+            const a = value.charCodeAt(colon + 1);
+            if (
+              a > 32 &&
+              a < 127 &&
+              a !== 47 &&
+              (colon + 2 >= value.length || value.charCodeAt(colon + 2) !== 58) &&
+              value.indexOf("\n", colon + 1) === -1 &&
+              value.indexOf("\r", colon + 1) === -1 &&
+              value.indexOf("\u2028", colon + 1) === -1 &&
+              value.indexOf("\u2029", colon + 1) === -1
+            ) {
+              return true;
+            }
+            return re.test(value);
+          };
+        }
         const cache = new Set<string>();
         return (value) => {
           if (typeof value !== "string") return false;
@@ -571,6 +612,16 @@ const USAGE_TOOL_KEYS = ["day", "harness", "thread", "tool", "calls", "unattribu
 const USAGE_SKILL_KEYS = ["day", "harness", "via", "project", "thread", "item", "calls"] as const;
 const USAGE_ACTIVITY_KEYS = ["harness", "id", "via", "agent", "project", "model", "runs"] as const;
 const USAGE_THREAD_KEYS = ["day", "harness", "via", "project", "id", "requests", "tokens"] as const;
+const USAGE_AGENT_KEYS = ["harness", "id", "agent", "type"] as const;
+const USAGE_AGENT_NODE_KEYS = ["harness", "id", "agent", "parent"] as const;
+const USAGE_TITLE_KEYS = ["harness", "id", "title"] as const;
+const WHERE_KEYS = ["machine", "harness"] as const;
+const LINE_LISTING_KEYS = ["machine", "scope", "path", "listed", "pack"] as const;
+const REF_KEYS = ["kind", "name"] as const;
+const CHARS_KEYS = ["listed", "body"] as const;
+const TOKENS_KEYS = ["value", "basis"] as const;
+const USE_KEYS = ["byModel", "byUser", "lastUsed"] as const;
+const EXPOSURE_KEYS = ["sessions", "share", "bare"] as const;
 
 // Match high-volume Scan and Report cells by their exact keys and check counts.
 // Reuse the compiled field checks for regexes and nested arrays.
@@ -1011,6 +1062,139 @@ const compileFastCell = (
     };
   }
 
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_AGENT_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { harness, id, agent, type } = input;
+      if (!isNonEmpty(harness) || !isNonEmpty(id) || !isNonEmpty(agent) || !isNonEmpty(type))
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 4)) return fallbackKeep(input);
+      return { harness, id, agent, type };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_AGENT_NODE_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { harness, id, agent, parent } = input;
+      if (
+        !isNonEmpty(harness) ||
+        !isNonEmpty(id) ||
+        !isNonEmpty(agent) ||
+        (parent !== undefined && !isNonEmpty(parent))
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, parent === undefined ? 3 : 4)) return fallbackKeep(input);
+      return parent === undefined ? { harness, id, agent } : { harness, id, agent, parent };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_TITLE_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { harness, id, title } = input;
+      if (!isNonEmpty(harness) || !isNonEmpty(id) || !isNonEmpty(title)) return INVALID;
+      if (!strip && !hasKeyCount(input, 3)) return fallbackKeep(input);
+      return { harness, id, title };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, WHERE_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { machine, harness } = input;
+      if (!isNonEmpty(machine) || !isNonEmpty(harness)) return INVALID;
+      if (!strip && !hasKeyCount(input, 2)) return fallbackKeep(input);
+      return { machine, harness };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, LINE_LISTING_KEYS)) {
+    const checkMachine = entryCheck("machine");
+    const checkScope = entryCheck("scope");
+    const checkPath = entryCheck("path");
+    const checkPack = entryCheck("pack");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { machine, scope, path, listed, pack } = input;
+      if (
+        !checkMachine(machine) ||
+        !checkScope(scope) ||
+        !checkPath(path) ||
+        !isCount(listed) ||
+        (pack !== undefined && !checkPack(pack))
+      )
+        return INVALID;
+      if (pack === undefined && "pack" in input) return fallbackKeep(input);
+      if (!strip && !hasKeyCount(input, pack === undefined ? 4 : 5)) return fallbackKeep(input);
+      return pack === undefined
+        ? { machine, scope, path, listed }
+        : { machine, scope, path, listed, pack };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, REF_KEYS)) {
+    const checkKind = entryCheck("kind");
+    const checkName = entryCheck("name");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { kind, name } = input;
+      if (!checkKind(kind) || !checkName(name)) return INVALID;
+      if (!strip && !hasKeyCount(input, 2)) return fallbackKeep(input);
+      return { kind, name };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, CHARS_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { listed, body } = input;
+      if (!isCount(listed) || !isCount(body)) return INVALID;
+      if (!strip && !hasKeyCount(input, 2)) return fallbackKeep(input);
+      return { listed, body };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, TOKENS_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { value, basis } = input;
+      if (!isCount(value) || (basis !== "measured" && basis !== "estimated")) return INVALID;
+      if (!strip && !hasKeyCount(input, 2)) return fallbackKeep(input);
+      return { value, basis };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USE_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { byModel, byUser, lastUsed } = input;
+      if (!isCount(byModel) || !isCount(byUser) || (lastUsed !== undefined && !isDay(lastUsed)))
+        return INVALID;
+      if (!strip && !hasKeyCount(input, lastUsed === undefined ? 2 : 3)) return fallbackKeep(input);
+      return lastUsed === undefined ? { byModel, byUser } : { byModel, byUser, lastUsed };
+    };
+  }
+
+  if (checkCount === 1 && hasExactKeys(keys, EXPOSURE_KEYS)) {
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { sessions, share, bare } = input;
+      if (
+        !isCount(sessions) ||
+        typeof share !== "number" ||
+        Number.isNaN(share) ||
+        share < 0 ||
+        share > 1 ||
+        !isCount(bare) ||
+        bare > sessions
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 3)) return fallbackKeep(input);
+      return { sessions, share, bare };
+    };
+  }
+
   return null;
 };
 
@@ -1200,16 +1384,21 @@ const compileNode = (raw: unknown, strip: boolean): CompiledNode | null => {
         : (input) => {
             if (!isPlainObject(input)) return INVALID;
             const out: Record<string, unknown> = {};
+            let present = 0;
             for (let i = 0; i < entryCount; i++) {
               const entry = entries[i]!;
               const value = input[entry.key];
               if (value === undefined) {
                 if (entry.optional) {
-                  if (entry.key in input) out[entry.key] = undefined;
+                  if (entry.key in input) {
+                    out[entry.key] = undefined;
+                    present++;
+                  }
                   continue;
                 }
                 return INVALID;
               }
+              present++;
               if (entry.check !== undefined) {
                 if (!entry.check(value)) return INVALID;
                 out[entry.key] = value;
@@ -1219,12 +1408,14 @@ const compileNode = (raw: unknown, strip: boolean): CompiledNode | null => {
                 out[entry.key] = next;
               }
             }
-            for (const key in input) {
-              if (knownKeys!.has(key)) continue;
-              if (forbidUnknown) return INVALID;
-              if (key === "__proto__" || key === "constructor" || key === "prototype")
-                return INVALID;
-              out[key] = input[key];
+            if (!hasKeyCount(input, present)) {
+              for (const key in input) {
+                if (knownKeys!.has(key)) continue;
+                if (forbidUnknown) return INVALID;
+                if (key === "__proto__" || key === "constructor" || key === "prototype")
+                  return INVALID;
+                out[key] = input[key];
+              }
             }
             for (let i = 0; i < checkCount; i++) if (!checks[i]!(out)) return INVALID;
             return out;

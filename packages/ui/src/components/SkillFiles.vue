@@ -2,7 +2,7 @@
 import { Tree } from "@ui-sdk/vue/tree";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import SkillTreeRows, { type FileNode } from "./SkillTreeRows.vue";
-import { fmt } from "../lib/report";
+import { fmt } from "../lib/format";
 import { FRONT_MATTER, type FileSource, type SourceFile } from "../lib/skills";
 
 /**

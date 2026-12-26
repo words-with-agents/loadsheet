@@ -10,6 +10,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./format": "./src/lib/format.ts",
     "./state": "./src/lib/state.ts",
     "./report": "./src/lib/report.ts",
     "./examples": "./src/lib/examples.ts",

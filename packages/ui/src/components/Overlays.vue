@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ToastRegion } from "@ui-sdk/vue/toast";
-import { tip } from "../lib/ui";
+import { defineAsyncComponent } from "vue";
+import { loadToast, tip, toastsActive } from "../lib/ui";
 
 /** The tooltip and the toasts every view uses; the host renders this once, after its page. */
+const ToastRegion = defineAsyncComponent(() => loadToast().then((mod) => mod.ToastRegion));
 </script>
 
 <template>
@@ -12,5 +13,5 @@ import { tip } from "../lib/ui";
     :style="{ left: `${tip.x}px`, top: `${tip.y}px` }"
     v-html="tip.html"
   />
-  <ToastRegion side="bottom" align="center" />
+  <ToastRegion v-if="toastsActive" side="bottom" align="center" />
 </template>

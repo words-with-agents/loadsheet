@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fmt, type Kind } from "../lib/report";
+import { fmt, type Kind } from "../lib/format";
 
 /** The map's key: a square per kind, its count and its tokens. `dead` and `harness` add the hatched keys. */
 defineProps<{

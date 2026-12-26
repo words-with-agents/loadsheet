@@ -265,9 +265,6 @@ importers:
       '@loadsheet/ui':
         specifier: workspace:*
         version: link:../../packages/ui
-      '@vueuse/core':
-        specifier: 'catalog:'
-        version: 15.1.0(vue@3.5.46(typescript@6.0.3))
       vue:
         specifier: ^3.5.46
         version: 3.5.46(typescript@6.0.3)
