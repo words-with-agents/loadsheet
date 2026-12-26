@@ -42,16 +42,51 @@ export const webDir = (): string | undefined => {
   return lstatSync(join(web, "index.html"), { throwIfNoEntry: false })?.isFile() ? web : undefined;
 };
 
+export interface WrittenPage {
+  file: string;
+  pruned: Promise<void>;
+}
+
+const SNAPSHOT_NAME = /^\d{13}-(?:[\da-f]{26}|[\da-f-]{36})\.html$/u;
+
+/** @internal */
+export const pruneSnapshots = async (dir: string): Promise<void> => {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const snapshots = entries
+    .filter((entry) => entry.isFile() && SNAPSHOT_NAME.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+  if (snapshots.length <= 10) return;
+  await Promise.all(
+    snapshots.slice(10).map((name) => rm(join(dir, name), { force: true }).catch(() => undefined)),
+  );
+};
+
 /**
  * Writes a private snapshot in loadsheet's cache. Undefined when this build has no web UI.
+ * Resolves right after the atomic rename; `pruned` settles once older snapshots are removed.
  */
-export const writePage = async (report: Report, route?: string): Promise<string | undefined> => {
+export const writePage = async (
+  report: Report,
+  route?: string,
+): Promise<WrittenPage | undefined> => {
   const web = webDir();
   if (web === undefined) return undefined;
-  const html = injectReport(await readFile(join(web, "index.html"), "utf8"), report, route);
-  const { defaultCacheDir } = await import("@loadsheet/kit/node");
-  const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const htmlPromise = readFile(join(web, "index.html"), "utf8").then((template) =>
+    injectReport(template, report, route),
+  );
+  const dirPromise = import("@loadsheet/kit/node").then(async ({ defaultCacheDir }) => {
+    const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  });
+  const [html, dir] = await Promise.all([htmlPromise, dirPromise]);
   // Through a temporary file, so a browser that opens the page never reads half of it.
   const id = randomBytes(13).toString("hex");
   const temporary = join(dir, `${id}.tmp`);
@@ -64,16 +99,7 @@ export const writePage = async (report: Report, route?: string): Promise<string 
     await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
-  const entries = await readdir(dir, { withFileTypes: true });
-  const snapshots = entries
-    .filter(
-      (entry) => entry.isFile() && /^\d{13}-(?:[\da-f]{26}|[\da-f-]{36})\.html$/u.test(entry.name),
-    )
-    .map((entry) => entry.name)
-    .sort()
-    .reverse();
-  await Promise.all(snapshots.slice(10).map((name) => rm(join(dir, name), { force: true })));
-  return file;
+  return { file, pruned: pruneSnapshots(dir) };
 };
 
 /** A path under the home as `~/…`: the home path stays out of text that may be pasted elsewhere. */

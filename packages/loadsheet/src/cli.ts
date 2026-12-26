@@ -4,17 +4,21 @@
 import { availableParallelism } from "node:os";
 import pkg from "../package.json" with { type: "json" };
 
+declare const __LOADSHEET_HELP__: string | undefined;
+
 const argv = process.argv.slice(2);
 const [first, ...rest] = argv;
 
-// Fast-path bare `-v` / `--version` before loading readerly or workspace packages.
-if (
-  argv.length === 1 &&
-  (first === "--version" || first === "-v") &&
-  process.env.LOADSHEET_FORMAT === undefined
-) {
-  process.stdout.write(`${pkg.version}\n`);
-  process.exit(0);
+// Fast-path bare `-v` / `--version` and `-h` / `--help` before loading readerly or workspace packages.
+if (argv.length === 1 && process.env.LOADSHEET_FORMAT === undefined) {
+  if (first === "--version" || first === "-v") {
+    process.stdout.write(`${pkg.version}\n`);
+    process.exit(0);
+  }
+  if ((first === "--help" || first === "-h") && typeof __LOADSHEET_HELP__ === "string") {
+    process.stdout.write(__LOADSHEET_HELP__);
+    process.exit(0);
+  }
 }
 
 // A scan makes thousands of metadata calls; libuv's default 4 threads serve them one cold inode at a time.
