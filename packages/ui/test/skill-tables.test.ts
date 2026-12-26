@@ -60,7 +60,9 @@ it("ranks names, descriptions and loaded bodies, then scales bars to the filtere
     await nextTick();
     expect(names()).toEqual(["Tools:Scan", "rescan", "check"]);
     expect(widths()).toEqual(["25%", "50%", "50%"]);
+    expect(root.querySelector(".sk-what")?.textContent).toBe("A SCAN <test>");
     expect(root.querySelector(".sk-hit")?.textContent).toBe("SCAN");
+    expect(root.querySelector(".sk-what test")).toBeNull();
     files.resolve(
       Response.json({
         "~/skills/body": "Body mentions Scan",
@@ -74,6 +76,8 @@ it("ranks names, descriptions and loaded bodies, then scales bars to the filtere
     root.querySelectorAll<HTMLButtonElement>(".sh")[1]!.click();
     await nextTick();
     expect(names()).toEqual(["rescan", "check", "Tools:Scan", "body", "other"]);
+    expect(root.querySelector(".sk-what")?.textContent).toBe("A SCAN <test>");
+    expect(root.querySelector(".sk-hit")).toBeNull();
     root.querySelectorAll(".fchips")[0]!.querySelectorAll("button")[1]!.click();
     await nextTick();
     expect(names()).toEqual(["rescan", "check", "body", "other"]);

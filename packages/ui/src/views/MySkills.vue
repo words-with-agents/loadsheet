@@ -13,7 +13,6 @@ import { type Line, day, fmt, harnessName, isDead, K, plural, uses } from "../li
 import { FRONT_MATTER } from "../lib/skills";
 import { useLoadsheet } from "../lib/state";
 import { compareBy, dropGoneFilter, useSort } from "../lib/table";
-import { esc } from "../lib/ui";
 
 /**
   Every skill of the current harness in the skill pack table: search, filter by source and use, sort by a column. A
@@ -162,7 +161,20 @@ const visible = computed(() =>
       (st.use === "all" || (st.use === "used" ? r.uses > 0 : r.never)),
   ),
 );
-const shown = computed(() => visible.value.slice(0, st.show));
+const shown = computed(() => {
+  const q = st.q.trim();
+  const needle = q.toLowerCase();
+  return visible.value.slice(0, st.show).map((r) => {
+    const at = needle ? r.descLo.indexOf(needle) : -1;
+    if (at < 0) return { r, before: r.description, match: "", after: "" };
+    return {
+      r,
+      before: r.description.slice(0, at),
+      match: r.description.slice(at, at + q.length),
+      after: r.description.slice(at + q.length),
+    };
+  });
+});
 
 /** A bar's full track is the largest value of its column among the rows the filters leave. */
 const maxima = computed(() => {
@@ -174,14 +186,6 @@ const maxima = computed(() => {
   }
   return max;
 });
-
-/** A search hit in a description is set in the text colour at weight 500, with no fill. */
-const hit = ({ description: text, descLo }: Row) => {
-  const q = st.q.trim();
-  const at = q ? descLo.indexOf(q.toLowerCase()) : -1;
-  if (at < 0) return esc(text);
-  return `${esc(text.slice(0, at))}<span class="sk-hit">${esc(text.slice(at, at + q.length))}</span>${esc(text.slice(at + q.length))}`;
-};
 
 function toggle(r: Row, e: MouseEvent) {
   // Selecting a description's text is not a click.
@@ -325,7 +329,7 @@ useEventListener("keydown", slash);
             </tr>
           </thead>
           <tbody>
-            <template v-for="r in shown" :key="r.line.path ?? r.name">
+            <template v-for="{ r, before, match, after } in shown" :key="r.line.path ?? r.name">
               <tr :aria-expanded="st.open === r.name" @click="toggle(r, $event)">
                 <td class="sk-nm">
                   <button
@@ -337,8 +341,10 @@ useEventListener("keydown", slash);
                     {{ r.name }}
                   </button>
                   <span v-if="!r.tokens" class="chip">not loaded</span>
-                  <!-- hit() escapes the description before it marks the match. -->
-                  <span v-if="r.description" class="sk-what" v-html="hit(r)" />
+                  <span v-if="r.description" class="sk-what"
+                    >{{ before }}<span v-if="match" class="sk-hit">{{ match }}</span
+                    >{{ after }}</span
+                  >
                 </td>
                 <td class="muted sk-wide">{{ groupName(r.group) }}</td>
                 <template v-if="counted">
