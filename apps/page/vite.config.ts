@@ -1,8 +1,73 @@
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, type Plugin } from "vite-plus";
 
 const UI_SDK_LAYER = "@layer ui-sdk{";
+const VIRTUAL_WHOHOSTS_ADAPTERS = "\0loadsheet:whohosts-adapters";
+
+/**
+ * In the static browser bundle, `@loadsheet/core`'s `unreadUsageStores` only reads each host
+ * adapter's `{ host: { id, name }, paths("/").stateDb }` metadata — never the 44 KB of Node SQLite
+ * queries in `whohosts/adapters`. Resolve the real `whohosts/adapters` at build time and emit only
+ * that metadata so browser bundles stay small while keeping host definitions in `whohosts`.
+ */
+function browserWhohostsMetadata(): Plugin {
+  let codePromise: Promise<string> | undefined;
+  const loadMetadata = () =>
+    (codePromise ??= (async () => {
+      const req = createRequire(new URL("../../packages/core/package.json", import.meta.url));
+      const modUrl = pathToFileURL(req.resolve("whohosts/adapters")).href;
+      const mod: unknown = await import(modUrl);
+      const rawAdapters =
+        typeof mod === "object" && mod !== null && "adapters" in mod && Array.isArray(mod.adapters)
+          ? mod.adapters
+          : [];
+      const entries: { host: { id: string; name: string }; sessions: boolean; stateDb?: string }[] =
+        [];
+      for (const adapter of rawAdapters) {
+        if (typeof adapter !== "object" || adapter === null) continue;
+        const host =
+          "host" in adapter && typeof adapter.host === "object" && adapter.host !== null
+            ? adapter.host
+            : undefined;
+        const id = host && "id" in host && typeof host.id === "string" ? host.id : undefined;
+        const name =
+          host && "name" in host && typeof host.name === "string" ? host.name : undefined;
+        if (!id || !name) continue;
+        const hasSessions = "sessions" in adapter && Boolean(adapter.sessions);
+        const pathsFn =
+          "paths" in adapter && typeof adapter.paths === "function" ? adapter.paths : undefined;
+        const resolved: unknown = hasSessions && pathsFn ? pathsFn("/") : undefined;
+        const stateDb =
+          typeof resolved === "object" &&
+          resolved !== null &&
+          "stateDb" in resolved &&
+          typeof resolved.stateDb === "string"
+            ? resolved.stateDb
+            : undefined;
+        entries.push({ host: { id, name }, sessions: hasSessions, stateDb });
+      }
+      return `export const adapters = ${JSON.stringify(entries)}.map((e) => ({
+  host: e.host,
+  sessions: e.sessions ? true : undefined,
+  paths: () => ({ stateDb: e.stateDb }),
+}));\n`;
+    })());
+
+  return {
+    name: "loadsheet:browser-whohosts-metadata",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "whohosts/adapters") return VIRTUAL_WHOHOSTS_ADAPTERS;
+      return null;
+    },
+    async load(id) {
+      if (id === VIRTUAL_WHOHOSTS_ADAPTERS) return loadMetadata();
+      return null;
+    },
+  };
+}
 
 /** Splits CSS inside a block into top-level rules and at-rules without breaking strings or nesting. */
 function splitCssBlocks(src: string): string[] {
@@ -68,6 +133,58 @@ function splitSelectors(prelude: string): string[] {
   return out;
 }
 
+/** Filters unused `[data-slot="..."]` branches inside `:is(...)` / `:where(...)` pseudo-lists. */
+function prunePseudoLists(selector: string, keepSlot: (slot: string) => boolean): string | null {
+  let out = "";
+  let i = 0;
+  while (i < selector.length) {
+    const match = selector.slice(i).match(/^:(?:is|where)\(/);
+    if (!match) {
+      out += selector[i++];
+      continue;
+    }
+    const prefix = match[0];
+    const start = i + prefix.length;
+    let depth = 1;
+    let quote = "";
+    let j = start;
+    for (; j < selector.length; j++) {
+      const ch = selector[j];
+      if (quote) {
+        if (ch === "\\") j++;
+        else if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) {
+      out += selector.slice(i);
+      break;
+    }
+    const inner = selector.slice(start, j);
+    const parts = splitSelectors(inner);
+    const keptParts: string[] = [];
+    for (const part of parts) {
+      const pruned = prunePseudoLists(part, keepSlot);
+      if (pruned === null) continue;
+      const slots = [...pruned.matchAll(/\[data-slot=["']?([a-z0-9-]+)["']?\]/g)];
+      if (!slots.length || slots.some((m) => keepSlot(m[1]))) keptParts.push(pruned);
+    }
+    if (!keptParts.length) return null;
+    out += `${prefix}${keptParts.join(",")})`;
+    i = j + 1;
+  }
+  return out;
+}
+
 /**
  * Drops rules inside `@layer ui-sdk` whose `[data-slot="..."]` never appears in the bundled page.
  * Keeps every `@ui-sdk/vue/*` family imported in the module graph (plus its `-*` parts), every
@@ -117,10 +234,13 @@ function pruneUiSdkLayer(css: string, keepSlot: (slot: string) => boolean): stri
       const kept = splitCssBlocks(body).map(pruneBlock).filter(Boolean).join("");
       return kept ? `${prelude}{${kept}}` : "";
     }
-    const kept = splitSelectors(prelude).filter((selector) => {
-      const slots = [...selector.matchAll(/\[data-slot=["']?([a-z0-9-]+)["']?\]/g)];
-      return !slots.length || slots.some((match) => keepSlot(match[1]));
-    });
+    const kept: string[] = [];
+    for (const selector of splitSelectors(prelude)) {
+      const pruned = prunePseudoLists(selector, keepSlot);
+      if (pruned === null) continue;
+      const slots = [...pruned.matchAll(/\[data-slot=["']?([a-z0-9-]+)["']?\]/g)];
+      if (!slots.length || slots.some((match) => keepSlot(match[1]))) kept.push(pruned);
+    }
     return kept.length ? `${kept.join(",")}{${body}}` : "";
   };
 
@@ -151,8 +271,6 @@ function singleFile(): Plugin {
       for (const file of Object.values(bundle)) {
         if (file.type !== "chunk") continue;
         for (const match of file.code.matchAll(/"data-slot":\s*["'`]([a-z0-9-]+)["'`]/g))
-          exactSlots.add(match[1]);
-        for (const match of file.code.matchAll(/\[data-slot\^?=["'`]?([a-z0-9-]+)["'`]?\]/g))
           exactSlots.add(match[1]);
       }
       const keepSlot = (slot: string) => {
@@ -188,13 +306,16 @@ function singleFile(): Plugin {
 export default defineConfig({
   // Relative paths, so the page works from whatever folder `loadsheet build` copies it into.
   base: "./",
-  plugins: [vue(), singleFile()],
+  plugins: [browserWhohostsMetadata(), vue(), singleFile()],
   resolve: {
     dedupe: ["vue", "vue-router"],
     // Read the contract from source so the app needs no package build.
     alias: {
       "@loadsheet/schema": fileURLToPath(
         new URL("../../packages/schema/src/index.ts", import.meta.url),
+      ),
+      "@loadsheet/core/setup": fileURLToPath(
+        new URL("../../packages/core/src/setup.ts", import.meta.url),
       ),
       "@loadsheet/core": fileURLToPath(
         new URL("../../packages/core/src/index.ts", import.meta.url),

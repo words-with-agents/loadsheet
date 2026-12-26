@@ -6,7 +6,7 @@ import SiteTop from "../components/SiteTop.vue";
 import SkillBlocks from "../components/SkillBlocks.vue";
 import SkillFiles from "../components/SkillFiles.vue";
 import StateBox from "../components/StateBox.vue";
-import { fmt, packRoute, routeSlug } from "../lib/report";
+import { fmt, packRoute, routeSlug } from "../lib/format";
 import {
   BODY_NOTE,
   BUDGET,

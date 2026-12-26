@@ -1,9 +1,16 @@
-import { toast } from "@ui-sdk/vue/toast";
 import { useClipboard, useTimeoutFn } from "@vueuse/core";
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
+
+/** Flips on the first toast so Overlays can keep `@ui-sdk/vue/toast` off the initial bundle. */
+export const toastsActive = ref(false);
+let toastModule: Promise<typeof import("@ui-sdk/vue/toast")> | undefined;
+export const loadToast = () => (toastModule ??= import("@ui-sdk/vue/toast"));
 
 /** Copy confirmations are short, so their toast is too. */
-export const say = (text: string) => toast(text, { duration: 1800 });
+export const say = (text: string) => {
+  toastsActive.value = true;
+  void loadToast().then(({ toast }) => toast(text, { duration: 1800 }));
+};
 /** The key of whatever was copied last, for 1.5s, so its button can show a check. */
 export const copied = reactive({ key: "" });
 // One clipboard and one timer for the whole page: every copy button shares `copied`.

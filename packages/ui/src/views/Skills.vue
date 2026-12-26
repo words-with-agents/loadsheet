@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import SiteTop from "../components/SiteTop.vue";
-import { fmt } from "../lib/report";
+import { fmt } from "../lib/format";
 import { compareBy, useSort } from "../lib/table";
 import {
   BODY_NOTE,

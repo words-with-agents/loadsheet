@@ -18,6 +18,7 @@
   "exports": {
     ".": "./dist/index.mjs",
     "./doctor": "./dist/doctor.mjs",
+    "./setup": "./dist/setup.mjs",
     "./package.json": "./package.json"
   },
   "publishConfig": {

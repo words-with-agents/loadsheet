@@ -5,7 +5,7 @@ import HelpTip from "../components/HelpTip.vue";
 import SiteTop from "../components/SiteTop.vue";
 import SkillBlocks from "../components/SkillBlocks.vue";
 import StateBox from "../components/StateBox.vue";
-import { fmt } from "../lib/report";
+import { fmt } from "../lib/format";
 import {
   BODY_NOTE,
   BUDGET,

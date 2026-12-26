@@ -1,4 +1,4 @@
-import { setupBudget } from "@loadsheet/core";
+import { setupBudget } from "@loadsheet/core/setup";
 
 /**
   The skill packs loadsheet.dev reviews: each measured at a pinned commit by `apps/site/scripts/skill-packs.ts`, with

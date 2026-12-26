@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@loadsheet/ui": "workspace:*",
-    "@vueuse/core": "catalog:",
     "vue": "^3.5.46",
     "vue-router": "^5.5.1"
   },

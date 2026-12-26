@@ -12,6 +12,7 @@
     "types": ["vite-plus/client"],
     "paths": {
       "@loadsheet/schema": ["../schema/src/index.ts"],
+      "@loadsheet/core/setup": ["../core/src/setup.ts"],
       "@loadsheet/core": ["../core/src/index.ts"]
     },
     "allowImportingTsExtensions": true

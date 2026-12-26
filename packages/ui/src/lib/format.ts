@@ -1,0 +1,55 @@
+/** What follows the last `/`: a path's file name, a slug's last folder, a project's repository. */
+export const lastSegment = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** `github.com/owner/repo`, `owner/repo` or `github.com/owner/repo/tree/main/dir` → `owner/repo[/dir]`. */
+export function packSlug(input: string): string | undefined {
+  const m = input
+    .trim()
+    .replace(/^https?:\/\//, "")
+    .replace(/^github\.com\//, "")
+    .match(/^([\w.-]+)\/([\w.-]+)(?:\/tree\/[^/]+((?:\/[\w.-]+)+))?/);
+  return m ? `${m[1]}/${m[2]!.replace(/\.git$/, "")}${m[3] ?? ""}` : undefined;
+}
+
+/** The pack page for `owner/repo[/dir]`, by route name, one `slug` segment per folder. */
+export const packRoute = (slug: string) => ({ name: "pack", params: { slug: slug.split("/") } });
+
+/** `owner/repo[/dir]` back from a route's `slug` param, the inverse of {@link packRoute}. */
+export const routeSlug = (param: string | string[] | undefined) =>
+  [param ?? []].flat().filter(Boolean).join("/");
+
+const HARNESS = new Map<string, string>([
+  ["claude-code", "Claude Code"],
+  ["codex", "Codex"],
+  ["opencode", "OpenCode"],
+  ["cursor", "Cursor"],
+  ["gemini", "Gemini CLI"],
+  ["grok", "Grok"],
+  ["copilot", "Copilot CLI"],
+  ["copilot-chat", "Copilot Chat"],
+  ["antigravity", "Antigravity"],
+  ["kiro", "Kiro"],
+  ["pi", "Pi"],
+  ["windsurf", "Windsurf"],
+]);
+export const harnessName = (h: string) => HARNESS.get(h) ?? h;
+
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const day = (d: string) => {
+  const [, m, dd] = d.split("-");
+  return `${Number(dd)} ${MON[Number(m) - 1]}`;
+};
+
+export const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+
+export const K = (n: number) =>
+  n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(Math.round(n));
+
+export const plural = (n: number, one: string, many = `${one}s`) =>
+  `${fmt(n)} ${n === 1 ? one : many}`;
+
+export const itemName = (id: string) =>
+  id.replace(/^(skill|mcp|subagent|instructions|memory):/, "");
+
+/** Each loaded thing is a block in the colour of its kind. */
+export type Kind = "mcp" | "instr" | "skill" | "agent";

@@ -2,7 +2,7 @@
 import { useResizeObserver } from "@vueuse/core";
 import { computed, onMounted, ref } from "vue";
 import { esc, hideTip, showTip } from "../lib/ui";
-import { fmt, type Kind } from "../lib/report";
+import { fmt, type Kind } from "../lib/format";
 import { squarify, type Rect } from "../lib/squarify";
 
 export interface Block {

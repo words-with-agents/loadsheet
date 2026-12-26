@@ -21,11 +21,6 @@
     {
       "ruleId": "typescript/boundaries/no-inherited-key-lookup",
       "file": "src/lib/report.ts",
-      "fingerprint": "505e12ff4229181bcbd32568edd03d35173d854a9f6b6c9cd91c35ab2cab20a7"
-    },
-    {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "src/lib/report.ts",
       "fingerprint": "6e01aa66a27ff015e5c19bb8c92e675f303aa17bec03f31714522131c91120d5"
     },
     {
@@ -205,11 +200,6 @@
     },
     {
       "ruleId": "vite/imports/no-barrel-files",
-      "file": "src/lib/skills.ts",
-      "fingerprint": "a37aafa8cce0cf5975549aa82ff682a77bbef690c7cd1f42f45345fdef8a30e6"
-    },
-    {
-      "ruleId": "vite/imports/no-barrel-files",
       "file": "src/lib/usage.ts",
       "fingerprint": "b0056182f8be4afd03783b0cb83bd08bc21717b106937a8d834d884de38bbd15"
     },
@@ -227,11 +217,6 @@
       "ruleId": "vite/imports/no-barrel-files",
       "file": "src/views/Usage.vue",
       "fingerprint": "0e72ac9eac974cc4298278e71a5e04e47facd35ddaaebfb7a4a6725474d3bbad"
-    },
-    {
-      "ruleId": "vue/security/restrict-v-html",
-      "file": "src/components/Overlays.vue",
-      "fingerprint": "1bbd64b854e24969781fbbb9f35975a7cb3f831995d0df18e0285f7d8a5ff477"
     },
     {
       "ruleId": "vue/style/prefer-props-destructure-defaults",
@@ -292,11 +277,6 @@
       "ruleId": "vue/template/prefer-same-name-prop-shorthand",
       "file": "src/views/Activity.vue",
       "fingerprint": "e73ea56ee5b092bb92a13b880e1a00db581041179383d92c85d051b635435a7b"
-    },
-    {
-      "ruleId": "vue/template/prefer-same-name-prop-shorthand",
-      "file": "src/views/Landing.vue",
-      "fingerprint": "f5a7b833b74bdc10b528d0294f58dc2036398b4846107698c892e194dafe6a7b"
     },
     {
       "ruleId": "vue/template/prefer-same-name-prop-shorthand",

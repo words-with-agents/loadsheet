@@ -113,25 +113,41 @@ export const pullRange = (usage: Usage | undefined): string | undefined => {
  * name: neither a host's usage cache nor Codex's state database records compactions, and
  * Codex's state database gives session metadata but no attributable token usage.
  */
-const hosts = adapters.flatMap((adapter) => {
-  const stateDb = adapter.sessions ? adapter.paths("/").stateDb : undefined;
-  return stateDb === undefined
-    ? []
-    : [{ host: adapter.host, store: stateDb.slice(stateDb.lastIndexOf("/") + 1) }];
-});
-const hostNames = hosts.map(({ host }) => host.name).join(", ");
+interface HostStore {
+  readonly host: (typeof adapters)[number]["host"];
+  readonly store: string;
+}
 
-const BACKFILL_WORDS: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(hosts.map(({ host, store }) => [store, `${host.name}, no compactions`])),
-  "codex-state": `${hostNames} or state db, no compactions; state-only sessions have no token counts`,
+let cachedHostStores: HostStore[] | undefined;
+const hostStores = (): readonly HostStore[] =>
+  (cachedHostStores ??= adapters.flatMap((adapter) => {
+    const stateDb = adapter.sessions ? adapter.paths("/").stateDb : undefined;
+    return stateDb === undefined
+      ? []
+      : [{ host: adapter.host, store: stateDb.slice(stateDb.lastIndexOf("/") + 1) }];
+  }));
+
+let cachedBackfillWords: Readonly<Record<string, string>> | undefined;
+const backfillWords = (): Readonly<Record<string, string>> => {
+  if (!cachedBackfillWords) {
+    const hosts = hostStores();
+    const hostNames = hosts.map(({ host }) => host.name).join(", ");
+    cachedBackfillWords = {
+      ...Object.fromEntries(
+        hosts.map(({ host, store }) => [store, `${host.name}, no compactions`]),
+      ),
+      "codex-state": `${hostNames} or state db, no compactions; state-only sessions have no token counts`,
+    };
+  }
+  return cachedBackfillWords;
 };
 
 /** Where a harness's older days came from and what they lack, in one clause; empty without any. */
 const backfillClause = (backfill: readonly Backfill[]): string => {
   const stores = [...new Set(backfill.map((each) => each.store))].sort();
-  return stores.length
-    ? `older days: ${stores.map((store) => BACKFILL_WORDS[store] ?? store).join("; ")}`
-    : "";
+  if (!stores.length) return "";
+  const words = backfillWords();
+  return `older days: ${stores.map((store) => words[store] ?? store).join("; ")}`;
 };
 
 const projectName = (project: string) => (isRepository(project) ? project : NO_REPOSITORY);
@@ -409,7 +425,7 @@ export const unreadUsageStores = (report: Report): string[] => {
   const unread = report.coverage.flatMap((row) =>
     (row.unread ?? []).filter((store) => {
       // A host's database is unread on its own row and on each harness it backfills.
-      const host = hosts.find((each) => each.store === store);
+      const host = hostStores().find((each) => each.store === store);
       const vias = host
         ? [host.host.id]
         : store === "paseo-agents"
