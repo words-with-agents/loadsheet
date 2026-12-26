@@ -2,10 +2,15 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { packReport } from "@loadsheet/core";
-import { claudeCode, harnesses } from "@loadsheet/harnesses";
+import { builtinInventories, claudeCode } from "@loadsheet/harnesses/pack";
 import type { Files, Harness } from "@loadsheet/kit";
-import { ArchiveFolderNotFoundError, ArchiveTooLargeError, githubFiles } from "@loadsheet/kit/node";
-import { defaultConfig, type Report, type ResolvedConfig } from "@loadsheet/schema";
+import {
+  ArchiveFolderNotFoundError,
+  ArchiveTooLargeError,
+  githubFiles,
+} from "@loadsheet/kit/github";
+import type { Report, ResolvedConfig } from "@loadsheet/schema";
+import { defaultConfig } from "@loadsheet/schema/defaults";
 import { isDiagnostic, resolveSource, type SkillInfo, type SkillSource } from "skills";
 import pkg from "../package.json" with { type: "json" };
 
@@ -194,8 +199,6 @@ const discoveryFiles = new Set([
   "skills.sh.json",
   "skills-lock.json",
 ]);
-
-const builtinInventories = new Set(harnesses.map((item) => item.inventory));
 
 // The built-in harnesses and `skills` discovery only ever read these files' text.
 const isPackFile = (path: string) =>

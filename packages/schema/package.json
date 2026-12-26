@@ -18,6 +18,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./dist/index.mjs",
+    "./defaults": "./dist/defaults.mjs",
     "./report.v1.json": "./schema/report.v1.json",
     "./scan.v1.json": "./schema/scan.v1.json",
     "./config.v1.json": "./schema/config.v1.json",

@@ -1,5 +1,6 @@
 // `loadsheet build`, `loadsheet --ui` and `loadsheet wrapped`: the Report the default command prints, put
 // into the web UI's page, written to a folder or served from memory on 127.0.0.1.
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -258,23 +259,34 @@ const serve = (
   port: number,
   hash = "",
 ) => {
+  const page = Buffer.from(html);
+  const etag = `"${createHash("sha256").update(page).digest("hex")}"`;
   // Only these paths are served, so no request reaches a file outside the UI's folder.
   const files = new Map<string, Buffer>(
     distFiles(web).map((file) => [
       file,
-      file === "index.html" ? Buffer.from(html) : readFileSync(join(web, file)),
+      file === "index.html" ? page : readFileSync(join(web, file)),
     ]),
   );
   // The port it listens on, once it does: no request comes before.
   let bound = port;
   const server = createServer(async (request, response) => {
     const send = (status: number, body: string | Buffer, type = "text/plain; charset=utf-8") => {
-      response.writeHead(status, {
+      const report = body === page;
+      const matches =
+        report &&
+        request.headers["if-none-match"]?.split(",").some((value) => {
+          const tag = value.trim();
+          return tag === "*" || tag === etag || tag === `W/${etag}`;
+        });
+      response.writeHead(matches ? 304 : status, {
         "content-type": type,
-        "cache-control": "no-store",
+        ...(report
+          ? { etag, "cache-control": "private, no-cache" }
+          : { "cache-control": "no-store" }),
         "x-content-type-options": "nosniff",
       });
-      response.end(request.method === "HEAD" ? undefined : body);
+      response.end(matches || request.method === "HEAD" ? undefined : body);
     };
     // A page on another site that resolves its name to 127.0.0.1 sends its own Host. One Host only:
     // of two, `headers.host` holds the first and a proxy may route on the second.

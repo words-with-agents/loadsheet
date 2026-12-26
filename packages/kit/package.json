@@ -14,8 +14,10 @@
     "dist"
   ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./dist/index.mjs",
+    "./github": "./dist/github.mjs",
     "./node": "./dist/node.mjs",
     "./messages": "./dist/messages.mjs",
     "./package.json": "./package.json"

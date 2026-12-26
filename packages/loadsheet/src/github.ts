@@ -388,6 +388,8 @@ export const refreshPulls = async (
     }
   };
 
+  // Keep a repository's pulls together across batch boundaries so fewer queries look it up.
+  wanted.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
   let pending: Request[] = wanted;
   // Pool the next page across the whole round, keeping each pull's original reading time.
   while (pending.length && !stopped) {
