@@ -54,17 +54,31 @@ const claudeConfigDir = (path: string) => CONFIG_DIR.exec(path)?.[1] ?? "~/.clau
 export const claudeSettingsPath = ({ path }: Pick<Item, "path">) =>
   `${claudeConfigDir(path)}/settings.json`;
 
+const userSettingsCache = new WeakMap<RuleSheet["itemsOn"], Map<string, string>>();
+
 /**
  * Claude Code's user settings file on a machine: in the config directory one of its user or plugin
  * Items is under, else `~/.claude`. A project's Item names the project's directory, so it is skipped.
  */
 const userSettingsPath = (sheet: RuleSheet, machine: string) => {
+  let byMachine = userSettingsCache.get(sheet.itemsOn);
+  if (!byMachine) {
+    byMachine = new Map();
+    userSettingsCache.set(sheet.itemsOn, byMachine);
+  }
+  const cached = byMachine.get(machine);
+  if (cached !== undefined) return cached;
+  let result = "~/.claude/settings.json";
   for (const item of sheet.itemsOn(machine)) {
     if (item.scope === "project") continue;
     const dir = CONFIG_DIR.exec(item.path)?.[1];
-    if (dir !== undefined) return `${dir}/settings.json`;
+    if (dir !== undefined) {
+      result = `${dir}/settings.json`;
+      break;
+    }
   }
-  return "~/.claude/settings.json";
+  byMachine.set(machine, result);
+  return result;
 };
 
 /**
@@ -74,17 +88,31 @@ const userSettingsPath = (sheet: RuleSheet, machine: string) => {
 const CODEX_HOME =
   /^(.*?)\/(?:skills\/|plugins\/cache\/|AGENTS(?:\.override)?\.md$|config\.toml$)/u;
 
+const codexConfigCache = new WeakMap<RuleSheet["itemsOn"], Map<string, string>>();
+
 /**
  * Codex's config.toml on a machine: in the home one of its user or plugin Items is in, since
  * `CODEX_HOME` moves it, else `~/.codex`.
  */
 const codexConfigPath = (sheet: RuleSheet, machine: string) => {
+  let byMachine = codexConfigCache.get(sheet.itemsOn);
+  if (!byMachine) {
+    byMachine = new Map();
+    codexConfigCache.set(sheet.itemsOn, byMachine);
+  }
+  const cached = byMachine.get(machine);
+  if (cached !== undefined) return cached;
+  let result = "~/.codex/config.toml";
   for (const item of sheet.itemsOn(machine)) {
     if (item.scope === "project") continue;
     const dir = CODEX_HOME.exec(item.path)?.[1];
-    if (dir !== undefined && !dir.endsWith("/.agents")) return `${dir}/config.toml`;
+    if (dir !== undefined && !dir.endsWith("/.agents")) {
+      result = `${dir}/config.toml`;
+      break;
+    }
   }
-  return "~/.codex/config.toml";
+  byMachine.set(machine, result);
+  return result;
 };
 
 const HARNESSES: Record<string, HarnessFixes> = {
@@ -522,6 +550,11 @@ export const bareEntry = (name: string) => `- ${name}\n`.length;
  */
 const LISTED_DESCRIPTION_MAX = 1536;
 
+const listingBudgetCache = new WeakMap<
+  Unfiltered,
+  WeakMap<RuleSheet["itemsOn"], Map<string, number | undefined>>
+>();
+
 /**
  * The characters one machine's Claude Code listing needs for every description: the full entry of
  * every skill its sessions listed in the window, ignored ones included since they still take room,
@@ -533,16 +566,37 @@ const LISTED_DESCRIPTION_MAX = 1536;
  * Undefined when no session listed a skill bare, so the budget already fits.
  */
 const listingBudget = (sheet: RuleSheet, machine: string, unfiltered: Unfiltered) => {
+  let byItemsOn = listingBudgetCache.get(unfiltered);
+  if (!byItemsOn) {
+    byItemsOn = new WeakMap();
+    listingBudgetCache.set(unfiltered, byItemsOn);
+  }
+  let byKey = byItemsOn.get(sheet.itemsOn);
+  if (!byKey) {
+    byKey = new Map();
+    byItemsOn.set(sheet.itemsOn, byKey);
+  }
+  const cacheKey = `${sheet.harness}\0${machine}`;
+  if (byKey.has(cacheKey)) return byKey.get(cacheKey);
+
   const listed = new Map<string, { sessions: number; bare: number; chars: number }>();
+  let hasBare = false;
   for (const cell of unfiltered.cells(machine)) {
     if (cell.harness !== sheet.harness || !cell.item.startsWith("skill:")) continue;
-    const known = listed.get(cell.item) ?? { sessions: 0, bare: 0, chars: 0 };
+    if (cell.bare > 0) hasBare = true;
+    let known = listed.get(cell.item);
+    if (!known) {
+      known = { sessions: 0, bare: 0, chars: 0 };
+      listed.set(cell.item, known);
+    }
     known.sessions += cell.sessions;
     known.bare += cell.bare;
     known.chars += cell.chars;
-    listed.set(cell.item, known);
   }
-  if (![...listed.values()].some(({ bare }) => bare > 0)) return undefined;
+  if (!hasBare) {
+    byKey.set(cacheKey, undefined);
+    return undefined;
+  }
   const installed = new Map<string, number>();
   for (const item of sheet.itemsOn(machine)) {
     installed.set(item.id, Math.max(installed.get(item.id) ?? 0, item.chars.listed));
@@ -560,7 +614,9 @@ const listingBudget = (sheet: RuleSheet, machine: string, unfiltered: Unfiltered
       total += bareEntry(id.slice("skill:".length)) + ": ".length + LISTED_DESCRIPTION_MAX;
     }
   }
-  return Math.ceil((total * 11) / 10);
+  const budget = Math.ceil((total * 11) / 10);
+  byKey.set(cacheKey, budget);
+  return budget;
 };
 
 /**
