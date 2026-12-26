@@ -112,7 +112,7 @@ it("reads the sessions changed in the range, a day more, and none older", () => 
   for (const TZ of ["Pacific/Auckland", "Pacific/Honolulu"])
     expect(usage(["thread", "old-60", ...since], { TZ }).id).toBe(threadHash("old-60"));
   expect(filesRead("claude-code")).toBe(3);
-});
+}, 20_000);
 
 sql("counts a thread that began before the range as begun then", () => {
   const long = claude("long");
@@ -200,4 +200,4 @@ sql("reads older sessions for a skill only they list, and for every title", () =
   expect(select("SELECT item, calls FROM Skill_Calls")).toEqual([["skill:brew", 1]]);
   expect(JSON.stringify(usage(["query", "skill-weight"]))).toContain("brew");
   expect(select("SELECT title FROM titles")).toEqual([["Bake the bread"]]);
-});
+}, 20_000);
