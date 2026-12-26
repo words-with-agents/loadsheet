@@ -156,4 +156,35 @@ describe("mountCells", () => {
     expect(a.parent.querySelector("svg")).toBeNull();
     expect(b.parent.querySelector("svg")).toBe(b.cells.svg);
   });
+
+  it("skips shape path redraws on swell frames when no cell radius changes", () => {
+    const { cells } = mount("grown");
+    const paths = [...cells.svg.querySelectorAll("path.shape")];
+    const circles = [...cells.svg.querySelectorAll("circle")];
+    let pathDWrites = 0;
+    let circleRWrites = 0;
+    for (const el of paths) {
+      const orig = el.setAttribute.bind(el);
+      vi.spyOn(el, "setAttribute").mockImplementation((name, value) => {
+        if (name === "d") pathDWrites++;
+        orig(name, value);
+      });
+    }
+    for (const el of circles) {
+      const orig = el.setAttribute.bind(el);
+      vi.spyOn(el, "setAttribute").mockImplementation((name, value) => {
+        if (name === "r") circleRWrites++;
+        orig(name, value);
+      });
+    }
+    cells.swell(true, 400);
+    settle();
+    expect(pathDWrites).toBe(0);
+    expect(circleRWrites).toBeGreaterThan(0);
+
+    cells.size(0, false);
+    settle();
+    expect(pathDWrites).toBeGreaterThan(0);
+    cells.destroy();
+  });
 });

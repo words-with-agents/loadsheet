@@ -13,19 +13,35 @@ async function pipe(
   );
 }
 
+const B64_CHUNK = 0x8000;
+
+/** @internal */
+export function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += B64_CHUNK) {
+    bin += Reflect.apply(String.fromCharCode, null, bytes.subarray(i, i + B64_CHUNK));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** @internal */
+export function fromBase64Url(code: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 export async function shareCode(r: Report) {
   const z = await pipe(
     new TextEncoder().encode(JSON.stringify(shareableReport(r))),
     new CompressionStream("deflate-raw"),
   );
-  let bin = "";
-  for (const b of z) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return toBase64Url(z);
 }
 
 export async function fromShareCode(code: string) {
-  const bin = atob(code.replace(/-/g, "+").replace(/_/g, "/"));
-  const z = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const z = fromBase64Url(code);
   return parseReport(
     JSON.parse(new TextDecoder().decode(await pipe(z, new DecompressionStream("deflate-raw")))),
   );

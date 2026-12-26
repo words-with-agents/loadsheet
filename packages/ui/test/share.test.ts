@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import example from "../../../examples/report.example.json";
 import scanExample from "../../../examples/scan.example.json";
 import { coverage, shareLink } from "../src/lib/report";
-import { fromShareCode, shareCode } from "../src/lib/share";
+import { fromBase64Url, fromShareCode, shareCode, toBase64Url } from "../src/lib/share";
 
 describe("a shared link", () => {
   const report = parseReport(example);
@@ -181,5 +181,22 @@ describe("shareLink", () => {
     expect((await fromShareCode(code)).sheet.flatMap((s) => s.lines)).toHaveLength(
       report.sheet.flatMap((s) => s.lines).length,
     );
+  });
+});
+
+describe("base64url helpers", () => {
+  it("round-trips empty, short, chunk-crossing, large, and non-ASCII payloads", () => {
+    const sizes = [0, 1, 2, 3, 5 * 1024, 50 * 1024, 250 * 1024];
+    for (const size of sizes) {
+      const bytes = new Uint8Array(size);
+      for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 17) & 255;
+      const encoded = toBase64Url(bytes);
+      expect(encoded).not.toMatch(/[+/=]/);
+      const decoded = fromBase64Url(encoded);
+      expect(decoded).toEqual(bytes);
+    }
+    const text = "loadsheet — café 日本語 🚀 " + "é".repeat(4000);
+    const utf8 = new TextEncoder().encode(text);
+    expect(new TextDecoder().decode(fromBase64Url(toBase64Url(utf8)))).toBe(text);
   });
 });

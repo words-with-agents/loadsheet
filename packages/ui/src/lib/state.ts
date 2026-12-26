@@ -1,14 +1,7 @@
 import { parseReport, type Report } from "@loadsheet/schema";
 import { type App, type InjectionKey, type ShallowRef, inject, shallowRef } from "vue";
-import {
-  type Pack,
-  type ShareForm,
-  bundledPacks,
-  exampleReport,
-  lastSegment,
-  packRoute,
-  packSlug,
-} from "./report";
+import { BUNDLED_PACK_SLUGS, getBundledPack, getExampleReport } from "./examples";
+import { type Pack, type ShareForm, lastSegment, packRoute, packSlug } from "./report";
 import { fromShareCode } from "./share";
 
 /**
@@ -48,13 +41,27 @@ export interface LoadsheetOptions {
   shareForm?: ShareForm;
 }
 
+function createPacks(extra?: Record<string, Pack>): Record<string, Pack> {
+  const packs: Record<string, Pack> = {};
+  for (const slug of BUNDLED_PACK_SLUGS) {
+    if (extra && Object.hasOwn(extra, slug)) continue;
+    Object.defineProperty(packs, slug, {
+      enumerable: true,
+      configurable: true,
+      get: () => getBundledPack(slug),
+    });
+  }
+  if (extra) Object.assign(packs, extra);
+  return packs;
+}
+
 export function createLoadsheet(options: LoadsheetOptions): Loadsheet {
   const state: Loadsheet = {
-    report: shallowRef(options.report ?? exampleReport),
+    report: shallowRef(options.report ?? getExampleReport()),
     isExample: shallowRef(!options.report),
     shared: shallowRef(false),
     linkError: shallowRef(),
-    packs: { ...bundledPacks, ...options.packs },
+    packs: createPacks(options.packs),
     shareBase: options.shareBase,
     shareForm: options.shareForm ?? "hash",
     async openFile(file) {

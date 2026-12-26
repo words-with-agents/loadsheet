@@ -112,7 +112,6 @@ for (const { source, title, by, jobs, ref } of PACKS) {
       tokens: l.tokens.value,
       listed: l.chars.listed,
       body: l.chars.body,
-      description: l.description ?? "",
     }))
     .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
   const findings = report.findings.map((f) => ({

@@ -153,6 +153,38 @@ afterEach(() => {
 });
 
 describe("the share dialog's drawing", () => {
+  it("defers canvas drawing and PNG encoding until open, ready, draw, or png", async () => {
+    const first = setup(input, COPY.share, true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(first.ops).toEqual([]);
+    expect(first.blobs).toEqual([]);
+
+    first.modal.open();
+    expect(first.ops.length).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(0);
+    const opsAfterOpen = first.ops.length;
+    first.modal.close();
+    first.modal.open();
+    expect(first.ops.length).toBe(opsAfterOpen);
+    first.modal.destroy();
+
+    const viaPng = setup(input, COPY.share, true);
+    expect(viaPng.ops).toEqual([]);
+    const pending = viaPng.modal.png();
+    expect(viaPng.ops.length).toBeGreaterThan(0);
+    expect(viaPng.blobs).toHaveLength(1);
+    const blob = new Blob(["png"]);
+    viaPng.blobs[0]!(blob);
+    await expect(pending).resolves.toBe(blob);
+    viaPng.modal.destroy();
+
+    const viaDraw = setup(input, COPY.share, true);
+    expect(viaDraw.ops).toEqual([]);
+    viaDraw.modal.draw();
+    expect(viaDraw.ops.length).toBeGreaterThan(0);
+    viaDraw.modal.destroy();
+  });
+
   it("paints every card, with its items on and off, the same way", async () => {
     const hashes: Record<string, string> = {};
     const { modal, ops } = setup();

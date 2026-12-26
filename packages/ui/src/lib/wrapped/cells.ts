@@ -46,6 +46,18 @@ const GAP = 4,
   GOO = 10,
   TAU = 96; // ms; a radius closes 16% of its distance per 60 Hz frame
 
+const ANGLE_COS = /*#__PURE__*/ (() => {
+  const out = new Float64Array(ANGLES);
+  for (let i = 0; i < ANGLES; i++) out[i] = Math.cos((i / ANGLES) * Math.PI * 2);
+  return out;
+})();
+
+const ANGLE_SIN = /*#__PURE__*/ (() => {
+  const out = new Float64Array(ANGLES);
+  for (let i = 0; i < ANGLES; i++) out[i] = Math.sin((i / ANGLES) * Math.PI * 2);
+  return out;
+})();
+
 /** `list[i]`; an index outside the list is a RangeError, not an undefined to trip over later. */
 function at<T>(list: readonly T[], i: number): T {
   const v = list[i];
@@ -53,109 +65,226 @@ function at<T>(list: readonly T[], i: number): T {
   return v;
 }
 
-/** A moving cell of the packing run. */
-interface Body {
-  x: number;
-  y: number;
-  px: number;
-  py: number;
-  vx: number;
-  vy: number;
-  r: number;
-}
-
-/** Two bodies that press on each other, the `hard` one never; `sep` breaks a tie between two on the same spot. */
-interface Pair {
-  a: Body;
-  b: Body;
-  hard: boolean;
-  sep: number;
-}
-
-/** Pulls each body towards the centre, with the speed capped, and moves it. */
-function drift(ns: Body[], gx: number, gy: number) {
-  for (const n of ns) {
-    n.vx += (gx - n.x) * GRAVITY;
-    n.vy += (gy - n.y) * GRAVITY;
-    const v = Math.hypot(n.vx, n.vy);
-    if (v > 14) {
-      n.vx *= 14 / v;
-      n.vy *= 14 / v;
-    }
-    n.px = n.x;
-    n.py = n.y;
-    n.x += n.vx;
-    n.y += n.vy;
-  }
-}
-
-/** Pushes two overlapping bodies apart, the smaller one further. */
-function press({ a, b, hard, sep }: Pair) {
-  let dx = b.x - a.x,
-    dy = b.y - a.y,
-    d = Math.hypot(dx, dy);
-  if (d < 0.01) {
-    dx = 0.01 * sep;
-    dy = 0.01;
-    d = Math.hypot(dx, dy);
-  }
-  const min = (a.r + b.r) * (hard ? 1 : 1 - SQUISH) + GAP;
-  if (d >= min) return;
-  const ov = (min - d) * 0.6,
-    wa = (b.r * b.r) / (a.r * a.r + b.r * b.r + 1e-6);
-  a.x -= (dx / d) * ov * wa;
-  a.y -= (dy / d) * ov * wa;
-  b.x += (dx / d) * ov * (1 - wa);
-  b.y += (dy / d) * ov * (1 - wa);
-}
+const VERLET_MARGIN = 48;
+const VERLET_TRIGGER2 = 12 * 12; // rebuild when any cell moves 12 units from its reference; leaves 24 units of headroom
+const MAX_VEL2 = 14 * 14;
+const STOP_VEL2 = 0.04 * 0.04;
 
 /**
  * Packs one cell per value around the fit box's centre, the first at the middle. Neighbours press into each other a
  * little, except into the `hard` cell, which stays a whole circle so a round block can stand in for it.
  */
 export function layoutCells(values: number[], fit: Box, hard = 0): CellLayout {
-  const raw = values.map((v) => Math.max(v, 0) ** EXP);
-  const R = Math.sqrt(raw.reduce((a, b) => a + b * b, 0) / DENSITY) || 1,
+  const n = values.length;
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  const px = new Float64Array(n);
+  const py = new Float64Array(n);
+  const vx = new Float64Array(n);
+  const vy = new Float64Array(n);
+  const r = new Float64Array(n);
+
+  let sumSq = 0;
+  for (let i = 0; i < n; i++) {
+    const raw = Math.max(values[i]!, 0) ** EXP;
+    r[i] = raw;
+    sumSq += raw * raw;
+  }
+  const R = Math.sqrt(sumSq / DENSITY) || 1,
     k = (Math.min(fit.w, fit.h) / 2 - PAD - 4) / R,
     gx = fit.x + fit.w / 2,
     gy = fit.y + fit.h / 2;
-  const ns: Body[] = raw.map((v, j) => {
+
+  for (let j = 0; j < n; j++) {
     const a = j * 2.39996,
-      d = Math.sqrt(j) * R * k * 0.3,
-      x = gx + Math.cos(a) * d,
-      y = gy + Math.sin(a) * d;
-    return { x, y, px: x, py: y, vx: 0, vy: 0, r: Math.max(MIN_R, v * k) };
-  });
-  const pairs = ns.flatMap((a, i) =>
-    ns.slice(i + 1).map((b, o) => ({
-      a,
-      b,
-      hard: i === hard || i + 1 + o === hard,
-      sep: -(o + 1),
-    })),
-  );
-  for (let step = 0; step < 700; step++) {
-    drift(ns, gx, gy);
-    for (let it = 0; it < 3; it++) pairs.forEach(press);
-    for (const n of ns) {
-      n.vx = (n.x - n.px) * 0.8;
-      n.vy = (n.y - n.py) * 0.8;
-      if (Math.hypot(n.vx, n.vy) < 0.04) n.vx = n.vy = 0;
+      d = Math.sqrt(j) * R * k * 0.3;
+    x[j] = px[j] = gx + Math.cos(a) * d;
+    y[j] = py[j] = gy + Math.sin(a) * d;
+    r[j] = Math.max(MIN_R, r[j]! * k);
+  }
+
+  const numPairs = (n * (n - 1)) / 2;
+  const pA = new Int32Array(numPairs);
+  const pB = new Int32Array(numPairs);
+  const pMin = new Float64Array(numPairs);
+  const pMin2 = new Float64Array(numPairs);
+  const pCut2 = new Float64Array(numPairs);
+  const pWa = new Float64Array(numPairs);
+  const pWb = new Float64Array(numPairs);
+  const pSep = new Float64Array(numPairs);
+  let p = 0;
+  for (let i = 0; i < n; i++) {
+    const ri = r[i]!,
+      ri2 = ri * ri;
+    for (let j = i + 1; j < n; j++) {
+      const rj = r[j]!,
+        rj2 = rj * rj;
+      const isHard = i === hard || j === hard;
+      const min = (ri + rj) * (isHard ? 1 : 1 - SQUISH) + GAP;
+      const cut = min + VERLET_MARGIN;
+      const wa = rj2 / (ri2 + rj2 + 1e-6);
+      pA[p] = i;
+      pB[p] = j;
+      pMin[p] = min;
+      pMin2[p] = min * min * (1 + 1e-12);
+      pCut2[p] = cut * cut;
+      pWa[p] = wa;
+      pWb[p] = 1 - wa;
+      pSep[p] = -(j - i);
+      p++;
     }
   }
+
+  const useVerlet = n > 8;
+  const rx = useVerlet ? new Float64Array(n) : null;
+  const ry = useVerlet ? new Float64Array(n) : null;
+  const aA = useVerlet ? new Int32Array(numPairs) : null;
+  const aB = useVerlet ? new Int32Array(numPairs) : null;
+  const aMin = useVerlet ? new Float64Array(numPairs) : null;
+  const aMin2 = useVerlet ? new Float64Array(numPairs) : null;
+  const aWa = useVerlet ? new Float64Array(numPairs) : null;
+  const aWb = useVerlet ? new Float64Array(numPairs) : null;
+  const aSep = useVerlet ? new Float64Array(numPairs) : null;
+  let activeLen = 0;
+  let listBuilt = false;
+  let prevMaxStep2 = Infinity;
+
+  function rebuildList() {
+    rx!.set(x);
+    ry!.set(y);
+    let len = 0;
+    for (let q = 0; q < numPairs; q++) {
+      const a = pA[q]!,
+        b = pB[q]!;
+      const dx = x[b]! - x[a]!,
+        dy = y[b]! - y[a]!;
+      if (dx * dx + dy * dy < pCut2[q]!) {
+        aA![len] = a;
+        aB![len] = b;
+        aMin![len] = pMin[q]!;
+        aMin2![len] = pMin2[q]!;
+        aWa![len] = pWa[q]!;
+        aWb![len] = pWb[q]!;
+        aSep![len] = pSep[q]!;
+        len++;
+      }
+    }
+    activeLen = len;
+    listBuilt = true;
+  }
+
+  function pressPairs(
+    len: number,
+    ia: Int32Array,
+    ib: Int32Array,
+    mins: Float64Array,
+    mins2: Float64Array,
+    was: Float64Array,
+    wbs: Float64Array,
+    seps: Float64Array,
+    checkPush: boolean,
+  ) {
+    for (let q = 0; q < len; q++) {
+      const a = ia[q]!,
+        b = ib[q]!;
+      let dx = x[b]! - x[a]!,
+        dy = y[b]! - y[a]!;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= mins2[q]! && d2 > 1e-4) continue;
+      let d = Math.hypot(dx, dy);
+      if (d < 0.01) {
+        dx = 0.01 * seps[q]!;
+        dy = 0.01;
+        d = Math.hypot(dx, dy);
+      }
+      if (d >= mins[q]!) continue;
+      const ov = (mins[q]! - d) * 0.6;
+      if (checkPush && ov > 12) listBuilt = false;
+      const fx = (dx / d) * ov,
+        fy = (dy / d) * ov;
+      x[a] = x[a]! - fx * was[q]!;
+      y[a] = y[a]! - fy * was[q]!;
+      x[b] = x[b]! + fx * wbs[q]!;
+      y[b] = y[b]! + fy * wbs[q]!;
+    }
+  }
+
+  for (let step = 0; step < 700; step++) {
+    for (let i = 0; i < n; i++) {
+      let nvx = vx[i]! + (gx - x[i]!) * GRAVITY,
+        nvy = vy[i]! + (gy - y[i]!) * GRAVITY;
+      const v2 = nvx * nvx + nvy * nvy;
+      if (v2 > MAX_VEL2 - 1e-9) {
+        const v = Math.hypot(nvx, nvy);
+        if (v > 14) {
+          nvx *= 14 / v;
+          nvy *= 14 / v;
+        }
+      }
+      vx[i] = nvx;
+      vy[i] = nvy;
+      px[i] = x[i]!;
+      py[i] = y[i]!;
+      x[i] = x[i]! + nvx;
+      y[i] = y[i]! + nvy;
+    }
+    const useActive = useVerlet && prevMaxStep2 <= 64;
+    for (let it = 0; it < 3; it++) {
+      if (useActive) {
+        if (!listBuilt) {
+          rebuildList();
+        } else {
+          for (let i = 0; i < n; i++) {
+            const dx = x[i]! - rx![i]!,
+              dy = y[i]! - ry![i]!;
+            if (dx * dx + dy * dy >= VERLET_TRIGGER2) {
+              rebuildList();
+              break;
+            }
+          }
+        }
+        pressPairs(activeLen, aA!, aB!, aMin!, aMin2!, aWa!, aWb!, aSep!, true);
+      } else {
+        listBuilt = false;
+        pressPairs(numPairs, pA, pB, pMin, pMin2, pWa, pWb, pSep, false);
+      }
+    }
+    let maxStep2 = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = x[i]! - px[i]!,
+        dy = y[i]! - py[i]!;
+      const step2 = dx * dx + dy * dy;
+      if (step2 > maxStep2) maxStep2 = step2;
+      const nvx = dx * 0.8,
+        nvy = dy * 0.8;
+      if (nvx * nvx + nvy * nvy < STOP_VEL2) {
+        vx[i] = 0;
+        vy[i] = 0;
+      } else {
+        vx[i] = nvx;
+        vy[i] = nvy;
+      }
+    }
+    prevMaxStep2 = maxStep2;
+  }
+
   let x0 = Infinity,
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (const n of ns) {
-    x0 = Math.min(x0, n.x - n.r - PAD);
-    x1 = Math.max(x1, n.x + n.r + PAD);
-    y0 = Math.min(y0, n.y - n.r - PAD);
-    y1 = Math.max(y1, n.y + n.r + PAD);
+  for (let i = 0; i < n; i++) {
+    const xi = x[i]!,
+      yi = y[i]!,
+      ri = r[i]!;
+    if (xi - ri - PAD < x0) x0 = xi - ri - PAD;
+    if (xi + ri + PAD > x1) x1 = xi + ri + PAD;
+    if (yi - ri - PAD < y0) y0 = yi - ri - PAD;
+    if (yi + ri + PAD > y1) y1 = yi + ri + PAD;
   }
   const s = Math.min(1, (fit.w - 8) / (x1 - x0), (fit.h - 8) / (y1 - y0));
+  const nodes = Array.from({ length: n }, (_, i) => ({ x: x[i]!, y: y[i]!, r: r[i]! }));
   return {
-    nodes: ns.map(({ x, y, r }) => ({ x, y, r })),
+    nodes,
     cam: {
       s,
       x: fit.x + fit.w / 2 - (s * (x0 + x1)) / 2,
@@ -174,17 +303,17 @@ interface Disc {
 // the cell's circle, cut at the power bisector with each neighbour less half the gap, smoothed twice
 function shapeOf(n: Disc, near: Disc[]) {
   const cut = Array.from({ length: ANGLES }, (_, i) => {
-    const th = (i / ANGLES) * Math.PI * 2,
-      ux = Math.cos(th),
-      uy = Math.sin(th);
+    const ux = ANGLE_COS[i]!,
+      uy = ANGLE_SIN[i]!;
     let best = n.r;
     for (const m of near) {
       const dx = m.x - n.x,
         dy = m.y - n.y,
         ud = ux * dx + uy * dy;
       if (ud <= 0) continue;
-      const dd = Math.hypot(dx, dy),
-        s = (dd * dd + n.r * n.r - m.r * m.r) / (2 * dd) - GAP / 2;
+      const d2 = dx * dx + dy * dy,
+        dd = Math.sqrt(d2),
+        s = (d2 + n.r * n.r - m.r * m.r) / (2 * dd) - GAP / 2;
       best = Math.min(best, (s * dd) / ud);
     }
     return Math.max(0, best);
@@ -197,10 +326,7 @@ function shapeOf(n: Disc, near: Disc[]) {
       return Math.min(s / (2 * SMOOTH + 1), n.r);
     });
   const reach = blur(blur(cut));
-  const pts = reach.map((v, i): Pt => {
-    const th = (i / ANGLES) * Math.PI * 2;
-    return [n.x + Math.cos(th) * v, n.y + Math.sin(th) * v];
-  });
+  const pts = reach.map((v, i): Pt => [n.x + ANGLE_COS[i]! * v, n.y + ANGLE_SIN[i]! * v]);
   return { pts, rm: reach.reduce((a, b) => a + b, 0) / ANGLES };
 }
 
@@ -414,42 +540,48 @@ function placeLabel(n: CellNode, art: Art, pts: Pt[], rm: number) {
   }
 }
 
-/** Sets every cell's membrane radii, then redraws the shape and label of each one that is visible. */
-function render(nodes: CellNode[], flood: number) {
-  const live = nodes.filter((n) => n.r > 0.3);
+/** Sets every cell's membrane radii, then redraws shapes and labels only when radii changed. */
+function render(nodes: CellNode[], flood: number, shapesDirty: boolean) {
   for (const n of nodes) {
     const vis = n.r > 0.3,
       grow = Math.min(1, n.r / 14);
     n.rim.setAttribute("r", ((vis ? n.r + PAD * grow : 0) + flood).toFixed(2));
     n.mem.setAttribute("r", ((vis ? Math.max(0, n.r + (PAD - RIM) * grow) : 0) + flood).toFixed(2));
+  }
+  if (!shapesDirty) return;
+  const live = nodes.filter((n) => n.r > 0.3);
+  for (const n of nodes) {
     const { art } = n;
     if (!art) continue;
-    if (!vis) {
+    if (n.r <= 0.3) {
       art.shape.setAttribute("d", "");
       n.g.style.opacity = "0";
       continue;
     }
     n.g.style.opacity = "";
-    const near = live.filter(
-      (m) =>
-        m !== n &&
-        Math.abs(m.x - n.x) < n.r + m.r + GAP + 2 &&
-        Math.hypot(m.x - n.x, m.y - n.y) < n.r + m.r + GAP + 2,
-    );
+    const near = live.filter((m) => {
+      if (m === n) return false;
+      const lim = n.r + m.r + GAP + 2;
+      const dx = m.x - n.x,
+        dy = m.y - n.y;
+      return Math.abs(dx) < lim && dx * dx + dy * dy < lim * lim;
+    });
     const { pts, rm } = shapeOf(n, near);
     art.shape.setAttribute("d", pathOf(pts));
     placeLabel(n, art, pts, rm);
   }
 }
 
-/** One animation frame: the radii close in on their targets, and the flood follows the clock. True while anything moves. */
+/** One animation frame: the radii close in on their targets, and the flood follows the clock. */
 function advance(nodes: CellNode[], anim: Anim, now: number) {
   const dt = Math.min(64, now - (anim.last || now)),
     a = 1 - Math.exp(-dt / TAU);
   anim.last = now;
-  let moving = false;
+  let moving = false,
+    radiiChanged = false;
   for (const n of nodes) {
     if (n.r === n.tr) continue;
+    radiiChanged = true;
     n.r += (n.tr - n.r) * a;
     if (Math.abs(n.tr - n.r) < 0.3) n.r = n.tr;
     else moving = true;
@@ -464,7 +596,7 @@ function advance(nodes: CellNode[], anim: Anim, now: number) {
       sw.done?.();
     } else moving = true;
   }
-  return moving;
+  return { moving, radiiChanged };
 }
 
 let mounts = 0;
@@ -507,14 +639,14 @@ export function mountCells(parent: HTMLElement, o: CellsOptions) {
   function tick(now: number) {
     anim.raf = 0;
     if (!svg.isConnected) return;
-    const moving = advance(nodes, anim, now);
-    render(nodes, anim.flood);
+    const { moving, radiiChanged } = advance(nodes, anim, now);
+    render(nodes, anim.flood, radiiChanged);
     if (moving) wake();
   }
   function wake() {
     if (!anim.raf) anim.raf = requestAnimationFrame(tick);
   }
-  render(nodes, anim.flood);
+  render(nodes, anim.flood, true);
   parent.append(svg);
 
   return {
