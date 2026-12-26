@@ -1,11 +1,22 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { parseReport, resolveConfig, type Report } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { openPage, shouldOpen } from "../src/page.ts";
+import { openPage, pruneSnapshots, shouldOpen, writePage } from "../src/page.ts";
 
 const person = { reader: "terminal", format: "text", env: {} };
 
@@ -120,4 +131,97 @@ describe("loadsheet browser launch", () => {
       expect(existsSync(marker)).toBe(false);
     },
   );
+});
+
+describe("writePage and pruneSnapshots", () => {
+  const fixtures = fileURLToPath(new URL("fixtures/", import.meta.url));
+  const sampleReport: Report = {
+    schema: 1,
+    mode: "pack",
+    source: "pack",
+    generatedAt: "2026-12-26T00:00:00.000Z",
+    tool: "loadsheet@test",
+    window: ["2026-11-27", "2026-12-26"],
+    config: resolveConfig(),
+    machines: [],
+    coverage: [],
+    sheet: [],
+    findings: [],
+    skipped: [],
+  };
+
+  it("resolves with the renamed file immediately and prunes older snapshots via pruned", async () => {
+    const root = mkdtempSync(join(tmpdir(), "loadsheet-write-page-"));
+    const prevCache = process.env.XDG_CACHE_HOME;
+    const prevWeb = process.env.LOADSHEET_WEB_DIR;
+    process.env.XDG_CACHE_HOME = root;
+    process.env.LOADSHEET_WEB_DIR = join(fixtures, "web");
+    try {
+      const reports = join(root, "loadsheet", "reports");
+      mkdirSync(reports, { recursive: true });
+      const baseTs = 1_700_000_000_000;
+      const oldNames: string[] = [];
+      for (let i = 0; i < 15; i += 1) {
+        const name = `${baseTs + i}-${String(i).padStart(26, "0")}.html`;
+        oldNames.push(name);
+        writeFileSync(join(reports, name), "old");
+      }
+      writeFileSync(join(reports, "keep-me.html"), "unrelated");
+
+      const written = await writePage(sampleReport, "/report/usage");
+      expect(written).toBeDefined();
+      // The newly written snapshot is on disk and readable right when writePage resolves.
+      expect(existsSync(written!.file)).toBe(true);
+      expect(statSync(written!.file).mode & 0o777).toBe(0o600);
+      const html = readFileSync(written!.file, "utf8");
+      expect(html).toContain('data-route="%2Freport%2Fusage"');
+      const inline = /<script type="application\/json" id="report"[^>]*>([\s\S]*?)<\/script/u.exec(
+        html,
+      );
+      expect(parseReport(JSON.parse(inline![1]!)).tool).toBe("loadsheet@test");
+
+      await written!.pruned;
+      const remaining = readdirSync(reports).sort();
+      // 10 newest snapshots (9 newest pre-existing + the new file) plus the unrelated file.
+      expect(remaining).toHaveLength(11);
+      expect(remaining).toContain("keep-me.html");
+      for (const removed of oldNames.slice(0, 6)) {
+        expect(existsSync(join(reports, removed))).toBe(false);
+      }
+      for (const kept of oldNames.slice(6)) {
+        expect(existsSync(join(reports, kept))).toBe(true);
+      }
+    } finally {
+      if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prevCache;
+      if (prevWeb === undefined) delete process.env.LOADSHEET_WEB_DIR;
+      else process.env.LOADSHEET_WEB_DIR = prevWeb;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("handles missing directories and unremovable snapshots cleanly in pruneSnapshots", async () => {
+    const root = mkdtempSync(join(tmpdir(), "loadsheet-prune-err-"));
+    try {
+      await expect(pruneSnapshots(join(root, "does-not-exist"))).resolves.toBeUndefined();
+
+      if (process.platform !== "win32" && process.getuid?.() !== 0) {
+        const locked = join(root, "locked");
+        mkdirSync(locked);
+        const baseTs = 1_700_000_000_000;
+        for (let i = 0; i < 12; i += 1) {
+          writeFileSync(join(locked, `${baseTs + i}-${String(i).padStart(26, "0")}.html`), "old");
+        }
+        chmodSync(locked, 0o500);
+        try {
+          await expect(pruneSnapshots(locked)).resolves.toBeUndefined();
+          expect(readdirSync(locked)).toHaveLength(12);
+        } finally {
+          chmodSync(locked, 0o700);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

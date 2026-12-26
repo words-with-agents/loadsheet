@@ -16,17 +16,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildReport, PROMPT_DOC, renderText } from "@loadsheet/core";
-import { harnesses } from "@loadsheet/harnesses";
+import { claudeCode, harnesses } from "@loadsheet/harnesses";
 import { defaultCacheDir, scanMachine } from "@loadsheet/kit/node";
 import {
   parseReport,
   parseScan,
   resolveConfig,
+  RULES,
   shareableReport,
   type Report,
 } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
+import { formatUsage } from "../src/help.ts";
 
 // Runs the built CLI, so `pnpm build` comes first.
 const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
@@ -41,13 +43,38 @@ describe("loadsheet CLI", () => {
     expect(result.stdout).toBe(`${pkg.version}\n`);
   });
 
-  it.each(["--help", "-h"])("%s prints the usage", (flag) => {
+  it.each(["--help", "-h"])("%s prints the exact usage on the fast path", (flag) => {
+    const expected = formatUsage({
+      version: pkg.version,
+      harnessIds: harnesses.map((h) => h.id).join(", "),
+      defaultHarness: claudeCode.id,
+      rules: RULES.join(", "),
+      promptDoc: PROMPT_DOC,
+    });
     const result = run(flag);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: loadsheet");
-    expect(result.stdout).toContain("--version");
-    expect(result.stdout).toContain("--help");
-    expect(result.stdout).toContain(PROMPT_DOC);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe(expected);
+    // Non-fast-path invocations through readerly/main.ts print the exact same bytes.
+    const withEnv = spawnSync(process.execPath, [cli, flag], {
+      encoding: "utf8",
+      cwd: fixtures,
+      env: { ...process.env, LOADSHEET_FORMAT: "text" },
+    });
+    expect(withEnv.status).toBe(0);
+    expect(withEnv.stderr).toBe("");
+    expect(withEnv.stdout).toBe(expected);
+    const withJson = run(flag, "--json");
+    expect(withJson.status).toBe(0);
+    expect(withJson.stderr).toBe("");
+    expect(withJson.stdout).toBe(expected);
+  });
+
+  it("still validates readerly flags alongside --help", () => {
+    const result = run("--help", "--format", "bogus");
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("--format bogus is not a format");
   });
 
   it.each([
