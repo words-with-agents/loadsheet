@@ -1,0 +1,930 @@
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { findCanaryInDir } from "@loadsheet/fixtures";
+import type { Scan } from "@loadsheet/schema";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  defineHarness,
+  foldFacts,
+  threadHash,
+  type Fact,
+  type Harness,
+  type SessionDriver,
+  type Tally,
+} from "../src/index.ts";
+import { openCache } from "../src/node/cache.ts";
+import { StringTable } from "../src/node/cache-table.ts";
+import { decodeTally, encodeTally, openTally, retableTally } from "../src/node/cache-tally.ts";
+import { resolveProjects, scanMachine, type QueryMode } from "../src/node/index.ts";
+import { readRollup } from "../src/node/rollup.ts";
+import { Accumulator } from "../src/sum.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof NodeFSP>();
+  return { ...fs, rename: vi.fn(fs.rename), readFile: vi.fn(fs.readFile) };
+});
+
+const NOW = new Date("2026-12-26T12:00:00.000Z");
+const DAY_MS = 86_400_000;
+const RECENT_DATE = new Date(NOW.getTime() - 2 * DAY_MS); // 2026-12-24
+const RECENT_DAY = "2026-12-24";
+const OLD_DATE = new Date(NOW.getTime() - 60 * DAY_MS); // 2026-10-27
+const OLD_DAY = "2026-10-27";
+
+let tmp: string;
+let home: string;
+let cacheDir: string;
+let parseCount: number;
+
+beforeEach(async () => {
+  tmp = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-rollup-"));
+  home = NodePath.join(tmp, "home");
+  cacheDir = NodePath.join(tmp, "cache");
+  parseCount = 0;
+  await NodeFSP.mkdir(NodePath.join(home, ".fake", "sessions"), { recursive: true });
+});
+
+afterEach(async () => {
+  await NodeFSP.rm(tmp, { recursive: true, force: true });
+});
+
+const writeFileAt = async (path: string, content: string, mtime: Date) => {
+  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+  await NodeFSP.writeFile(path, content);
+  await NodeFSP.utimes(path, mtime, mtime);
+};
+
+interface TestRecord {
+  t: "session" | "tokens" | "title" | "agent" | "wake" | "tool" | "mcp";
+  day?: string;
+  id?: string;
+  agent?: string;
+  text?: string;
+  at?: number;
+  since?: number;
+  input?: number;
+  project?: string;
+  model?: string;
+  tool?: string;
+  kind?: string;
+  parent?: string;
+}
+
+const makeHarness = (): Harness<object> =>
+  defineHarness({
+    id: "fake-rollup",
+    signals: {
+      listing: "exact",
+      modelUse: "exact",
+      userUse: "exact",
+      instructions: "none",
+      mcp: "exact",
+      tokens: "exact",
+      usage: "exact",
+      cacheTtl: "none",
+      turns: "exact",
+      hours: "exact",
+      tools: "exact",
+      limits: "none",
+    },
+    inventory: async () => [],
+    machine: {
+      home: (place) => `${place.home}/.fake`,
+      sources: () => [],
+      roots: (place) => [`${place.home}/.fake/sessions`],
+      sessionId: (path) => {
+        const rel = path.split("/.fake/sessions/")[1];
+        return rel ? rel.replace(/\.jsonl$/u, "") : NodePath.basename(path, ".jsonl");
+      },
+      inventory: async () => [],
+      transcripts: {
+        markers: ['"t":"'],
+        initial: () => ({}),
+        parent: {
+          path(file) {
+            const match = /^(.*)\/subagents\/[^/]+\.jsonl$/u.exec(file);
+            return match ? `${match[1]}.jsonl` : undefined;
+          },
+          markers: ['"t":"mcp"'],
+          collect(line, names) {
+            const rec = JSON.parse(line) as TestRecord;
+            if (rec.t === "mcp" && rec.text) names.add(rec.text);
+          },
+        },
+        sidecar: {
+          path(file) {
+            return file.includes("/subagents/")
+              ? file.replace(/\.jsonl$/u, ".meta.json")
+              : undefined;
+          },
+          fact(_file, text) {
+            const meta = JSON.parse(text) as { threadId?: string; agent?: string; parent?: string };
+            if (!meta.threadId || !meta.agent || !meta.parent) return undefined;
+            return {
+              type: "usage-agent",
+              threadId: meta.threadId,
+              agent: meta.agent,
+              parent: meta.parent,
+            };
+          },
+        },
+        parse(line, _state, _place, parentNames): Fact[] {
+          parseCount += 1;
+          const rec = JSON.parse(line) as TestRecord;
+          const day = rec.day ?? RECENT_DAY;
+          const project = rec.project ?? "~/work/proj";
+          const model = rec.model ?? "claude-sonnet-4-6";
+          const thread = rec.agent ? "subagent" : "main";
+          switch (rec.t) {
+            case "session":
+              return [
+                { type: "session", day, via: "cli", version: "1.0.0" },
+                {
+                  type: "tokens",
+                  day,
+                  via: "cli",
+                  tokens: 1000,
+                  threadId: rec.id,
+                  project,
+                  at: rec.at,
+                },
+                { type: "listed", day, via: "cli", item: "skill:alpha", bare: false, chars: 200 },
+                { type: "usage-session", day, via: "cli", project, thread },
+              ];
+            case "tokens":
+              return [
+                {
+                  type: "usage-tokens",
+                  day,
+                  via: "cli",
+                  project,
+                  thread,
+                  model,
+                  threadId: rec.id,
+                  ...(rec.agent ? { agent: rec.agent } : {}),
+                  at: rec.at,
+                  since: rec.since,
+                  input: rec.input ?? 500,
+                  output: 100,
+                  reasoning: 0,
+                  cacheRead: 2000,
+                  cacheWrite: 100,
+                  cacheWrite5m: 100,
+                  cacheWrite1h: 0,
+                  cacheRewrite: 0,
+                  activeSeconds: 10,
+                },
+                { type: "usage-hour", day, thread, hour: 10, requests: 1, turns: 0 },
+              ];
+            case "title":
+              return [{ type: "usage-title", threadId: rec.id!, title: rec.text! }];
+            case "agent":
+              return [
+                {
+                  type: "usage-agent",
+                  threadId: rec.id!,
+                  agent: rec.agent!,
+                  ...(rec.text ? { agentType: rec.text } : {}),
+                  ...(rec.parent ? { parent: rec.parent } : {}),
+                },
+              ];
+            case "wake":
+              return [
+                {
+                  type: "usage-wake",
+                  day,
+                  via: "cli",
+                  project,
+                  thread: "main",
+                  threadId: rec.id!,
+                  kind: (rec.kind as "pull" | undefined) ?? "pull",
+                },
+              ];
+            case "tool": {
+              const server = rec.tool?.startsWith("mcp:") ? rec.tool.slice(4) : undefined;
+              const verified = !server || parentNames?.has(server);
+              const tool = verified ? rec.tool! : "other";
+              return [
+                {
+                  type: "usage-tool",
+                  day,
+                  thread,
+                  tool,
+                  threadId: rec.id,
+                  ...(rec.agent ? { agent: rec.agent } : {}),
+                  calls: 1,
+                },
+              ];
+            }
+            case "mcp":
+              return [];
+          }
+        },
+      },
+    },
+  });
+
+const jsonl = (records: TestRecord[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
+
+const populateSessions = async () => {
+  const oldAt = Math.floor(OLD_DATE.getTime() / 1000);
+  const recentAt = Math.floor(RECENT_DATE.getTime() / 1000);
+  // Two old sessions (Tier 1) and two recent sessions (Tier 2), with canary-named session IDs
+  await writeFileAt(
+    NodePath.join(home, ".fake/sessions/secret-old-sid-001.jsonl"),
+    jsonl([
+      { t: "session", day: OLD_DAY, id: threadHash("secret-old-sid-001"), at: oldAt },
+      {
+        t: "tokens",
+        day: OLD_DAY,
+        id: threadHash("secret-old-sid-001"),
+        at: oldAt,
+        since: oldAt,
+        input: 111,
+      },
+      { t: "title", id: threadHash("secret-old-sid-001"), text: "Old session one" },
+      { t: "wake", day: OLD_DAY, id: threadHash("secret-old-sid-001"), kind: "pull" },
+    ]),
+    OLD_DATE,
+  );
+  await writeFileAt(
+    NodePath.join(home, ".fake/sessions/secret-old-sid-002.jsonl"),
+    jsonl([
+      { t: "session", day: OLD_DAY, id: threadHash("secret-old-sid-002"), at: oldAt + 60 },
+      {
+        t: "tokens",
+        day: OLD_DAY,
+        id: threadHash("secret-old-sid-002"),
+        at: oldAt + 60,
+        since: oldAt + 60,
+        input: 222,
+      },
+      { t: "title", id: threadHash("secret-old-sid-002"), text: "Old session two" },
+      { t: "tool", day: OLD_DAY, id: threadHash("secret-old-sid-002"), tool: "Read" },
+    ]),
+    OLD_DATE,
+  );
+  await writeFileAt(
+    NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl"),
+    jsonl([
+      { t: "session", day: RECENT_DAY, id: threadHash("secret-recent-sid-001"), at: recentAt },
+      {
+        t: "tokens",
+        day: RECENT_DAY,
+        id: threadHash("secret-recent-sid-001"),
+        at: recentAt,
+        since: recentAt,
+        input: 333,
+      },
+      { t: "title", id: threadHash("secret-recent-sid-001"), text: "Recent session one" },
+      { t: "wake", day: RECENT_DAY, id: threadHash("secret-recent-sid-001"), kind: "pull" },
+      { t: "tool", day: RECENT_DAY, id: threadHash("secret-recent-sid-001"), tool: "Edit" },
+    ]),
+    RECENT_DATE,
+  );
+  await writeFileAt(
+    NodePath.join(home, ".fake/sessions/secret-recent-sid-002.jsonl"),
+    jsonl([
+      { t: "session", day: RECENT_DAY, id: threadHash("secret-recent-sid-002"), at: recentAt + 60 },
+      {
+        t: "tokens",
+        day: RECENT_DAY,
+        id: threadHash("secret-recent-sid-002"),
+        at: recentAt + 60,
+        since: recentAt + 60,
+        input: 444,
+      },
+      {
+        t: "agent",
+        id: threadHash("secret-recent-sid-002"),
+        agent: threadHash("sub-1"),
+        text: "Explore",
+      },
+      {
+        t: "tokens",
+        day: RECENT_DAY,
+        id: threadHash("secret-recent-sid-002"),
+        agent: threadHash("sub-1"),
+        at: recentAt + 90,
+        since: -1,
+        input: 555,
+      },
+    ]),
+    RECENT_DATE,
+  );
+};
+
+const runScan = async (
+  opts: {
+    cache?: string | false;
+    days?: number;
+    queries?: QueryMode;
+    drivers?: SessionDriver[];
+    onTallies?: (parts: readonly { harness: string; tally: Tally }[]) => void;
+  } = {},
+) => {
+  const harness = makeHarness();
+  return scanMachine({
+    harnesses: [harness as Harness],
+    days: opts.days ?? 30,
+    tool: "loadsheet@0.0.0-test",
+    machine: "test-machine",
+    now: NOW,
+    place: { home, env: {} },
+    cacheDir: opts.cache === undefined ? cacheDir : opts.cache,
+    ...(opts.queries ? { queries: opts.queries } : {}),
+    ...(opts.drivers ? { drivers: opts.drivers } : {}),
+    ...(opts.onTallies ? { onTallies: (parts) => opts.onTallies!(parts) } : {}),
+  });
+};
+
+describe("two-tier scan rollup", () => {
+  it("hits both tiers on 0 changed without ever opening .cache, and leaks no secrets", async () => {
+    await populateSessions();
+    const cold = await runScan({ cache: false, queries: "rules" });
+    parseCount = 0;
+    const first = await runScan({ queries: "rules" });
+    expect(first).toEqual(cold);
+    expect(parseCount).toBeGreaterThan(0);
+
+    // Privacy canary: zero unhashed session IDs or home/tmp paths in .rollup!
+    const rPath = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const rawRollup = await NodeFSP.readFile(rPath, "utf8");
+    expect(rawRollup).not.toContain("secret-old-sid-001");
+    expect(rawRollup).not.toContain("secret-old-sid-002");
+    expect(rawRollup).not.toContain("secret-recent-sid-001");
+    expect(rawRollup).not.toContain("secret-recent-sid-002");
+    expect(rawRollup).not.toContain(tmp);
+    expect(rawRollup).not.toContain(home);
+    expect(await findCanaryInDir(cacheDir, [tmp, "secret-old-sid", "secret-recent-sid"])).toEqual(
+      [],
+    );
+
+    // Make .cache unreadable without changing ino/size/mtimeMs: if openCache ran, it would get
+    // EACCES, start cold, and re-parse transcripts. 0 parses + exact parity proves .cache was never opened!
+    const cacheFile = NodePath.join(cacheDir, "fake-rollup.cache");
+    await NodeFSP.chmod(cacheFile, 0o000);
+    try {
+      parseCount = 0;
+      const warm = await runScan({ queries: "rules" });
+      expect(parseCount).toBe(0);
+      expect(warm).toEqual(cold);
+    } finally {
+      await NodeFSP.chmod(cacheFile, 0o600);
+    }
+  });
+
+  it("includes a recovered transcript in the next snapshot", async () => {
+    await populateSessions();
+    const path = NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl");
+    const content = await NodeFSP.readFile(path, "utf8");
+    await writeFileAt(path, content.trimEnd(), RECENT_DATE);
+    const skipped = async () => {
+      const raw = await NodeFSP.readFile(NodePath.join(cacheDir, "fake-rollup.rollup"), "utf8");
+      return JSON.parse(raw.split("\n")[1]!).tier2.skippedKeys;
+    };
+    await runScan();
+    expect(await skipped()).toHaveLength(1);
+    await writeFileAt(path, content.trimEnd() + "\n", RECENT_DATE);
+    await runScan();
+    expect(await skipped()).toHaveLength(0);
+  });
+
+  it("keeps Tier 1 frozen hit when a recent file changes, and falls back cleanly when an old file changes", async () => {
+    await populateSessions();
+    await runScan({ queries: "rules" });
+
+    // Mutate 1 recent file: Tier 1 frozen should still hit without re-parsing old files.
+    const recentPath = NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl");
+    const recentAt = Math.floor(RECENT_DATE.getTime() / 1000) + 120;
+    await NodeFSP.appendFile(
+      recentPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: RECENT_DAY,
+          id: threadHash("secret-recent-sid-001"),
+          at: recentAt,
+          since: recentAt,
+          input: 999,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(recentPath, RECENT_DATE, RECENT_DATE);
+
+    parseCount = 0;
+    const afterRecent = await runScan({ queries: "rules" });
+    expect(parseCount).toBe(1); // Only the 1 appended line in the changed recent file was parsed!
+    expect(afterRecent).toEqual(await runScan({ cache: false, queries: "rules" }));
+
+    // Mutate 1 old file: Tier 1 misses and falls back cleanly to .cache + resume.
+    const oldPath = NodePath.join(home, ".fake/sessions/secret-old-sid-001.jsonl");
+    const oldAt = Math.floor(OLD_DATE.getTime() / 1000) + 120;
+    await NodeFSP.appendFile(
+      oldPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: OLD_DAY,
+          id: threadHash("secret-old-sid-001"),
+          at: oldAt,
+          since: oldAt,
+          input: 777,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(oldPath, OLD_DATE, OLD_DATE);
+
+    parseCount = 0;
+    const afterOld = await runScan({ queries: "rules" });
+    expect(parseCount).toBe(1); // Only the 1 appended line in the changed old file was parsed!
+    expect(afterOld).toEqual(await runScan({ cache: false, queries: "rules" }));
+  });
+
+  it("invalidates cleanly on via driver, window/days, sidecar, and parentContext changes", async () => {
+    await populateSessions();
+    const recentAt = Math.floor(RECENT_DATE.getTime() / 1000);
+    // Add parent + subagent with sidecar
+    const parentPath = NodePath.join(home, ".fake/sessions/parent-sess.jsonl");
+    const subPath = NodePath.join(home, ".fake/sessions/parent-sess/subagents/agent-a1.jsonl");
+    const sidecarPath = NodePath.join(
+      home,
+      ".fake/sessions/parent-sess/subagents/agent-a1.meta.json",
+    );
+    await writeFileAt(
+      parentPath,
+      jsonl([
+        { t: "session", day: RECENT_DAY, id: threadHash("parent-sess"), at: recentAt },
+        { t: "mcp", text: "github" },
+      ]),
+      RECENT_DATE,
+    );
+    await writeFileAt(
+      subPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: RECENT_DAY,
+          id: threadHash("parent-sess"),
+          agent: threadHash("a1"),
+          at: recentAt,
+          since: -1,
+          input: 50,
+        },
+        {
+          t: "tool",
+          day: RECENT_DAY,
+          id: threadHash("parent-sess"),
+          agent: threadHash("a1"),
+          tool: "mcp:github",
+        },
+        {
+          t: "tool",
+          day: RECENT_DAY,
+          id: threadHash("parent-sess"),
+          agent: threadHash("a1"),
+          tool: "mcp:linear",
+        },
+      ]),
+      RECENT_DATE,
+    );
+    await writeFileAt(
+      sidecarPath,
+      JSON.stringify({
+        threadId: threadHash("parent-sess"),
+        agent: threadHash("a1"),
+        parent: threadHash("opener-1"),
+      }),
+      RECENT_DATE,
+    );
+
+    const read = vi.mocked(NodeFSP.readFile);
+    const original = read.getMockImplementation()!;
+    read.mockImplementation((path, options) => {
+      if (path === sidecarPath) return Promise.reject(new Error("transient read failure"));
+      return original(path, options);
+    });
+    try {
+      await runScan({ queries: "rules" });
+    } finally {
+      read.mockImplementation(original);
+    }
+
+    // 1. Initial build
+    const base = await runScan({ queries: "rules" });
+    expect(base).toEqual(await runScan({ cache: false, queries: "rules" }));
+
+    // 2. Driver via change
+    const driverRoot = NodePath.join(home, ".driver");
+    await NodeFSP.mkdir(driverRoot, { recursive: true });
+    await NodeFSP.writeFile(
+      NodePath.join(driverRoot, "rec.json"),
+      JSON.stringify({ harness: "fake-rollup", ids: ["secret-recent-sid-001"], via: "paseo" }),
+    );
+    const driver: SessionDriver = {
+      name: "test-driver",
+      harness: "test-driver",
+      root: (place) => `${place.home}/.driver`,
+      depth: 0,
+      includeRoot: true,
+      read(text) {
+        const { harness, ids, via } = JSON.parse(text) as {
+          harness: string;
+          ids: string[];
+          via: string;
+        };
+        return { harness, ids, via, facts: [] };
+      },
+    };
+    const withDriver = await runScan({ queries: "rules", drivers: [driver] });
+    expect(withDriver).toEqual(
+      await runScan({ cache: false, queries: "rules", drivers: [driver] }),
+    );
+    expect(withDriver.sessions.some((s) => s.via === "paseo")).toBe(true);
+
+    // 3. Window / days change
+    const shortWin = await runScan({ queries: "rules", days: 7 });
+    expect(shortWin).toEqual(await runScan({ cache: false, queries: "rules", days: 7 }));
+    const tinyWin = await runScan({ queries: "rules", days: 1 });
+    expect(tinyWin).toEqual(await runScan({ cache: false, queries: "rules", days: 1 }));
+
+    // 4. Sidecar change
+    await writeFileAt(
+      sidecarPath,
+      JSON.stringify({
+        threadId: threadHash("parent-sess"),
+        agent: threadHash("a1"),
+        parent: threadHash("opener-2"),
+      }),
+      new Date(RECENT_DATE.getTime() + 1000),
+    );
+    const afterSidecar = await runScan({ queries: "rules" });
+    expect(afterSidecar).toEqual(await runScan({ cache: false, queries: "rules" }));
+    expect(afterSidecar.usage?.agentTree).toContainEqual({
+      harness: "fake-rollup",
+      id: threadHash("parent-sess"),
+      agent: threadHash("a1"),
+      parent: threadHash("opener-2"),
+    });
+
+    // 5. parentContext change: parent gains "linear" verified MCP name -> subagent re-parsed
+    await NodeFSP.appendFile(parentPath, jsonl([{ t: "mcp", text: "linear" }]));
+    await NodeFSP.utimes(
+      parentPath,
+      new Date(RECENT_DATE.getTime() + 2000),
+      new Date(RECENT_DATE.getTime() + 2000),
+    );
+    const afterParent = await runScan({ queries: "rules" });
+    expect(afterParent).toEqual(await runScan({ cache: false, queries: "rules" }));
+    expect(afterParent.usage?.tools?.some((t) => t.tool === "mcp:linear")).toBe(true);
+  });
+
+  it("preserves exact listing-order metadata precedence across interleaved Tier 1 and Tier 2 files", async () => {
+    const shared = threadHash("shared-thread");
+    const oldAt = Math.floor(OLD_DATE.getTime() / 1000);
+    const recentAt = Math.floor(RECENT_DATE.getTime() / 1000);
+    // Alphabetical order: a.jsonl (recent), b.jsonl (old) -> b.jsonl is listed AFTER a.jsonl!
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/a.jsonl"),
+      jsonl([
+        { t: "tokens", day: RECENT_DAY, id: shared, at: recentAt, since: recentAt, input: 10 },
+        { t: "title", id: shared, text: "Earlier listed recent title" },
+      ]),
+      RECENT_DATE,
+    );
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/b.jsonl"),
+      jsonl([
+        { t: "tokens", day: OLD_DAY, id: shared, at: oldAt, since: oldAt, input: 20 },
+        { t: "title", id: shared, text: "Later listed old title" },
+      ]),
+      OLD_DATE,
+    );
+    const cold = await runScan({ cache: false, queries: "rules" });
+    expect(cold.usage?.titles).toEqual([
+      { harness: "fake-rollup", id: shared, title: "Later listed old title" },
+    ]);
+    const first = await runScan({ queries: "rules" });
+    expect(first).toEqual(cold);
+    const warm = await runScan({ queries: "rules" });
+    expect(warm).toEqual(cold);
+  });
+
+  it("bypasses rollup in queries: 'all' mode and falls back cleanly when .rollup is corrupted", async () => {
+    await populateSessions();
+    await runScan({ queries: "rules" });
+
+    // queries: "all" must return full threadTokens, threadTools, firsts even though .rollup exists!
+    let rulesTally: Tally | undefined;
+    let allTally: Tally | undefined;
+    await runScan({
+      queries: "rules",
+      onTallies: (parts) => {
+        rulesTally = parts[0]!.tally;
+      },
+    });
+    await runScan({
+      queries: "all",
+      onTallies: (parts) => {
+        allTally = parts[0]!.tally;
+      },
+    });
+    expect(rulesTally?.threadTokens).toBeUndefined();
+    expect(rulesTally?.threadTools).toBeUndefined();
+    expect(rulesTally?.firsts).toBeUndefined();
+    expect(rulesTally?.spend?.length).toBeGreaterThan(0);
+    expect(rulesTally?.wakes?.length).toBeGreaterThan(0);
+    // In rules mode, old-day wakes are filtered out (only RECENT_DAY stays)
+    expect(rulesTally?.wakes?.every((w) => w.day === RECENT_DAY)).toBe(true);
+
+    expect(allTally?.threadTokens?.length).toBeGreaterThan(0);
+    expect(allTally?.threadTools?.length).toBeGreaterThan(0);
+    expect(allTally?.firsts?.length).toBeGreaterThan(0);
+    expect(allTally?.wakes?.some((w) => w.day === OLD_DAY)).toBe(true);
+
+    // Corrupt .rollup in several ways: every one must fall back cleanly to .cache with 0 transcript parses!
+    const rPath = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const validBytes = await NodeFSP.readFile(rPath);
+    for (const bad of [
+      Buffer.from("not-a-rollup\n"),
+      validBytes.subarray(0, Math.floor(validBytes.length / 2)),
+      Buffer.concat([validBytes.subarray(0, -2), Buffer.from("XX")]),
+    ]) {
+      await NodeFSP.writeFile(rPath, bad);
+      expect(await readRollup(cacheDir, "fake-rollup", "wrong")).toBeUndefined();
+      parseCount = 0;
+      const recovered = await runScan({ queries: "rules" });
+      expect(parseCount).toBe(0); // Fell back cleanly to .cache without re-parsing transcripts!
+      expect(recovered).toEqual(await runScan({ cache: false, queries: "rules" }));
+    }
+  });
+});
+
+describe("cold-scan double-retable fix and strided retableTally", () => {
+  it("reuses the StringTable on cold checkpoint so subsequent saves avoid rebuilding it", async () => {
+    const cache = await openCache(cacheDir, "cold-test", "code-v1");
+    const kept = new Map<string, ReturnType<typeof cache.keep>>();
+    const makeEntry = (i: number) => {
+      const tally = foldFacts("cold-test", [
+        { type: "session", day: "2026-12-20", via: "cli" },
+        {
+          type: "listed",
+          day: "2026-12-20",
+          via: "cli",
+          item: `skill:s${i}`,
+          bare: false,
+          chars: 100,
+        },
+        {
+          type: "usage-tokens",
+          day: "2026-12-20",
+          via: "cli",
+          project: "~/work/p",
+          thread: "main",
+          model: "claude-sonnet-4-6",
+          threadId: threadHash(`t-${i}`),
+          at: 1_797_760_000 + i,
+          since: 1_797_760_000,
+          input: 100 + i,
+          output: 50,
+          reasoning: 0,
+          cacheRead: 500,
+          cacheWrite: 10,
+          cacheWrite5m: 10,
+          cacheWrite1h: 0,
+          cacheRewrite: 0,
+        },
+      ]);
+      const local = new StringTable();
+      const encoded = openTally(encodeTally(tally, local), local.strings);
+      return cache.keep(
+        {
+          size: 100,
+          mtimeMs: 1000,
+          ctimeMs: 1000,
+          hasTail: false,
+          position: { offset: 100, guardLength: 0, guardHash: 0, state: { n: i } },
+        },
+        encoded,
+        local.strings,
+      );
+    };
+
+    for (let i = 0; i < 5; i += 1) kept.set(cache.key(`/f/${i}`), makeEntry(i));
+    const rename = vi.mocked(NodeFSP.rename);
+    const move = rename.getMockImplementation()!;
+    rename.mockImplementationOnce(async (from, to) => {
+      kept.set(cache.key("/f/5"), makeEntry(5));
+      await move(from, to);
+    });
+    await cache.checkpoint(kept, new Map(), new Map());
+    for (let i = 6; i < 10; i += 1) kept.set(cache.key(`/f/${i}`), makeEntry(i));
+    await cache.save(kept, new Map(), new Map(), true);
+
+    // Reopen and verify every single entry round-trips identically
+    const reopened = await openCache(cacheDir, "cold-test", "code-v1");
+    for (let i = 0; i < 10; i += 1) {
+      const got = reopened.get(reopened.key(`/f/${i}`));
+      expect(got?.tally).toEqual(kept.get(cache.key(`/f/${i}`))!.tally);
+    }
+  });
+
+  it("retableTally with and without sharedRemap matches original decode exactly", () => {
+    const tally = foldFacts("fake", [
+      { type: "session", day: "2026-12-20", via: "cli", version: "2.0" },
+      { type: "window", day: "2026-12-20", via: "cli", tokens: 200000 },
+      { type: "listed", day: "2026-12-20", via: "cli", item: "skill:a", bare: false, chars: 400 },
+      { type: "used", day: "2026-12-20", via: "cli", item: "skill:a", by: "model" },
+      { type: "usage-session", day: "2026-12-20", via: "cli", project: "~/p", thread: "main" },
+      {
+        type: "usage-tokens",
+        day: "2026-12-20",
+        via: "cli",
+        project: "~/p",
+        thread: "main",
+        model: "m1",
+        threadId: "th1",
+        agent: "ag1",
+        at: 1_797_760_000,
+        since: -1,
+        input: 100,
+        output: 20,
+        reasoning: 5,
+        cacheRead: 300,
+        cacheWrite: 40,
+        cacheWrite5m: 40,
+        cacheWrite1h: 0,
+        cacheRewrite: 0,
+      },
+      {
+        type: "usage-tool",
+        day: "2026-12-20",
+        thread: "main",
+        tool: "Read",
+        threadId: "th1",
+        calls: 3,
+      },
+      { type: "usage-title", threadId: "th1", title: "Hello" },
+      { type: "usage-agent", threadId: "th1", agent: "ag1", agentType: "Explore", parent: "ag0" },
+      {
+        type: "usage-wake",
+        day: "2026-12-20",
+        via: "cli",
+        project: "~/p",
+        thread: "main",
+        threadId: "th1",
+        kind: "pull",
+      },
+    ]);
+    const fromTable = new StringTable();
+    const opened = openTally(encodeTally(tally, fromTable), fromTable.strings);
+
+    const to1 = new StringTable();
+    const out1 = retableTally(opened, fromTable.strings, to1);
+    expect(decodeTally(openTally(out1, to1.strings), to1.strings)).toEqual(tally);
+
+    const to2 = new StringTable();
+    const sharedRemap = new Int32Array(fromTable.strings.length).fill(-1);
+    const out2 = retableTally(opened, fromTable.strings, to2, sharedRemap);
+    expect(out2).toEqual(out1);
+    expect(to2.strings).toEqual(to1.strings);
+  });
+});
+
+describe("Accumulator 1-slot cache and resolveProjects fast path", () => {
+  it("sums repeated and alternating keys accurately in Accumulator", () => {
+    const facts: Fact[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const model = i < 20 ? "m1" : i % 2 === 0 ? "m1" : "m2";
+      const tool = i < 15 ? "Read" : i % 3 === 0 ? "Edit" : "Bash";
+      const id = i < 10 ? "th1" : "th2";
+      facts.push(
+        {
+          type: "usage-tokens",
+          day: "2026-12-20",
+          via: "cli",
+          project: "~/p",
+          thread: "main",
+          model,
+          threadId: id,
+          at: 1_797_760_000 + i * 10,
+          since: 1_797_760_000,
+          input: 10,
+          output: 2,
+          reasoning: 0,
+          cacheRead: 50,
+          cacheWrite: 0,
+          cacheWrite5m: 0,
+          cacheWrite1h: 0,
+          cacheRewrite: 0,
+          activeSeconds: 5,
+        },
+        {
+          type: "usage-tool",
+          day: "2026-12-20",
+          thread: "main",
+          tool,
+          threadId: id,
+          calls: 1,
+          errors: i % 5 === 0 ? 1 : 0,
+        },
+        {
+          type: "usage-hour",
+          day: "2026-12-20",
+          thread: "main",
+          hour: i < 20 ? 10 : 11,
+          requests: 1,
+          turns: 0,
+        },
+        {
+          type: "usage-turn",
+          day: "2026-12-20",
+          via: "cli",
+          project: "~/p",
+          thread: "main",
+          turns: 1,
+          interrupted: 0,
+          timed: 1,
+          durationMs: 100,
+          toolCalls: 1,
+          withSubagents: 0,
+        },
+      );
+    }
+    const tally = foldFacts("fake", facts);
+    expect(tally.usage!.tokens.reduce((s, c) => s + c.input, 0)).toBe(400);
+    expect(tally.usage!.tools!.reduce((s, c) => s + c.calls, 0)).toBe(40);
+    expect(tally.threadTools!.reduce((s, c) => s + c.errors, 0)).toBe(8);
+    expect(tally.usage!.hours!.reduce((s, c) => s + c.requests, 0)).toBe(40);
+    expect(tally.usage!.turns!.reduce((s, c) => s + c.turns, 0)).toBe(40);
+    expect(tally.threadTokens!.reduce((s, c) => s + c.requests, 0)).toBe(40);
+    const acc = new Accumulator();
+    acc.tally(tally);
+    expect(acc.result()).toEqual(tally);
+  });
+
+  it("resolveProjects fast-paths unchanged scans while enforcing onlyCountedTitles", () => {
+    const base: Scan = {
+      schema: 1,
+      tool: "t",
+      machine: "m",
+      scannedAt: NOW.toISOString(),
+      window: ["2026-12-20", "2026-12-26"],
+      coverage: [],
+      items: [],
+      sessions: [],
+      cells: [],
+      usage: {
+        sessions: [
+          {
+            day: "2026-12-24",
+            harness: "fake",
+            via: "cli",
+            project: "owner/repo",
+            thread: "main",
+            sessions: 1,
+            compacted: 0,
+            compactions: 0,
+            manualCompactions: 0,
+          },
+        ],
+        tokens: [],
+        threads: [
+          {
+            day: "2026-12-24",
+            harness: "fake",
+            via: "cli",
+            project: "owner/repo",
+            id: "t1",
+            requests: 1,
+            tokens: 100,
+          },
+        ],
+        titles: [
+          { harness: "fake", id: "t1", title: "Counted" },
+          { harness: "fake", id: "t2", title: "Uncounted" },
+        ],
+      },
+    };
+    // Unchanged projects but has uncounted title -> drops uncounted title
+    const filtered = resolveProjects(base, [], { home, env: {} });
+    expect(filtered.usage?.titles).toEqual([{ harness: "fake", id: "t1", title: "Counted" }]);
+
+    // Running again with all titles counted returns exact scan reference!
+    const same = resolveProjects(filtered, [], { home, env: {} });
+    expect(same).toBe(filtered);
+
+    // Titles-only usage drops `usage` completely
+    const titlesOnly: Scan = {
+      ...base,
+      usage: {
+        sessions: [],
+        tokens: [],
+        titles: [{ harness: "fake", id: "orphan", title: "Orphan" }],
+      },
+    };
+    const dropped = resolveProjects(titlesOnly, [], { home, env: {} });
+    expect(dropped.usage).toBeUndefined();
+  });
+});

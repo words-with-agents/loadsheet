@@ -304,7 +304,7 @@ export const probeFolders = (
         if (!isMissing(error)) throw error;
       }
     }
-    const part = new Accumulator(undefined, undefined, undefined, false);
+    const part = new Accumulator(undefined, undefined, undefined, "none");
     for (const fact of store.facts({ folder, files }, place)) {
       if (fact.type === "usage-lineage" || fact.type === "usage-pull") return {};
       part.fact(fact.harness ?? harness, fact);

@@ -44,7 +44,7 @@ import type { Cell, Day } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
-import { LATER, Tuple, checkField, isRef, sessions, type Section } from "./cache-tally-sections.ts";
+import { LATER, Tuple, checkField, sessions, type Section } from "./cache-tally-sections.ts";
 
 // `cells` nests one item list per day, harness and entrypoint: day, harness, via, [item,
 // sessions, bare, chars, byModel, byUser, ...], ...
@@ -161,25 +161,69 @@ export const openTally = (raw: readonly unknown[], strings: readonly string[]): 
   };
 };
 
+/** Per-entry listing orders for metadata sections when replaying a pre-folded rollup tally. */
+export interface MetadataOrders {
+  readonly titles: readonly number[];
+  readonly agents: readonly number[];
+  readonly openers: readonly number[];
+}
+
+const skipSection = (section: Section, sum: Accumulator, old: boolean): boolean => {
+  if (old && section.windowOnly) return true;
+  if (section.queryOnly === "all" && sum.queries !== "all") return true;
+  if (section.queryOnly === "rules" && sum.queries === "none") return true;
+  return false;
+};
+
+const addPart = (
+  sum: Accumulator,
+  part: Part,
+  strings: readonly string[],
+  old: boolean,
+  metaOrders: MetadataOrders | undefined,
+): void => {
+  const { section, flat } = part;
+  if (!flat.length || skipSection(section, sum, old)) return;
+  const stride = section.fields.length;
+  const tuple = new Tuple(flat, strings);
+  const orders = metaOrders && section.metadataKind ? metaOrders[section.metadataKind] : undefined;
+  if (orders) {
+    const savedOrder = sum.order;
+    for (let index = 0; tuple.start < flat.length; tuple.start += stride, index += 1) {
+      sum.order = orders[index] ?? 0;
+      section.add(sum, tuple);
+    }
+    sum.order = savedOrder;
+    return;
+  }
+  for (; tuple.start < flat.length; tuple.start += stride) section.add(sum, tuple);
+};
+
 /** Adds an encoded tally's counters inside the sum's windows to it, building no Tally. */
-export const addTally = (sum: Accumulator, raw: EncodedTally, strings: readonly string[]): void => {
-  for (const { day, harness, via, items } of raw.cells) {
-    if (!sum.keep(day)) continue;
-    const item = new Tuple(items, strings);
-    for (; item.start < items.length; item.start += ITEM_STRIDE) {
-      const cell = sum.cell(day, harness, via, item.text(0));
-      cell.sessions += item.at(1);
-      cell.bare += item.at(2);
-      cell.chars += item.at(3);
-      cell.byModel += item.at(4);
-      cell.byUser += item.at(5);
+export const addTally = (
+  sum: Accumulator,
+  raw: EncodedTally,
+  strings: readonly string[],
+  old = false,
+  metaOrders?: MetadataOrders,
+): void => {
+  if (!old) {
+    for (const { day, harness, via, items } of raw.cells) {
+      if (!sum.keep(day)) continue;
+      const item = new Tuple(items, strings);
+      for (; item.start < items.length; item.start += ITEM_STRIDE) {
+        const cell = sum.cell(day, harness, via, item.text(0));
+        cell.sessions += item.at(1);
+        cell.bare += item.at(2);
+        cell.chars += item.at(3);
+        cell.byModel += item.at(4);
+        cell.byUser += item.at(5);
+      }
     }
   }
-  for (const { section, flat } of [raw.sessions, ...raw.later]) {
-    if (!flat.length || (!sum.queries && section.queryOnly)) continue;
-    const tuple = new Tuple(flat, strings);
-    for (; tuple.start < flat.length; tuple.start += section.fields.length) section.add(sum, tuple);
-  }
+  addPart(sum, raw.sessions, strings, old, metaOrders);
+  const later = raw.later;
+  for (let i = 0; i < later.length; i += 1) addPart(sum, later[i]!, strings, old, metaOrders);
 };
 
 /** The Tally of an encoded tally. */
@@ -194,21 +238,42 @@ export const retableTally = (
   raw: EncodedTally,
   from: readonly string[],
   to: StringTable,
+  sharedRemap?: Int32Array,
 ): unknown[] => {
   // checkTally accepted every string entry as an index into `from`.
-  const moveRef = (value: number) => to.ref(from[value]!);
-  const retablePart = ({ section: { fields }, flat }: Part) => {
-    const refs = fields.filter(isRef).length;
-    return flat.map((value, at) => (at % fields.length < refs ? moveRef(value) : value));
+  // Allocate a local remap table for small per-file tables; callers remapping many tallies from
+  // one large table pass `sharedRemap` so the table is allocated once across the whole pass.
+  const remap =
+    sharedRemap ?? (from.length <= 4096 ? new Int32Array(from.length).fill(-1) : undefined);
+  const moveRef = remap
+    ? (value: number): number => {
+        let mapped = remap[value]!;
+        if (mapped === -1) {
+          mapped = to.ref(from[value]!);
+          remap[value] = mapped;
+        }
+        return mapped;
+      }
+    : (value: number): number => to.ref(from[value]!);
+  const retablePart = ({ section: { fields, refCount }, flat }: Part): number[] => {
+    const length = flat.length;
+    if (length === 0) return [];
+    const stride = fields.length;
+    const out = flat.slice();
+    for (let base = 0; base < length; base += stride) {
+      for (let i = 0; i < refCount; i += 1) out[base + i] = moveRef(flat[base + i]!);
+    }
+    return out;
   };
-  return [
-    retablePart(raw.sessions),
-    raw.cells.flatMap(({ day, harness, via, items }) => [
-      to.ref(day),
-      to.ref(harness),
-      to.ref(via),
-      items.map((value, index) => (index % ITEM_STRIDE === 0 ? moveRef(value) : value)),
-    ]),
-    ...raw.later.map(retablePart),
-  ];
+  const cellsOut: (number | number[])[] = [];
+  for (const { day, harness, via, items } of raw.cells) {
+    const mappedItems = items.slice();
+    for (let base = 0; base < mappedItems.length; base += ITEM_STRIDE) {
+      mappedItems[base] = moveRef(items[base]!);
+    }
+    cellsOut.push(to.ref(day), to.ref(harness), to.ref(via), mappedItems);
+  }
+  const result: unknown[] = [retablePart(raw.sessions), cellsOut];
+  for (let i = 0; i < raw.later.length; i += 1) result.push(retablePart(raw.later[i]!));
+  return result;
 };

@@ -227,7 +227,7 @@ export const readStores = async (
     if (!("facts" in read)) continue;
     const part =
       !read.unread && probe.save
-        ? new Accumulator(undefined, undefined, undefined, false)
+        ? new Accumulator(undefined, undefined, undefined, "none")
         : counters;
     const added = new Map<string, Backfill>();
     for (const fact of read.facts) {
