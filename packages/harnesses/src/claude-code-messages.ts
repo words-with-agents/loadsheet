@@ -46,7 +46,7 @@ import { projectOfCwd } from "./path.ts";
 export interface ClaudeMessagesState {
   via?: string;
   folder?: string;
-  calls?: string[];
+  calls?: Set<string>;
   /** A hash of the command the line just before was, when that line was its plain wrapper. */
   command?: { hash: string; lineIndex: number };
 }
@@ -158,13 +158,11 @@ const agentResult = (
     if (typeof block.tool_use_id !== "string") continue;
     const call = threadHash(block.tool_use_id);
     const { calls } = state;
-    const at = calls?.indexOf(call) ?? -1;
-    if (!calls || at === -1) {
+    if (!calls?.delete(call)) {
       if (tail && result.status === FINISHED) tail.retry = true;
       continue;
     }
-    calls.splice(at, 1);
-    if (!calls.length) delete state.calls;
+    if (calls.size === 0) delete state.calls;
     if (result.status !== FINISHED) return undefined;
     return [
       { by: "agent", kind: "result", call, agent: threadHash(result.agentId) },
@@ -365,7 +363,7 @@ const parseClaudeRecord = (
     if (!isRecord(block) || block.type !== "tool_use") continue;
     if (block.name !== "Agent" && block.name !== "Task") continue;
     const call = typeof block.id === "string" && block.id ? threadHash(block.id) : undefined;
-    if (call !== undefined) state.calls = [...(state.calls ?? []), call];
+    if (call !== undefined) (state.calls ??= new Set()).add(call);
     const prompt = isRecord(block.input) ? block.input.prompt : undefined;
     if (typeof prompt !== "string") continue;
     lines.push(

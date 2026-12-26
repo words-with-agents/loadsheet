@@ -619,4 +619,144 @@ describe("claudeTranscripts", () => {
       ]);
     });
   });
+
+  it("indexes agent_listing_delta accurately across colon/paren edge cases and 3,000 types", () => {
+    const addedTypes = ["plain", "with-colon", "colon-end:", "missing"];
+    const addedLines = [
+      "- with-colon: (Tools: Read)",
+      "- colon-end: (Tools: Write)",
+      "- plain",
+      "- with-colon: second line ignored",
+    ];
+    for (let i = 0; i < 3000; i++) {
+      addedTypes.push(`agent-${i}`);
+      addedLines.push(
+        i % 3 === 0
+          ? `- agent-${i}: Desc ${i} (Tools: Read)`
+          : i % 3 === 1
+            ? `- agent-${i} (Tools: *)`
+            : `- agent-${i}`,
+      );
+    }
+    const { facts } = parseAll([
+      attachment({
+        type: "agent_listing_delta",
+        addedTypes,
+        addedLines,
+        builtInTypes: [],
+      }),
+    ]);
+    const subagents = listedOf(facts, "subagent:");
+    expect(subagents).toHaveLength(3004);
+    expect(subagents.slice(0, 4)).toEqual([
+      {
+        type: "listed",
+        day: "2026-03-02",
+        via: "cli",
+        item: "subagent:plain",
+        chars: "- plain\n".length,
+        bare: false,
+      },
+      {
+        type: "listed",
+        day: "2026-03-02",
+        via: "cli",
+        item: "subagent:with-colon",
+        chars: "- with-colon: (Tools: Read)\n".length,
+        bare: false,
+      },
+      {
+        type: "listed",
+        day: "2026-03-02",
+        via: "cli",
+        item: "subagent:colon-end:",
+        chars: "- colon-end: (Tools: Write)\n".length,
+        bare: false,
+      },
+      {
+        type: "listed",
+        day: "2026-03-02",
+        via: "cli",
+        item: "subagent:missing",
+        chars: "- missing\n".length,
+        bare: true,
+      },
+    ]);
+  });
+
+  it("tracks 3,000 concurrent subagents and resumes cleanly from plain-JSON ClaudeState", () => {
+    const total = 3000;
+    const half = 1500;
+    const spawn = (i: number, side = false) =>
+      line({
+        type: "assistant",
+        sessionId: "sess-1",
+        ...(side ? { isSidechain: true, agentId: "parent-agent" } : {}),
+        message: {
+          id: `msg-${i}`,
+          model: "m",
+          content: [
+            {
+              type: "tool_use",
+              id: `toolu_${i}`,
+              name: "Agent",
+              input: { subagent_type: `worker-${i % 8}` },
+            },
+          ],
+          usage: { input_tokens: 3 },
+        },
+      });
+    const answerMain = (i: number) =>
+      line({
+        type: "user",
+        sessionId: "sess-1",
+        toolUseResult: { agentId: `ag_${i}`, status: "completed" },
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: `toolu_${i}`, content: "ok" }],
+        },
+      });
+
+    const firstHalf = Array.from({ length: half }, (_, i) => spawn(i));
+    const part1 = parseAll(firstHalf);
+    expect(Object.keys(part1.state.agents ?? {})).toHaveLength(half);
+    expect(Object.keys(part1.state.calls ?? {})).toHaveLength(half);
+
+    // Round-trip through plain JSON (as cache resume does) so WeakMap sizes initialize lazily.
+    const resumed = JSON.parse(JSON.stringify(part1.state)) as ClaudeState;
+    const restLines = [
+      ...Array.from({ length: total - half }, (_, i) => spawn(half + i)),
+      ...Array.from({ length: total }, (_, i) => answerMain(i)),
+    ];
+    const part2 = parseAll(restLines, resumed);
+    const agentFacts = part2.all.filter((fact) => fact.type === "usage-agent");
+    expect(agentFacts).toHaveLength(total);
+    expect(part2.state.agents).toBeUndefined();
+    expect(part2.state.calls).toBeUndefined();
+
+    // Also verify sidechain `openedAgents` with JSON resume.
+    const side1 = parseAll([spawn(0, true), spawn(1, true)]);
+    const sideResumed = JSON.parse(JSON.stringify(side1.state)) as ClaudeState;
+    const sideResult = (i: number) =>
+      line({
+        type: "user",
+        sessionId: "sess-1",
+        isSidechain: true,
+        agentId: "parent-agent",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: `toolu_${i}`,
+              content: `done\nagentId: child_${i} (for resuming to continue this agent's work if needed)\n<usage>total_tokens: 1 tool_uses: 1 duration_ms: 1</usage>`,
+            },
+          ],
+        },
+      });
+    const side2 = parseAll([sideResult(0), sideResult(1)], sideResumed);
+    expect(side2.all.filter((fact) => fact.type === "usage-agent")).toHaveLength(2);
+    expect(side2.state.agents).toBeUndefined();
+    expect(side2.state.calls).toBeUndefined();
+  });
 });

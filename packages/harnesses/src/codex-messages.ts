@@ -65,7 +65,7 @@ export interface CodexMessagesState {
   /** Each subagent started here, by a hash of its path: the hashed call that started it, and its hashed thread id. */
   agents?: Record<string, [call: string, agent: string]>;
   /** A hash of the path of each subagent that finished and whose answer has not come yet. */
-  done?: string[];
+  done?: Set<string>;
   /** A task of the session's own started and has not ended: the usage reader's turn in progress. */
   task?: true;
   recordsTurnErrors?: boolean;
@@ -154,16 +154,16 @@ const agentMessage = (
   if (!text.trim()) return { by: "harness", reason: "empty" };
   const author = typeof payload.author === "string" ? threadHash(payload.author) : undefined;
   const { done } = state;
-  const at = author === undefined ? -1 : (done?.indexOf(author) ?? -1);
+  const isDone = author !== undefined && done?.has(author) === true;
   const started = author === undefined ? undefined : state.agents?.[author];
   if (tail && author !== undefined) {
     if (tail.inWindow(timestamp) && (!started || !state.doneKnown?.[author])) tail.retry = true;
     // A start in the prefix could also have consumed this completion before the window.
-    if (!started && at !== -1) tail.retry = true;
+    if (!started && isDone) tail.retry = true;
   }
-  if (!done || at === -1 || started === undefined) return [{ by: "agent", kind: "prompt" }, text];
-  done.splice(at, 1);
-  if (!done.length) delete state.done;
+  if (!done || !isDone || started === undefined) return [{ by: "agent", kind: "prompt" }, text];
+  done.delete(author);
+  if (done.size === 0) delete state.done;
   return [{ by: "agent", kind: "result", call: started[0], agent: started[1] }, text];
 };
 
@@ -176,16 +176,12 @@ const activity = (item: Record<string, unknown>, state: CodexMessagesState): voi
   if (item.kind === "started") {
     // The event's id is the `spawn_agent` call's.
     if (typeof item.id !== "string" || typeof item.agent_thread_id !== "string") return;
-    state.agents = {
-      ...state.agents,
-      [path]: [threadHash(item.id), threadHash(item.agent_thread_id)],
-    };
+    (state.agents ??= {})[path] = [threadHash(item.id), threadHash(item.agent_thread_id)];
   } else if (item.kind === "completed") {
-    if (!state.done?.includes(path)) state.done = [...(state.done ?? []), path];
-  } else if (item.kind === "interacted" && state.done?.includes(path)) {
+    (state.done ??= new Set()).add(path);
+  } else if (item.kind === "interacted" && state.done?.delete(path)) {
     // Written to again, it runs again: what it sends now is no result until it next finishes.
-    state.done = state.done.filter((done) => done !== path);
-    if (!state.done.length) delete state.done;
+    if (state.done.size === 0) delete state.done;
   }
 };
 

@@ -154,7 +154,7 @@ describe("message format skip invariants", () => {
   it("claudeMessages.skip drops noise and out-of-window lines while preserving stateful lines", () => {
     const fresh = claudeMessages.initial();
     const settled = { via: "cli", folder: "~/site" };
-    const withCall = { via: "cli", folder: "~/site", calls: ["abc"] };
+    const withCall = { via: "cli", folder: "~/site", calls: new Set(["abc"]) };
     const base = {
       parentUuid: null,
       isSidechain: false,
@@ -340,7 +340,7 @@ describe("message format skip invariants", () => {
   it("codexMessages.skip drops compacted/output/reasoning/developer and keeps stateful lines", () => {
     const fresh = codexMessages.initial();
     const started = { started: true, copying: false, task: true as const };
-    const withDone = { started: true, copying: false, done: ["p1"] };
+    const withDone = { started: true, copying: false, done: new Set(["p1"]) };
     const big = "y".repeat(70_000);
 
     // Hot-path skips:

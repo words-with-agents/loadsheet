@@ -238,6 +238,39 @@ describe("Copilot CLI sessions", () => {
     expect(findCanary({ facts, state }, ["secret", "/home/u"])).toEqual([]);
   });
 
+  it("tracks compacted subagents across JSON-resumed CopilotState", () => {
+    const start = JSON.stringify({
+      type: "session.start",
+      timestamp: "2026-11-29T10:00:00.000Z",
+      data: {
+        sessionId: "sess-1",
+        copilotVersion: "1.0.117",
+        startTime: "2026-11-29T10:00:00.000Z",
+        context: { cwd: "/home/u/work/app" },
+      },
+    });
+    const compact = (agentId: string) =>
+      JSON.stringify({
+        type: "session.compaction_complete",
+        timestamp: "2026-11-29T10:00:01.000Z",
+        agentId,
+        data: { success: true },
+      });
+    const first = parseAll([start, compact("a1"), compact("a2"), compact("a1")]);
+    expect(ofType(first.facts, "compaction").map((fact) => fact.first)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    const resumed = JSON.parse(JSON.stringify(first.state));
+    const after = [
+      ...copilotTranscripts.parse(compact("a2"), resumed, place),
+      ...copilotTranscripts.parse(compact("a3"), resumed, place),
+    ];
+    expect(ofType(after, "compaction").map((fact) => fact.first)).toEqual([false, true]);
+    expect(resumed.compacted).toHaveLength(3);
+  });
+
   it("keeps ids, the home folder and every text out of the Facts and the State", async () => {
     for (const name of ["session.jsonl", "failed.jsonl"]) {
       const { facts, state } = parseAll(await linesOf(name));
