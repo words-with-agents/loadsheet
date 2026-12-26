@@ -87,7 +87,14 @@ const plan = async (
     "fake",
     { home, env: {} },
     since,
-    { code: "test", cacheDir: cache, concurrency: 4 },
+    {
+      code: "test",
+      cacheDir: cache,
+      concurrency: 4,
+      window: WINDOW,
+      usageWindow: WINDOW,
+      queries: true,
+    },
     Promise.resolve(driven),
   );
   return planned!;
@@ -117,8 +124,6 @@ const read = async (
     concurrency: 4,
     pool: poolEnding(delays),
     place: { home, env: {} },
-    window: WINDOW,
-    usageWindow: WINDOW,
   });
   return planned;
 };
@@ -141,7 +146,7 @@ describe("reads summed as they arrive", () => {
     const driven = new Map([[NodePath.basename(opener!.file.path, ".jsonl"), "driver"]]);
     const cold = await read(cacheDir, ascending, since, driven);
     const metadata = (planned: TranscriptPlan) => {
-      const { usage } = sumTallies(summedTallies(planned, WINDOW, WINDOW), WINDOW, WINDOW);
+      const { usage } = sumTallies(summedTallies(planned), WINDOW, WINDOW);
       return { titles: usage?.titles, agents: usage?.agents, agentTree: usage?.agentTree };
     };
     const expected = {
@@ -170,9 +175,7 @@ describe("reads summed as they arrive", () => {
     const forward = await read(where(), ascending);
     const backward = await read(where(), ascending.toReversed());
     const shuffled = await read(where(), [3, 0, 5, 1, 4, 2]);
-    const sums = [forward, backward, shuffled].map((planned) =>
-      summedTallies(planned, WINDOW, WINDOW),
-    );
+    const sums = [forward, backward, shuffled].map((planned) => summedTallies(planned));
     expect(sums[1]).toEqual(sums[0]);
     expect(sums[2]).toEqual(sums[0]);
     const usage = sumTallies(sums[0]!).usage!;
@@ -200,7 +203,75 @@ describe("reads summed as they arrive", () => {
     }
     const warm = await plan(cacheDir);
     expect(warm.toRead).toHaveLength(0);
-    expect(summedTallies(warm, WINDOW, WINDOW)).toEqual(summedTallies(first, WINDOW, WINDOW));
+    expect(summedTallies(warm)).toEqual(summedTallies(first));
+  });
+});
+
+describe("provisional facts at the end of a transcript", () => {
+  it("uses the last complete state without a read and detects growth, rewrites and truncation", async () => {
+    const path = `${home}/.fake/sessions/0.jsonl`;
+    const transcripts: TranscriptFormat<{ last: string }> = {
+      markers: format.markers,
+      initial: () => ({ last: "" }),
+      parse(line, state) {
+        state.last = JSON.parse(line).text;
+        return [{ type: "session", day: "2026-11-20", via: "cli" }];
+      },
+      provisional: (state) => [
+        { type: "used", day: "2026-11-20", via: "cli", item: state.last, by: "model" },
+      ],
+    };
+    const run = async (cache: string | false) => {
+      const place = { home, env: {} };
+      const planned = (await planTranscripts(
+        { ...machine, transcripts },
+        "fake",
+        place,
+        SINCE,
+        {
+          code: "test",
+          cacheDir: cache,
+          concurrency: 1,
+          window: WINDOW,
+          usageWindow: WINDOW,
+          queries: true,
+        },
+        Promise.resolve(undefined),
+      ))!;
+      let opens = 0;
+      const pool = {
+        ...poolEnding(new Map()),
+        read: async (job: Parameters<TranscriptPool["read"]>[0]) => {
+          opens++;
+          return readTranscriptTally(transcripts, job);
+        },
+      };
+      await readPlans([planned], { concurrency: 1, pool, place });
+      await planned.cache?.save(planned.kept);
+      return { opens, tally: sumTallies(summedTallies(planned)) };
+    };
+    const line = (item: string) => JSON.stringify({ t: "use", text: item });
+    await NodeFSP.writeFile(path, line("skill:a") + "\n");
+    const cold = await run(cacheDir);
+    expect(cold.opens).toBe(FILES);
+    expect(await run(cacheDir)).toEqual({ opens: 0, tally: cold.tally });
+    const check = async (complete: boolean) => {
+      const { tally } = await run(false);
+      expect(await run(cacheDir)).toEqual({ opens: 1, tally });
+      expect(await run(cacheDir)).toEqual({ opens: complete ? 0 : 1, tally });
+    };
+    await NodeFSP.appendFile(path, line("skill:b") + "\n");
+    await check(true);
+    await NodeFSP.writeFile(path, line("skill:c") + "\n");
+    await check(true);
+    await NodeFSP.writeFile(path, line("skill:d") + "\n");
+    const changed = new Date("2026-11-22");
+    await NodeFSP.utimes(path, changed, changed);
+    await check(true);
+    await NodeFSP.appendFile(path, line("skill:e"));
+    await check(false);
+    await NodeFSP.appendFile(path, "\n");
+    await check(true);
   });
 });
 

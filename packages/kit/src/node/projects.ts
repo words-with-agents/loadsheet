@@ -14,7 +14,7 @@
 // The home's own `.git` (a dotfiles repository) is never read, and a remote that is a path on the
 // disk counts as none, so no result names an absolute path under the home.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { adapters } from "whohosts/adapters";
 import type { ProjectHint } from "../index.ts";
 import { repoOfRemote, splitRecordedProject } from "../project.ts";
@@ -108,13 +108,13 @@ const configOf = (dotGit: string, fs: ProjectFs): string | undefined => {
 const repoOfDir = (
   dir: string,
   home: string,
-  fs: ProjectFs,
+  configOfDir: (dir: string) => string | undefined,
   repoOfConfig: (config: string) => string | undefined,
 ): string | undefined => {
   let current = dir;
   for (let level = 0; level < MAX_LEVELS; level += 1) {
     if (current === home || current === dirname(current)) return undefined;
-    const config = configOf(join(current, ".git"), fs);
+    const config = configOfDir(current);
     // The nearest repository decides: a folder inside one without a usable remote has none.
     if (config) return repoOfConfig(config);
     current = dirname(current);
@@ -122,8 +122,11 @@ const repoOfDir = (
   return undefined;
 };
 
-const holds = (prefix: string, key: string) =>
-  key === prefix || key.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+/** Longest first, including the full worktree name. */
+function* prefixes(name: string) {
+  yield name;
+  for (let i = name.length - 1; i >= 0; i--) if (name[i] === "-") yield name.slice(0, i);
+}
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
@@ -168,20 +171,73 @@ export const createProjectResolver = ({
     path === root ? "~" : path.startsWith(`${root}/`) ? `~/${path.slice(root.length + 1)}` : path;
   const toPath = (key: string) =>
     key === "~" ? root : key.startsWith("~/") ? join(root, key.slice(2)) : resolve(key);
-  const sorted = hints
-    .map((hint) => ({
-      prefix: toKey(
-        isAbsolute(hint.prefix) ? resolve(hint.prefix) : hint.prefix.replace(/\/+$/, ""),
-      ),
-      project: hint.project.toLowerCase(),
-    }))
-    .toSorted((a, b) => b.prefix.length - a.prefix.length);
+  const byPrefix = new Map<string, string>();
+  for (const { prefix, project } of hints) {
+    const key = toKey(isAbsolute(prefix) ? resolve(prefix) : prefix.replace(/\/+$/, ""));
+    if (!byPrefix.has(key)) byPrefix.set(key, project.toLowerCase());
+  }
+  const hintOf = (key: string) => {
+    while (byPrefix.size) {
+      const match = byPrefix.get(key);
+      if (match !== undefined) return match;
+      const slash = key.lastIndexOf("/");
+      if (slash < 0 || key === "/") break;
+      key = key.slice(0, slash || 1);
+    }
+    return undefined;
+  };
   const memo = new Map<string, string>();
   const siblings = new Map<string, string | undefined>();
   const remotes = new Map<string, string | undefined>();
   // Worktrees of one repository share its config, so each config is read and parsed once.
   const configs = new Map<string, string | undefined>();
-  const hostNames = new Map<string, readonly string[]>();
+  const hostRoots = new Map(HOST_ROOTS.map((key) => [toPath(key), key]));
+  const hosts = new Map<string, { names: Set<string>; matches: Map<string, string[]> }>();
+  const byName = new Map<string, string | undefined>();
+  const hostIndex = (key: string) => {
+    let index = hosts.get(key);
+    if (index) return index;
+    const names = new Set(fs.list?.(toPath(key)));
+    index = { names, matches: new Map() };
+    for (const name of names) {
+      for (const prefix of prefixes(name)) {
+        const matches = index.matches.get(prefix);
+        // Keep one spare because the worktree itself does not vote.
+        if (!matches) index.matches.set(prefix, [name]);
+        else if (matches.length <= MAX_SIBLINGS) matches.push(name);
+      }
+    }
+    hosts.set(key, index);
+    return index;
+  };
+
+  const directories = new Map<string, boolean>();
+  const dirExists = (dir: string, depth = 0): boolean => {
+    const known = directories.get(dir);
+    if (known !== undefined) return known;
+    const parent = dirname(dir);
+    const host = hostRoots.get(parent);
+    const names = host && process.platform === "linux" ? hostIndex(host).names : undefined;
+    // An empty listing may mean the folder is searchable but unreadable.
+    const exists =
+      (!names?.size || names.has(basename(dir))) &&
+      (depth === MAX_LEVELS - 1 ||
+        parent === root ||
+        parent === dir ||
+        dirExists(parent, depth + 1)) &&
+      fs.kind(dir) === "dir";
+    directories.set(dir, exists);
+    return exists;
+  };
+  const gitConfigs = new Map<string, string | undefined>();
+  const configOfDir = (dir: string) => {
+    if (!gitConfigs.has(dir)) {
+      // A custom reader may expose just the git metadata, without its parent directories.
+      const config = fs !== nodeFs || dirExists(dir) ? configOf(join(dir, ".git"), fs) : undefined;
+      gitConfigs.set(dir, config);
+    }
+    return gitConfigs.get(dir);
+  };
 
   /** `owner/repo` of the first remote in `config` that names one. */
   const repoOfConfig = (config: string): string | undefined => {
@@ -195,7 +251,7 @@ export const createProjectResolver = ({
   /** `owner/repo` of the repository whose checkout is `dir`, from its own `.git` only. */
   const remoteOf = (dir: string): string | undefined => {
     if (remotes.has(dir)) return remotes.get(dir);
-    const config = configOf(join(dir, ".git"), fs);
+    const config = configOfDir(dir);
     const repo = config === undefined ? undefined : repoOfConfig(config);
     remotes.set(dir, repo);
     return repo;
@@ -207,6 +263,7 @@ export const createProjectResolver = ({
     if (folded === normal || hostRootOf(normal) === undefined) return undefined;
     if (siblings.has(folded)) return siblings.get(folded);
     const dir = toPath(folded);
+    if (!dirExists(dir)) return undefined;
     let repo: string | undefined;
     for (const name of (fs.list?.(dir) ?? []).slice(0, MAX_SIBLINGS)) {
       repo = remoteOf(join(dir, name));
@@ -222,23 +279,26 @@ export const createProjectResolver = ({
    * When live worktrees disagree on the owner, the most of them decide, and a tie names none.
    */
   const repoOfName = (root: string, name: string): string | undefined => {
-    if (!hostNames.has(root)) hostNames.set(root, fs.list?.(toPath(root)) ?? []);
-    const names = hostNames.get(root)!;
-    const dashes = [...name.matchAll(/-/g)].map((match) => match.index);
-    for (const end of [name.length, ...dashes.toReversed()]) {
-      const prefix = name.slice(0, end);
+    const key = `${root}/${name}`;
+    if (byName.has(key)) return byName.get(key);
+    const index = hostIndex(root);
+    for (const prefix of prefixes(name)) {
       const votes = new Map<string, number>();
-      const live = names
-        .filter((each) => each !== name && (each === prefix || each.startsWith(`${prefix}-`)))
-        .slice(0, MAX_SIBLINGS);
-      for (const each of live) {
+      let tried = 0;
+      for (const each of index.matches.get(prefix) ?? []) {
+        if (each === name) continue;
+        if (++tried > MAX_SIBLINGS) break;
         const repo = remoteOf(join(toPath(root), each));
         if (repo?.slice(repo.indexOf("/") + 1) === prefix.toLowerCase())
           votes.set(repo, (votes.get(repo) ?? 0) + 1);
       }
       const [first, second] = [...votes].toSorted((a, b) => b[1] - a[1]);
-      if (first && first[1] !== second?.[1]) return first[0];
+      if (first && first[1] !== second?.[1]) {
+        byName.set(key, first[0]);
+        return first[0];
+      }
     }
+    byName.set(key, undefined);
     return undefined;
   };
 
@@ -250,7 +310,7 @@ export const createProjectResolver = ({
     return (
       repoOfFolded(folded, normal) ??
       repoOfName(root, name) ??
-      (fs.kind(toPath(`${root}/${name}`)) === "dir" ? folded : root)
+      (dirExists(toPath(`${root}/${name}`)) ? folded : root)
     );
   };
 
@@ -261,14 +321,15 @@ export const createProjectResolver = ({
     const recorded = splitRecordedProject(key);
     if (recorded) {
       project =
-        repoOfDir(toPath(recorded.folder), root, fs, repoOfConfig) ?? recorded.repo.toLowerCase();
+        repoOfDir(toPath(recorded.folder), root, configOfDir, repoOfConfig) ??
+        recorded.repo.toLowerCase();
     } else if (isPathKey(key)) {
       const path = toPath(key);
       const normal = toKey(path);
       const folded = fold(normal);
       project =
-        repoOfDir(path, root, fs, repoOfConfig) ??
-        sorted.find((hint) => holds(hint.prefix, normal))?.project ??
+        repoOfDir(path, root, configOfDir, repoOfConfig) ??
+        hintOf(normal) ??
         ofHost(folded, normal) ??
         folded;
     } else {

@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies } from "../src/index.ts";
 import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
@@ -328,7 +329,8 @@ const generationOf = (all: Line[]) =>
 /** A line as loadsheet writes it: the header hashes its text, the others the generation and theirs. */
 const sealed = (fields: Line, generation: string, header = false) => {
   const text = fields.join("\t");
-  return `${text}\t${sha256(header ? text : `${generation}\t${text}`)}\n`;
+  const sum = header ? sha256(text) : crc32(text, crc32(generation)).toString(16).padStart(8, "0");
+  return `${text}\t${sum}\n`;
 };
 
 /** Writes `all` the way loadsheet would have, with every sum recomputed from the header's generation. */
@@ -395,6 +397,86 @@ const openAll = async (count: number) => {
 const answers = ["0123456789abcdef+", "fedcba9876543210-"];
 
 describe("the scan cache file", () => {
+  it("keeps the session and tail flags independent and only opens state when needed", async () => {
+    const empty = {
+      ...cachedFile(1),
+      hasSessions: false,
+      tally: { sessions: [], cells: [], versions: [] },
+    };
+    await (
+      await open()
+    ).save(
+      new Map([
+        ["empty", empty],
+        ["full", cachedFile(2)],
+      ]),
+    );
+    const all = await lines();
+    expect(entryOf(all, "empty").meta[3]).toBe(1);
+    expect(entryOf(all, "full").meta[3]).toBe(2);
+    const entry = entryOf(all, "full");
+    entry.state = [0];
+    setEntry(all, "full", entry);
+    await writeLines(all);
+
+    const cache = await open();
+    expect(cache.get("empty", "lazy")?.hasSessions).toBe(false);
+    const file = cache.get("full", "lazy")!;
+    expect(file.hasSessions).toBe(true);
+    const sum = new Accumulator();
+    cache.add(sum, file);
+    expect(sum.result()).toEqual(sumTallies([cachedFile(2).tally]));
+    expect(() => file.position.state).toThrow();
+    expect(cache.get("full")).toBeUndefined();
+  });
+
+  it("copies live file bodies unchanged on repair and reseals them for the new generation", async () => {
+    await fill(3);
+    const before = await lines();
+    // Extra whitespace is valid JSON and would disappear if the line were re-encoded.
+    before[findLine(before, "f1")]![2] += " ";
+    await writeLines(before);
+    await NodeFSP.appendFile(cacheFile(), "F\ttorn");
+    const cache = await open();
+    const entries = new Map(["f1", "f2", "f3"].map((key) => [key, cache.get(key, "lazy")!]));
+    await cache.save(entries);
+    const after = await lines();
+    expect(generationOf(after)).not.toBe(generationOf(before));
+    expect(after.slice(1)).toEqual(before.slice(1));
+    const reopened = await openAll(3);
+    expect(reopened.files).toEqual(entries);
+  });
+
+  it("retains live records through small repairs and eventually drops stale strings", async () => {
+    await fill(20);
+    const before = await lines();
+    before[findLine(before, "f1")]![2] += " ";
+    await writeLines(before);
+    for (let round = 1; round <= 4; round++) {
+      await NodeFSP.appendFile(cacheFile(), "torn");
+      const { cache, files } = await openAll(20);
+      files.set("f20", cachedFile(20 + round));
+      await cache.save(files);
+      const after = await lines();
+      if (round === 1) expect(after[findLine(after, "f1")]).toEqual(before[findLine(before, "f1")]);
+      expect((await open()).get("f20")).toEqual(cachedFile(20 + round));
+    }
+    expect(stringsOf(await lines())).not.toContain("Fix the build, take 20");
+  });
+
+  it("rejects a malformed late section before adding any cached counters", async () => {
+    await fill(1);
+    const all = await lines();
+    const entry = entryOf(all, "f1");
+    entry.tally.at(-1)!.push(-1);
+    setEntry(all, "f1", entry);
+    await writeLines(all);
+    const cache = await open();
+    const sum = new Accumulator(undefined, undefined, undefined, false);
+    expect(() => cache.add(sum, cache.get("f1", "lazy")!)).toThrow();
+    expect(sum.result()).toEqual(sumTallies([]));
+  });
+
   it("round-trips spend with unknown and not-yet-started prompt times", async () => {
     const file = cachedFile(1);
     const time = at("2026-11-22T10:00:00Z");
@@ -980,6 +1062,8 @@ describe("the scan cache file", () => {
       (entry) => (entry.meta[0] = -1),
       (entry) => (entry.meta[2] = "then"),
       (entry) => (entry.meta[3] = true),
+      (entry) => (entry.meta[3] = 4),
+      (entry) => (entry.meta[3] = 0),
       (entry, strings) => (entry.tally[1]![0] = strings.length),
       (entry) => ((entry.tally[1]![3] as unknown as unknown[])[1] = 1.5),
       (entry) => entry.tally[0]!.push(1),

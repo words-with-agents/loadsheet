@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -203,6 +204,55 @@ describe("createProjectResolver", () => {
     // The repository's folder is still there, so it names the project.
     expect(resolve("~/.t3/worktrees/kept/feat-gone/packages/kit")).toBe("~/.t3/worktrees/kept");
     expect(resolve("~/work/app/.claude/worktrees/agent-1/src")).toBe("~/work/app");
+  });
+
+  it("finds the live ancestor of a missing subtree through a symlink", () => {
+    symlinkSync(join(home, "code/plain"), join(home, "linked"), "dir");
+    symlinkSync(join(home, "missing"), join(home, "broken"), "dir");
+    const resolve = resolver();
+    expect(resolve("~/linked/packages/kit/src")).toBe("acme/plain");
+    expect(resolve("~/linked/packages/deleted/nested/src")).toBe("acme/plain");
+    expect(resolve("~/broken/src")).toBe("~/broken/src");
+  });
+
+  it("uses the first of equal normalized hints and only matches path boundaries", () => {
+    const resolve = resolver([
+      { prefix: "~/old/", project: "acme/parent" },
+      { prefix: join(home, "old/app"), project: "acme/first" },
+      { prefix: "~/old/app/", project: "acme/second" },
+      { prefix: "/", project: "other/root" },
+    ]);
+    expect(resolve("~/old/app/src")).toBe("acme/first");
+    expect(resolve("~/old/app-extra/src")).toBe("acme/parent");
+    expect(resolve("/missing/folder")).toBe("other/root");
+  });
+
+  it("falls back to a shorter prefix on a tie and lists the host only once", () => {
+    const root = "/h/.t3/worktrees";
+    const names = ["app-kit-one", "app-kit-two", "app-live"];
+    const listed: string[] = [];
+    const resolve = createProjectResolver({
+      home: "/h",
+      fs: {
+        kind: (path) =>
+          path === "/h/.t3" ||
+          path === root ||
+          names.some((name) => path === `${root}/${name}/.git`)
+            ? "dir"
+            : undefined,
+        read: (path) =>
+          remotes({
+            origin: path.includes("kit-")
+              ? `https://github.com/${path.includes("one") ? "one" : "two"}/app-kit`
+              : "https://github.com/acme/app",
+          }),
+        list: (path) => (listed.push(path), names),
+      },
+    });
+    for (const suffix of ["gone/src", "gone/docs", "removed/sub/dir"]) {
+      expect(resolve(`~/.t3/worktrees/app-kit-${suffix}`)).toBe("acme/app");
+    }
+    expect(listed).toEqual([root]);
   });
 
   it("reads a config larger than 64 KiB", () => {
