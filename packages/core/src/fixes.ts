@@ -345,15 +345,55 @@ const reachOf = (index: MachineItemsIndex, item: Item) => {
   return out;
 };
 
+type RemovalScope = "all" | "listed";
+
+const alreadyHidden = (item: Item, scope: RemovalScope) =>
+  scope === "listed" && item.ref.kind === "skill" && !item.modelInvocable;
+
+const mustKeep = (item: Item, scope: RemovalScope, unfiltered: Unfiltered, machine: string) =>
+  alreadyHidden(item, scope) ||
+  unfiltered.usedBy(item.id).length > 0 ||
+  item.harnesses.some((harness) => !unfiltered.tellsUse(machine, harness));
+
+const fleetrcChecks = new WeakMap<Unfiltered, Map<string, { inUse: boolean; source: boolean }>>();
+
+// Every install with this name would unlink the same folders across the fleet.
+const checkFleetrc = (unfiltered: Unfiltered, key: string, scope: RemovalScope) => {
+  let checks = fleetrcChecks.get(unfiltered);
+  if (!checks) {
+    checks = new Map();
+    fleetrcChecks.set(unfiltered, checks);
+  }
+  const id = `${scope}:${key}`;
+  const cached = checks.get(id);
+  if (cached) return cached;
+  const inUse = unfiltered.machines.some((machine) => {
+    const index = indexMachineItems(unfiltered, machine);
+    return index.fleetrcByKey
+      .get(key)
+      ?.some(
+        (start) =>
+          reachOf(index, start)?.some((item) => mustKeep(item, scope, unfiltered, machine)) !==
+          false,
+      );
+  });
+  const source = unfiltered.machines.length
+    ? unfiltered.machines.some((machine) =>
+        indexMachineItems(unfiltered, machine).fleetrcPacks.has(key),
+      )
+    : indexMachineItems(unfiltered).fleetrcPacks.has(key);
+  const check = { inUse, source };
+  checks.set(id, check);
+  return check;
+};
+
 const removeOne = (
   sheet: RuleSheet,
   { machine, item }: Install,
   unfiltered: Unfiltered,
-  scope: "all" | "listed" = "all",
+  scope: RemovalScope = "all",
 ): Fix | undefined => {
-  const alreadyHidden = (copy: Item) =>
-    scope === "listed" && copy.ref.kind === "skill" && !copy.modelInvocable;
-  if (alreadyHidden(item)) return undefined;
+  if (alreadyHidden(item, scope)) return undefined;
   const table = HARNESSES[sheet.harness];
   const hide = () =>
     table && item.modelInvocable
@@ -382,12 +422,7 @@ const removeOne = (
   // Some harness uses something the removal reaches, whether or not the Scan lists a copy for
   // it: a harness can read a skill it does not load. Or one that loads it cannot tell use on this
   // machine. Hide the skill from this harness, or turn it off here.
-  const kept = reach?.some(
-    (other) =>
-      alreadyHidden(other) ||
-      unfiltered.usedBy(other.id).length > 0 ||
-      other.harnesses.some((harness) => !unfiltered.tellsUse(machine, harness)),
-  );
+  const kept = reach?.some((other) => mustKeep(other, scope, unfiltered, machine));
   if (kept !== false) return hide();
   const remove: Fix = { machine, action: "remove", path: item.path };
   // A harness loadsheet has no table for gets the path and no command, once its installer's
@@ -412,28 +447,9 @@ const removeOne = (
     // The command takes a name that matches a source id as that whole source, so a skill named
     // like a source any machine links from gets no command.
     case "fleetrc": {
-      const key = fleetrcKey(baseName(item.path));
-      const inUse = unfiltered.machines.some((other) => {
-        const all = indexMachineItems(unfiltered, other);
-        const starts = all.fleetrcByKey.get(key);
-        if (!starts) return false;
-        return starts.some(
-          (start) =>
-            reachOf(all, start)?.some(
-              (reached) =>
-                alreadyHidden(reached) ||
-                unfiltered.usedBy(reached.id).length > 0 ||
-                reached.harnesses.some((harness) => !unfiltered.tellsUse(other, harness)),
-            ) !== false,
-        );
-      });
-      if (!unfiltered.wholeFleet || inUse) return hide();
-      const source =
-        unfiltered.machines.length > 0
-          ? unfiltered.machines.some((other) =>
-              indexMachineItems(unfiltered, other).fleetrcPacks.has(key),
-            )
-          : indexMachineItems(unfiltered).fleetrcPacks.has(key);
+      if (!unfiltered.wholeFleet) return hide();
+      const { inUse, source } = checkFleetrc(unfiltered, fleetrcKey(baseName(item.path)), scope);
+      if (inUse) return hide();
       return source ? undefined : command(`fleetrc remove ${name}`);
     }
     // A plugin's skills come and go with the plugin, and an update replaces its files.
@@ -459,12 +475,14 @@ export const removeFixes = (
   sheet: RuleSheet,
   line: Line,
   unfiltered: Unfiltered,
-  scope: "all" | "listed" = "all",
+  scope: RemovalScope = "all",
+  pack?: string,
 ): Fix[] =>
   uniqueFixes(
-    installsOf(sheet, line).flatMap(
-      (install) => removeOne(sheet, install, unfiltered, scope) ?? [],
-    ),
+    installsOf(sheet, line).flatMap((install) => {
+      if (pack !== undefined && install.item.pack !== pack) return [];
+      return removeOne(sheet, install, unfiltered, scope) ?? [];
+    }),
   );
 
 /**

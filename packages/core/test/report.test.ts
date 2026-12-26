@@ -1241,6 +1241,55 @@ describe("dead-pack", () => {
     );
   });
 
+  it("keeps fleetrc removals scoped to the pack and listed copies across 50 machines", () => {
+    const machines = Array.from({ length: 50 }, (_, i) => `host-${String(i).padStart(2, "0")}`);
+    const scans = machines.map((machine, i) =>
+      scan(machine, {
+        items: [
+          ...NAMES.map((name) => packed(name, { managedBy: "fleetrc" })),
+          packed("shared", {
+            managedBy: "fleetrc",
+            pack: i < 25 ? "acme/kit" : "other",
+            scope: i % 2 ? "user" : "project",
+          }),
+          ...(i === 49
+            ? []
+            : [skill("partial", { managedBy: "fleetrc", modelInvocable: i !== 48 })]),
+          // A single machine has a source whose name would make "remove b" remove the source.
+          ...(i === 49 ? [packed("extra", { managedBy: "fleetrc", pack: "B" })] : []),
+        ],
+        cells: [...NAMES, "shared", "partial"].map((name) => cell(name, 25)),
+      }),
+    );
+    const { findings } = report(scans, {
+      rules: {
+        ...only("dead-pack").rules,
+        "dead-skill": {},
+        "harness-mismatch": { minSessions: 31 },
+      },
+    });
+    const pack = findings.find((f) => f.id === "dead-pack:acme/kit")!;
+    expect(pack.where.map((w) => w.machine)).toEqual(machines);
+    expect(pack.fixes.map((fix) => [fix.machine, fix.run])).toEqual(
+      ["a", "c", "d", "e", "shared"].flatMap((name) =>
+        machines
+          .slice(0, name === "shared" ? 25 : 50)
+          .map((machine) => [machine, `fleetrc remove ${name}`]),
+      ),
+    );
+    const shared = findings.find((f) => f.id === "dead-skill:skill:shared")!;
+    expect(shared.fixes.map((fix) => fix.machine)).toEqual(machines);
+    const partial = findings.find((f) => f.id === "dead-skill:skill:partial")!;
+    expect(partial.where.map((w) => w.machine)).toEqual(machines.filter((_, i) => i !== 48));
+    expect(partial.fixes.map((fix) => [fix.machine, fix.action])).toEqual(
+      machines.slice(0, 48).map((machine) => [machine, "hide-from-model"]),
+    );
+    const mismatch = findings.find((f) => f.id === "harness-mismatch:skill:partial")!;
+    expect(mismatch.fixes.map((fix) => [fix.machine, fix.run])).toEqual(
+      machines.slice(0, 49).map((machine) => [machine, "fleetrc remove partial"]),
+    );
+  });
+
   it("holds only for the machines whose install is the pack's, whatever their names", () => {
     // A sixth skill keeps minSkills listed, since `a`'s listings are not all the pack's.
     const six = [...NAMES, "f"];

@@ -178,9 +178,11 @@ const table = (
   caps: Record<number, number> = {},
 ) => {
   if (!rows.length) return [];
-  const widths = rows[0]!.map((_, col) =>
-    Math.min(caps[col] ?? Infinity, Math.max(...rows.map((row) => row[col]?.length ?? 0))),
-  );
+  const widths = rows[0]!.map((_, col) => {
+    let width = 0;
+    for (const row of rows) width = Math.max(width, row[col]?.length ?? 0);
+    return Math.min(caps[col] ?? Infinity, width);
+  });
   return rows.map((row) =>
     (
       indent +

@@ -64,28 +64,41 @@ export const pullSpends = (
       unbounded += pulls.length;
       continue;
     }
-    const times = [...new Set(pulls.map((pull) => pull.linkedAt!))].sort((a, b) => a - b);
-    const prompts = [
-      ...new Set(thread.flatMap((row) => (row.since === null ? [] : [row.since]))),
-    ].sort((a, b) => a - b);
-    for (const [index, at] of times.entries()) {
-      const next = times[index + 1] ?? Infinity;
-      const prompt = prompts.find((since) => since > at) ?? Infinity;
-      const end = Math.min(next, prompt);
-      let tokens = 0;
-      let requests = 0;
-      let counted = 0;
-      let last = at;
-      for (const row of thread) {
-        if (row.first < at && row.last > at) spanning += row.tokens;
-        const share = shareIn(row.first, row.last, at, end);
-        if (!share) continue;
-        tokens += row.tokens * share;
-        requests += row.requests * share;
-        counted += 1;
-        last = Math.max(last, Math.min(row.last, end));
+    const pullsByTime = Map.groupBy(pulls, (pull) => pull.linkedAt!);
+    const times = [...pullsByTime.keys()].sort((a, b) => a - b);
+    const prompts = new Set<number>();
+    for (const row of thread) if (row.since !== null) prompts.add(row.since);
+    const ordered = [...prompts].sort((a, b) => a - b);
+    let prompt = 0;
+    const windows = times.map((at, index) => {
+      while (prompt < ordered.length && ordered[prompt]! <= at) prompt++;
+      const end = Math.min(times[index + 1] ?? Infinity, ordered[prompt] ?? Infinity);
+      return { at, end, tokens: 0, requests: 0, counted: 0, last: at };
+    });
+    // Windows never overlap. Find the first one a run can touch, keeping runs in input
+    // order so fractional shares still round the same way.
+    for (const row of thread) {
+      let low = 0;
+      let high = windows.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (windows[mid]!.end <= row.first) low = mid + 1;
+        else high = mid;
       }
-      const shared = pulls.filter((pull) => pull.linkedAt === at);
+      for (let i = low; i < windows.length; i++) {
+        const window = windows[i]!;
+        if (window.at > row.last && window.at > row.first) break;
+        if (row.first < window.at && row.last > window.at) spanning += row.tokens;
+        const share = shareIn(row.first, row.last, window.at, window.end);
+        if (!share) continue;
+        window.tokens += row.tokens * share;
+        window.requests += row.requests * share;
+        window.counted++;
+        window.last = Math.max(window.last, Math.min(row.last, window.end));
+      }
+    }
+    for (const { at, tokens, requests, counted, last } of windows) {
+      const shared = pullsByTime.get(at)!;
       const totalTokens = Math.round(tokens);
       const totalRequests = Math.round(requests);
       for (const [position, pull] of shared.entries()) {

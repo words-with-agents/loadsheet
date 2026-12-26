@@ -89,7 +89,7 @@ const ACTION: Record<Fix["action"], string> = {
 };
 
 /** A fix's file and change with the item's name replaced by `<name>`. */
-const placeOf = (fix: Fix, names: string[]) => {
+const placeOf = (fix: Fix, mask: (text: string) => string) => {
   const managed = fix.action === "shorten" ? managedSource(fix) : undefined;
   if (managed)
     return visible(
@@ -100,15 +100,39 @@ const placeOf = (fix: Fix, names: string[]) => {
     : fix.set
       ? `${fix.set.key} = ${JSON.stringify(fix.set.value)}`
       : "";
-  let text = `${fix.path}${detail ? `  ${detail}` : ""}`;
-  for (const name of names) if (name) text = text.split(name).join("<name>");
-  return visible(text);
+  return visible(mask(`${fix.path}${detail ? `  ${detail}` : ""}`));
 };
 
-const namesOf = (finding: Finding, sheet: Sheet) =>
-  linesOf(finding, sheet)
+// A single left-to-right pass works unless a later replacement can match the placeholder
+// or starts before and overlaps a higher-priority name (e.g. "ab" and "bcd" in "abcd").
+const maskNames = (finding: Finding, sheet: Sheet) => {
+  const names = linesOf(finding, sheet)
     .flatMap((line) => [line.ref.name, line.ref.name.split(":").pop()!])
+    .filter(Boolean)
     .sort((a, b) => b.length - a.length);
+  const sequential = (text: string) => {
+    for (const name of names) text = text.split(name).join("<name>");
+    return text;
+  };
+  if (names.length <= 2 || names.some((name) => "<name>".includes(name) || /[<>]/u.test(name)))
+    return sequential;
+  const unique = [...new Set(names)];
+  const pattern = unique.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
+  const matcher = new RegExp(pattern, "g");
+  return (text: string) => {
+    let end = 0;
+    let masked = "";
+    matcher.lastIndex = 0;
+    for (let match = matcher.exec(text); match; match = matcher.exec(text)) {
+      if (match.index < end) return sequential(text);
+      masked += text.slice(end, match.index) + "<name>";
+      end = matcher.lastIndex;
+      // Check for a higher-priority name starting inside this match.
+      matcher.lastIndex = match.index + 1;
+    }
+    return masked + text.slice(end);
+  };
+};
 
 export const exactSavings = (
   findings: Finding[],
@@ -330,10 +354,10 @@ export const fixRows = (report: Report, sheet: Sheet, options: FixRowsOptions = 
     const actions = new Set<Fix["action"]>();
     for (const finding of findings) {
       const fixes = fixesFor(finding, sheet.harness);
-      const names = places ? namesOf(finding, sheet) : undefined;
+      const mask = places ? maskNames(finding, sheet) : undefined;
       for (const fix of fixes) {
         actions.add(fix.action);
-        if (places && names !== undefined) places.add(placeOf(fix, names));
+        if (places && mask) places.add(placeOf(fix, mask));
       }
     }
     const action = actions.size === 1 ? actions.values().next().value! : "set";

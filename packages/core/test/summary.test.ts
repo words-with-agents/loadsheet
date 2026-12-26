@@ -100,6 +100,36 @@ const rows = (text: string) => text.split("\n");
 describe("renderSummary", () => {
   const text = renderSummary(fleet);
 
+  it.each([
+    { names: ["skill-1", "skill-100", "skill-10"], text: "skill-100 skill-10 skill-1" },
+    { names: ["x.1", "x+2", "kit:[a]"], text: "x.1 x01 x+2 xx2 kit:[a] [a]" },
+    { names: ["idle", "name", "a"], text: "idle name a" },
+    { names: ["ab", "bcd"], text: "abcd ab bcd" },
+    { names: ["alpha", "x<"], text: "xalpha" },
+  ])("masks $text in pack fixes in longest-name-first order", ({ names, text }) => {
+    const report = local();
+    report.sheet[0]!.lines = names.map((name) => ({ ...line(name, 30, 0), pack: "kit" }));
+    report.findings = [
+      {
+        id: "dead-pack:kit",
+        rule: "dead-pack",
+        level: "cut",
+        pack: "kit",
+        where: [{ machine: "desk", harness: "claude-code" }],
+        evidence: { skills: names.length },
+        fixes: [{ machine: "desk", action: "remove", path: `~/${text}`, run: `remove ${text}` }],
+      },
+    ];
+    let expected = `~/${text}  $ remove ${text}`;
+    const ordered = names
+      .flatMap((name) => [name, name.split(":").pop()!])
+      .sort((a, b) => b.length - a.length);
+    for (const name of ordered) expected = expected.split(name).join("<name>");
+    expect(rows(renderSummary(report, { harness: "claude-code" }))).toContain(
+      `          ${expected}`,
+    );
+  });
+
   it("opens with the version, the machines it could not read, and what it teaches", () => {
     expect(rows(text).slice(0, 4)).toEqual([
       "loadsheet 0.0.1",
