@@ -69,7 +69,6 @@ const flip = ref(false);
 const order = computed<[Ring, Ring, Ring]>(() => (flip.value ? ["s", "p", "h"] : ["h", "p", "s"]));
 const shown = computed(() => links.value.filter((l) => !hf.value || l.h === hf.value));
 const root = computed(() => sunTree(shown.value, order.value));
-const nodes = computed(() => descendants(root.value));
 const name = (n: SunNode) => (n.depth ? ringLabel(n.ring, n.id, harnessName) : "");
 /** The name where there is room for it in full: the breadcrumb, the hub and screen readers. */
 const fullName = (n: SunNode) => (n.depth ? ringLabel(n.ring, n.id, harnessName, true) : "");
@@ -91,6 +90,7 @@ const deadHead = ref<HTMLElement | null>(null);
 const hubEl = ref<SVGGElement | null>(null);
 const arcsEl = ref<SVGGElement | null>(null);
 
+const fromNode = computed(() => findNode(root.value, from.value));
 const focus = computed(() => findNode(root.value, to.value));
 let frame = 0;
 const motion = usePreferredReducedMotion();
@@ -153,7 +153,7 @@ const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2
 const rings = (n: SunNode) => Math.min(3, order.value.length - n.depth);
 const moving = computed(() => t.value < 1);
 const stops = computed(() => {
-  const a = stopsFor(rings(findNode(root.value, from.value)));
+  const a = stopsFor(rings(fromNode.value));
   const b = stopsFor(rings(focus.value));
   const e = ease(t.value);
   return a.map((s, i) => s + (b[i]! - s) * e);
@@ -161,12 +161,31 @@ const stops = computed(() => {
 const r = (y: number) => radiusAt(stops.value, RAD, y);
 /** Where a node's arc sits now, part way through a zoom included. */
 const place = computed(() => {
-  const a = findNode(root.value, from.value);
+  const a = fromNode.value;
   const b = focus.value;
   const e = ease(t.value);
   return (n: SunNode) => (e >= 1 ? arcIn(n, b) : lerpArc(arcIn(n, a), arcIn(n, b), e));
 });
-const arcs = computed(() => nodes.value.map((n) => ({ n, c: place.value(n) })));
+const visibleNodes = computed(() => {
+  const b = focus.value;
+  if (!moving.value) return descendants(b);
+  const a = fromNode.value;
+  if (a === b) return descendants(b);
+  const [base, extra] = a.depth < b.depth ? [a, b] : [b, a];
+  const out = descendants(base);
+  const seen = new Set(out);
+  for (const n of descendants(extra)) if (!seen.has(n)) out.push(n);
+  return out;
+});
+const arcs = computed(() => {
+  const p = place.value;
+  const out: { n: SunNode; c: Arc }[] = [];
+  for (const n of visibleNodes.value) {
+    const c = p(n);
+    if (shows(c)) out.push({ n, c });
+  }
+  return out;
+});
 const labels = computed(() =>
   moving.value
     ? []
@@ -192,7 +211,13 @@ const selected = computed(() => (sel.value ? findNode(root.value, sel.value) : n
 /** The arcs that stay lit while the rest dims, each with its ancestors and all it holds; null when none dims. */
 const litRoots = computed(() => {
   if (hover.value) return [hover.value];
-  if (rowSkill.value) return nodes.value.filter((n) => n.ring === "s" && n.id === rowSkill.value);
+  if (rowSkill.value) {
+    const s = rowSkill.value;
+    const list: SunNode[] = [];
+    for (const n of pathTo(focus.value)) if (n.ring === "s" && n.id === s) list.push(n);
+    for (const n of visibleNodes.value) if (n.ring === "s" && n.id === s) list.push(n);
+    return list;
+  }
   return selected.value && [selected.value];
 });
 /**
@@ -274,7 +299,9 @@ const rim = computed(() => {
   if (flip.value || moving.value || (focus.value.depth && focus.value.ring !== "h")) return [];
   const r0 = RAD + 5;
   const r1 = RAD + 12;
-  return arcs.value
+  const list = focus.value.depth ? [focus.value] : root.value.children;
+  return list
+    .map((n) => ({ n, c: arcIn(n, focus.value) }))
     .filter(({ n, c }) => n.ring === "h" && c.x1 - c.x0 > 1e-6)
     .flatMap(({ n, c }) => {
       const d = dead.value.get(n.id);
@@ -434,7 +461,6 @@ const deadTokens = computed(() =>
       <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs" mask="url(#sb-lit)">
         <path
           v-for="{ n, c } in arcs"
-          v-show="shows(c)"
           :key="n.key"
           :data-key="n.key"
           :d="pathOf(c)"
