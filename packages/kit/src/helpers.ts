@@ -6,12 +6,17 @@ import type { Files, UsageHourFact } from "./index.ts";
 /** Files held in memory, for tests and for files already downloaded. */
 export const memoryFiles = (record: Record<string, string>, name?: string): Files => {
   const files = new Map(Object.entries(record));
+  const directories = new Set<string>();
+  for (const path of files.keys()) {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      directories.add(path.slice(0, slash));
+    }
+  }
   return {
     ...(name === undefined ? {} : { name }),
     paths: [...files.keys()].sort(),
     text: async (path) => files.get(path),
-    exists: async (path) =>
-      files.has(path) || [...files.keys()].some((key) => key.startsWith(`${path}/`)),
+    exists: async (path) => files.has(path) || directories.has(path),
   };
 };
 

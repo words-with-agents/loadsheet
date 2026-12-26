@@ -195,3 +195,10 @@ describe("writtenBy", () => {
     expect(byAgent(node, true)).toBe(false);
   });
 });
+
+it("handles an unclosed long tag and excludes a complete tagged block", () => {
+  const tag = "a".repeat(3_980);
+  expect(promptTone(`<${tag}> thanks`).thanked).toBe(true);
+  expect(promptTone("<foobar>thanks</foo>").thanked).toBe(true);
+  expect(promptTone('<a-long_tag id="123">thanks</a-long_tag>').thanked).toBe(false);
+});

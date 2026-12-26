@@ -271,22 +271,63 @@ export const instructionName = (path: string, type: string): string | undefined 
   return PROJECT + file;
 };
 
+// A name can contain a colon or prefix another name. Index the first matching
+// prefixes too, so checking the delimiter below keeps the listing's order.
+const skillPositions = (names: readonly string[], content: string) => {
+  interface Prefix {
+    children?: Map<string, Prefix>;
+    positions?: number[];
+  }
+  const root: Prefix = {};
+  const positions = new Map<string, number[]>();
+  for (const name of names) {
+    let node = root;
+    for (let i = 0; i < name.length; i++) {
+      const char = name[i]!;
+      const children = (node.children ??= new Map<string, Prefix>());
+      if (!children.has(char)) children.set(char, {});
+      node = children.get(char)!;
+    }
+    positions.set(name, (node.positions ??= []));
+  }
+  // Store offsets last to first so consuming the next one is a pop.
+  for (let at = content.lastIndexOf("- "); at >= 0; at = content.lastIndexOf("- ", at - 1)) {
+    if (at > 0 && content[at - 1] !== "\n") continue;
+    let node: Prefix | undefined = root;
+    for (let i = at + 2; node; i++) {
+      node.positions?.push(at);
+      node = node.children?.get(content[i]!);
+    }
+    if (at === 0) break;
+  }
+  return positions;
+};
+
 /**
  * Each skill the listing names and the entry it got: `- name: description` or, past the
  * listing's budget, the bare `- name`. Entries follow `names`, one per line.
  */
 export const skillEntries = (names: readonly string[], content: string) => {
   const starts: { name: string; at: number }[] = [];
+  let positions: Map<string, number[]> | undefined;
   let cursor = 0;
   for (const name of names) {
+    if (cursor >= content.length) break;
     const needle = `- ${name}`;
-    let at = content.startsWith(needle, cursor) ? cursor : content.indexOf(`\n${needle}`, cursor);
-    if (at === -1) continue;
-    if (at !== cursor || !content.startsWith(needle, at)) at += 1;
+    let at = cursor;
+    // Most listings have exactly one line per name. Index only when they diverge.
+    if (!content.startsWith(needle, cursor)) {
+      positions ??= skillPositions(names, content);
+      const offsets = positions.get(name)!;
+      while (offsets.length && offsets.at(-1)! < cursor) offsets.pop();
+      if (!offsets.length) continue;
+      at = offsets.at(-1)!;
+    }
     const after = content[at + needle.length];
     if (after !== undefined && after !== ":" && after !== "\n") continue;
     starts.push({ name, at });
-    cursor = at + needle.length;
+    const end = content.indexOf("\n", at + needle.length);
+    cursor = end === -1 ? content.length : end + 1;
   }
   return starts.map(({ name, at }, index) => {
     const next = starts[index + 1];

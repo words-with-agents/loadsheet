@@ -59,12 +59,16 @@ export const holdsAt = (bytes: Uint8Array, at: number, ascii: string) => {
 /** Where the string token at `at` closes when it has no escapes; -1 when it has or does not close. */
 export const plainEnd = (bytes: Uint8Array, at: number) => {
   if (bytes[at] !== QUOTE) return -1;
-  for (let index = at + 1; index < bytes.length; index += 1) {
-    const code = bytes[index];
-    if (code === QUOTE) return index;
-    if (code === BACKSLASH) return -1;
+  // Short keys are common. Avoid allocating a view for each of them.
+  let pos = at + 1;
+  const limit = Math.min(pos + 32, bytes.length);
+  for (; pos < limit; pos++) {
+    if (bytes[pos] === QUOTE) return pos;
+    if (bytes[pos] === BACKSLASH) return -1;
   }
-  return -1;
+  const close = bytes.indexOf(QUOTE, pos);
+  if (close === -1) return -1;
+  return bytes.subarray(pos, close).includes(BACKSLASH) ? -1 : close;
 };
 
 /** Whether the plain string token from `at` to `close` is `name`. */
@@ -82,12 +86,14 @@ export const tokenIn = (bytes: Uint8Array, at: number, close: number, names: rea
 
 /** Where the string token at `at` closes, escapes and all; -1 when it does not in `bytes`. */
 export const stringEnd = (bytes: Uint8Array, at: number) => {
-  for (let close = at + 1; close < bytes.length; close += 1) {
-    const code = bytes[close];
-    if (code === BACKSLASH) close += 1;
-    else if (code === QUOTE) return close;
+  let close = bytes.indexOf(QUOTE, at + 1);
+  while (close !== -1 && bytes[close - 1] === BACKSLASH) {
+    let start = close - 1;
+    while (start > at + 1 && bytes[start - 1] === BACKSLASH) start--;
+    if ((close - start) % 2 === 0) break;
+    close = bytes.indexOf(QUOTE, close + 1);
   }
-  return -1;
+  return close;
 };
 
 /** Where the number or literal at `at` ends: at whitespace, `,` or `}`. */

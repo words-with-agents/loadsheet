@@ -2,9 +2,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { findCanary } from "@loadsheet/fixtures";
-import { memoryFiles, type Fact, type TranscriptFormat } from "@loadsheet/kit";
+import { memoryFiles, sha256, type Fact, type TranscriptFormat } from "@loadsheet/kit";
 import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   codex,
   codexListedChars,
@@ -1210,4 +1210,28 @@ describe("Codex's session ids", () => {
     ).toBe(id);
     expect(sessionId("/home/jo/.codex/sessions/notes.jsonl")).toBeUndefined();
   });
+});
+
+it("skips long incomplete TOML keys and trims spacing outside quoted keys", () => {
+  const gap = " ".repeat(20_000);
+  const flags = readTomlFlags(
+    `broken${gap}line\ninvalid${gap}# = true\n"a=b" . 'flag'${gap}= true`,
+  );
+  expect([...flags]).toEqual([["a=b.flag", true]]);
+});
+
+it("hashes the Codex config once for all enabled servers", async () => {
+  const source = "[mcp_servers.a]\n[mcp_servers.b]\nenabled = false\n[mcp_servers.c]";
+  const digest = await sha256(source);
+  const spy = vi.spyOn(crypto.subtle, "digest");
+  try {
+    const items = await machine.inventory(memoryFiles({ "~/.codex/config.toml": source }));
+    expect(items.map((item) => [item.id, item.digest])).toEqual([
+      ["mcp:a", digest],
+      ["mcp:c", digest],
+    ]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
 });

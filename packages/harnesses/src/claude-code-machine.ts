@@ -11,6 +11,7 @@ import {
   claudeCodeListedChars,
 } from "./claude-code-listing.ts";
 import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts";
+import { pathsWithPrefix } from "./inventory.ts";
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
@@ -206,9 +207,7 @@ const fileItem = async (
 /** The files under `prefix/`, keyed relative to it, named `name`. */
 const subFiles = (files: Files, prefix: string, name: string): Files => ({
   name,
-  paths: files.paths
-    .filter((path) => path.startsWith(`${prefix}/`))
-    .map((path) => path.slice(prefix.length + 1)),
+  paths: pathsWithPrefix(files, `${prefix}/`).map((path) => path.slice(prefix.length + 1)),
   text: (path) => files.text(`${prefix}/${path}`),
   exists: (path) => files.exists(`${prefix}/${path}`),
 });
@@ -221,7 +220,7 @@ const pluginRoot = (files: Files, config: string, installPath: string) => {
   const at = installPath.lastIndexOf("/plugins/");
   const candidates = [trimSlash(installPath)];
   if (at !== -1) candidates.unshift(`${config}${trimSlash(installPath.slice(at))}`);
-  return candidates.find((root) => files.paths.some((path) => path.startsWith(`${root}/`)));
+  return candidates.find((root) => pathsWithPrefix(files, `${root}/`).length > 0);
 };
 
 /** The plugins enabled in settings.json and installed for the user, with their roots. */
@@ -311,10 +310,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
     const settings = await readJson(files, `${config}/settings.json`);
     const overrides = skillOverrides(settings);
 
-    for (const file of [
-      `${config}/CLAUDE.md`,
-      ...files.paths.filter((p) => p.startsWith(`${config}/rules/`)),
-    ]) {
+    for (const file of [`${config}/CLAUDE.md`, ...pathsWithPrefix(files, `${config}/rules/`)]) {
       if (!file.endsWith(".md")) continue;
       const text = await files.text(file);
       if (text === undefined) continue;
@@ -345,8 +341,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
     };
     for (const { dir, kind, pattern } of folders) {
       const managers = await readManagers(files, dir);
-      for (const file of files.paths) {
-        if (!file.startsWith(`${dir}/`)) continue;
+      for (const file of pathsWithPrefix(files, `${dir}/`)) {
         const relative = pattern.exec(file.slice(dir.length + 1))?.[1];
         if (!relative) continue;
         const manager = managers(relative.split("/")[0]!);

@@ -1,3 +1,4 @@
+import { plainEnd, stringEnd } from "../src/transcript-usage.ts";
 import { Buffer } from "node:buffer";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -214,4 +215,28 @@ it("validates the whole Codex patch and context before counting a call or changi
     row("event_msg", { type: "task_complete" }).replace("task_complete", "task_\\u0063omplete"),
   ]);
   expect(result.quick).toBeGreaterThanOrEqual(2);
+});
+
+it("finds closing quotes after even runs of escapes and skips escaped quotes", () => {
+  for (const text of [
+    "",
+    "café",
+    "a".repeat(100_000),
+    "a".repeat(60) + "\n",
+    'a"b',
+    "c\\",
+    '\\"',
+    "a\nb",
+  ]) {
+    const token = JSON.stringify(text);
+    const bytes = new TextEncoder().encode(`x${token},"later\\n"`);
+    const close = new TextEncoder().encode(token).length;
+    expect(stringEnd(bytes, 1)).toBe(close);
+    expect(plainEnd(bytes, 1)).toBe(token.includes("\\") ? -1 : close);
+  }
+  for (const text of ['"a', '"a\\', '"a\\"']) {
+    const bytes = new TextEncoder().encode(text);
+    expect(stringEnd(bytes, 0)).toBe(-1);
+    expect(plainEnd(bytes, 0)).toBe(-1);
+  }
 });

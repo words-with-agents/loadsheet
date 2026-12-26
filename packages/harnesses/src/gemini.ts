@@ -29,6 +29,7 @@ import {
   mcpItem,
   NO_USAGE,
   oneByKey,
+  pathsWithPrefix,
   placeOr,
   readJsonc,
   skillItem,
@@ -88,8 +89,8 @@ const extensions = async (files: Files, home: string, place: Place): Promise<Ext
   const root = `${home}/extensions`;
   const enablement = await readJsonc(files, `${root}/extension-enablement.json`);
   const found: Extension[] = [];
-  for (const path of files.paths) {
-    if (!path.startsWith(`${root}/`) || !path.endsWith(`/${EXTENSION_MANIFEST}`)) continue;
+  for (const path of pathsWithPrefix(files, `${root}/`)) {
+    if (!path.endsWith(`/${EXTENSION_MANIFEST}`)) continue;
     const dir = path.slice(0, -EXTENSION_MANIFEST.length - 1);
     if (dir.slice(root.length + 1).includes("/")) continue;
     const manifest = await readJsonc(files, path);

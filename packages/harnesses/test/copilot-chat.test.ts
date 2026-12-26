@@ -750,3 +750,33 @@ describe("Copilot Chat inventory", () => {
     ).toBe("D:/custom/Code/User/workspaceStorage");
   });
 });
+
+it("counts only new calls and subagents on a response rewrite, including after resume", () => {
+  const tool = (toolCallId: string, subAgentInvocationId: string) => ({
+    kind: "toolInvocationSerialized",
+    toolCallId,
+    toolId: "read",
+    subAgentInvocationId,
+  });
+  const rewrite = (...v: ReturnType<typeof tool>[]) =>
+    entry({ kind: 1, k: ["requests", 0, "response"], v });
+  const first = tool("call_one", "agent_one");
+  const { state } = parseAll([opening({ requests: [request("one", T0)] }), rewrite(first)]);
+  const saved = JSON.stringify(state);
+  expect(saved).not.toContain("call_one");
+  expect(saved).not.toContain("agent_one");
+  const resumed: typeof state = JSON.parse(saved);
+  const next = rewrite(
+    first,
+    tool("call_two", "agent_one"),
+    tool("call_three", "agent_two"),
+    first,
+  );
+  const facts = copilotChatTranscripts.parse(next, state);
+  expect(ofType(facts, "usage-tool")).toHaveLength(2);
+  expect(ofType(facts, "usage-session")).toHaveLength(1);
+  expect(copilotChatTranscripts.parse(next, resumed)).toEqual(facts);
+  expect(resumed).toEqual(state);
+  expect(copilotChatTranscripts.parse(next, resumed)).toEqual([]);
+  expect(JSON.stringify(resumed)).toBe(JSON.stringify(state));
+});

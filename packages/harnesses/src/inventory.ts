@@ -3,7 +3,7 @@
 // filesystem.
 import { once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Grade, Item, Scope, Signal } from "@loadsheet/schema";
-import { mcpToolName } from "./claude-code-machine.ts";
+import { mcpToolName } from "./claude-code-names.ts";
 import { baseOf, dirOf, envDir, normalPath, trimSlash } from "whohosts/paths";
 import { jsonObject } from "./json.ts";
 import { readManagers, type Manager } from "./managed.ts";
@@ -48,6 +48,41 @@ export const keyOf = (path: string, place: Place) => {
 export const userKey = (place: Place, path: string) =>
   keyOf(`${trimSlash(place.home)}/${path}`, place);
 
+const sortedPaths = new WeakMap<readonly string[], boolean>();
+
+/** Kit sorts paths by code unit. Preserve the order of custom file lists too. */
+export const pathsWithPrefix = ({ paths }: Files, prefix: string): string[] => {
+  let sorted = sortedPaths.get(paths);
+  if (sorted === undefined) {
+    sorted = paths.every((path, i) => i === 0 || paths[i - 1]! <= path);
+    sortedPaths.set(paths, sorted);
+  }
+  if (!sorted) return paths.filter((path) => path.startsWith(prefix));
+
+  let start = 0;
+  let end = paths.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (paths[mid]! < prefix) start = mid + 1;
+    else end = mid;
+  }
+  while (end < paths.length && paths[end]!.startsWith(prefix)) end++;
+  return paths.slice(start, end);
+};
+
+/** Read up to 32 entries at a time, keeping source order and skipping unreadable files. */
+export const mapInventory = async <T, R>(
+  entries: readonly T[],
+  read: (entry: T) => Promise<R | undefined>,
+): Promise<R[]> => {
+  const results: R[] = [];
+  for (let i = 0; i < entries.length; i += 32) {
+    const batch = await Promise.all(entries.slice(i, i + 32).map(read));
+    for (const result of batch) if (result !== undefined) results.push(result);
+  }
+  return results;
+};
+
 /**
  * The files directly in `dir` whose name `pattern` matches, hidden ones aside, each with its name:
  * the `.md` files of a folder a harness reads flat.
@@ -57,8 +92,8 @@ export const filesDirectlyIn = (
   dir: string,
   pattern = /\.md$/u,
 ): { path: string; name: string }[] =>
-  files.paths.flatMap((path) => {
-    const name = path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : "";
+  pathsWithPrefix(files, `${dir}/`).flatMap((path) => {
+    const name = path.slice(dir.length + 1);
     return pattern.test(name) && !name.includes("/") && !name.startsWith(".")
       ? [{ path, name }]
       : [];
@@ -83,37 +118,40 @@ export const envFlag = (place: Place, name: string): boolean | undefined => {
  * config files, as plain JSON.
  */
 const stripJsonc = (text: string): string => {
-  let out = "";
-  // Where in `out` the last comma outside a string sits, until a value or a closing bracket follows.
-  let comma: number | undefined;
+  const parts: string[] = [];
+  let start = 0;
+  let commaPart: number | undefined;
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!;
     if (char === "/" && text[at + 1] === "/") {
-      while (at < text.length && text[at] !== "\n") at++;
-      out += "\n";
+      parts.push(text.slice(start, at), "\n");
+      const end = text.indexOf("\n", at + 2);
+      at = end === -1 ? text.length : end;
+      start = at + 1;
       continue;
     }
     if (char === "/" && text[at + 1] === "*") {
+      parts.push(text.slice(start, at), " ");
       const end = text.indexOf("*/", at + 2);
       at = end === -1 ? text.length : end + 1;
-      out += " ";
+      start = at + 1;
       continue;
     }
-    if (/\s/u.test(char)) {
-      out += char;
-      continue;
+    if (commaPart !== undefined) {
+      if (/\s/u.test(char)) continue;
+      if (char === "}" || char === "]") parts[commaPart] = "";
+      commaPart = undefined;
     }
-    if (comma !== undefined && (char === "}" || char === "]")) {
-      out = out.slice(0, comma) + out.slice(comma + 1);
-    }
-    comma = char === "," ? out.length : undefined;
-    if (char === '"') {
-      const start = at;
+    if (char === ",") {
+      parts.push(text.slice(start, at), ",");
+      commaPart = parts.length - 1;
+      start = at + 1;
+    } else if (char === '"') {
       for (at++; at < text.length && text[at] !== '"'; at++) if (text[at] === "\\") at++;
-      out += text.slice(start, at + 1);
-    } else out += char;
+    }
   }
-  return out;
+  parts.push(text.slice(start));
+  return parts.join("");
 };
 
 /** A JSON or JSONC file's top object; empty when it is missing or unreadable. */
@@ -194,8 +232,7 @@ const hiddenSegment = (segment: string) => segment.startsWith(".") || segment ==
 export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSkill[]> => {
   const prefix = `${root.dir}/`;
   const candidates: { file: string; path: string; folder: string; top: string }[] = [];
-  for (const file of files.paths) {
-    if (!file.startsWith(prefix)) continue;
+  for (const file of pathsWithPrefix(files, prefix)) {
     const segments = file.slice(prefix.length).split("/");
     if (segments.some(hiddenSegment)) continue;
     const base = segments.at(-1)!;
@@ -217,11 +254,10 @@ export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSk
 
   const managers = await readManagers(files, root.dir);
   const claude = root.dir.endsWith("/.claude/skills");
-  const found: FoundSkill[] = [];
-  for (const candidate of candidates) {
-    if (nested(candidate.path)) continue;
+  return mapInventory(candidates, async (candidate) => {
+    if (nested(candidate.path)) return undefined;
     const source = await files.text(candidate.file);
-    if (source === undefined) continue;
+    if (source === undefined) return undefined;
     const skill = once(files, readSkillMd, source);
     const declared = skill.name;
     const name = claude
@@ -231,7 +267,7 @@ export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSk
       : declared
         ? singleLine(declared)
         : candidate.folder;
-    found.push({
+    return {
       file: candidate.file,
       path: candidate.path,
       folder: candidate.folder,
@@ -239,9 +275,8 @@ export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSk
       source,
       skill,
       manager: managers(candidate.top),
-    });
-  }
-  return found;
+    };
+  });
 };
 
 /** One skill per key, in the order found: the first of a key wins, or the last when `wins` is `last`. */
@@ -266,6 +301,10 @@ export const skillItem = async (
   chars: { listed: number; modelInvocable: boolean },
   owner?: { scope: Scope; pack: string },
 ): Promise<Item> => {
+  const [digest, scan] = await Promise.all([
+    once(files, sha256, found.source),
+    promptScan(files, found.file, found.source),
+  ]);
   const manager: Manager = owner ? { managedBy: "plugin", pack: owner.pack } : found.manager;
   return {
     id: `skill:${found.name}`,
@@ -275,10 +314,10 @@ export const skillItem = async (
     ...(manager.pack === undefined ? {} : { pack: manager.pack }),
     managedBy: manager.managedBy,
     path: found.path,
-    digest: await once(files, sha256, found.source),
+    digest,
     chars: { listed: chars.listed, body: found.skill.bodyChars },
     modelInvocable: chars.modelInvocable,
-    ...(await promptScan(files, found.file, found.source)),
+    ...scan,
     ...frontmatterOf(found.skill),
   };
 };
@@ -367,10 +406,8 @@ export const jsonMcpItems = async (
   owner?: { scope: Scope; pack: string },
 ): Promise<Item[]> => {
   if (!isRecord(servers)) return [];
-  const items: Item[] = [];
-  for (const [server, config] of Object.entries(servers)) {
-    if (!keep(server, config)) continue;
-    items.push(mcpItem(harness, server, path, await mcpConfigDigest(config), owner));
-  }
-  return items;
+  return mapInventory(Object.entries(servers), async ([server, config]) => {
+    if (!keep(server, config)) return undefined;
+    return mcpItem(harness, server, path, await mcpConfigDigest(config), owner);
+  });
 };
