@@ -306,6 +306,23 @@ describe("renderText", () => {
     expect(text).toContain("remove ~/.claude/skills/c  $ rm -r ~/.claude/skills/c");
   });
 
+  it("keeps machine order when a fix repeats before it is shared", () => {
+    const names = ["d", "b", "c", "a", "e", "f", "g", "h", "i"];
+    const remove = (machine: string): Fix => ({ machine, action: "remove", path: "~/pack" });
+    const text = renderText(
+      report(
+        [],
+        [
+          finding("dead-skill", "a", [...names.map(remove), remove("d"), remove("i")]),
+          finding("dead-skill", "b", names.toReversed().map(remove)),
+        ],
+        { machines: names.map((name) => ({ name, reachable: true })) },
+      ),
+    );
+    expect(occurrences(text, "remove ~/pack")).toBe(1);
+    expect(text).toContain(`One fix for all 2 above:\n    on ${names.join(", ")}: remove ~/pack`);
+  });
+
   it("regroups fixes after a path changes between renders", () => {
     const box: Fix = { machine: "box", action: "remove", path: "~/a" };
     const input = report(

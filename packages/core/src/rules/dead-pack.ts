@@ -36,36 +36,41 @@ export const deadPack = defineRule({
     for (const sheet of sheets) {
       // A line is the pack's when one of its installs is: each machine has its own.
       const byPack = new Map<string, Member[]>();
+      const add = (pack: string, line: Line, installs: Install[], own: boolean) => {
+        const member = {
+          line,
+          installs,
+          own,
+          listed: installs.some(({ item }) => item.modelInvocable),
+        };
+        const members = byPack.get(pack);
+        if (members) members.push(member);
+        else byPack.set(pack, [member]);
+      };
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
         const all = sheet.installs(line.item);
+        const first = all[0]?.item.pack;
+        if (all.every(({ item }) => item.pack === first)) {
+          if (first === undefined) continue;
+          let i = 0;
+          const own = line.machines.every((machine) => {
+            while (i < all.length && all[i]!.machine < machine) i++;
+            return all[i]?.machine === machine;
+          });
+          add(first, line, all, own);
+          continue;
+        }
+        // Mixed sources cannot claim the line's whole listing.
         const installs = new Map<string, Install[]>();
         for (const install of all) {
-          if (install.item.pack === undefined) continue;
-          let list = installs.get(install.item.pack);
-          if (!list) {
-            list = [];
-            installs.set(install.item.pack, list);
-          }
-          list.push(install);
+          const pack = install.item.pack;
+          if (pack === undefined) continue;
+          const list = installs.get(pack);
+          if (list) list.push(install);
+          else installs.set(pack, [install]);
         }
-        for (const [pack, own] of installs) {
-          const machines = new Set(own.map(({ machine }) => machine));
-          const mine =
-            own.length === all.length && line.machines.every((machine) => machines.has(machine));
-          const member = {
-            line,
-            installs: own,
-            own: mine,
-            listed: own.some(({ item }) => item.modelInvocable),
-          };
-          let members = byPack.get(pack);
-          if (!members) {
-            members = [];
-            byPack.set(pack, members);
-          }
-          members.push(member);
-        }
+        for (const [pack, copies] of installs) add(pack, line, copies, false);
       }
       for (const [pack, members] of byPack) {
         if (members.some(({ line }) => line.use.byModel + line.use.byUser > 0)) continue;

@@ -20,15 +20,30 @@ export const drift = defineRule({
   enough: (sheet) => sheet.machines.length > 0,
   run: ({ mode, sheets }) => {
     if (mode !== "fleet") return [];
+    // Most skills have just one digest across the fleet. Only collect locations
+    // and per-machine digest sets for skills with a second version.
+    const first = new Map<Id, string>();
     const found = new Map<Id, Seen>();
     for (const sheet of sheets) {
-      for (const line of sheet.lines) {
-        if (line.ref.kind !== "skill") continue;
-        let known = found.get(line.item);
-        if (!known) {
-          known = { where: [], digests: new Map() };
-          found.set(line.item, known);
+      for (const { ref, item } of sheet.lines) {
+        if (ref.kind !== "skill" || found.has(item)) continue;
+        const copies = sheet.installs(item);
+        if (!copies.length) continue;
+        const digest = first.get(item) ?? copies[0]!.item.digest;
+        first.set(item, digest);
+        for (const copy of copies) {
+          if (copy.item.digest !== digest) {
+            found.set(item, { where: [], digests: new Map() });
+            break;
+          }
         }
+      }
+    }
+    if (!found.size) return [];
+    for (const sheet of sheets) {
+      for (const line of sheet.lines) {
+        const known = found.get(line.item);
+        if (!known || line.ref.kind !== "skill") continue;
         for (const { machine, item } of sheet.installs(line.item)) {
           const prev = known.digests.get(machine);
           if (prev === undefined) {

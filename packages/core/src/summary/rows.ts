@@ -1,13 +1,18 @@
-import type { Finding, Fix, Line, Report, Sheet, Where } from "@loadsheet/schema";
+import type { Finding, Fix, Line, Report, Sheet } from "@loadsheet/schema";
 import { plural, num } from "../common.ts";
-import { managedSource } from "../fixes.ts";
+import { managedSource, skillFile } from "../fixes.ts";
 import { estimateTokens } from "../rules/rule.ts";
 import { visible } from "../text.ts";
 import { k, monthly } from "./units.ts";
 import {
   concerns,
   fixesFor,
-  installed,
+  indexSheet,
+  REMOVES,
+  fixRemovesTarget,
+  addMachineEdit,
+  removesTarget,
+  type MachineEditIndex,
   linesOf,
   survivingDescriptions,
   tally,
@@ -172,75 +177,61 @@ export const exactSavings = (
   ).tokensPerChat;
 };
 
+type Listing = NonNullable<Line["listings"]>[number];
+
 export interface ScopedMachine {
   name: string;
   sessions: number;
-  scoped: Sheet;
+  packs?: Map<string, { line: Line; listing?: Listing }[]>;
 }
 
 export const scopedSheets = (report: Report, sheet: Sheet): ScopedMachine[] => {
   const machines = report.machines.filter((machine) => machine.reachable);
-  if (!machines.length) return [];
   const coverageSessions = new Map<string, number>();
   for (const row of report.coverage) {
-    if (row.harness === sheet.harness && !coverageSessions.has(row.machine)) {
+    if (row.harness === sheet.harness && !coverageSessions.has(row.machine))
       coverageSessions.set(row.machine, row.sessions);
-    }
   }
   const active: ScopedMachine[] = [];
-  const linesByMachine = new Map<string, Line[]>();
   for (const { name } of machines) {
     const sessions = coverageSessions.get(name) ?? (machines.length === 1 ? sheet.sessions : 0);
-    if (!sessions) continue;
-    const lines: Line[] = [];
-    linesByMachine.set(name, lines);
-    active.push({ name, sessions, scoped: { ...sheet, lines } });
-  }
-  if (!active.length) return [];
-  for (const line of installed(sheet)) {
-    if (line.listings === undefined) {
-      if (line.machines.length === 1 && line.scope !== "project") {
-        linesByMachine.get(line.machines[0]!)?.push(line);
-      }
-      continue;
-    }
-    if (line.listings.length === 1) {
-      const listing = line.listings[0]!;
-      const target = linesByMachine.get(listing.machine);
-      if (target && listing.scope !== "project") {
-        target.push({
-          ...line,
-          machines: [listing.machine],
-          listings: [listing],
-          path: listing.path,
-          pack: listing.pack,
-          scope: listing.scope,
-          chars: { ...line.chars, listed: listing.listed },
-          tokens: { value: estimateTokens(listing.listed), basis: "estimated" },
-        });
-      }
-      continue;
-    }
-    const single = new Map<string, NonNullable<Line["listings"]>[number] | null>();
-    for (const listing of line.listings) {
-      if (!linesByMachine.has(listing.machine)) continue;
-      single.set(listing.machine, single.has(listing.machine) ? null : listing);
-    }
-    for (const [name, listing] of single) {
-      if (!listing || listing.scope === "project") continue;
-      linesByMachine.get(name)!.push({
-        ...line,
-        machines: [name],
-        listings: [listing],
-        path: listing.path,
-        pack: listing.pack,
-        scope: listing.scope,
-        chars: { ...line.chars, listed: listing.listed },
-        tokens: { value: estimateTokens(listing.listed), basis: "estimated" },
-      });
-    }
+    if (sessions) active.push({ name, sessions });
   }
   return active;
+};
+
+// A touched slot belongs to this line only. Two copies on one machine are ambiguous,
+// even if only one of them is a project install.
+const listingVisitor = (machines: Map<string, number>) => {
+  const seen = new Int32Array(machines.size);
+  const slots: (Listing | undefined)[] = [];
+  const touched: number[] = [];
+  let generation = 0;
+  return (line: Line, visit: (m: number, line: Line, listing?: Listing) => void) => {
+    if (!line.listings) {
+      if (line.machines.length === 1 && line.scope !== "project") {
+        const m = machines.get(line.machines[0]!);
+        if (m !== undefined) visit(m, line);
+      }
+      return;
+    }
+    generation++;
+    touched.length = 0;
+    for (const listing of line.listings) {
+      const m = machines.get(listing.machine);
+      if (m === undefined) continue;
+      if (seen[m] === generation) slots[m] = undefined;
+      else {
+        seen[m] = generation;
+        slots[m] = listing;
+        touched.push(m);
+      }
+    }
+    for (const m of touched) {
+      const listing = slots[m];
+      if (listing && listing.scope !== "project") visit(m, line, listing);
+    }
+  };
 };
 
 const setupMonthWithScoped = (
@@ -248,66 +239,147 @@ const setupMonthWithScoped = (
   sheet: Sheet,
   findings: Finding[],
   exact: boolean,
-  scopedMachines: ScopedMachine[],
+  active: ScopedMachine[],
 ) => {
-  if (!findings.length || !scopedMachines.length) return 0;
+  if (!findings.length || !active.length) return 0;
   const maxChars = report.config.rules["expensive-description"].maxChars;
-  const scopedByMachine = new Map<string, Sheet>();
-  const applicableByMachine = new Map<string, Finding[]>();
-  for (const { name, scoped } of scopedMachines) {
-    scopedByMachine.set(name, scoped);
-    applicableByMachine.set(name, []);
+  const machines = new Map(active.map(({ name }, i) => [name, i]));
+  const visit = listingVisitor(machines);
+  const index = indexSheet(sheet);
+  const indexPack = (m: number, line: Line, listing?: Listing) => {
+    const pack = listing ? listing.pack : line.pack;
+    if (pack === undefined) return;
+    const packs = active[m]!.packs!;
+    let entries = packs.get(pack);
+    if (!entries) packs.set(pack, (entries = []));
+    entries.push({ line, listing });
+  };
+
+  const where = new Int32Array(active.length);
+  const applied = new Int32Array(active.length);
+  const first: (Fix | undefined)[] = [];
+  const extra: (Fix[] | undefined)[] = [];
+  const multiple: (MachineEditIndex | undefined)[] = [];
+  const items = active.map(() => new Map<string, number>());
+  const other = active.map(() => 0);
+  const descriptions = exact && findings.some((f) => f.rule === "expensive-description");
+  const removals: (MachineEditIndex | undefined)[] = [];
+  const pending: {
+    m: number;
+    item: string;
+    path: string;
+    saves: number;
+    fix: Fix;
+    more?: Fix[];
+  }[] = [];
+
+  let generation = 0;
+  let finding: Finding;
+  let removes: boolean;
+  const apply = (m: number, line: Line, listing?: Listing) => {
+    if (where[m] !== generation) return;
+    const fix = first[m];
+    if (exact && !fix) return;
+    const more = extra[m];
+    const once = applied[m] !== generation;
+    if (once) {
+      applied[m] = generation;
+      // A pack can list many skills and fixes. Index its edits once per machine.
+      if (removes && more && fix) {
+        let edits = addMachineEdit(undefined, fix);
+        for (const edit of more) edits = addMachineEdit(edits, edit);
+        multiple[m] = edits;
+      }
+      if (descriptions && fix) {
+        removals[m] = addMachineEdit(removals[m], fix);
+        if (more) for (const edit of more) removals[m] = addMachineEdit(removals[m], edit);
+      }
+    } else if (!removes) return;
+
+    const local = items[m]!;
+    const path = listing ? listing.path : line.path;
+    if (removes) {
+      const tokens = listing ? estimateTokens(listing.listed) : line.tokens.value;
+      if (!exact) local.set(line.item, tokens);
+      else if (path !== undefined && fix) {
+        const target = line.ref.kind === "skill" ? skillFile(path) : path;
+        const removed = more
+          ? removesTarget(multiple[m], target, line.item)
+          : fixRemovesTarget(fix, target, line.item);
+        if (removed) local.set(line.item, Math.max(local.get(line.item) ?? 0, tokens));
+      }
+      return;
+    }
+    let saves = finding.savesTokens?.value ?? 0;
+    if (finding.rule === "expensive-description") {
+      const listed = listing?.listed ?? line.chars.listed;
+      saves = estimateTokens(Math.max(0, listed - (finding.evidence.maxChars ?? maxChars)));
+      if (exact) {
+        if (fix && path !== undefined && finding.item !== undefined && saves)
+          pending.push({ m, item: finding.item, path: skillFile(path), saves, fix, more });
+        return;
+      }
+    }
+    if (finding.item === undefined) {
+      if (!exact) other[m] = other[m]! + saves;
+    } else if (exact) local.set(finding.item, Math.max(local.get(finding.item) ?? 0, saves));
+    else if (!local.has(finding.item)) local.set(finding.item, saves);
+  };
+
+  for (finding of findings) {
+    generation++;
+    removes = REMOVES.has(finding.rule);
+    for (const location of finding.where) {
+      if (location.harness !== sheet.harness) continue;
+      const m = machines.get(location.machine);
+      if (m === undefined) continue;
+      where[m] = generation;
+      first[m] = undefined;
+      extra[m] = undefined;
+    }
+    if (exact) {
+      for (const fix of fixesFor(finding, sheet.harness)) {
+        if (fix.machine === undefined) continue;
+        const m = machines.get(fix.machine);
+        if (m === undefined || where[m] !== generation) continue;
+        if (!first[m]) first[m] = fix;
+        else (extra[m] ??= []).push(fix);
+      }
+    }
+    if (finding.item !== undefined) {
+      const lines = index.byItem.get(finding.item);
+      if (lines) for (const line of lines) visit(line, apply);
+    } else if (finding.pack !== undefined) {
+      if (!active[0]!.packs) {
+        for (const machine of active) machine.packs = new Map();
+        for (const line of index.byKind.get("skill") ?? []) visit(line, indexPack);
+      }
+      for (let m = 0; m < active.length; m++) {
+        const entries = active[m]!.packs!.get(finding.pack);
+        if (entries) for (const { line, listing } of entries) apply(m, line, listing);
+      }
+    }
   }
-  for (const finding of findings) {
-    const whereByMachine = new Map<string, Where[]>();
-    for (const where of finding.where) {
-      if (where.harness !== sheet.harness || !scopedByMachine.has(where.machine)) continue;
-      let list = whereByMachine.get(where.machine);
-      if (!list) {
-        list = [];
-        whereByMachine.set(where.machine, list);
+
+  // A later removal may cancel a shortening. Only one surviving edit can be priced.
+  for (const { m, item, path, saves, fix, more } of pending) {
+    const survives = (edit: Fix) =>
+      edit.action === "shorten" && !removesTarget(removals[m], edit.path, item);
+    let remaining = survives(fix) ? 1 : 0;
+    let match = fix.path === path;
+    if (more)
+      for (const edit of more) {
+        if (!survives(edit)) continue;
+        remaining++;
+        match = edit.path === path;
       }
-      list.push(where);
-    }
-    if (!whereByMachine.size) continue;
-    const fixesByMachine = new Map<string, Fix[]>();
-    for (const fix of fixesFor(finding, sheet.harness)) {
-      if (fix.machine === undefined || !whereByMachine.has(fix.machine)) continue;
-      let list = fixesByMachine.get(fix.machine);
-      if (!list) {
-        list = [];
-        fixesByMachine.set(fix.machine, list);
-      }
-      list.push(fix);
-    }
-    for (const [name, where] of whereByMachine) {
-      const fixes = fixesByMachine.get(name) ?? [];
-      if (exact && !fixes.length) continue;
-      const scoped = scopedByMachine.get(name)!;
-      const lines = linesOf(finding, scoped);
-      if (!lines.length) continue;
-      const savings =
-        !exact && finding.rule === "expensive-description"
-          ? {
-              savesTokens: {
-                value: estimateTokens(
-                  Math.max(0, lines[0]!.chars.listed - (finding.evidence.maxChars ?? maxChars)),
-                ),
-                basis: "estimated" as const,
-              },
-            }
-          : {};
-      applicableByMachine.get(name)!.push({ ...finding, ...savings, where, fixes });
-    }
+    if (remaining === 1 && match) items[m]!.set(item, Math.max(items[m]!.get(item) ?? 0, saves));
   }
   let tokens = 0;
-  for (const { name, sessions, scoped } of scopedMachines) {
-    const applicable = applicableByMachine.get(name)!;
-    if (!applicable.length) continue;
-    const saves = exact
-      ? exactSavings(applicable, scoped, { maxCharsFallback: maxChars })
-      : tally(applicable, scoped).saves;
-    tokens += sessions * saves;
+  for (let m = 0; m < active.length; m++) {
+    let saves = other[m]!;
+    for (const value of items[m]!.values()) saves += value;
+    tokens += active[m]!.sessions * saves;
   }
   return monthly(report, tokens);
 };

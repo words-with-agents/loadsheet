@@ -1357,3 +1357,20 @@ describe("parseScan keep vs strip", () => {
     });
   });
 });
+
+it("keeps the first position of a repeated agent and follows its latest parent within its thread", () => {
+  const root = { harness: "codex", id: "thread", agent: "root" };
+  const child = { ...root, agent: "child", parent: "root" };
+  const updated = { ...root, parent: "other" };
+  const other = { ...root, agent: "other" };
+  const agents = [root, other, { ...other, harness: "claude-code" }].map((node) => ({
+    ...node,
+    type: "worker",
+  }));
+  expect(
+    retainUsageAgents(agents, [root, child, agents[2]!, updated], (node) => node === child),
+  ).toEqual({
+    agents: agents.slice(0, 2),
+    agentTree: [updated, child, other],
+  });
+});

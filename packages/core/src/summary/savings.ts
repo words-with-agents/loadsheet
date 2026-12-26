@@ -84,7 +84,7 @@ interface SheetIndex {
 
 const sheetCache = new WeakMap<Line[], SheetIndex>();
 
-const indexSheet = (sheet: Sheet): SheetIndex => {
+export const indexSheet = (sheet: Sheet): SheetIndex => {
   const lines = sheet.lines;
   const cached = sheetCache.get(lines);
   if (cached && cached.length === lines.length) return cached;
@@ -127,7 +127,13 @@ export const installed = (sheet: Sheet, kind?: Kind) => {
 };
 
 /** Rules whose fix takes the whole line out of the context, so it saves the line's tokens. */
-const REMOVES = new Set(["dead-skill", "dead-pack", "manual-only", "idle-mcp", "harness-mismatch"]);
+export const REMOVES = new Set([
+  "dead-skill",
+  "dead-pack",
+  "manual-only",
+  "idle-mcp",
+  "harness-mismatch",
+]);
 
 /** Rules that say nothing to change. */
 const SILENT = new Set(["drift"]);
@@ -188,11 +194,7 @@ export const unionSavings = (findings: Finding[], sheet: Sheet, { exactRemovals 
         for (const where of finding.where) {
           if (where.harness === sheet.harness) whereMachines.add(where.machine);
         }
-        const matched: Fix[] = [];
-        for (const edit of fixesFor(finding, sheet.harness)) {
-          if (edit.machine !== undefined && whereMachines.has(edit.machine)) matched.push(edit);
-        }
-        edits = indexEdits(matched);
+        edits = indexEdits(fixesFor(finding, sheet.harness), whereMachines);
       }
       for (const line of lines) {
         if (edits !== undefined && !removesMeasuredListing(line, edits)) continue;
@@ -214,63 +216,102 @@ const CODEX_DISABLED_PREFIX = 'skills.config[path="';
 const CODEX_DISABLED_SUFFIX = '"].enabled';
 const CODEX_DISABLED_MIN = CODEX_DISABLED_PREFIX.length + CODEX_DISABLED_SUFFIX.length;
 
-interface MachineEditIndex {
-  removePaths: Set<string>;
-  hidePaths: Set<string>;
-  openaiDirs: Set<string>;
-  claudeOverrides: Map<string, Set<string>>;
-  codexDisabled: Set<string>;
+interface MultipleEdits {
+  removePaths?: Set<string>;
+  hidePaths?: Set<string>;
+  openaiDirs?: Set<string>;
+  claudeOverrides?: Map<string, Set<string>>;
+  codexDisabled?: Set<string>;
 }
 
+export type MachineEditIndex = { single: Fix } | MultipleEdits;
 type EditIndex = Map<string | undefined, MachineEditIndex>;
 
-const indexEdits = (edits: readonly Fix[]): EditIndex => {
-  const byMachine: EditIndex = new Map();
-  for (const edit of edits) {
-    if (edit.action !== "remove" && edit.action !== "hide-from-model" && edit.action !== "set")
-      continue;
-    let idx = byMachine.get(edit.machine);
-    if (!idx) {
-      idx = {
-        removePaths: new Set(),
-        hidePaths: new Set(),
-        openaiDirs: new Set(),
-        claudeOverrides: new Map(),
-        codexDisabled: new Set(),
-      };
-      byMachine.set(edit.machine, idx);
+const addToIndex = (idx: MultipleEdits, edit: Fix) => {
+  if (edit.action === "remove") {
+    (idx.removePaths ??= new Set()).add(edit.path);
+  } else if (edit.action === "hide-from-model") {
+    (idx.hidePaths ??= new Set()).add(edit.path);
+    const key = edit.set?.key;
+    if (key === "policy.allow_implicit_invocation" && edit.path.endsWith(OPENAI_YAML_SUFFIX)) {
+      (idx.openaiDirs ??= new Set()).add(edit.path.slice(0, -OPENAI_YAML_SUFFIX.length));
+    } else if (key !== undefined && key.startsWith("skillOverrides.")) {
+      const overrides = (idx.claudeOverrides ??= new Map());
+      let names = overrides.get(edit.path);
+      if (!names) {
+        names = new Set();
+        overrides.set(edit.path, names);
+      }
+      names.add(key.slice("skillOverrides.".length));
     }
-    if (edit.action === "remove") {
-      idx.removePaths.add(edit.path);
-    } else if (edit.action === "hide-from-model") {
-      idx.hidePaths.add(edit.path);
-      const key = edit.set?.key;
-      if (key === "policy.allow_implicit_invocation" && edit.path.endsWith(OPENAI_YAML_SUFFIX)) {
-        idx.openaiDirs.add(edit.path.slice(0, -OPENAI_YAML_SUFFIX.length));
-      } else if (key !== undefined && key.startsWith("skillOverrides.")) {
-        let names = idx.claudeOverrides.get(edit.path);
-        if (!names) {
-          names = new Set();
-          idx.claudeOverrides.set(edit.path, names);
-        }
-        names.add(key.slice("skillOverrides.".length));
-      }
-    } else {
-      const key = edit.set?.key;
-      if (
-        edit.set?.value === false &&
-        key !== undefined &&
-        key.length >= CODEX_DISABLED_MIN &&
-        key.startsWith(CODEX_DISABLED_PREFIX) &&
-        key.endsWith(CODEX_DISABLED_SUFFIX)
-      ) {
-        idx.codexDisabled.add(
-          key.slice(CODEX_DISABLED_PREFIX.length, key.length - CODEX_DISABLED_SUFFIX.length),
-        );
-      }
+  } else {
+    const key = edit.set?.key;
+    if (
+      edit.set?.value === false &&
+      key !== undefined &&
+      key.length >= CODEX_DISABLED_MIN &&
+      key.startsWith(CODEX_DISABLED_PREFIX) &&
+      key.endsWith(CODEX_DISABLED_SUFFIX)
+    ) {
+      (idx.codexDisabled ??= new Set()).add(
+        key.slice(CODEX_DISABLED_PREFIX.length, key.length - CODEX_DISABLED_SUFFIX.length),
+      );
     }
   }
+};
+
+export const addMachineEdit = (
+  previous: MachineEditIndex | undefined,
+  edit: Fix,
+): MachineEditIndex | undefined => {
+  if (edit.action !== "remove" && edit.action !== "hide-from-model" && edit.action !== "set")
+    return previous;
+  if (!previous) return { single: edit };
+  if ("single" in previous) {
+    const idx: MultipleEdits = {};
+    addToIndex(idx, previous.single);
+    previous = idx;
+  }
+  addToIndex(previous, edit);
+  return previous;
+};
+
+const indexEdits = (edits: readonly Fix[], machines?: Set<string>): EditIndex => {
+  const byMachine: EditIndex = new Map();
+  for (const edit of edits) {
+    if (machines && (edit.machine === undefined || !machines.has(edit.machine))) continue;
+    const idx = addMachineEdit(byMachine.get(edit.machine), edit);
+    if (idx) byMachine.set(edit.machine, idx);
+  }
   return byMachine;
+};
+
+export const fixRemovesTarget = (edit: Fix, path: string, item: string | undefined) => {
+  if (edit.action === "remove")
+    return path === edit.path || (path[edit.path.length] === "/" && path.startsWith(edit.path));
+  const key = edit.set?.key;
+  if (edit.action === "hide-from-model") {
+    if (edit.path === path) return true;
+    if (key === "policy.allow_implicit_invocation" && edit.path.endsWith(OPENAI_YAML_SUFFIX))
+      return (
+        edit.path.slice(0, -OPENAI_YAML_SUFFIX.length) === path.slice(0, path.lastIndexOf("/"))
+      );
+    return !!(
+      key?.startsWith("skillOverrides.") &&
+      item?.startsWith("skill:") &&
+      key.slice("skillOverrides.".length) === item.slice("skill:".length) &&
+      edit.path === claudeSettingsPath(path)
+    );
+  }
+  return (
+    edit.action === "set" &&
+    edit.set?.value === false &&
+    key !== undefined &&
+    key.length === CODEX_DISABLED_MIN + path.length &&
+    key.startsWith(CODEX_DISABLED_PREFIX) &&
+    key.startsWith(path, CODEX_DISABLED_PREFIX.length) &&
+    key.endsWith(CODEX_DISABLED_SUFFIX)
+  );
 };
 
 const hasRemovePrefix = (removePaths: Set<string>, path: string) => {
@@ -283,26 +324,24 @@ const hasRemovePrefix = (removePaths: Set<string>, path: string) => {
   return false;
 };
 
-const removesListingIn = (
-  edits: EditIndex,
-  target: Pick<Fix, "machine" | "path">,
+export const removesTarget = (
+  idx: MachineEditIndex | undefined,
+  path: string,
   item: string | undefined,
 ) => {
-  const idx = edits.get(target.machine);
   if (!idx) return false;
-  const path = target.path;
-  if (idx.removePaths.size > 0 && hasRemovePrefix(idx.removePaths, path)) return true;
-  if (idx.hidePaths.has(path)) return true;
-  if (idx.openaiDirs.size > 0 && idx.openaiDirs.has(path.slice(0, path.lastIndexOf("/"))))
-    return true;
+  if ("single" in idx) return fixRemovesTarget(idx.single, path, item);
+  if (idx.removePaths && hasRemovePrefix(idx.removePaths, path)) return true;
+  if (idx.hidePaths?.has(path)) return true;
+  if (idx.openaiDirs?.has(path.slice(0, path.lastIndexOf("/")))) return true;
   if (
-    idx.claudeOverrides.size > 0 &&
+    idx.claudeOverrides &&
     item !== undefined &&
     item.startsWith("skill:") &&
-    idx.claudeOverrides.get(claudeSettingsPath({ path }))?.has(item.slice("skill:".length))
+    idx.claudeOverrides.get(claudeSettingsPath(path))?.has(item.slice("skill:".length))
   )
     return true;
-  return idx.codexDisabled.has(path);
+  return idx.codexDisabled?.has(path) ?? false;
 };
 
 /** What every chat saves when a line's listing goes: the smallest machine's, none where the model never sees it. */
@@ -319,6 +358,20 @@ const removedPerChat = (line: Line) => {
       }
     }
     return Math.min(line.tokens.value, best);
+  }
+  if (listings.length === line.machines.length) {
+    let min = line.tokens.value;
+    let i = 0;
+    for (; i < listings.length; i++) {
+      const listing = listings[i]!;
+      if (
+        listing.machine !== line.machines[i] ||
+        (i > 0 && listing.machine <= line.machines[i - 1]!)
+      )
+        break;
+      min = Math.min(min, estimateTokens(listing.listed));
+    }
+    if (i === listings.length) return min;
   }
   const maxByMachine = new Map<string, number>();
   for (const listing of listings) {
@@ -340,7 +393,7 @@ const removesMeasuredListing = (line: Line, edits: EditIndex) => {
   if (line.listings !== undefined) {
     if (line.listings.length === 0) return false;
     for (const { machine, path } of line.listings) {
-      if (!removesListingIn(edits, { machine, path: isSkill ? skillFile(path) : path }, line.item))
+      if (!removesTarget(edits.get(machine), isSkill ? skillFile(path) : path, line.item))
         return false;
     }
     return true;
@@ -348,7 +401,7 @@ const removesMeasuredListing = (line: Line, edits: EditIndex) => {
   if (line.path === undefined || line.machines.length === 0) return false;
   const targetPath = isSkill ? skillFile(line.path) : line.path;
   for (const machine of line.machines) {
-    if (!removesListingIn(edits, { machine, path: targetPath }, line.item)) return false;
+    if (!removesTarget(edits.get(machine), targetPath, line.item)) return false;
   }
   return true;
 };
@@ -394,14 +447,14 @@ const minimumListingSavings = (
   }
   let min = Infinity;
   for (const { machine, path, listed } of listings) {
-    const target = { machine, path: skillFile(path) };
+    const target = skillFile(path);
     let saving: number;
-    if (removesListingIn(edits, target, line.item)) {
+    if (removesTarget(edits.get(machine), target, line.item)) {
       saving = Math.min(line.tokens.value, estimateTokens(listed));
     } else {
       const shortened = shortByMachine
-        ? (shortByMachine.get(machine)?.has(target.path) ?? false)
-        : shortening.some((edit) => edit.machine === machine && edit.path === target.path);
+        ? (shortByMachine.get(machine)?.has(target) ?? false)
+        : shortening.some((edit) => edit.machine === machine && edit.path === target);
       saving = shortened ? estimateTokens(Math.max(0, listed - maxChars)) : 0;
     }
     if (saving < min) min = saving;
@@ -430,7 +483,7 @@ export const survivingDescriptions = (
     for (const fix of fixesFor(finding, harness)) {
       if (fix.action !== "shorten") continue;
       if (fix.machine !== undefined && !machines.has(fix.machine)) continue;
-      if (!removesListingIn(editIndex, fix, finding.item)) remaining.push(fix);
+      if (!removesTarget(editIndex.get(fix.machine), fix.path, finding.item)) remaining.push(fix);
     }
     if (!remaining.length) return [];
     if (everyInstall) {

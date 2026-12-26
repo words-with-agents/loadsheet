@@ -1,6 +1,6 @@
 import type { Finding, Id } from "@loadsheet/schema";
 import { dedupeFixes, uniqueFixes } from "../fixes.ts";
-import { byWaste, defineRule, type Install, type RuleSheet } from "./rule.ts";
+import { byWaste, defineRule, distinctMachines, type Install, type RuleSheet } from "./rule.ts";
 
 interface Hit {
   sheet: RuleSheet;
@@ -9,10 +9,10 @@ interface Hit {
 }
 
 /** Whether these installs on one machine are two skills: from two sources, or with two contents. */
-const twice = (installs: Install[]) =>
-  installs.length > 1 &&
-  (new Set(installs.map(({ item }) => item.pack)).size > 1 ||
-    new Set(installs.map(({ item }) => item.digest)).size > 1);
+const twice = (installs: Install[]) => {
+  const first = installs[0]!.item;
+  return installs.some(({ item }) => item.pack !== first.pack || item.digest !== first.digest);
+};
 
 /**
  * A skill one harness loads from two places on one machine, from two sources or with two contents.
@@ -29,8 +29,10 @@ export const duplicate = defineRule({
     for (const sheet of sheets) {
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
+        const all = sheet.installs(line.item);
+        if (distinctMachines(all)) continue;
         const byMachine = new Map<string, Install[]>();
-        for (const install of sheet.installs(line.item)) {
+        for (const install of all) {
           let list = byMachine.get(install.machine);
           if (!list) {
             list = [];

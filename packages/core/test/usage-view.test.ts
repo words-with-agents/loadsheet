@@ -465,6 +465,42 @@ const thread = (
 ): UsageThreadCell => ({ day, harness, via: "cli", project, id, requests: 1, tokens });
 
 describe("threads", () => {
+  it("keeps the last title on tied keys across uneven scans", () => {
+    const scans = [1, 2, 3, 4, 5].map((i) => ({
+      sessions: [],
+      tokens: [],
+      threads: [thread("a", i), thread(String.fromCharCode(97 + i), i)],
+      titles: [{ harness: "claude-code", id: "a", title: String(i) }],
+    }));
+    const usage = sumUsage(scans)!;
+    expect(usage.titles).toEqual(scans[4]!.titles);
+    expect(usage.threads?.map(({ id, tokens }) => [id, tokens])).toEqual([
+      ["a", 15],
+      ["b", 1],
+      ["c", 2],
+      ["d", 3],
+      ["e", 4],
+      ["f", 5],
+    ]);
+  });
+
+  it("restarts a late out-of-order merge without double counting or changing its inputs", () => {
+    for (const count of [1, 2, 5]) {
+      const scans = Array.from({ length: count }, () => ({
+        sessions: [sessions("a", 1), sessions("b", 2), sessions("c", 3)],
+        tokens: [],
+      }));
+      scans.at(-1)!.sessions.push(sessions("a", 4));
+      const original = structuredClone(scans);
+      expect(sumUsage(scans)?.sessions).toEqual([
+        sessions("a", count + 4),
+        sessions("b", 2 * count),
+        sessions("c", 3 * count),
+      ]);
+      expect(scans).toEqual(original);
+    }
+  });
+
   it("sums a thread over its days and projects, names it, and lists the heaviest first", () => {
     const totals = threadTotals({
       sessions: [],

@@ -44,15 +44,29 @@ interface HarnessFixes {
   shadowed?: (copies: Item[]) => Item[];
 }
 
-/** A path under Claude Code's config directory, which the first group names. */
-const CONFIG_DIR = /^(.*?)\/(?:skills|commands|agents|rules|plugins)\//u;
+const CLAUDE_FOLDERS = ["/skills/", "/commands/", "/agents/", "/rules/", "/plugins/"];
 
-/** Claude Code's config directory, from the path of something installed in it. */
-const claudeConfigDir = (path: string) => CONFIG_DIR.exec(path)?.[1] ?? "~/.claude";
+/** Use the outermost folder, including when a plugin contains its own skills. */
+const claudeConfigDir = (path: string) => {
+  let end = path.length;
+  for (const folder of CLAUDE_FOLDERS) {
+    const index = path.indexOf(folder);
+    if (index >= 0 && index < end) end = index;
+  }
+  if (end === path.length) return;
+  const dir = path.slice(0, end);
+  if (
+    !dir.includes("\n") &&
+    !dir.includes("\r") &&
+    !dir.includes("\u2028") &&
+    !dir.includes("\u2029")
+  )
+    return dir;
+};
 
 /** Claude Code's settings file on the machine of an install. */
-export const claudeSettingsPath = ({ path }: Pick<Item, "path">) =>
-  `${claudeConfigDir(path)}/settings.json`;
+export const claudeSettingsPath = (path: string) =>
+  `${claudeConfigDir(path) ?? "~/.claude"}/settings.json`;
 
 const userSettingsCache = new WeakMap<RuleSheet["itemsOn"], Map<string, string>>();
 
@@ -71,7 +85,7 @@ const userSettingsPath = (sheet: RuleSheet, machine: string) => {
   let result = "~/.claude/settings.json";
   for (const item of sheet.itemsOn(machine)) {
     if (item.scope === "project") continue;
-    const dir = CONFIG_DIR.exec(item.path)?.[1];
+    const dir = claudeConfigDir(item.path);
     if (dir !== undefined) {
       result = `${dir}/settings.json`;
       break;
@@ -125,7 +139,7 @@ const HARNESSES: Record<string, HarnessFixes> = {
       return item.managedBy === "skills" || item.managedBy === "fleetrc"
         ? {
             action: "hide-from-model",
-            path: claudeSettingsPath(item),
+            path: claudeSettingsPath(item.path),
             set: { key: `skillOverrides.${item.ref.name}`, value: "user-invocable-only" },
           }
         : {
@@ -145,7 +159,7 @@ const HARNESSES: Record<string, HarnessFixes> = {
       return copies.filter(
         (item) =>
           /\/commands\/.+\.md$/u.test(item.path) &&
-          skills.some((skill) => claudeConfigDir(skill.path) === claudeConfigDir(item.path)),
+          skills.some((skill) => claudeSettingsPath(skill.path) === claudeSettingsPath(item.path)),
       );
     },
   },
@@ -197,26 +211,17 @@ export const installsOf = (sheet: RuleSheet, line: Line) => {
   let result: Install[];
   if (raw.length === 0 || line.machines.length === 0) {
     result = EMPTY_INSTALLS;
-  } else if (line.machines.length === 1) {
-    const only = line.machines[0]!;
-    let allMatch = true;
-    for (let i = 0; i < raw.length; i++) {
-      if (raw[i]!.machine !== only) {
-        allMatch = false;
-        break;
-      }
-    }
-    result = allMatch ? raw : raw.filter((install) => install.machine === only);
   } else {
-    const machines = new Set(line.machines);
-    let allMatch = true;
-    for (let i = 0; i < raw.length; i++) {
-      if (!machines.has(raw[i]!.machine)) {
-        allMatch = false;
+    result = raw;
+    let i = 0;
+    for (const { machine } of raw) {
+      while (i < line.machines.length && line.machines[i]! < machine) i++;
+      if (line.machines[i] !== machine) {
+        const machines = new Set(line.machines);
+        result = raw.filter((install) => machines.has(install.machine));
         break;
       }
     }
-    result = allMatch ? raw : raw.filter((install) => machines.has(install.machine));
   }
   byLine.set(line, result);
   return result;
@@ -287,9 +292,8 @@ const indexMachineItems = (unfiltered: Unfiltered, machine?: string): MachineIte
   if (cached) return cached;
   const byPath = new Map<string, Item[]>();
   const byId = new Map<Item["id"], Item[]>();
-  const fleetrcByKey = new Map<string, Item[]>();
-  const fleetrcPacks = new Set<string>();
-  for (const item of unfiltered.items(machine)) {
+  const items = unfiltered.items(machine);
+  for (const item of items) {
     let atPath = byPath.get(item.path);
     if (!atPath) {
       atPath = [];
@@ -302,18 +306,35 @@ const indexMachineItems = (unfiltered: Unfiltered, machine?: string): MachineIte
       byId.set(item.id, withId);
     }
     withId.push(item);
-    if (item.managedBy === "fleetrc") {
-      const key = fleetrcKey(baseName(item.path));
-      let atKey = fleetrcByKey.get(key);
-      if (!atKey) {
-        atKey = [];
-        fleetrcByKey.set(key, atKey);
-      }
-      atKey.push(item);
-      fleetrcPacks.add(fleetrcKey(item.pack ?? ""));
-    }
   }
-  const index = { byPath, byId, fleetrcByKey, fleetrcPacks };
+  let fleetrcByKey: Map<string, Item[]> | undefined;
+  let fleetrcPacks: Set<string> | undefined;
+  const index = {
+    byPath,
+    byId,
+    get fleetrcByKey() {
+      if (!fleetrcByKey) {
+        fleetrcByKey = new Map();
+        for (const item of items) {
+          if (item.managedBy !== "fleetrc") continue;
+          const key = fleetrcKey(baseName(item.path));
+          const group = fleetrcByKey.get(key);
+          if (group) group.push(item);
+          else fleetrcByKey.set(key, [item]);
+        }
+      }
+      return fleetrcByKey;
+    },
+    get fleetrcPacks() {
+      if (!fleetrcPacks) {
+        fleetrcPacks = new Set();
+        for (const item of items) {
+          if (item.managedBy === "fleetrc") fleetrcPacks.add(fleetrcKey(item.pack ?? ""));
+        }
+      }
+      return fleetrcPacks;
+    },
+  };
   indexes.set(machine, index);
   return index;
 };

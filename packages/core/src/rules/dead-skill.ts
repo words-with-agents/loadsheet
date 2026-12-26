@@ -20,13 +20,16 @@ export const deadSkill = defineRule({
       )
         return;
       // A machine still lists the skill if any copy allows it, or no install is known.
+      const all = sheet.installs(line.item);
+      if (all.every(({ item }) => item.modelInvocable))
+        return { sheet, line, machines: line.machines };
       const installed = new Set<string>();
       const listed = new Set<string>();
-      for (const { machine, item } of sheet.installs(line.item)) {
+      for (const { machine, item } of all) {
         installed.add(machine);
         if (item.modelInvocable) listed.add(machine);
       }
-      if (installed.size && !listed.size) return;
+      if (!listed.size) return;
       const machines = line.machines.filter(
         (machine) => listed.has(machine) || !installed.has(machine),
       );
@@ -49,9 +52,12 @@ export const deadSkill = defineRule({
           byUser: 0,
         },
         savesTokens: tokensOf(group),
-        fixes: uniqueFixes(
-          group.flatMap(({ sheet, line }) => removeFixes(sheet, line, unfiltered, "listed")),
-        ),
+        fixes:
+          group.length === 1
+            ? removeFixes(group[0]!.sheet, group[0]!.line, unfiltered, "listed")
+            : uniqueFixes(
+                group.flatMap(({ sheet, line }) => removeFixes(sheet, line, unfiltered, "listed")),
+              ),
       });
     }
     return findings.sort(byWaste);

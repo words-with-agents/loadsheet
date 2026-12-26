@@ -174,6 +174,14 @@ export interface ListedHit extends InstallHit {
   listed: number;
 }
 
+/** Installs are ordered by machine. Only repeated machines need grouping. */
+export const distinctMachines = (all: readonly Install[]) => {
+  for (let i = 1; i < all.length; i++) {
+    if (all[i]!.machine <= all[i - 1]!.machine) return false;
+  }
+  return true;
+};
+
 const CLAUDE_COMMAND_PATH = /^(.*\/)?commands\/(.+)\.md$/u;
 
 /** The skill copy on each machine where its usage can be attributed to one install. */
@@ -182,7 +190,7 @@ export const effectiveSkillInstalls = (
   line: Line,
   all: readonly Install[] = installsOf(sheet, line),
 ): Install[] => {
-  if (all.length <= 1) return all.length === 1 ? [all[0]!] : [];
+  if (distinctMachines(all)) return all.slice();
   const machines = new Map<string, Install | Install[]>();
   for (const install of all) {
     const existing = machines.get(install.machine);

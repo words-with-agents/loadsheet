@@ -9,6 +9,7 @@ import {
 } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import { renderSummary } from "../src/index.ts";
+import { setupMonth } from "../src/summary/rows.ts";
 
 const fleet = parseReport(
   JSON.parse(
@@ -96,6 +97,30 @@ const stock = (): Report => ({
 });
 
 const rows = (text: string) => text.split("\n");
+
+describe("monthly savings", () => {
+  it("uses each listing's pack and skips ambiguous machines even with a project copy", () => {
+    const report = local();
+    const sheet = report.sheet[0]!;
+    report.machines.push({ name: "box", reachable: true });
+    report.coverage = [coverage("desk", sheet.harness, 2), coverage("box", sheet.harness, 3)];
+    const skill = line("a", 100, 0);
+    const desk = { machine: "desk", scope: "user" as const, path: "~/a", listed: 400, pack: "p" };
+    skill.machines.push("box");
+    skill.listings = [desk, { ...desk, scope: "project" }, { ...desk, machine: "box", listed: 80 }];
+    sheet.lines = [skill];
+    const finding = {
+      ...report.findings[0]!,
+      rule: "dead-pack",
+      item: undefined,
+      pack: "p",
+      where: skill.machines.map((machine) => ({ machine, harness: sheet.harness })),
+      fixes: skill.machines.map((machine): Fix => ({ machine, action: "remove", path: "~/a" })),
+    };
+    expect(setupMonth(report, sheet, [finding], true)).toBe(60);
+    expect(setupMonth(report, sheet, [finding], false)).toBe(60);
+  });
+});
 
 describe("renderSummary", () => {
   const text = renderSummary(fleet);
