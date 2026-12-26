@@ -412,6 +412,7 @@ const FIELDS = new Set([
 export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
   // After skip, keep every object, including ones with escaped or spaced keys.
   markers: ["}"],
+  freshInitialState: true,
   initial: () => ({ ids: [], requests: {} }),
   skip(line, state) {
     // Even an unrelated first object can invalidate the session.

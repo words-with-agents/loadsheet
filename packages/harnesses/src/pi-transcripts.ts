@@ -264,6 +264,7 @@ export const piTranscripts: TranscriptFormat<PiState> = {
     if (!state.day || !moment || piCopied(moment.ms, state.since)) return [];
     return assistant(state, message, moment);
   },
+  freshInitialState: true,
   initial: () => ({ prompt: 0, tokens: false, spoke: false, compacted: false }),
   parse(line, state, place) {
     const entry = jsonRecord(line);

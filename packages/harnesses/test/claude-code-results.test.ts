@@ -257,4 +257,191 @@ describe("claudeTranscripts.quick", () => {
     );
     expect(both(user(false, [result("a")]), STATES["pending listing"]!).read).toBe(false);
   });
+
+  it("reads large assistant lines with tools, usage and UTF-8 payloads identically to parse", () => {
+    const pad = `// ✓ Handle UTF-8 — résumé café naïve → fast path 日本語 "quoted" \\n\n`.repeat(
+      80,
+    );
+    const usage = {
+      input_tokens: 120,
+      output_tokens: 45,
+      cache_creation_input_tokens: 30,
+      cache_read_input_tokens: 900,
+      cache_creation: { ephemeral_5m_input_tokens: 20, ephemeral_1h_input_tokens: 10 },
+      output_tokens_details: { thinking_tokens: 25 },
+    };
+    const listedMcp = JSON.stringify({
+      ...head(false),
+      attachment: {
+        type: "deferred_tools_delta",
+        addedNames: ["mcp__srv__listed"],
+        addedLines: ["- mcp__srv__listed"],
+      },
+      type: "attachment",
+      ...at,
+    });
+    const makeAssistant = (
+      side: boolean,
+      content: unknown[],
+      extraMsg: object = {},
+      extraTop: object = {},
+    ) =>
+      JSON.stringify({
+        ...head(side),
+        message: {
+          model: "claude-opus-5-5",
+          id: "msg_big",
+          role: "assistant",
+          content,
+          usage,
+          ...extraMsg,
+        },
+        type: "assistant",
+        timestamp: "2026-11-10T10:00:15.000Z",
+        entrypoint: "cli",
+        version: "2.1.0",
+        ...extraTop,
+      });
+
+    let state = after([user(false, "go"), listedMcp, user(false, "start")]);
+    const lines = [
+      // First large assistant line (emits tokens, usage-tokens, usage-turn duration, tool calls).
+      makeAssistant(false, [
+        { type: "thinking", thinking: pad },
+        call("w1", "Write", { file_path: "a.ts", content: pad }),
+        call("s1", "Skill", { skill: "/review" }),
+        call("a1", "Agent", { subagent_type: "perf-hunter" }),
+        call("m1", "mcp__srv__listed", { body: pad }),
+      ]),
+      // Same message id deduplicates usage-tokens, still tracks tool calls and open turn.
+      makeAssistant(false, [
+        { type: "text", text: pad },
+        call("e1", "Edit", { old_string: pad, new_string: "ok" }),
+      ]),
+      // Retiring calls added by quickAssistant exercises pendingSizes accuracy.
+      user(false, [result("w1"), result("e1", { is_error: true }), result("m1")]),
+      // Next request with synthetic model emits no tokens.
+      makeAssistant(false, [{ type: "text", text: pad }], {
+        id: "msg_syn",
+        model: "<synthetic>",
+      }),
+      // Float/exponent/negative/16+ digit usage counts match count() semantics.
+      makeAssistant(false, [{ type: "thinking", thinking: pad }], {
+        id: "msg_nums",
+        usage: {
+          input_tokens: 12.9,
+          output_tokens: 1e3,
+          cache_creation_input_tokens: -5,
+          cache_read_input_tokens: 1,
+        },
+      }).replace('"cache_read_input_tokens":1', '"cache_read_input_tokens":9007199254740993'),
+    ];
+    let read = 0;
+    for (const line of lines) {
+      const step = both(line, state);
+      if (step.read) read += 1;
+      state = step.state;
+    }
+    expect(read).toBe(5);
+    expect(Object.keys(state.calls ?? {})).toHaveLength(2);
+
+    // Subagent large assistant line without mcp__ uses quick; with mcp__ bails for parentNames.
+    const subState = after([assistant(true, [call("init")])]);
+    expect(
+      both(
+        makeAssistant(true, [
+          { type: "thinking", thinking: pad },
+          call("sub1", "Read", { path: "x" }),
+        ]),
+        subState,
+      ).read,
+    ).toBe(true);
+    expect(
+      both(
+        makeAssistant(true, [
+          { type: "thinking", thinking: pad },
+          call("sub2", "mcp__srv__listed", { x: 1 }),
+        ]),
+        subState,
+      ).read,
+    ).toBe(false);
+  });
+
+  it("bails cleanly on short, stateful, escaped and malformed assistant lines", () => {
+    const pad = "x".repeat(3000);
+    const valid = JSON.stringify({
+      ...head(false),
+      message: {
+        model: "claude-opus-5-5",
+        id: "msg_adv",
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: pad },
+          call("t1", "Write", { content: pad }),
+          call("sk", "Skill", { skill: "/review" }),
+          call("ag", "Agent", { subagent_type: "Plan" }),
+        ],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_creation: { ephemeral_5m_input_tokens: 10 },
+          output_tokens_details: { thinking_tokens: 5 },
+        },
+      },
+      type: "assistant",
+      timestamp: "2026-11-10T10:00:10.000Z",
+      entrypoint: "cli",
+      version: "2.1.0",
+    });
+    const ready = STATES["main, calls waiting"]!;
+
+    // Baseline valid line hits quick.
+    expect(both(valid, ready).read).toBe(true);
+    // Short assistant line stays on JSON.parse.
+    expect(both(assistant(false, [call("short")]), ready).read).toBe(false);
+    // First line / pending listing bail out.
+    expect(both(valid, STATES["first line"]!).read).toBe(false);
+    expect(both(valid, STATES["pending listing"]!).read).toBe(false);
+    // Unlisted MCP call on main chain bails for replay tracking.
+    expect(both(valid.replace('"Write"', '"mcp__srv__unlisted"'), ready).read).toBe(false);
+
+    // Special, escaped, duplicate-key and malformed RFC 8259 variants.
+    const adversarial = [
+      valid.replace(
+        '"type":"assistant"',
+        '"type":"assistant","isApiErrorMessage":true,"error":"rate_limit"',
+      ),
+      valid.replace('"type":"assistant"', '"type":"assistant","type":"user"'),
+      valid.replace('"Write"', '"W\\u0072ite"'),
+      valid.replace('"claude-opus-5-5"', '"claude-opus-\\u0035-5"'),
+      valid.replace('"/review"', '"/rev\\u0069ew"'),
+      valid.replace('"skill":"/review"', '"sk\\u0069ll":"/review"'),
+      valid.replace('"Plan"', '"Pl\\u0061n"'),
+      valid.replace('"type":"tool_use"', '"type":"tool_\\u0075se"'),
+      valid.replace('"usage":{', '"usage":{"input_tokens":999},"usage":{'),
+      valid.replace(
+        '"cache_creation":{"ephemeral_5m_input_tokens":10}',
+        '"cache_creation":{"ephemeral_5m_input_tokens":10},"cache_creation":null',
+      ),
+      valid.replace('"message":{', '"message":null,"extra":{'),
+      // Strict RFC 8259 rejections:
+      valid.replace('"input_tokens":100', '"input_tokens":01'),
+      valid.replace('"input_tokens":100', '"input_tokens":-01'),
+      valid.replace('"input_tokens":100', '"input_tokens":1.'),
+      valid.replace('"input_tokens":100', '"input_tokens":1e'),
+      valid.replace(`"thinking":"${pad}"`, `"thinking":"${pad}\t"`),
+      valid.replace(`"thinking":"${pad}"`, `"thinking":"${pad}\\q"`),
+      valid.replace(`"thinking":"${pad}"`, `"thinking":"${pad}\\u12G4"`),
+      valid.slice(0, -5),
+      `${valid}garbage`,
+      `${valid},`,
+    ];
+    for (const line of adversarial) {
+      both(line, ready);
+    }
+    // Every malformed line must bail rather than return quick facts.
+    for (const bad of adversarial.slice(-10)) {
+      expect(both(bad, ready).read, bad.slice(0, 80)).toBe(false);
+    }
+  });
 });

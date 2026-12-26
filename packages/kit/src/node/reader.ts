@@ -44,8 +44,10 @@ export interface TranscriptFile {
 export interface LineFormat<State, Entry> {
   /** A line that contains none of these byte strings is skipped before it is decoded. */
   readonly markers: readonly [string, ...string[]];
-  /** Plain JSON data; the reader copies it with structuredClone. */
+  /** Plain JSON data. The reader copies it by default. */
   initial(): State;
+  /** Skip the copy only when each initial() call owns all mutable state, including nested objects. */
+  readonly freshInitialState?: boolean;
   forkState?(state: State): State;
   canResume?(state: State): boolean;
   /**
@@ -383,7 +385,12 @@ class LineSplitter<State, Entry> {
   ) {
     this.#format = format;
     // The cache holds the state this format wrote at the position.
-    this.#state = structuredClone(from === undefined ? format.initial() : (from.state as State));
+    if (from === undefined) {
+      const initial = format.initial();
+      this.#state = format.freshInitialState ? initial : structuredClone(initial);
+    } else {
+      this.#state = structuredClone(from.state as State);
+    }
     this.#gate = gateOf(format);
     this.#maxLineBytes = maxLineBytes;
     this.#wipe = wipe;
@@ -684,6 +691,7 @@ const placed = <State, Entry>(
 ): LineFormat<State, Entry> => ({
   markers: format.markers,
   initial: () => format.initial(),
+  freshInitialState: format.freshInitialState === true,
   ...(format.forkState ? { forkState: (state: State) => format.forkState!(state) } : {}),
   ...(format.skip ? { skip: (line: LineBytes, state: State) => format.skip!(line, state) } : {}),
   ...(format.quick ? { quick: (line: LineBytes, state: State) => format.quick!(line, state) } : {}),

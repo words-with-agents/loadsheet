@@ -23,7 +23,7 @@ import {
   readUser,
 } from "./claude-code-transcripts/lines.ts";
 import { momentOf, parent } from "./claude-code-transcripts/records.ts";
-import { results } from "./claude-code-transcripts/results.ts";
+import { quickClaude } from "./claude-code-transcripts/results.ts";
 import { AI_TITLE, CUSTOM_TITLE, skip } from "./claude-code-transcripts/skip.ts";
 export {
   instructionName,
@@ -126,6 +126,7 @@ export interface OpenTurn {
 export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   // Every line loadsheet reads carries its entrypoint, but titles; request logs do not.
   markers: ['"entrypoint"', `"${CUSTOM_TITLE}"`, `"${AI_TITLE}"`],
+  freshInitialState: true,
   initial: () => ({ started: false, tokens: false, listed: {}, builtIn: {}, mcp: {}, project: {} }),
   forkState,
   parent,
@@ -149,7 +150,7 @@ export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
     },
   },
   skip,
-  quick: results,
+  quick: quickClaude,
   parse(line, state, place, parentNames) {
     // A line cut off mid-write counts nothing.
     const record = jsonRecord(line);
