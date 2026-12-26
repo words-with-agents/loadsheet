@@ -53,6 +53,17 @@ export interface ClaudeMessagesState {
 
 type Json = Record<string, unknown>;
 
+// Keep the last raw id out of the state a caller can clone or serialize.
+const lastSession = new WeakMap<ClaudeMessagesState, { id: string; thread: string }>();
+
+const sessionThread = (state: ClaudeMessagesState, id: string): string => {
+  const last = lastSession.get(state);
+  if (last?.id === id) return last.thread;
+  const thread = threadHash(id);
+  lastSession.set(state, { id, thread });
+  return thread;
+};
+
 /** Claude Code's placeholder model for messages that never reached the API. */
 const SYNTHETIC_MODEL = "<synthetic>";
 /** The line types the usage reader dates a session by. */
@@ -299,7 +310,7 @@ const parseClaudeRecord = (
   const own = typeof record.agentId === "string" ? record.agentId : "";
   // A subagent's file is a child's, even on a line that does not say so.
   const child = record.isSidechain === true || source?.child === true;
-  const thread = session ? threadHash(session) : source?.thread;
+  const thread = session ? sessionThread(state, session) : source?.thread;
   const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
   const where = {
     via: state.via,
