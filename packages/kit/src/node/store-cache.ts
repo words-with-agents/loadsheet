@@ -170,7 +170,7 @@ export const probeSqlite = async (
     identity,
     code,
     hash(prefix + place.home),
-    ...(store.since === "none" ? [] : [usage.sinceMs, usage.window]),
+    ...(store.titles && store.since === "none" ? [] : [usage.sinceMs, usage.window]),
     hash(JSON.stringify([...native].sort())),
     hash(JSON.stringify(driven.map(({ id, via }) => JSON.stringify([id, via])).sort())),
     store.supplies?.filter((id) => listed.has(id)),

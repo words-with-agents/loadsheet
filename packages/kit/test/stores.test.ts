@@ -903,18 +903,22 @@ describe("folded SQLite cache", () => {
     await NodeFSP.mkdir(`${home}/.db`);
   });
 
-  it("reuses unwindowed titles across days but invalidates windowed usage", async () => {
+  it("reuses only unwindowed titles across days", async () => {
     makeDb(false).close();
     const cache = { cacheDir: `${tmp}/cache`, code: "one" };
     const first = { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE } as const;
     const later = { window: ["2026-11-20", "2026-11-25"], sinceMs: IN } as const;
-    for (const since of ["none", "ms"] as const) {
-      const store = sqliteStore({ name: since, since });
+    const listed = new Map([["test", new Set<string>()]]);
+    for (const store of [
+      sqliteStore({ name: "titles", since: "none", titles: true }),
+      sqliteStore({ name: "backfill", since: "none", supplies: ["test"] }),
+      sqliteStore({ name: "usage", since: "ms" }),
+    ]) {
       const probe = (usage: typeof first | typeof later) =>
-        probeSqlite(store, "test", place(), usage, new Map(), [], [], cache);
+        probeSqlite(store, "test", place(), usage, listed, [], [], cache);
       const initial = await probe(first);
       await initial.save!({});
-      expect((await probe(later)).hit).toEqual(since === "none" ? {} : undefined);
+      expect((await probe(later)).hit).toEqual(store.titles ? {} : undefined);
     }
   });
 
