@@ -2,51 +2,32 @@
 // of its fields joined with SEP, and every list comes out sorted by that key.
 import type {
   Day,
-  UsageActivityCell,
-  UsageHourCell,
   UsageLimitCell,
-  UsagePullCell,
-  UsageSessionCell,
-  UsageSkillCell,
   UsageSubagentCell,
-  UsageThreadCell,
-  UsageTokenCell,
-  UsageToolCell,
   UsageTurnCell,
   UsageWakeCell,
 } from "@loadsheet/schema";
 import type { VersionSeen, WakeCell, WindowSeen } from "./fold.ts";
 
 export const SEP = "\u0000";
-export const sessionKey = (cell: { day: Day; harness: string; via: string }) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}`;
-export const cellKey = (cell: { day: Day; harness: string; via: string; item: string }) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.item}`;
-export const usageSessionKey = (
-  cell: Pick<UsageSessionCell, "day" | "harness" | "via" | "project" | "thread">,
-) => `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.thread}`;
-export const usageTokenKey = (
-  cell: Pick<UsageTokenCell, "day" | "harness" | "via" | "project" | "thread" | "model">,
-) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.thread}${SEP}${cell.model}`;
-export const usageTurnKey = usageSessionKey;
-export const usageHourKey = (cell: Pick<UsageHourCell, "day" | "harness" | "thread" | "hour">) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.thread}${SEP}${String(cell.hour).padStart(2, "0")}`;
-export const usageToolKey = (cell: Pick<UsageToolCell, "day" | "harness" | "thread" | "tool">) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.thread}${SEP}${cell.tool}`;
-export const usageSkillKey = (
-  cell: Pick<UsageSkillCell, "day" | "harness" | "via" | "project" | "thread" | "item">,
-) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.thread}${SEP}${cell.item}`;
+export const sessionKey = (day: Day, harness: string, via: string) =>
+  `${day}${SEP}${harness}${SEP}${via}`;
+export const projectKey = (day: Day, harness: string, via: string, project: string, name: string) =>
+  `${day}${SEP}${harness}${SEP}${via}${SEP}${project}${SEP}${name}`;
+export const usageHourKey = (day: Day, harness: string, thread: string, hour: number) =>
+  `${day}${SEP}${harness}${SEP}${thread}${SEP}${hour < 10 ? "0" + hour : hour}`;
 export const usageSubagentKey = (cell: UsageSubagentCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.type}${SEP}${cell.model}`;
 export const usageWakeKey = (cell: UsageWakeCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.id}${SEP}${cell.kind}`;
-export const usageThreadKey = (
-  cell: Pick<UsageThreadCell, "day" | "harness" | "via" | "project" | "id">,
-) => `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.id}`;
-export const activityKey = (cell: Omit<UsageActivityCell, "runs">) =>
-  `${cell.harness}${SEP}${cell.id}${SEP}${cell.via}${SEP}${cell.agent ?? ""}${SEP}${cell.project}${SEP}${cell.model}`;
+export const activityKey = (
+  harness: string,
+  id: string,
+  via: string,
+  agent: string | undefined,
+  project: string,
+  model: string,
+) => `${harness}${SEP}${id}${SEP}${via}${SEP}${agent ?? ""}${SEP}${project}${SEP}${model}`;
 export const threadTokenKey = (cell: {
   day: Day;
   harness: string;
@@ -57,13 +38,6 @@ export const threadTokenKey = (cell: {
   model: string;
 }) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.id}${SEP}${cell.agent ?? ""}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.model}`;
-export const threadToolKey = (cell: {
-  day: Day;
-  harness: string;
-  id: string;
-  agent?: string;
-  tool: string;
-}) => `${cell.day}${SEP}${cell.harness}${SEP}${cell.id}${SEP}${cell.agent ?? ""}${SEP}${cell.tool}`;
 export const threadCompactionKey = (cell: {
   day: Day;
   harness: string;
@@ -80,9 +54,6 @@ export const wakeKey = (cell: Omit<WakeCell, "wakes">) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.id}${SEP}${cell.kind}`;
 export const usageLimitKey = (cell: UsageLimitCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${String(cell.windowMinutes).padStart(9, "0")}`;
-export const usagePullKey = (
-  cell: Pick<UsagePullCell, "day" | "harness" | "via" | "project" | "model">,
-) => `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.model}`;
 export const versionKey = (seen: VersionSeen) =>
   `${seen.harness}${SEP}${seen.day}${SEP}${seen.version}`;
 export const windowKey = (seen: WindowSeen) =>
@@ -96,15 +67,29 @@ export const byKey = <T>(key: (value: T) => string) => {
   };
 };
 
-/** `values` in the order `byKey(key)` gives, working out each key once. */
-export const sortedBy = <T>(values: Iterable<T>, key: (value: T) => string): T[] =>
-  Array.from(values, (value) => ({ key: key(value), value }))
-    .sort(byKey((entry) => entry.key))
-    .map((entry) => entry.value);
+const inOrder = (keys: string[]): boolean => {
+  for (let i = 1; i < keys.length; i++) if (keys[i]! < keys[i - 1]!) return false;
+  return true;
+};
 
 /** These maps already hold the sort keys. */
-export const sortedValues = <T>(cells: ReadonlyMap<string, T>): T[] =>
-  [...cells].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, cell]) => cell);
+export const sortedValues = <T>(cells: ReadonlyMap<string, T>): T[] => {
+  if (cells.size < 2) return [...cells.values()];
+  const keys = [...cells.keys()];
+  if (inOrder(keys)) return [...cells.values()];
+  return keys.sort().map((key) => cells.get(key)!);
+};
+
+/** Sort the common prefix once per group, then only the item or tool names within it. */
+export const sortedGroups = <T>(groups: Map<string, Map<string, T>>): T[] => {
+  const values: T[] = [];
+  for (const group of sortedValues(groups)) {
+    const keys = [...group.keys()];
+    if (!inOrder(keys)) keys.sort();
+    for (const key of keys) values.push(group.get(key)!);
+  }
+  return values;
+};
 
 /** A first and a last day, inclusive. */
 export type Span = readonly [Day, Day];

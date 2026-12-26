@@ -7,7 +7,7 @@ import type { Accumulator } from "./sum.ts";
 type FactOf<T extends Fact["type"]> = Extract<Fact, { type: T }>;
 
 const addUsageTokens = (sum: Accumulator, harness: string, fact: FactOf<"usage-tokens">): void => {
-  const cell = sum.usageTokens({ ...fact, harness });
+  const cell = sum.usageTokens(fact.day, harness, fact.via, fact.project, fact.thread, fact.model);
   // Each part is held to its whole here, so every cell keeps the schema's bounds.
   const write5m = Math.min(fact.cacheWrite5m, fact.cacheWrite);
   cell.requests += fact.requests ?? 1;
@@ -25,26 +25,27 @@ const addUsageTokens = (sum: Accumulator, harness: string, fact: FactOf<"usage-t
   if (!fact.threadId) return;
   const requests = fact.requests ?? 1;
   const tokens = fact.input + fact.output + fact.cacheRead + fact.cacheWrite + (fact.unsplit ?? 0);
-  const thread = sum.usageThread({ ...fact, harness, id: fact.threadId });
+  const thread = sum.usageThread(fact.day, harness, fact.via, fact.project, fact.threadId);
   thread.requests += requests;
   thread.tokens += tokens;
   if (fact.at === undefined) return;
-  const conversation = {
-    harness,
-    id: fact.threadId,
-    via: fact.via,
-    ...(fact.agent === undefined ? {} : { agent: fact.agent }),
-    project: fact.project,
-    model: fact.model,
-  };
-  if (!fact.offTimeline) sum.activity(conversation, [fact.at, fact.at, requests]);
+  const { threadId: id, via, agent, project, model, at } = fact;
+  if (!fact.offTimeline)
+    sum.runs("activity", harness, id, via, agent, project, model).push(at, at, requests);
   if (!sum.keepUsage(fact.day)) return;
   const context = fact.input + fact.cacheRead + fact.cacheWrite;
-  // -1: the harness records no prompts, so the run's turn is unknown.
+  // -1 when the harness records no prompts, so the turn is unknown.
   if (!fact.offTimeline)
-    sum.spend(conversation, [fact.at, fact.at, requests, tokens, context, fact.since ?? -1]);
+    sum
+      .runs("spend", harness, id, via, agent, project, model)
+      .push(at, at, requests, tokens, context, fact.since ?? -1);
   sum.addThreadTokens({
-    ...conversation,
+    harness,
+    id,
+    via,
+    ...(agent === undefined ? {} : { agent }),
+    project,
+    model,
     day: fact.day,
     first: fact.at,
     last: fact.at,
@@ -73,7 +74,7 @@ const addUsagePull = (sum: Accumulator, harness: string, fact: FactOf<"usage-pul
     ...(threadId === undefined ? {} : { id: threadId }),
     ...(linkedAt === undefined ? {} : { linkedAt }),
   });
-  const cell = sum.usagePull({ ...fact, harness });
+  const cell = sum.usagePull(fact.day, harness, fact.via, fact.project, fact.model);
   cell.pulls += 1;
   cell[fact.state] += 1;
   if (fact.state === "open" && fact.stale) cell.stale += 1;
@@ -132,10 +133,10 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-session":
-      sum.usageSession({ ...fact, harness }).sessions += 1;
+      sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread).sessions += 1;
       return;
     case "compaction": {
-      const cell = sum.usageSession({ ...fact, harness });
+      const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.compactions += 1;
       if (fact.first) cell.compacted += 1;
       if (fact.manual) cell.manualCompactions += 1;
@@ -149,12 +150,12 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-spoke": {
-      const cell = sum.usageSession({ ...fact, harness });
+      const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.spoke = (cell.spoke ?? 0) + 1;
       return;
     }
     case "usage-yelled": {
-      const cell = sum.usageSession({ ...fact, harness });
+      const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.yelled = (cell.yelled ?? 0) + 1;
       return;
     }
@@ -162,7 +163,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       addUsageTokens(sum, harness, fact);
       return;
     case "usage-turn": {
-      const cell = sum.usageTurn({ ...fact, harness });
+      const cell = sum.usageTurn(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.turns += fact.turns ?? 0;
       cell.interrupted += fact.interrupted ?? 0;
       cell.timed += fact.timed ?? 0;
@@ -177,7 +178,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-hour": {
-      const cell = sum.usageHour({ ...fact, harness });
+      const cell = sum.usageHour(fact.day, harness, fact.thread, fact.hour);
       cell.requests += fact.requests ?? 0;
       cell.turns += fact.turns ?? 0;
       if (fact.activeSeconds) cell.activeSeconds = (cell.activeSeconds ?? 0) + fact.activeSeconds;
@@ -186,22 +187,40 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
     case "usage-tool":
       if (fact.threadId !== undefined && sum.keepUsage(fact.day)) {
         const { day, threadId: id, agent } = fact;
-        const cell = { day, harness, id, ...(agent === undefined ? {} : { agent }) };
         if (fact.named !== undefined) {
-          sum.addThreadTools({ ...cell, tool: fact.tool }, -1);
-          sum.addThreadTools({ ...cell, tool: fact.named }, 1);
+          sum.addThreadTools(day, harness, id, agent, fact.tool, -1);
+          sum.addThreadTools(day, harness, id, agent, fact.named, 1);
         } else
           sum.addThreadTools(
-            { ...cell, tool: fact.threadTool ?? fact.tool },
+            day,
+            harness,
+            id,
+            agent,
+            fact.threadTool ?? fact.tool,
             fact.calls ?? 1,
             fact.errors,
           );
       }
       if (fact.calls === 0) return;
-      sum.addUsageTool({ ...fact, harness }, fact.calls ?? 1, fact.unattributedMcp);
+      sum.addUsageTool(
+        fact.day,
+        harness,
+        fact.thread,
+        fact.tool,
+        fact.calls ?? 1,
+        fact.unattributedMcp,
+      );
       return;
     case "usage-skill":
-      sum.addUsageSkill({ ...fact, harness }, fact.calls ?? 1);
+      sum.addUsageSkill(
+        fact.day,
+        harness,
+        fact.via,
+        fact.project,
+        fact.thread,
+        fact.item,
+        fact.calls ?? 1,
+      );
       return;
     case "usage-limit": {
       const { day, windowMinutes, usedPercent, at, resetsAt } = fact;

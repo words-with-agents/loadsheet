@@ -1,8 +1,8 @@
 // The sections of an encoded Tally, each with its fields, its encoder and how it adds up; the layout is in cache-tally.ts.
 import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
-import type { Thread } from "@loadsheet/schema";
+import type { Thread, UsageActivityCell, UsageSessionCell } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
-import { THREAD_TOKEN_COUNTS } from "../fold.ts";
+import { THREAD_TOKEN_COUNTS, type ThreadToolCell } from "../fold.ts";
 import { Accumulator, PULL_COUNTERS } from "../sum.ts";
 import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed } from "./cache-table.ts";
@@ -143,22 +143,8 @@ const windows: Section = section({
 const PROJECT_FIELDS = ["day", "text", "text", "text"] as const;
 const USAGE_FIELDS = [...PROJECT_FIELDS, "thread"] as const;
 
-const projectKey = (tuple: Tuple) => ({
-  day: tuple.text(0),
-  harness: tuple.text(1),
-  via: tuple.text(2),
-  project: tuple.text(3),
-});
-
-const usageKey = (tuple: Tuple) => ({
-  ...projectKey(tuple),
-  thread: tuple.thread(4),
-});
-
-const conversationKey = (tuple: Tuple) => ({ ...projectKey(tuple), id: tuple.text(4) });
-
 /** Write each row directly into the section, starting with the four project references. */
-const projectRows = <T extends ReturnType<typeof projectKey>>(
+const projectRows = <T extends Pick<UsageSessionCell, "day" | "harness" | "via" | "project">>(
   cells: readonly T[] | undefined,
   ref: Ref,
   append: (flat: number[], cell: T) => void,
@@ -187,7 +173,13 @@ const usageSessions: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageSession(usageKey(tuple));
+    const cell = sum.usageSession(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.thread(4),
+    );
     cell.sessions += tuple.at(5);
     cell.compacted += tuple.at(6);
     cell.compactions += tuple.at(7);
@@ -219,7 +211,14 @@ const usageTokens: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageTokens({ ...usageKey(tuple), model: tuple.text(5) });
+    const cell = sum.usageTokens(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.thread(4),
+      tuple.text(5),
+    );
     cell.requests += tuple.at(6);
     cell.input += tuple.at(7);
     cell.output += tuple.at(8);
@@ -242,7 +241,13 @@ const usagePulls: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usagePull({ ...projectKey(tuple), model: tuple.text(4) });
+    const cell = sum.usagePull(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.text(4),
+    );
     for (const [index, counter] of PULL_COUNTERS.entries()) cell[counter] += tuple.at(5 + index);
   },
 });
@@ -274,7 +279,13 @@ const usageTurns: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageTurn(usageKey(tuple));
+    const cell = sum.usageTurn(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.thread(4),
+    );
     cell.turns += tuple.at(5);
     cell.interrupted += tuple.at(6);
     cell.timed += tuple.at(7);
@@ -312,12 +323,7 @@ const usageHours: Section = section({
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
-    const cell = sum.usageHour({
-      day,
-      harness: tuple.text(1),
-      thread: tuple.thread(2),
-      hour: tuple.at(3),
-    });
+    const cell = sum.usageHour(day, tuple.text(1), tuple.thread(2), tuple.at(3));
     cell.requests += tuple.at(4);
     cell.turns += tuple.at(5);
     if (tuple.at(6)) cell.activeSeconds = (cell.activeSeconds ?? 0) + tuple.at(6);
@@ -338,11 +344,7 @@ const usageTools: Section = section({
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
-    sum.addUsageTool(
-      { day, harness: tuple.text(1), thread: tuple.thread(2), tool: tuple.text(3) },
-      tuple.at(4),
-      tuple.at(5),
-    );
+    sum.addUsageTool(day, tuple.text(1), tuple.thread(2), tuple.text(3), tuple.at(4), tuple.at(5));
   },
 });
 
@@ -387,7 +389,13 @@ const usageThreads: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageThread(conversationKey(tuple));
+    const cell = sum.usageThread(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.text(4),
+    );
     cell.requests += tuple.at(5);
     cell.tokens += tuple.at(6);
   },
@@ -415,7 +423,15 @@ const usageSkills: Section = section({
     ),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    sum.addUsageSkill({ ...usageKey(tuple), item: tuple.text(5) }, tuple.at(6));
+    sum.addUsageSkill(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.thread(4),
+      tuple.text(5),
+      tuple.at(6),
+    );
   },
 });
 
@@ -431,28 +447,24 @@ const listedSkills: Section = section({
 /** The six strings that name an activity or spend run's conversation. */
 const RUN_REFS = repeat("text", 6);
 
-/** A run's conversation as its tuple names it: an empty agent is the main conversation. */
-const runKey = (tuple: Tuple) => {
-  const agent = tuple.text(3);
-  return {
-    harness: tuple.text(0),
-    id: tuple.text(1),
-    via: tuple.text(2),
-    ...(agent ? { agent } : {}),
-    project: tuple.text(4),
-    model: tuple.text(5),
-  };
-};
-
 /** Adjacent runs usually share all six references. Add that conversation once. */
 const addRuns = (sum: Accumulator, tuple: Tuple, width: number) => {
   const { flat, start } = tuple;
   const stride = RUN_REFS.length + width;
   const isSpend = width === SPEND_FIELDS;
-  const runs: number[] = [];
+  let runs: number[] | undefined;
   for (;;) {
     const keep = isSpend ? sum.keepSpend(tuple.at(6), tuple.at(7)) : sum.keepRun(tuple.at(7));
     if (keep) {
+      runs ??= sum.runs(
+        isSpend ? "spend" : "activity",
+        tuple.text(0),
+        tuple.text(1),
+        tuple.text(2),
+        tuple.text(3) || undefined,
+        tuple.text(4),
+        tuple.text(5),
+      );
       for (let i = RUN_REFS.length; i < stride; i++) runs.push(tuple.at(i));
     }
     const next = tuple.start + stride;
@@ -462,12 +474,9 @@ const addRuns = (sum: Accumulator, tuple: Tuple, width: number) => {
     if (ref !== RUN_REFS.length) break;
     tuple.start = next;
   }
-  if (!runs.length) return;
-  if (isSpend) sum.spend(runKey(tuple), runs);
-  else sum.activity(runKey(tuple), runs);
 };
 
-const runRefs = (cell: ReturnType<typeof runKey>, ref: Ref) =>
+const runRefs = (cell: UsageActivityCell, ref: Ref) =>
   [cell.harness, cell.id, cell.via, cell.agent ?? "", cell.project, cell.model].map(ref);
 
 /** `runs` cut into whole runs of `fields` entries, each after the conversation's refs. */
@@ -522,7 +531,15 @@ const firsts: Section = section({
       flat.push(ref(first.id), first.at, first.tokens),
     ),
   add(sum, tuple) {
-    sum.first({ ...conversationKey(tuple), at: tuple.at(5), tokens: tuple.at(6) });
+    sum.first({
+      day: tuple.text(0),
+      harness: tuple.text(1),
+      via: tuple.text(2),
+      project: tuple.text(3),
+      id: tuple.text(4),
+      at: tuple.at(5),
+      tokens: tuple.at(6),
+    });
   },
 });
 
@@ -534,7 +551,17 @@ const wakes: Section = section({
       flat.push(ref(cell.id), ref(cell.kind), cell.wakes),
     ),
   add(sum, tuple) {
-    sum.addWakes({ ...conversationKey(tuple), kind: tuple.text(5) }, tuple.at(6));
+    sum.addWakes(
+      {
+        day: tuple.text(0),
+        harness: tuple.text(1),
+        via: tuple.text(2),
+        project: tuple.text(3),
+        id: tuple.text(4),
+        kind: tuple.text(5),
+      },
+      tuple.at(6),
+    );
   },
 });
 
@@ -555,17 +582,7 @@ const openers: Section = section({
   },
 });
 
-const threadKey = (tuple: Tuple) => {
-  const agent = tuple.text(3);
-  return {
-    day: tuple.text(0),
-    harness: tuple.text(1),
-    id: tuple.text(2),
-    ...(agent ? { agent } : {}),
-  };
-};
-
-const threadRefs = (cell: ReturnType<typeof threadKey>, ref: Ref) =>
+const threadRefs = (cell: Pick<ThreadToolCell, "day" | "harness" | "id" | "agent">, ref: Ref) =>
   [cell.day, cell.harness, cell.id, cell.agent ?? ""].map(ref);
 
 const threadTokens: Section = section({
@@ -588,7 +605,10 @@ const threadTokens: Section = section({
     if (!sum.keepUsage(tuple.text(0))) return;
     const counts = THREAD_TOKEN_COUNTS.length;
     sum.addThreadTokens({
-      ...threadKey(tuple),
+      day: tuple.text(0),
+      harness: tuple.text(1),
+      id: tuple.text(2),
+      ...(tuple.text(3) ? { agent: tuple.text(3) } : {}),
       via: tuple.text(4),
       project: tuple.text(5),
       model: tuple.text(6),
@@ -620,7 +640,15 @@ const threadTools: Section = section({
     ]),
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
-    sum.addThreadTools({ ...threadKey(tuple), tool: tuple.text(4) }, tuple.at(5), tuple.at(6));
+    sum.addThreadTools(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3) || undefined,
+      tuple.text(4),
+      tuple.at(5),
+      tuple.at(6),
+    );
   },
 });
 
@@ -637,7 +665,13 @@ const threadCompactions: Section = section({
   add(sum, tuple) {
     if (!sum.keepUsage(tuple.text(0))) return;
     sum.addThreadCompactions(
-      { ...threadKey(tuple), thread: tuple.at(6) === 1 ? "subagent" : "main" },
+      {
+        day: tuple.text(0),
+        harness: tuple.text(1),
+        id: tuple.text(2),
+        ...(tuple.text(3) ? { agent: tuple.text(3) } : {}),
+        thread: tuple.at(6) === 1 ? "subagent" : "main",
+      },
       { compactions: tuple.at(4), manual: tuple.at(5) },
     );
   },
