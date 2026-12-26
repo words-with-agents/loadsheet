@@ -57,6 +57,12 @@ export interface ScanMachineOptions {
    * Usage is not cut by `days`: transcripts older than it, and stores, are read for usage only.
    */
   readonly usageDays?: number;
+  /**
+   * Days of transcripts to read, today included; default as far back as usage goes. A session with
+   * a file changed in them is read whole, so its days in them count as they do in a full read.
+   * Unlike `usageDays`, it cuts neither older days of what is read nor stores and drivers.
+   */
+  readonly transcriptDays?: number;
   /** The tool and version writing the Scan, such as `loadsheet@0.0.1`; a new one starts the cache cold. */
   readonly tool: string;
   /** The machine's name; default the hostname. */
@@ -272,7 +278,7 @@ type Inventory = Awaited<ReturnType<typeof inventoryOf>>;
 const planAll = async (
   machines: readonly MachineHarness[],
   place: Place,
-  since: { listMs: number; windowMs: number },
+  since: { listMs: number; windowMs: number; wholeSessions?: boolean },
   options: { tool: string; cacheDir: string | false; concurrency: number },
   driven: Promise<DriversRead>,
   planned: (plan: TranscriptPlan) => void,
@@ -353,7 +359,14 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     options.usageDays === undefined
       ? { window: [dayOf(0), window[1]], sinceMs: 0 }
       : scanWindow(now, options.usageDays);
-  const since = { listMs: Math.min(sinceMs, usage.sinceMs), windowMs: sinceMs };
+  const since =
+    options.transcriptDays === undefined
+      ? { listMs: Math.min(sinceMs, usage.sinceMs), windowMs: sinceMs }
+      : {
+          listMs: scanWindow(now, options.transcriptDays).sinceMs,
+          windowMs: sinceMs,
+          wholeSessions: true,
+        };
 
   const state: PoolState = { pool: undefined, plannedFiles: 0, plannedBytes: 0 };
   const machines = options.harnesses.flatMap((harness) =>
