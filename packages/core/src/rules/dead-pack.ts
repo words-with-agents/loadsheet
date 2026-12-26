@@ -42,7 +42,12 @@ export const deadPack = defineRule({
         const installs = new Map<string, Install[]>();
         for (const install of all) {
           if (install.item.pack === undefined) continue;
-          installs.set(install.item.pack, [...(installs.get(install.item.pack) ?? []), install]);
+          let list = installs.get(install.item.pack);
+          if (!list) {
+            list = [];
+            installs.set(install.item.pack, list);
+          }
+          list.push(install);
         }
         for (const [pack, own] of installs) {
           const mine =
@@ -54,7 +59,12 @@ export const deadPack = defineRule({
             own: mine,
             listed: own.some(({ item }) => item.modelInvocable),
           };
-          byPack.set(pack, [...(byPack.get(pack) ?? []), member]);
+          let members = byPack.get(pack);
+          if (!members) {
+            members = [];
+            byPack.set(pack, members);
+          }
+          members.push(member);
         }
       }
       for (const [pack, members] of byPack) {
@@ -63,7 +73,12 @@ export const deadPack = defineRule({
           ({ line, own, listed }) => own && listed && line.exposure.sessions >= minSessions,
         );
         if (listed.length < Math.max(1, options.minSkills)) continue;
-        hits.set(pack, [...(hits.get(pack) ?? []), { sheet, members }]);
+        let group = hits.get(pack);
+        if (!group) {
+          group = [];
+          hits.set(pack, group);
+        }
+        group.push({ sheet, members });
       }
     }
     const findings: Finding[] = [];

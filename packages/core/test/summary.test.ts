@@ -673,4 +673,252 @@ describe("renderSummary with the web page linked", () => {
       "You can save 0.2k tokens per chat, 6.0k a month.",
     );
   });
+
+  it("handles multi-machine dead packs, invisible skills and all edit kinds across summary modes", () => {
+    const report = local();
+    report.mode = "fleet";
+    report.machines = [
+      { name: "desk", reachable: true },
+      { name: "laptop", reachable: true },
+    ];
+    report.coverage = [
+      coverage("desk", "claude-code", 20),
+      coverage("laptop", "claude-code", 40),
+      coverage("desk", "codex", 15),
+      coverage("laptop", "codex", 25),
+    ];
+
+    const multi = (
+      name: string,
+      path: string,
+      listed: number,
+      extra: Partial<Line> = {},
+    ): Line => ({
+      ...line(name, Math.round(listed / 4), 0),
+      machines: ["desk", "laptop"],
+      path,
+      chars: { listed, body: 1200 },
+      listings: [
+        {
+          machine: "desk",
+          path,
+          scope: "user",
+          listed,
+          ...(extra.pack ? { pack: extra.pack } : {}),
+        },
+        {
+          machine: "laptop",
+          path,
+          scope: "user",
+          listed,
+          ...(extra.pack ? { pack: extra.pack } : {}),
+        },
+      ],
+      ...extra,
+    });
+
+    // Overlapping paths: `foo` removed by parent folder, `foobar` must NOT be matched as a child of `foo`.
+    const claudeLines: Line[] = [
+      multi("foo", "~/.claude/skills/bundle/foo", 600, { pack: "bundle" }),
+      multi("foobar", "~/.claude/skills/bundle/foobar", 600),
+      multi("over", "~/.claude/skills/over", 800),
+      multi("direct", "~/.claude/skills/direct", 700),
+      multi("invis", "~/.claude/skills/invis", 400),
+    ];
+    const codexLines: Line[] = [
+      multi("cx-yaml", "~/.codex/skills/cx-yaml", 600),
+      multi("cx-cfg", "~/.codex/skills/cx-cfg", 800),
+      multi("cx-keep", "~/.codex/skills/cx-keep", 700),
+    ];
+    report.sheet = [
+      {
+        harness: "claude-code",
+        sessions: 60,
+        fixedTokens: { value: 30_000, basis: "measured" },
+        contextWindow: 200_000,
+        lines: claudeLines,
+      },
+      {
+        harness: "codex",
+        sessions: 40,
+        fixedTokens: { value: 20_000, basis: "measured" },
+        contextWindow: 200_000,
+        lines: codexLines,
+      },
+    ];
+    report.findings = [
+      // Dead pack removed by directory prefix `~/.claude/skills/bundle/foo` (does not cover `foobar`).
+      {
+        id: "dead-pack:bundle",
+        rule: "dead-pack",
+        level: "cut",
+        pack: "bundle",
+        where: [
+          { machine: "desk", harness: "claude-code" },
+          { machine: "laptop", harness: "claude-code" },
+        ],
+        evidence: { skills: 1, sessions: 60, days: 30, byModel: 0, byUser: 0 },
+        savesTokens: { value: 150, basis: "estimated" },
+        fixes: [
+          { machine: "desk", action: "remove", path: "~/.claude/skills/bundle/foo" },
+          { machine: "laptop", action: "remove", path: "~/.claude/skills/bundle/foo" },
+        ],
+      },
+      // Claude override hide-from-model covering `over` on both machines.
+      {
+        id: "dead-skill:skill:over",
+        rule: "dead-skill",
+        level: "cut",
+        item: "skill:over",
+        where: [
+          { machine: "desk", harness: "claude-code" },
+          { machine: "laptop", harness: "claude-code" },
+        ],
+        evidence: { sessions: 60, days: 30, byModel: 0, byUser: 0 },
+        savesTokens: { value: 200, basis: "estimated" },
+        fixes: [hide("over"), { ...hide("over"), machine: "laptop" }],
+      },
+      // Direct SKILL.md hide-from-model on `direct`.
+      {
+        id: "manual-only:skill:direct",
+        rule: "manual-only",
+        level: "cut",
+        item: "skill:direct",
+        where: [
+          { machine: "desk", harness: "claude-code" },
+          { machine: "laptop", harness: "claude-code" },
+        ],
+        evidence: { sessions: 60, days: 30, byModel: 0, byUser: 5 },
+        savesTokens: { value: 175, basis: "estimated" },
+        fixes: [
+          { machine: "desk", action: "hide-from-model", path: "~/.claude/skills/direct/SKILL.md" },
+          {
+            machine: "laptop",
+            action: "hide-from-model",
+            path: "~/.claude/skills/direct/SKILL.md",
+          },
+        ],
+      },
+      // Shorten findings: `foo` and `over` are superseded by removals/hides; `foobar` survives!
+      ...(["foo", "foobar", "over"] as const).map((name) => {
+        const dir = name === "over" ? "~/.claude/skills/over" : `~/.claude/skills/bundle/${name}`;
+        return {
+          id: `expensive-description:skill:${name}`,
+          rule: "expensive-description" as const,
+          level: "fix" as const,
+          item: `skill:${name}`,
+          where: [
+            { machine: "desk", harness: "claude-code" },
+            { machine: "laptop", harness: "claude-code" },
+          ],
+          evidence: { maxChars: 300, listedChars: 600 },
+          savesTokens: { value: 75, basis: "estimated" as const },
+          fixes: [
+            { machine: "desk", action: "shorten" as const, path: `${dir}/SKILL.md` },
+            { machine: "laptop", action: "shorten" as const, path: `${dir}/SKILL.md` },
+          ],
+        };
+      }),
+      // Invisible skill with budget fix.
+      {
+        id: "invisible-skill:skill:invis",
+        rule: "invisible-skill",
+        level: "fix",
+        item: "skill:invis",
+        where: [
+          { machine: "desk", harness: "claude-code" },
+          { machine: "laptop", harness: "claude-code" },
+        ],
+        evidence: { sessions: 60, bare: 50, bareShare: 0.833, byModel: 0, byUser: 0 },
+        fixes: [
+          {
+            machine: "desk",
+            action: "set",
+            path: "~/.claude/settings.json",
+            set: { key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET", value: "24000" },
+          },
+          {
+            machine: "laptop",
+            action: "set",
+            path: "~/.claude/settings.json",
+            set: { key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET", value: "24000" },
+          },
+        ],
+      },
+      // Codex openai.yaml hide + codex config.toml disable + surviving shorten.
+      {
+        id: "dead-skill:skill:cx-yaml",
+        rule: "dead-skill",
+        level: "cut",
+        item: "skill:cx-yaml",
+        where: [
+          { machine: "desk", harness: "codex" },
+          { machine: "laptop", harness: "codex" },
+        ],
+        evidence: { sessions: 40, days: 30, byModel: 0, byUser: 0 },
+        savesTokens: { value: 150, basis: "estimated" },
+        fixes: ["desk", "laptop"].map((machine) => ({
+          machine,
+          action: "hide-from-model" as const,
+          path: "~/.codex/skills/cx-yaml/agents/openai.yaml",
+          set: { key: "policy.allow_implicit_invocation", value: false },
+        })),
+      },
+      {
+        id: "dead-skill:skill:cx-cfg",
+        rule: "dead-skill",
+        level: "cut",
+        item: "skill:cx-cfg",
+        where: [
+          { machine: "desk", harness: "codex" },
+          { machine: "laptop", harness: "codex" },
+        ],
+        evidence: { sessions: 40, days: 30, byModel: 0, byUser: 0 },
+        savesTokens: { value: 200, basis: "estimated" },
+        fixes: ["desk", "laptop"].map((machine) => ({
+          machine,
+          action: "set" as const,
+          path: "~/.codex/config.toml",
+          set: {
+            key: 'skills.config[path="~/.codex/skills/cx-cfg/SKILL.md"].enabled',
+            value: false,
+          },
+        })),
+      },
+      ...(["cx-yaml", "cx-cfg", "cx-keep"] as const).map((name) => ({
+        id: `expensive-description:skill:${name}`,
+        rule: "expensive-description" as const,
+        level: "fix" as const,
+        item: `skill:${name}`,
+        where: [
+          { machine: "desk", harness: "codex" },
+          { machine: "laptop", harness: "codex" },
+        ],
+        evidence: { maxChars: 300, listedChars: 700 },
+        savesTokens: { value: 100, basis: "estimated" as const },
+        fixes: ["desk", "laptop"].map((machine) => ({
+          machine,
+          action: "shorten" as const,
+          path: `~/.codex/skills/${name}/SKILL.md`,
+        })),
+      })),
+    ];
+
+    const overviewText = renderSummary(report);
+    const briefText = renderSummary(report, { pagePath });
+    const claudeDetail = renderSummary(report, { harness: "claude-code" });
+    const codexDetail = renderSummary(report, { harness: "codex" });
+
+    // Claude Code: foo (150) + over (200) + direct (175) + surviving foobar shorten (75) = 600/chat, 36.0k/month.
+    // Codex: cx-yaml (150) + cx-cfg (200) + surviving cx-keep shorten (100) = 450/chat, 18.0k/month.
+    // Total monthly: 54.0k.
+    expect(briefText).toContain(
+      "You can save 0.6k tokens per Claude Code chat and 0.5k per Codex chat; 54.0k a month.",
+    );
+    expect(overviewText).toContain("Claude Code");
+    expect(overviewText).toContain("Codex");
+    expect(claudeDetail).toContain("hide 2 skills never used in 30 days");
+    expect(claudeDetail).toContain("make room for 1 skill listed without a description");
+    expect(codexDetail).toContain("hide 2 skills never used in 30 days");
+  });
 });
