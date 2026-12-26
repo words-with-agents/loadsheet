@@ -15,7 +15,14 @@ import { NAME, SKILL_NAME } from "../claude-code-names.ts";
 import { stringList } from "../json.ts";
 import { toneCounts } from "../transcript-usage.ts";
 import type { ClaudeState, OpenTurn } from "../claude-code-transcripts.ts";
-import { agentType, openedAgents, toolResults, unlistedCall, usageTokens } from "./agents.ts";
+import {
+  agentType,
+  openedAgents,
+  setPending,
+  toolResults,
+  unlistedCall,
+  usageTokens,
+} from "./agents.ts";
 import {
   API_ERROR,
   BUILT_IN_AGENTS,
@@ -141,15 +148,27 @@ export const readAttachment = (read: LineRead) => {
       ]) {
         if (NAME.test(name)) state.builtIn[name] = true;
       }
-      const lines = stringList(attachment.addedLines);
+      const linesByName = new Map<string, string>();
+      for (const text of stringList(attachment.addedLines)) {
+        if (!text.startsWith("- ")) continue;
+        const space = text.indexOf(" ", 2);
+        if (space === -1) {
+          const key = text.slice(2);
+          if (key && !linesByName.has(key)) linesByName.set(key, text);
+          continue;
+        }
+        if (space > 3 && text.charCodeAt(space - 1) === 0x3a) {
+          const key = text.slice(2, space - 1);
+          if (!linesByName.has(key)) linesByName.set(key, text);
+        }
+        if (space > 2 && text.charCodeAt(space + 1) === 0x28) {
+          const key = text.slice(2, space);
+          if (!linesByName.has(key)) linesByName.set(key, text);
+        }
+      }
       for (const name of stringList(attachment.addedTypes)) {
         if (!NAME.test(name) || state.builtIn[name]) continue;
-        const entry = lines.find(
-          (text) =>
-            text === `- ${name}` ||
-            text.startsWith(`- ${name}: `) ||
-            text.startsWith(`- ${name} (`),
-        );
+        const entry = linesByName.get(name);
         listed(read, `subagent:${name}`, (entry ?? `- ${name}`).length + 1, entry === undefined);
       }
       break;
@@ -413,11 +432,11 @@ export const readAssistant = (read: LineRead, message: Json) => {
     if (typeof block.id === "string" && threadId !== undefined) {
       const id = idHash(block.id);
       const needsReplay = label !== undefined && threadTool === undefined;
-      (state.calls ??= {})[id] = {
+      setPending((state.calls ??= {}), id, {
         ...call,
         threadId,
         ...(needsReplay ? { needsReplay: true } : {}),
-      };
+      });
       if (needsReplay) unlistedCall(state, id, label);
     }
     if (open) {
@@ -437,7 +456,7 @@ export const readAssistant = (read: LineRead, message: Json) => {
       // A subagent's own call is kept with or without a plain type: its result is the only
       // line that says which subagent it opened.
       if ((side ? agent !== undefined : NAME.test(name)) && typeof block.id === "string") {
-        state.agents = { ...state.agents, [idHash(block.id)]: NAME.test(name) ? name : "" };
+        setPending((state.agents ??= {}), idHash(block.id), NAME.test(name) ? name : "");
       }
     } else if (server !== undefined) {
       used(read, `mcp:${server}`, "model");

@@ -228,4 +228,45 @@ describe("joinSpend", () => {
       ].flat(),
     );
   });
+
+  it("matches sorted and unsorted inputs across gap boundaries, midnight, and last-order ties", () => {
+    const gapExact = [T, T + 10, 1, 10, 8, T - 5, T + 310, T + 320, 1, 20, 16, T - 5];
+    expect(joinSpend(gapExact)).toEqual([T, T + 320, 2, 30, 24, T - 5]);
+
+    const gapOver = [T, T + 10, 1, 10, 8, T - 5, T + 311, T + 320, 1, 20, 16, T - 5];
+    expect(joinSpend(gapOver)).toEqual(gapOver);
+
+    // Out-of-order `since`, out-of-order `first`, and same `since`/`first` with out-of-order `last`.
+    const unsorted = [
+      [T + 500, T + 510, 1, 4, 3, T + 400],
+      [T + 100, T + 200, 1, 10, 8, T],
+      [T + 100, T + 120, 1, 5, 4, T],
+      [midnight + 10, midnight + 20, 1, 7, 6, T + 400],
+      [midnight - 10, midnight - 5, 1, 9, 8, T + 400],
+    ];
+    expect(joinSpend(...unsorted)).toEqual(
+      [
+        [T + 100, T + 200, 2, 15, 12, T],
+        [T + 500, T + 510, 1, 4, 3, T + 400],
+        [midnight - 10, midnight - 5, 1, 9, 8, T + 400],
+        [midnight + 10, midnight + 20, 1, 7, 6, T + 400],
+      ].flat(),
+    );
+
+    // Empty and partial lists mixed with sorted lists.
+    expect(joinSpend([], [1, 2, 3], [T, T + 5, 1, 2, 3, T], [])).toEqual([T, T + 5, 1, 2, 3, T]);
+    expect(joinSpend()).toEqual([]);
+
+    // Large sorted stream merges cleanly in one pass.
+    const runs: number[] = [];
+    for (let i = 0; i < 10_000; i++) {
+      const turn = Math.floor(i / 4);
+      const since = midnight + turn * 1000;
+      const first = since + (i % 4) * 50;
+      runs.push(first, first + 10, 1, 10, 5, since);
+    }
+    const merged = joinSpend(runs);
+    expect(merged).toHaveLength(2500 * 6);
+    expect(merged.slice(0, 6)).toEqual([midnight, midnight + 160, 4, 40, 20, midnight]);
+  });
 });

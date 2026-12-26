@@ -232,6 +232,17 @@ const skillInvoked = ({ data, day, via, project, on }: InSession): Fact[] => {
   ];
 };
 
+const compactedSets = new WeakMap<string[], Set<string>>();
+
+const compactedSetOf = (compacted: string[]): Set<string> => {
+  let set = compactedSets.get(compacted);
+  if (set === undefined || set.size !== compacted.length) {
+    set = new Set(compacted);
+    compactedSets.set(compacted, set);
+  }
+  return set;
+};
+
 /** `session.compaction_complete`: a compaction, and whether it was its conversation's first. */
 const compactionCompleted = (
   state: CopilotState,
@@ -239,8 +250,12 @@ const compactionCompleted = (
 ): Fact[] => {
   if (data.success !== true) return [];
   const key = conversation(event);
-  const first = !state.compacted.includes(key);
-  if (first) state.compacted.push(key);
+  const seen = compactedSetOf(state.compacted);
+  const first = !seen.has(key);
+  if (first) {
+    seen.add(key);
+    state.compacted.push(key);
+  }
   return [
     {
       type: "compaction",

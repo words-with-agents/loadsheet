@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
+  lineGate,
   listTranscriptFiles,
   readTranscript,
   type LineFormat,
@@ -743,5 +744,62 @@ describe("listTranscriptFiles", () => {
     const listed = await listTranscriptFiles(dir, 0);
     expect(listed.files.map((file) => file.path)).toEqual(expected);
     expect(listed.failedPaths).toBe(0);
+  });
+});
+
+describe("lineGate", () => {
+  it("matches single, multiple, overlapping, multi-byte UTF-8 and empty markers", () => {
+    const single = lineGate(['"entrypoint"']);
+    expect(single(Buffer.from('{"entrypoint":"cli"}'))).toBe(true);
+    expect(single(Buffer.from('{"other":1}'))).toBe(false);
+
+    const multi = lineGate(['"first"', '"second"', '"sec"', '"café"']);
+    expect(multi(Buffer.from('{"a":"first"}'))).toBe(true);
+    expect(multi(Buffer.from('{"a":"second"}'))).toBe(true);
+    expect(multi(Buffer.from('{"a":"sec"}'))).toBe(true);
+    expect(multi(Buffer.from('{"a":"café"}'))).toBe(true);
+    expect(multi(Buffer.from('{"a":"cafe"}'))).toBe(false);
+
+    const empty = lineGate(['"missing"', ""]);
+    expect(empty(Buffer.from("anything"))).toBe(true);
+    expect(empty(Buffer.alloc(0))).toBe(true);
+  });
+
+  it("matches markers spanning the 512-byte head boundary and markers longer than 512 bytes", () => {
+    const gate = lineGate(['"tail"', '"BOUNDARY"']);
+    // Place `"BOUNDARY"` starting at byte 508 so it straddles byte 512.
+    const straddle = Buffer.concat([
+      Buffer.alloc(508, 0x61),
+      Buffer.from('"BOUNDARY"'),
+      Buffer.alloc(100, 0x61),
+    ]);
+    expect(gate(straddle)).toBe(true);
+
+    const inHead = Buffer.concat([
+      Buffer.alloc(100, 0x61),
+      Buffer.from('"BOUNDARY"'),
+      Buffer.alloc(1000, 0x61),
+    ]);
+    expect(gate(inHead)).toBe(true);
+
+    const afterHead = Buffer.concat([
+      Buffer.alloc(2000, 0x61),
+      Buffer.from('"BOUNDARY"'),
+      Buffer.alloc(100, 0x61),
+    ]);
+    expect(gate(afterHead)).toBe(true);
+
+    const miss = Buffer.alloc(2000, 0x61);
+    expect(gate(miss)).toBe(false);
+
+    const longMarker = "M".repeat(600);
+    const longGate = lineGate(['"tail"', longMarker]);
+    const withLong = Buffer.concat([
+      Buffer.alloc(50, 0x61),
+      Buffer.from(longMarker),
+      Buffer.alloc(50, 0x61),
+    ]);
+    expect(longGate(withLong)).toBe(true);
+    expect(longGate(Buffer.alloc(700, 0x61))).toBe(false);
   });
 });

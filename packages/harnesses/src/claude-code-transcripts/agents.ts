@@ -7,6 +7,36 @@ import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { type Json, MINUTE_MS, REWRITE_MINUTES, count, idHash } from "./records.ts";
 
 /**
+ * Tracks entry counts for plain-JSON pending maps (`state.agents`, `state.calls`) outside the
+ * serialized state so deletes stay O(1) without scanning dictionary-mode objects.
+ */
+const pendingSizes = new WeakMap<object, number>();
+
+const pendingSizeOf = (record: Record<string, unknown>): number => {
+  let size = pendingSizes.get(record);
+  if (size === undefined) {
+    size = Object.keys(record).length;
+    pendingSizes.set(record, size);
+  }
+  return size;
+};
+
+export const setPending = <V>(record: Record<string, V>, key: string, value: V): void => {
+  const size = pendingSizeOf(record);
+  if (!Object.hasOwn(record, key)) pendingSizes.set(record, size + 1);
+  record[key] = value;
+};
+
+const deletePending = (record: Record<string, unknown>, key: string): boolean => {
+  const size = pendingSizeOf(record);
+  if (!Object.hasOwn(record, key)) return size === 0;
+  delete record[key];
+  const next = size - 1;
+  pendingSizes.set(record, next);
+  return next === 0;
+};
+
+/**
  * One request's tokens, from an assistant message's usage, dated by its line's time, with
  * the seconds of work since the conversation's previous request. Moves the state's last request
  * minute and time to it.
@@ -85,10 +115,8 @@ export const agentType = (
       ? idHash(block.tool_use_id)
       : undefined;
   const asked = call === undefined ? undefined : state.agents?.[call];
-  if (call !== undefined && state.agents?.[call] !== undefined) {
-    const { [call]: _answered, ...rest } = state.agents;
-    if (Object.keys(rest).length) state.agents = rest;
-    else delete state.agents;
+  if (call !== undefined && state.agents && asked !== undefined) {
+    if (deletePending(state.agents, call)) delete state.agents;
   }
   const named = typeof result.agentType === "string" ? result.agentType.trim() : asked;
   if (named === undefined || !NAME.test(named)) return [];
@@ -165,9 +193,7 @@ export const openedAgents = (
     if (asked === undefined) continue;
     const opened = openedAgentId(block.content);
     if (opened === undefined) continue;
-    const { [call]: _answered, ...rest } = state.agents;
-    if (Object.keys(rest).length) state.agents = rest;
-    else delete state.agents;
+    if (deletePending(state.agents, call)) delete state.agents;
     const agent = threadHash(opened);
     if (agent === parent) continue;
     facts.push({
@@ -213,8 +239,7 @@ export const answered = (state: ClaudeState, id: string, error: boolean, facts: 
   const { needsReplay, ...pending } = call;
   const named = unlisted.get(state)?.get(id);
   if (!error && needsReplay && named === undefined) throw REPLAY_NEEDED;
-  delete calls[id];
-  if (Object.keys(calls).length === 0) delete state.calls;
+  if (deletePending(calls, id)) delete state.calls;
   unlisted.get(state)?.delete(id);
   if (error) facts.push({ type: "usage-tool", ...pending, calls: 0, errors: 1 });
   else if (named !== undefined) {

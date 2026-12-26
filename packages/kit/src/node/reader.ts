@@ -231,30 +231,36 @@ export async function listTranscriptFiles(
 }
 
 /**
- * Tests raw line bytes for any marker. The first is searched from the line's end, where Claude
- * Code writes `"entrypoint"`, so most of its lines pass without a copy. Only a line without it
- * meets the rest, as latin1 strings of their UTF-8 bytes, so one regex over a latin1 view matches
- * bytes exactly, without decoding the line.
+ * Tests raw line bytes for any marker without allocating JS strings. The first is searched from the
+ * line's end, where Claude Code writes `"entrypoint"`, so most of its lines pass without scanning
+ * the body. Any remaining markers check the first `HEAD_GATE_BYTES` before scanning the rest.
  */
 const HEAD_GATE_BYTES = 512;
 
 export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer) => boolean {
   const [first, ...rest] = markers;
-  const marker = Buffer.from(first);
-  if (!rest.length) return (line) => line.lastIndexOf(marker) !== -1;
-  const pattern = new RegExp(
-    rest
-      .map((marker) =>
-        Buffer.from(marker)
-          .toString("latin1")
-          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      )
-      .join("|"),
-  );
-  return (line) =>
-    line.lastIndexOf(marker) !== -1 ||
-    (line.length > HEAD_GATE_BYTES && pattern.test(line.toString("latin1", 0, HEAD_GATE_BYTES))) ||
-    pattern.test(line.toString("latin1"));
+  const tail = Buffer.from(first);
+  if (!rest.length) return (line) => line.lastIndexOf(tail) !== -1;
+  const needles = rest.map((marker) => Buffer.from(marker));
+  return (line) => {
+    if (line.lastIndexOf(tail) !== -1) return true;
+    if (line.length > HEAD_GATE_BYTES) {
+      const head = line.subarray(0, HEAD_GATE_BYTES);
+      for (let index = 0; index < needles.length; index += 1) {
+        if (head.indexOf(needles[index]!) !== -1) return true;
+      }
+      for (let index = 0; index < needles.length; index += 1) {
+        const needle = needles[index]!;
+        if (line.indexOf(needle, Math.max(0, HEAD_GATE_BYTES - needle.length + 1)) !== -1)
+          return true;
+      }
+      return false;
+    }
+    for (let index = 0; index < needles.length; index += 1) {
+      if (line.indexOf(needles[index]!) !== -1) return true;
+    }
+    return false;
+  };
 }
 
 // Key on `format.markers` rather than `format`, which `placed()` wraps into a fresh object per file.

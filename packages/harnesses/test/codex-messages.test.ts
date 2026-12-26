@@ -508,6 +508,61 @@ describe("codexMessages", () => {
       if (path === LEGACY_FILE) expect(state.bare).toBe(3);
     }
   });
+
+  it("handles 3,000 concurrent subagents with started, completed, interacted and agent_message", () => {
+    const N = 3000;
+    const state = codexMessages.initial();
+    const context = { place: PLACE, source: codexMessages.fromPath!(FILES[0]!) };
+    let lineIndex = 0;
+    const send = (record: object) =>
+      codexMessages.parse(JSON.stringify(record), state, { ...context, lineIndex: lineIndex++ });
+    send(meta());
+    const evt = (kind: string, i: number) => ({
+      timestamp: at("09:00:10"),
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "SubAgentActivity",
+          kind,
+          id: `call_${i}`,
+          agent_thread_id: `child_${i}`,
+          agent_path: `/root/a_${i}`,
+        },
+      },
+    });
+    for (let i = 0; i < N; i++) send(evt("started", i));
+    for (let i = 0; i < N; i++) send(evt("completed", i));
+    // Interact with even-indexed subagents, then complete them again.
+    for (let i = 0; i < N; i += 2) send(evt("interacted", i));
+    expect(state.done?.size).toBe(N / 2);
+    for (let i = 0; i < N; i += 2) send(evt("completed", i));
+    expect(state.done?.size).toBe(N);
+    let results = 0;
+    for (let i = 0; i < N; i++) {
+      const [line] = send({
+        timestamp: at("09:00:11"),
+        type: "response_item",
+        payload: {
+          type: "agent_message",
+          id: `amsg_${i}`,
+          author: `/root/a_${i}`,
+          recipient: "/root",
+          content: [{ type: "input_text", text: `answer ${i}` }],
+        },
+      });
+      if (
+        line?.message?.by === "agent" &&
+        line.message.kind === "result" &&
+        line.message.call === threadHash(`call_${i}`) &&
+        line.message.agent === threadHash(`child_${i}`)
+      ) {
+        results += 1;
+      }
+    }
+    expect(results).toBe(N);
+    expect(state.done).toBeUndefined();
+  });
 });
 
 /** What `SessionMessages.turnEnd` tells a caller to do, to the letter. */
