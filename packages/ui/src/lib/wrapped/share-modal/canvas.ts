@@ -36,7 +36,7 @@ export const SANS = "Geist,ui-sans-serif,system-ui,sans-serif",
 
 /** The fonts a card is drawn in, so the canvas waits for them before the first image. */
 export const fontsLoaded = () =>
-  Promise.all([
+  Promise.allSettled([
     document.fonts.load(`400 40px ${PIXEL}`),
     document.fonts.load(`700 40px ${SANS}`),
     document.fonts.load(`500 20px ${SANS}`),

@@ -35,6 +35,7 @@ export interface Session {
   pending: Promise<Blob> | null;
   blobTimer: number;
   toastTimer: number;
+  painted: boolean;
   destroyed: boolean;
   /** What had the focus when the dialog opened, to give it back on close. */
   lastFocus: HTMLElement | SVGElement | null;
@@ -65,6 +66,7 @@ export function createSession(root: HTMLElement, input: ShareInput, T: ShareCopy
     pending: null,
     blobTimer: 0,
     toastTimer: 0,
+    painted: false,
     destroyed: false,
     lastFocus: null,
   };
@@ -85,6 +87,7 @@ export function draw(s: Session) {
   };
   for (const { card, el } of s.thumbs) paintCard(el, card, THUMB, env);
   paintCard(s.dom.canvas, s.card, SCALE, env); // the full card last, so the last fillText calls are the card's
+  s.painted = true;
   s.state.copied = false;
   renderSteps(s.dom, s.T, false);
   s.pending = null;

@@ -32,24 +32,29 @@ const isItem = (s: Session, k: string | undefined): k is Item => k !== undefined
 export function mountShareModal(root: HTMLElement, input: ShareInput, copy: ShareCopy) {
   const s = createSession(root, input, copy);
 
-  let painted = false;
+  const exportButtons = ["copy", "download", ...NETWORKS].map(
+    (act) => root.querySelector<HTMLButtonElement>(`[data-act=${act}]`)!,
+  );
+  for (const button of exportButtons) button.disabled = true;
   let readyPromise: Promise<void> | null = null;
 
   function paint() {
-    painted = true;
     draw(s);
   }
 
   function ensureReady() {
-    if (!painted) paint();
-    return (readyPromise ??= whenReady(s));
+    if (!s.painted) paint();
+    // A redraw invalidates pending clipboard writes. Enable posting only after the last asset redraw.
+    return (readyPromise ??= whenReady(s).then(() => {
+      if (s.destroyed) return;
+      for (const button of exportButtons) button.disabled = false;
+    }));
   }
 
   root.addEventListener("change", (e) => {
     const t = e.target;
     if (!(t instanceof HTMLInputElement)) return;
     if (t.name === "lss-tpl") {
-      painted = true;
       select(s, t.value);
     } else if (isItem(s, t.dataset.item)) {
       s.state.show[t.dataset.item] = t.checked;
@@ -64,7 +69,9 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     }
     const target = e.target;
     if (!(target instanceof Element)) return;
-    const act = target.closest<HTMLElement>("[data-act]")?.dataset.act;
+    const button = target.closest<HTMLButtonElement>("[data-act]");
+    if (button?.disabled) return;
+    const act = button?.dataset.act;
     if (act === "items") {
       setPopover(s.dom, s.dom.popover.hidden !== false);
       return;
@@ -72,13 +79,10 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     if (!target.closest(".lss-pop")) setPopover(s.dom, false);
     const net = NETWORKS.find((n) => n === act);
     if (act === "copy") {
-      if (!painted) paint();
       void copyStep(s);
     } else if (act === "download") {
-      if (!painted) paint();
       void download(s).then(() => toast(s, copy.downloaded));
     } else if (net) {
-      if (!painted) paint();
       void postTo(s, net);
     } else if (act === "close") close();
   });
@@ -97,7 +101,7 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     if (e.key !== "Tab") return;
     const list = [
       ...root.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-        "button, input:not([disabled])",
+        "button:not([disabled]), input:not([disabled])",
       ),
     ].filter(
       (el) =>
@@ -148,16 +152,13 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     open,
     close,
     destroy,
-    select: (tpl: string) => {
-      painted = true;
-      select(s, tpl);
-    },
+    select: (tpl: string) => select(s, tpl),
     get ready() {
       return ensureReady();
     },
     draw: paint,
     png: () => {
-      if (!painted) paint();
+      if (!s.painted) paint();
       return png(s);
     },
     state: s.state,
