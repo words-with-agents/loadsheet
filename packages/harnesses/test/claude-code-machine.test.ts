@@ -490,6 +490,61 @@ describe("Claude Code's session ids", () => {
       `${session}/subagents/workflows/w/agent-b.jsonl`,
     );
     expect(machine.sessionId!(`${projects}/${session}/notes.txt`)).toBeUndefined();
+
+    // Edge cases: relative paths, repeated /subagents/, empty stems, compressed files, double slashes.
+    expect(machine.sessionId!(`${session}.jsonl`)).toBe(session);
+    expect(machine.sessionId!(`${session}/subagents/agent-a1.jsonl`)).toBe(
+      `${session}/subagents/agent-a1.jsonl`,
+    );
+    expect(machine.sessionId!("/a/subagents/b/subagents/c.jsonl")).toBe(
+      "a/subagents/b/subagents/c.jsonl",
+    );
+    expect(machine.sessionId!("/subagents/a/subagents/b.jsonl")).toBe("a/subagents/b.jsonl");
+    expect(machine.sessionId!("/subagents/agent-a1.jsonl")).toBe("agent-a1");
+    expect(machine.sessionId!("subagents/agent-a1.jsonl")).toBe("agent-a1");
+    expect(machine.sessionId!("/a//subagents/x.jsonl")).toBe("x");
+    expect(machine.sessionId!("/a/subagents/b/subagents/.jsonl")).toBe(
+      "a/subagents/b/subagents/.jsonl",
+    );
+    expect(machine.sessionId!("/a/subagents/.jsonl")).toBeUndefined();
+    expect(machine.sessionId!(".jsonl")).toBeUndefined();
+    expect(machine.sessionId!("/a/.jsonl")).toBeUndefined();
+    expect(machine.sessionId!("")).toBeUndefined();
+    expect(machine.sessionId!(`${projects}/${session}.jsonl.zst`)).toBeUndefined();
+  });
+
+  it("maps subagent transcript paths back to their parent transcript", () => {
+    const parentPath = (path: string) => machine.transcripts!.parent!.path(path);
+    const projects = "/home/jo/.claude/projects/-home-jo-app";
+    const session = "1f2e3d4c-aaaa-bbbb-cccc-0123456789ab";
+
+    expect(parentPath(`${projects}/${session}/subagents/agent-a1.jsonl`)).toBe(
+      `${projects}/${session}.jsonl`,
+    );
+    expect(parentPath(`${projects}/${session}/subagents/agent-a1.jsonl.zst`)).toBe(
+      `${projects}/${session}.jsonl`,
+    );
+    expect(
+      parentPath(`C:\\Users\\jo\\.claude\\projects\\p\\${session}\\subagents\\agent-a1.jsonl`),
+    ).toBe(`C:\\Users\\jo\\.claude\\projects\\p\\${session}.jsonl`);
+    expect(parentPath(`C:\\p\\${session}\\subagents\\agent-a1.jsonl.zst`)).toBe(
+      `C:\\p\\${session}.jsonl`,
+    );
+    expect(parentPath(`/a/${session}\\subagents/agent-a1.jsonl`)).toBe(`/a/${session}.jsonl`);
+    expect(parentPath(`/a/${session}/subagents\\agent-a1.jsonl`)).toBe(`/a/${session}.jsonl`);
+    expect(parentPath("/subagents/agent-x.jsonl")).toBe(".jsonl");
+
+    // Non-matching paths.
+    expect(parentPath(`${projects}/${session}.jsonl`)).toBeUndefined();
+    expect(parentPath("subagents/agent-a1.jsonl")).toBeUndefined();
+    expect(parentPath(`${projects}/${session}/subagents/agent-.jsonl`)).toBeUndefined();
+    expect(parentPath(`${projects}/${session}/subagents/other.jsonl`)).toBeUndefined();
+    expect(
+      parentPath(`${projects}/${session}/subagents/workflows/w/agent-b.jsonl`),
+    ).toBeUndefined();
+    expect(parentPath(`${projects}/${session}/subagents/agent-a\\b.jsonl`)).toBeUndefined();
+    expect(parentPath(`${projects}/${session}/subagents/agent-a1.txt`)).toBeUndefined();
+    expect(parentPath("")).toBeUndefined();
   });
 });
 

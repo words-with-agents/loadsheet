@@ -130,6 +130,20 @@ const parseJson = (text: string): unknown => {
 const checksum = (seed: number, body: string | Buffer) =>
   crc32(body, seed).toString(16).padStart(8, "0");
 
+/** Parses 8 lowercase hex bytes into an unsigned 32-bit integer, or -1 if any byte is invalid. */
+const parseHex8 = (bytes: Buffer, offset: number): number => {
+  let value = 0;
+  for (let i = 0; i < 8; i += 1) {
+    const code = bytes[offset + i]!;
+    let digit: number;
+    if (code >= 0x30 && code <= 0x39) digit = code - 0x30;
+    else if (code >= 0x61 && code <= 0x66) digit = code - 0x57;
+    else return -1;
+    value = (value << 4) | digit;
+  }
+  return value >>> 0;
+};
+
 const lineOf = (seed: number, body: string) => `${body}\t${checksum(seed, body)}\n`;
 
 type Kind = "F" | "P" | "C";
@@ -461,7 +475,7 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
       sumAt < at + 2 ||
       bytes[sumAt] !== 9 ||
       bytes[at + 1] !== 9 ||
-      checksum(seed, bytes.subarray(at, sumAt)) !== bytes.toString("latin1", sumAt + 1, end)
+      parseHex8(bytes, sumAt + 1) !== crc32(bytes.subarray(at, sumAt), seed) >>> 0
     ) {
       break;
     }
@@ -639,6 +653,30 @@ export const openCache = async (
     return entry ?? undefined;
   };
 
+  interface PreservedKeys {
+    readonly files: ReadonlySet<string> | undefined;
+    readonly parents: ReadonlySet<string> | undefined;
+    readonly sidecars: ReadonlySet<string> | undefined;
+  }
+
+  const preserveKeys = (preserve: PreserveEntries | undefined): PreservedKeys => {
+    if (!preserve) return { files: undefined, parents: undefined, sidecars: undefined };
+    const hashed = new Map<string, string>();
+    const hash = (path: string): string => {
+      let key = hashed.get(path);
+      if (key === undefined) {
+        key = keyOf(path);
+        hashed.set(path, key);
+      }
+      return key;
+    };
+    return {
+      files: preserve.files ? new Set(preserve.files.map(hash)) : undefined,
+      parents: preserve.parents ? new Set(preserve.parents.map(hash)) : undefined,
+      sidecars: preserve.sidecars ? new Set(preserve.sidecars.map(hash)) : undefined,
+    };
+  };
+
   /**
    * Writes the cache anew, with what `next` and the parents and sidecars hold, and, unless they
    * are `whole`, the entries of the file they leave out. Returns whether it did.
@@ -649,12 +687,15 @@ export const openCache = async (
     nextSidecars: ReadonlyMap<string, SidecarEntry>,
     whole: boolean,
     preserve?: PreserveEntries,
+    preserved?: PreservedKeys,
   ): Promise<boolean> => {
     const generation = randomBytes(16).toString("hex");
     const seed = crc32(generation);
-    const keepF = whole && preserve?.files ? new Set(preserve.files.map(keyOf)) : undefined;
-    const keepP = whole && preserve?.parents ? new Set(preserve.parents.map(keyOf)) : undefined;
-    const keepC = whole && preserve?.sidecars ? new Set(preserve.sidecars.map(keyOf)) : undefined;
+    const {
+      files: keepF,
+      parents: keepP,
+      sidecars: keepC,
+    } = whole ? (preserved ?? preserveKeys(preserve)) : preserveKeys(undefined);
     // Estimate unused strings by the share of replaced file bytes. Carry the estimate
     // across rewrites so repeated small changes eventually rebuild the table too.
     let stale = stored.fileBytes;
@@ -760,6 +801,7 @@ export const openCache = async (
     preserve?: PreserveEntries,
   ): Promise<boolean> => {
     try {
+      let preserved: PreservedKeys | undefined;
       if (!disk.mustCompact) {
         const bodies: string[] = [];
         const added: object[] = [];
@@ -793,9 +835,8 @@ export const openCache = async (
             put("C", key, entry, sidecarBody(key, entry));
         }
         if (whole) {
-          const keepF = preserve?.files ? new Set(preserve.files.map(keyOf)) : undefined;
-          const keepP = preserve?.parents ? new Set(preserve.parents.map(keyOf)) : undefined;
-          const keepC = preserve?.sidecars ? new Set(preserve.sidecars.map(keyOf)) : undefined;
+          preserved = preserveKeys(preserve);
+          const { files: keepF, parents: keepP, sidecars: keepC } = preserved;
           for (const key of ranges.F.keys()) if (!next.has(key) && !keepF?.has(key)) drop("F", key);
           for (const key of ranges.P.keys())
             if (!nextParents.has(key) && !keepP?.has(key)) drop("P", key);
@@ -830,7 +871,7 @@ export const openCache = async (
         const now = await stat(file).catch(() => undefined);
         if (now?.ino !== disk.ino || (now?.size ?? 0) !== disk.size) return false;
       }
-      return await compact(next, nextParents, nextSidecars, whole, preserve);
+      return await compact(next, nextParents, nextSidecars, whole, preserve, preserved);
     } catch {
       // The cache only saves time: a run that cannot write it still returns its Scan.
       return false;
