@@ -692,4 +692,77 @@ describe("Claude Code auto memory", () => {
       ]);
     },
   );
+
+  it("caps loaded MEMORY.md at 200 lines or 25KB UTF-8 without splitting surrogate pairs", async () => {
+    const encoder = new TextEncoder();
+    // >200 short lines: stops at the 200th newline (inclusive).
+    const manyLines = Array.from({ length: 250 }, (_, i) => `line-${i}`).join("\n") + "\n";
+    const expected200 = manyLines.split("\n").slice(0, 200).join("\n") + "\n";
+    // >25KB with multi-byte UTF-8 and a 4-byte emoji straddling the 25,600-byte boundary (25,598 + 4 > 25,600).
+    const boundaryEmoji = `${"a".repeat(25_598)}🚀tail`;
+    // Multi-byte mix: 2-byte é, 3-byte —, 4-byte 🚀, lone high surrogate (\ud800 -> 3 bytes U+FFFD).
+    const multiByte = `${"é—🚀".repeat(4000)}\ud800`;
+
+    const items = await memories({
+      "~/.claude/settings.json": "{}",
+      "~/.claude/projects/-home-jo-lines/memory/MEMORY.md": manyLines,
+      "~/.claude/projects/-home-jo-emoji/memory/MEMORY.md": boundaryEmoji,
+      "~/.claude/projects/-home-jo-multi/memory/MEMORY.md": multiByte,
+    });
+    const byName = new Map(items.map((item) => [item.ref.name, item]));
+
+    const linesItem = byName.get("~-lines")!;
+    expect(linesItem.chars).toEqual({ listed: expected200.length, body: manyLines.length });
+    expect(linesItem.memory?.lines).toBe(250);
+    expect(linesItem.memory?.bytes).toBe(encoder.encode(manyLines).length);
+
+    const emojiItem = byName.get("~-emoji")!;
+    // Does not split the surrogate pair at byte 25,598: stops cleanly before 🚀.
+    expect(emojiItem.chars.listed).toBe(25_598);
+    expect(
+      encoder.encode(boundaryEmoji.slice(0, emojiItem.chars.listed)).length,
+    ).toBeLessThanOrEqual(25_600);
+    expect(emojiItem.memory?.bytes).toBe(encoder.encode(boundaryEmoji).length);
+
+    const multiItem = byName.get("~-multi")!;
+    expect(multiItem.memory?.bytes).toBe(encoder.encode(multiByte).length);
+    const loadedPrefix = multiByte.slice(0, multiItem.chars.listed);
+    expect(encoder.encode(loadedPrefix).length).toBeLessThanOrEqual(25_600);
+    // Prefix ends on a complete code point boundary (no trailing lone high surrogate).
+    const lastCode = loadedPrefix.charCodeAt(loadedPrefix.length - 1);
+    expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false);
+  });
+
+  it("preserves deterministic order when reading many memory directories in parallel", async () => {
+    const record: Record<string, string> = { "~/.claude/settings.json": "{}" };
+    const expectedIds: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const name = `proj-${String(i).padStart(2, "0")}`;
+      record[`~/.claude/projects/-home-jo-${name}/memory/MEMORY.md`] = `# ${name}\n`;
+      record[`~/.claude/projects/-home-jo-${name}/memory/old.md`] = note(
+        i % 2 === 0 ? `Waiting on PR #${i}` : "Durable guidance",
+      );
+      expectedIds.push(`memory:~-${name}`);
+    }
+    const base = memoryFiles(record);
+    const now = Date.now();
+    // Reverse latency per directory so later directories resolve first.
+    const delayed: Files = {
+      ...base,
+      text: async (path) => {
+        const match = /proj-(\d+)/u.exec(path);
+        const idx = match ? Number.parseInt(match[1]!, 10) : 0;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, 20 - (idx % 20))));
+        return base.text(path);
+      },
+      modified: async (path) => (path.endsWith("/old.md") ? now - 40 * DAY : now),
+    };
+    const items = (await machine.inventory(delayed, place())).filter(
+      (item) => item.ref.kind === "memory",
+    );
+    expect(items.map((item) => item.id)).toEqual(expectedIds);
+    expect(items.map((item) => item.memory?.stale)).toEqual(
+      Array.from({ length: 40 }, (_, i) => (i % 2 === 0 ? 1 : 0)),
+    );
+  });
 });

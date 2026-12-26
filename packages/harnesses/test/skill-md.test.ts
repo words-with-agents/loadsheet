@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readSkillMd } from "../src/index.ts";
+import { splitFrontmatter } from "../src/skill-md.ts";
 
 describe("readSkillMd", () => {
   it("reads name, description, when_to_use and the body size", () => {
@@ -112,5 +113,29 @@ describe("readSkillMd", () => {
 
   it("treats an unclosed frontmatter block as body", () => {
     expect(readSkillMd("---\nname: x\n").name).toBeUndefined();
+  });
+
+  it("matches clean LF, BOM, CRLF and bare CR identically", () => {
+    const lf = "---\nname: tidy\ndescription: Cleans files.\n---\nLine 1\nLine 2\n";
+    const expectedSkill = readSkillMd(lf);
+    const expectedSplit = splitFrontmatter(lf);
+
+    for (const variant of [
+      `\uFEFF${lf}`,
+      lf.replaceAll("\n", "\r\n"),
+      `\uFEFF${lf.replaceAll("\n", "\r\n")}`,
+      lf.replaceAll("\n", "\r"),
+      `\uFEFF${lf.replaceAll("\n", "\r")}`,
+    ]) {
+      expect(readSkillMd(variant)).toEqual(expectedSkill);
+      expect(splitFrontmatter(variant)).toEqual(expectedSplit);
+    }
+
+    // Only a single leading BOM is stripped, matching /^\\uFEFF/.
+    expect(splitFrontmatter(`\uFEFF\uFEFF${lf}`)).toEqual({
+      data: {},
+      body: `\uFEFF${lf}`,
+    });
+    expect(splitFrontmatter("")).toEqual({ data: {}, body: "" });
   });
 });
