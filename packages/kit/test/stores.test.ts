@@ -13,6 +13,7 @@ import {
   type SqliteStore,
   type StoreFact,
 } from "../src/index.ts";
+import { StoreBatch } from "../src/node/stores.ts";
 import { readStores } from "../src/node/scan-stores.ts";
 import { databaseStamp } from "../src/node/store-cache.ts";
 import { readDriver, readStore, scanMachine } from "../src/node/index.ts";
@@ -364,6 +365,26 @@ const session = async (cwd: string, id: string, meta: object, mtime: number, ext
 };
 
 describe("readStore on a folder", () => {
+  it("bounds the journal when alternating windows over unchanged folders", async () => {
+    await session("app", "old", { day: "2026-11-10", input: 5 }, BEFORE);
+    await session("app", "new", { day: "2026-11-20", input: 7 }, IN);
+    const cacheDir = NodePath.join(tmp, "cache");
+    const batch = new StoreBatch();
+    const read = async (since: number) =>
+      (await batch.folders(folderStore, "fold", place(), since, { cacheDir, code: "test" }, false))
+        .hit;
+    const wide = await read(0);
+    const file = NodePath.join(cacheDir, (await NodeFSP.readdir(cacheDir))[0]!);
+    const size = (await NodeFSP.stat(file)).size;
+    const narrow = await read(SINCE);
+    expect(narrow).not.toEqual(wide);
+    for (let i = 0; i < 10; i++) {
+      expect(await read(0)).toEqual(wide);
+      expect(await read(SINCE)).toEqual(narrow);
+    }
+    expect((await NodeFSP.stat(file)).size).toBeLessThan(size * 3);
+  });
+
   it("reads the session folders changed in the window, in folder order", async () => {
     await session("code/b", "s2", { day: "2026-11-21", input: 7 }, IN);
     await session("code/a", "s1", { day: "2026-11-20", input: 5 }, IN, false);

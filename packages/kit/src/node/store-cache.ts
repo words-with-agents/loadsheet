@@ -233,7 +233,7 @@ export const probeFolders = (
   let last: FolderBatch | undefined;
   try {
     lines = readFileSync(file, "utf8").trimEnd().split("\n");
-    last = parse<FolderBatch>(lines.pop()!);
+    last = parse<FolderBatch>(lines.at(-1)!);
   } catch {
     lines = [];
   }
@@ -263,22 +263,28 @@ export const probeFolders = (
   }
   const known = new Map<string, { raw: unknown[]; decoder: Decoder }>();
   let total = 0;
+  let summaryBytes = 0;
+  let rowBytes = 0;
   if (last) {
-    const remember = (batch: FolderBatch) => {
+    const remember = (batch: FolderBatch, line: string) => {
+      if (batch.summary) summaryBytes += Buffer.byteLength(line);
+      else rowBytes += Buffer.byteLength(line);
       const decoder = new Decoder(batch.strings);
       total += batch.rows.length;
       for (const [key, raw] of batch.rows) if (keys.has(key)) known.set(key, { raw, decoder });
     };
     try {
-      for (const line of lines) remember(parse<FolderBatch>(line));
-      remember(last);
+      const tail = lines.pop()!;
+      for (const line of lines) remember(parse<FolderBatch>(line), line);
+      remember(last, tail);
     } catch {
       last = undefined;
       known.clear();
     }
   }
   if (probeOnly && known.size < keys.size) return {};
-  const rewrite = !last || total > keys.size * 2;
+  // Switching windows can append summaries without adding any session rows.
+  const rewrite = !last || total > keys.size * 2 || summaryBytes > rowBytes;
   const table = new StringTable();
   const rows: FolderBatch["rows"] = [];
   const buffer = Buffer.allocUnsafe(64 * 1024);
