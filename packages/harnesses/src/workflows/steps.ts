@@ -2,15 +2,51 @@ import { knownServer, mcpServer } from "../claude-code-transcripts/records.ts";
 import { jsonRecord, recordOf, stringOf } from "../json.ts";
 import type { Status, Step } from "../workflows.ts";
 
+const DROP_SERVER = /(?:^|-)drop$/u;
+
 const object = (value: unknown) =>
   typeof value === "string" ? jsonRecord(value) : recordOf(value);
 
 const failed = (result: unknown) =>
   recordOf(result)?.isError === true || recordOf(result)?.is_error === true;
 
+const isExecutorRun = (step: Pick<Step, "server" | "tool">): boolean =>
+  step.server === "executor" &&
+  (step.tool === "call" || step.tool === "execute" || step.tool === "resume");
+
+const isDropPublish = (step: Pick<Step, "server" | "tool">): boolean =>
+  step.tool === "publish" && DROP_SERVER.test(step.server);
+
+const hasErrorKey = (text: string): boolean =>
+  text.includes('"isError"') || text.includes('"is_error"');
+
+const maybeFailed = (value: unknown): boolean =>
+  typeof value === "string" ? hasErrorKey(value) && failed(jsonRecord(value)) : failed(value);
+
+const toolResultFailed = (
+  toolUseResult: unknown,
+  hasSoleResult: boolean,
+  content: unknown,
+): boolean => {
+  if (hasSoleResult) {
+    if (typeof toolUseResult === "string") {
+      if (hasErrorKey(toolUseResult)) {
+        const parsed = jsonRecord(toolUseResult);
+        if (parsed !== undefined) return failed(parsed);
+      } else {
+        if (!maybeFailed(content)) return false;
+        return jsonRecord(toolUseResult) === undefined;
+      }
+    } else {
+      const record = recordOf(toolUseResult);
+      if (record !== undefined) return failed(record);
+    }
+  }
+  return maybeFailed(content);
+};
+
 export const deliveryOf = (step: Step): Step["delivery"] => {
-  if (step.status !== "success" || step.tool !== "publish" || !/(?:^|-)drop$/u.test(step.server))
-    return;
+  if (step.status !== "success" || !isDropPublish(step)) return;
   if (step.delivery === "confirmed" || step.delivery === "pending") return step.delivery;
   const output = recordOf(step.output);
   if (!output || failed(output) || output.error) return;
@@ -81,8 +117,7 @@ const executorSteps = (output: unknown): Step[] => {
 };
 
 const observed = (step: Step): Step[] => {
-  if (step.server === "executor")
-    return ["call", "execute", "resume"].includes(step.tool) ? executorSteps(step.output) : [];
+  if (step.server === "executor") return isExecutorRun(step) ? executorSteps(step.output) : [];
   if (step.server === "everyplace") return [];
   return [evidence(step)];
 };
@@ -111,12 +146,32 @@ export const hostSteps = (payload: unknown, status?: string): Step[] => {
   }
   const target = mcp(name);
   if (!target && !/^executor\.(call|execute|resume)$/u.test(name)) return [];
-  const output = object(item?.output);
-  return observed({
-    ...(target ?? { server: "executor", tool: name.slice("executor.".length) }),
-    status: outcome(status, output),
-    output,
-  });
+  const stepTarget = target ?? { server: "executor", tool: name.slice("executor.".length) };
+  if (
+    stepTarget.server === "everyplace" ||
+    (stepTarget.server === "executor" && !isExecutorRun(stepTarget))
+  ) {
+    return [];
+  }
+  if (isExecutorRun(stepTarget) || (status !== "failed" && isDropPublish(stepTarget))) {
+    const output = object(item?.output);
+    return observed({
+      ...stepTarget,
+      status: outcome(status, output),
+      output,
+    });
+  }
+  return [
+    evidence({
+      ...stepTarget,
+      status:
+        status === "failed" || maybeFailed(item?.output)
+          ? "failure"
+          : status === "completed"
+            ? "success"
+            : "unknown",
+    }),
+  ];
 };
 
 const duration = (value: unknown) => {
@@ -151,9 +206,30 @@ export const sessionSteps = (records: Iterable<unknown>, servers?: ReadonlySet<s
         if (line.type !== "user" || block?.type !== "tool_result") continue;
         const call = calls.get(stringOf(block.tool_use_id) ?? "");
         if (!call) continue;
-        const soleResult = blocks.length === 1 ? object(line.toolUseResult) : undefined;
-        call.output = soleResult ?? object(block.content);
-        call.status = block.is_error === true ? "failure" : outcome("completed", call.output);
+        if (call.server === "everyplace" || (call.server === "executor" && !isExecutorRun(call))) {
+          continue;
+        }
+        if (isExecutorRun(call)) {
+          const soleResult = blocks.length === 1 ? object(line.toolUseResult) : undefined;
+          call.output = soleResult ?? object(block.content);
+          call.status = block.is_error === true ? "failure" : outcome("completed", call.output);
+          continue;
+        }
+        if (block.is_error === true) {
+          delete call.output;
+          call.status = "failure";
+          continue;
+        }
+        if (isDropPublish(call)) {
+          const soleResult = blocks.length === 1 ? object(line.toolUseResult) : undefined;
+          call.output = soleResult ?? object(block.content);
+          call.status = outcome("completed", call.output);
+          continue;
+        }
+        delete call.output;
+        call.status = toolResultFailed(line.toolUseResult, blocks.length === 1, block.content)
+          ? "failure"
+          : "success";
       }
       continue;
     }

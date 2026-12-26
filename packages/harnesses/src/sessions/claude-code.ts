@@ -13,7 +13,7 @@ import {
 import { stringOf } from "../json.ts";
 import {
   addUsage,
-  jsonLines,
+  eachJsonLine,
   type Session,
   type SessionError,
   type SessionModelUsage,
@@ -22,14 +22,16 @@ import {
   type SessionUsage,
 } from "./session.ts";
 
+const EMPTY: readonly unknown[] = [];
+
 const tokensOf = (usage: Record<string, unknown>): SessionUsage => {
-  const details = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : {};
+  const details = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : undefined;
   return {
     input: count(usage.input_tokens),
     cacheRead: count(usage.cache_read_input_tokens),
     cacheWrite: count(usage.cache_creation_input_tokens),
     output: count(usage.output_tokens),
-    reasoning: count(details.thinking_tokens),
+    reasoning: details === undefined ? 0 : count(details.thinking_tokens),
   };
 };
 
@@ -49,26 +51,35 @@ const queuedPrompt = (attachment: unknown): { text: string } | undefined => {
   return { text: textOf(message.content) };
 };
 
+const placeOf = (
+  at: number,
+  thread: Thread,
+  agent: string | undefined,
+): Pick<SessionToolCall, "at" | "thread" | "agent"> => ({
+  ...(Number.isNaN(at) ? {} : { at }),
+  thread,
+  ...(agent === undefined ? {} : { agent }),
+});
+
 /** One Claude Code transcript file's text, read into a session. Unmarked fork copies cannot be distinguished. */
 export const readClaudeCodeSession = (text: string): Session => {
-  const { records, unread } = jsonLines(text);
   const session: Session = {
     harness: "claude-code",
     thread: "main",
     models: [],
     steps: [],
     usage: [],
-    unreadLines: unread,
+    unreadLines: 0,
   };
   const calls = new Map<string, SessionToolCall>();
   const requests = new Map<
     string,
     { place: Pick<SessionModelUsage, "model" | "thread" | "agent">; tokens: SessionUsage }
   >();
-  let main = false;
-  let subagent = false;
-  for (const record of records) {
-    if (isRecord(record.forkedFrom)) continue;
+  const seen = { main: false, subagent: false };
+
+  session.unreadLines = eachJsonLine(text, (record) => {
+    if (isRecord(record.forkedFrom)) return;
     const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
     if (!Number.isNaN(at)) {
       session.startedAt ??= at;
@@ -78,51 +89,70 @@ export const readClaudeCodeSession = (text: string): Session => {
     session.cwd ??= stringOf(record.cwd);
     session.version ??= stringOf(record.version);
     const queued = record.type === "attachment" ? queuedPrompt(record.attachment) : undefined;
-    if (record.type !== "user" && record.type !== "assistant" && queued === undefined) continue;
+    if (record.type !== "user" && record.type !== "assistant" && queued === undefined) return;
     const thread: Thread = record.isSidechain === true ? "subagent" : "main";
-    if (thread === "main") main = true;
-    else subagent = true;
+    if (thread === "main") seen.main = true;
+    else seen.subagent = true;
     const agent = thread === "subagent" ? stringOf(record.agentId) : undefined;
-    const place = {
-      ...(Number.isNaN(at) ? {} : { at }),
-      thread,
-      ...(agent === undefined ? {} : { agent }),
-    };
     if (queued !== undefined) {
-      if (queued.text.trim()) session.steps.push({ ...place, type: "user", text: queued.text });
+      if (queued.text.trim()) {
+        session.steps.push({ ...placeOf(at, thread, agent), type: "user", text: queued.text });
+      }
       if (thread === "main") delete session.error;
-      continue;
+      return;
     }
-    const message = isRecord(record.message) ? record.message : {};
-    const content = Array.isArray(message.content) ? message.content : [];
+    const message = isRecord(record.message) ? record.message : undefined;
+    const content =
+      message !== undefined && Array.isArray(message.content) ? message.content : EMPTY;
     if (record.type === "user") {
-      const results = content.filter((block) => isRecord(block) && block.type === "tool_result");
-      for (const block of results) {
+      let resultCount = 0;
+      let singleCall: SessionToolCall | undefined;
+      let hadDetails = false;
+      let prevDetails: unknown;
+      for (let i = 0; i < content.length; i += 1) {
+        const block = content[i];
+        if (!isRecord(block) || block.type !== "tool_result") continue;
+        resultCount += 1;
+        if (resultCount === 2 && singleCall !== undefined) {
+          if (hadDetails) singleCall.details = prevDetails;
+          else delete singleCall.details;
+          singleCall = undefined;
+        }
         const call = calls.get(stringOf(block.tool_use_id) ?? "");
         if (call === undefined) continue;
         call.output = block.content;
-        if (results.length === 1 && record.toolUseResult !== undefined) {
+        if (resultCount === 1 && record.toolUseResult !== undefined) {
+          singleCall = call;
+          hadDetails = "details" in call;
+          prevDetails = call.details;
           call.details = record.toolUseResult;
         }
         if (block.is_error === true) call.failed = true;
         if (!Number.isNaN(at)) call.endedAt = at;
       }
-      if (notPrompt(record) === undefined) {
-        const prompt = textOf(message.content);
-        if (prompt.trim()) session.steps.push({ ...place, type: "user", text: prompt });
+      if (resultCount === 0 && notPrompt(record) === undefined) {
+        const prompt = textOf(message?.content);
+        if (prompt.trim()) {
+          session.steps.push({ ...placeOf(at, thread, agent), type: "user", text: prompt });
+        }
         if (thread === "main") delete session.error;
       } else if (thread === "main" && stopsTurn(record)) {
         session.error = { kind: "aborted" };
       }
-      continue;
+      return;
     }
-    const model = stringOf(message.model);
+    const model = message === undefined ? undefined : stringOf(message.model);
     const failed = record.isApiErrorMessage === true;
-    const id = stringOf(message.id);
+    const id = message === undefined ? undefined : stringOf(message.id);
     if (model !== undefined && model !== SYNTHETIC_MODEL && !session.models.includes(model)) {
       session.models.push(model);
     }
-    if (id !== undefined && isRecord(message.usage) && model !== SYNTHETIC_MODEL) {
+    if (
+      id !== undefined &&
+      message !== undefined &&
+      isRecord(message.usage) &&
+      model !== SYNTHETIC_MODEL
+    ) {
       requests.set(id, {
         place: { model: model ?? "unknown", thread, ...(agent === undefined ? {} : { agent }) },
         tokens: tokensOf(message.usage),
@@ -131,21 +161,26 @@ export const readClaudeCodeSession = (text: string): Session => {
     if (thread === "main") {
       let error: SessionError | undefined;
       if (failed) error = { kind: "error", message: userText(message) };
-      else if (message.stop_reason === "refusal") error = { kind: "refused" };
+      else if (message?.stop_reason === "refusal") error = { kind: "refused" };
       if (error !== undefined) session.error = error;
       else if (model !== SYNTHETIC_MODEL) delete session.error;
     }
-    if (model === SYNTHETIC_MODEL) continue;
-    for (const block of content) {
+    if (model === SYNTHETIC_MODEL || content.length === 0) return;
+    const place = placeOf(at, thread, agent);
+    for (let i = 0; i < content.length; i += 1) {
+      const block = content[i];
       if (!isRecord(block)) continue;
       const step = stepOf(block, id, place, failed);
       if (step === undefined) continue;
       session.steps.push(step);
       if (step.type === "tool" && step.id !== undefined) calls.set(step.id, step);
     }
-  }
-  if (subagent && !main) session.thread = "subagent";
-  for (const { place, tokens } of requests.values()) addUsage(session.usage, place, tokens);
+  });
+
+  if (seen.subagent && !seen.main) session.thread = "subagent";
+  const usage = new Map<string, SessionModelUsage>();
+  for (const { place, tokens } of requests.values()) addUsage(usage, place, tokens);
+  session.usage = [...usage.values()];
   return session;
 };
 
@@ -155,7 +190,6 @@ const stepOf = (
   place: Pick<SessionToolCall, "at" | "thread" | "agent">,
   failed: boolean,
 ): SessionStep | undefined => {
-  const text = stringOf(block.type === "thinking" ? block.thinking : block.text);
   if (block.type === "tool_use") {
     const callId = stringOf(block.id);
     return {
@@ -166,8 +200,9 @@ const stepOf = (
       input: block.input,
     };
   }
-  if (!text?.trim() || failed || (block.type !== "text" && block.type !== "thinking"))
-    return undefined;
+  if (failed || (block.type !== "text" && block.type !== "thinking")) return undefined;
+  const text = stringOf(block.type === "thinking" ? block.thinking : block.text);
+  if (!text?.trim()) return undefined;
   return {
     ...place,
     type: block.type === "thinking" ? "reasoning" : "assistant",
