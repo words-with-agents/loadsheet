@@ -154,3 +154,8 @@ describe("dated prompt patterns", () => {
     expect(datedPrompt("")).toEqual({});
   });
 });
+
+it("skips long spacing before an unrelated mention of no bullets", () => {
+  const text = `Next.${" \t".repeat(10_000)}discuss no bullets.\t No headers.`;
+  expect(datedPrompt(text, text)).toEqual({ dated: { pressure: 0, scaffolds: 0, fossils: 1 } });
+});

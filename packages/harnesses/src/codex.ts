@@ -9,7 +9,7 @@ import {
   codexSessionId,
   codexTranscripts,
 } from "./codex-transcripts.ts";
-import { baseOf, dirOf, singleLine } from "./inventory.ts";
+import { baseOf, dirOf, pathsWithPrefix, singleLine } from "./inventory.ts";
 import { agentLocations } from "whohosts/paths";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";
@@ -259,8 +259,8 @@ const pluginEntries = async (files: Files, enabled: (id: string) => boolean) => 
     }
     const name = pluginName(manifest) ?? folder;
     for (const root of pluginSkillRoots(manifest)) {
-      for (const path of files.paths) {
-        if (!path.startsWith(`${base}/${root}/`) || baseOf(path) !== "SKILL.md") continue;
+      for (const path of pathsWithPrefix(files, `${base}/${root}/`)) {
+        if (baseOf(path) !== "SKILL.md") continue;
         if (seen.has(path)) continue;
         seen.add(path);
         entries.push({ file: path, root: `${base}/${root}`, plugin: name });
@@ -346,6 +346,8 @@ const machineInventory = async (
     break;
   }
 
+  if (!config.mcpServers.size) return items;
+  const configDigest = await sha256(configText ?? "");
   for (const [server, enabled] of config.mcpServers) {
     if (!enabled) continue;
     const name = codexMcpName(server);
@@ -356,7 +358,7 @@ const machineInventory = async (
       scope: "user",
       managedBy: "hand",
       path: configPath!,
-      digest: await sha256(configText ?? ""),
+      digest: configDigest,
       chars: { listed: `- mcp__${name}\n`.length, body: 0 },
       modelInvocable: true,
     });

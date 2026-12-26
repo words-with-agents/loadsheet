@@ -27,6 +27,7 @@ import {
   keyOf,
   NO_USAGE,
   oneByKey,
+  pathsWithPrefix,
   placeOr,
   plainListedChars,
   readJsonc,
@@ -239,8 +240,8 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   // Personal instructions: `copilot-instructions.md`, and every `*.instructions.md` below `instructions/`.
   const instructionFiles = [
     `${home}/copilot-instructions.md`,
-    ...files.paths.filter(
-      (path) => path.startsWith(`${home}/instructions/`) && path.endsWith(".instructions.md"),
+    ...pathsWithPrefix(files, `${home}/instructions/`).filter((path) =>
+      path.endsWith(".instructions.md"),
     ),
   ];
   for (const path of instructionFiles) {

@@ -30,7 +30,7 @@ const SCAFFOLDS_NO_STEP =
 const FOSSILS_COMMON =
   /\bclaude-(?:2|3|instant)|\bclaude-(?:opus|sonnet)-4(?:-(?:0|1|2025)|@)|\b(?:hold (?:all )?(?:findings|results)|don['’]?t narrate|no interim|internal (?:xml )?tags|before (?:each|a) tool call|never use (?:bullets|headers|bold)|fan(?:s|ning)? out|verify (?:twice|again|your work)|(?:time|context) is (?:limited|short)|tokens are limited)\b|\b(?:orchestrator|lead|coordinator) (?:never|must not|does not|doesn['’]t) (?:write|edit|code|implement)|\bdouble-?check|\bre-?verify|\byou (?:only )?have (?:only |about |around )?[0-9][0-9,.]*k? (?:more )?(?:seconds?|minutes?|hours?|tokens)|\brun(?:ning)? (?:out of|low on) (?:time|context|tokens)|\b(?:have limited|short on) (?:time|context|tokens)|\$[0-9][0-9,.]* (?:budget|limit)|\b(?:budget|limit) (?:is|of) \$[0-9][0-9,.]*/g;
 const FOSSILS_NO_FORMAT =
-  /(?:^|[.!?;][ \t]+)[ \t]*(?:(?:[-+*>]|\d+[.)])[ \t]+)*no (?:bullets?(?: points?)?|headers?)\b(?=[ \t]*(?:[.!?;,:]|$)|[ \t]+(?:in|or|and)\b)/gm;
+  /(?:^|[.!?;][ \t])[ \t]*(?:(?:[-+*>]|\d+[.)])[ \t]+)*no (?:bullets?(?: points?)?|headers?)\b(?=[ \t]*(?:[.!?;,:]|$)|[ \t]+(?:in|or|and)\b)/gm;
 const FOSSILS_DELEGATE =
   /\b(?:by default|always|every|goes to)\W+(?:\w+\W+){0,3}(?:sub-?agents?|delegat)/g;
 

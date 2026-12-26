@@ -248,14 +248,36 @@ const field = (
   return [];
 };
 
+// A response rewrite repeats earlier calls. Keep the lookup sets out of the saved request.
+const seenByRequest = new WeakMap<
+  ChatRequest,
+  {
+    seenRawToolIds: Set<string>;
+    seenTools: Set<string>;
+    seenSubagents: Set<string>;
+  }
+>();
+
 const parts = (state: CopilotChatState, request: ChatRequest, value: unknown): Fact[] => {
   if (!Array.isArray(value)) return [];
   const facts: Fact[] = [];
+  let seen = seenByRequest.get(request);
   for (const part of value) {
     if (!isRecord(part) || part.kind !== "toolInvocationSerialized") continue;
     if (typeof part.toolCallId !== "string" || !part.toolCallId) continue;
+    if (!seen) {
+      seen = {
+        seenRawToolIds: new Set(),
+        seenTools: new Set(request.tools),
+        seenSubagents: new Set(request.subagents),
+      };
+      seenByRequest.set(request, seen);
+    }
+    if (seen.seenRawToolIds.has(part.toolCallId)) continue;
+    seen.seenRawToolIds.add(part.toolCallId);
     const id = short(part.toolCallId);
-    if (request.tools.includes(id)) continue;
+    if (seen.seenTools.has(id)) continue;
+    seen.seenTools.add(id);
     request.tools.push(id);
     const subagent = typeof part.subAgentInvocationId === "string" ? part.subAgentInvocationId : "";
     const thread: Thread = subagent ? "subagent" : "main";
@@ -263,7 +285,8 @@ const parts = (state: CopilotChatState, request: ChatRequest, value: unknown): F
     facts.push({ type: "usage-tool", day: at.day, thread, tool: callTool(part) });
     if (subagent) {
       const key = short(subagent);
-      if (request.subagents.includes(key)) continue;
+      if (seen.seenSubagents.has(key)) continue;
+      seen.seenSubagents.add(key);
       request.subagents.push(key);
       facts.push({
         type: "usage-session",

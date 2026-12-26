@@ -111,7 +111,7 @@ const stillOpen = (line: string, triple: string): string | undefined => {
 };
 
 const KEY_VALUE =
-  /^\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s=#"'])(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^=#"'])*?)\s*=\s*(.*)$/u;
+  /^\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s=#"'])(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^=#"'])*)=\s*(.*)$/u;
 const BOOLEAN = /^(true|false)\s*(?:#.*)?$/u;
 /** A top-level key Codex takes a whole number for, and its decimal value, `_` separators and all. */
 const TOP_NUMBER =
@@ -174,7 +174,7 @@ export const readTomlFlags = (source: string): Map<string, boolean | string[]> =
       continue;
     }
     multiline = leftOpen(line);
-    if (multiline !== undefined || table === undefined) continue;
+    if (multiline !== undefined || table === undefined || !line.includes("=")) continue;
     const entry = KEY_VALUE.exec(line);
     if (!entry) continue;
     const key = [...table, ...keyParts(entry[1]!)].join(".");

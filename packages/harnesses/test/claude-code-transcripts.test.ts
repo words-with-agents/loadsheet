@@ -6,7 +6,7 @@ import type { Fact, ListedFact, TranscriptFormat } from "@loadsheet/kit";
 import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts, instructionName, type ClaudeState } from "../src/index.ts";
-import { momentOf } from "../src/claude-code-transcripts/records.ts";
+import { momentOf, skillEntries } from "../src/claude-code-transcripts/records.ts";
 
 it("keeps Claude timestamps in their UTC hour across offsets, invalid dates and rollovers", () => {
   for (const timestamp of [
@@ -759,4 +759,20 @@ describe("claudeTranscripts", () => {
     expect(side2.state.agents).toBeUndefined();
     expect(side2.state.calls).toBeUndefined();
   });
+});
+
+it("matches successive listing entries in order across missing and duplicate names", () => {
+  const names = ["missing", "p:one", "p:one", "last", "earlier", "gone"];
+  const first = "- p:one: first\ncontinued";
+  const second = "- p:one\n- earlier";
+  const content = [first, second, "- last\n"].join("\n");
+  expect(skillEntries(names, content)).toEqual([
+    { name: "p:one", chars: first.length + 1, bare: false },
+    { name: "p:one", chars: second.length + 1, bare: false },
+    { name: "last", chars: 7, bare: true },
+  ]);
+  expect(skillEntries(["one", "one-more", "one"], "- one-more\n- one")).toEqual([
+    { name: "one-more", chars: 11, bare: true },
+    { name: "one", chars: 6, bare: true },
+  ]);
 });

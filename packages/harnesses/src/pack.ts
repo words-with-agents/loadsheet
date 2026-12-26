@@ -2,7 +2,7 @@ import type { Files } from "@loadsheet/kit";
 import { sha256 } from "@loadsheet/kit";
 import type { Item, Kind } from "@loadsheet/schema";
 import { baseOf, dirOf } from "whohosts/paths";
-import { plainListedChars } from "./inventory.ts";
+import { mapInventory, plainListedChars } from "./inventory.ts";
 import { jsonRecord } from "./json.ts";
 import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
@@ -73,10 +73,9 @@ export const packInventory = async (
     }
   }
 
-  const items: Item[] = [];
-  for (const { file, path, kind, fallback } of entries) {
+  return mapInventory(entries, async ({ file, path, kind, fallback }) => {
     const source = await files.text(file);
-    if (source === undefined) continue;
+    if (source === undefined) return undefined;
     const skill = readSkillMd(source);
     const entry =
       baseOf(file) === "SKILL.md" ? listing.skillEntry?.(fallback, skill, source) : undefined;
@@ -89,6 +88,10 @@ export const packInventory = async (
       entry?.listed ??
       listing.listedChars?.(name, skill, kind) ??
       plainListedChars(name, skill.description);
+    const [digest, scan] = await Promise.all([
+      sha256(source),
+      kind === "skill" ? promptScan(files, file, source) : {},
+    ]);
     const item: Item = {
       id: `${kind}:${name}`,
       ref: { kind, name },
@@ -96,16 +99,15 @@ export const packInventory = async (
       scope: plugin ? "plugin" : "user",
       managedBy: plugin ? "plugin" : "skills",
       path,
-      digest: await sha256(source),
+      digest,
       chars: { listed, body: skill.bodyChars },
       modelInvocable: entry?.modelInvocable ?? !skill.disableModelInvocation,
-      ...(kind === "skill" ? await promptScan(files, file, source) : {}),
+      ...scan,
       ...frontmatterOf(skill),
     };
     if (pack) item.pack = pack;
     const description = listing.description ? listing.description(skill) : skill.description;
     if (description) item.description = description;
-    items.push(item);
-  }
-  return items;
+    return item;
+  });
 };
