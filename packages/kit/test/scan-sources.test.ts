@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,9 +8,20 @@ import { defineHarness, once, type Harness } from "../src/index.ts";
 import { machineItems, scanMachine } from "../src/node/index.ts";
 
 // The disk calls a scan makes are counted, not timed: the real ones still run.
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof NodeFS>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
+
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof NodeFSP>();
-  return { ...actual, readdir: vi.fn(actual.readdir), readFile: vi.fn(actual.readFile) };
+  return {
+    ...actual,
+    readdir: vi.fn(actual.readdir),
+    stat: vi.fn(actual.stat),
+    lstat: vi.fn(actual.lstat),
+    realpath: vi.fn(actual.realpath),
+  };
 });
 
 const SKILLS = ["alpha", "beta", "gamma"];
@@ -96,7 +108,10 @@ beforeEach(async () => {
   await NodeFSP.mkdir(`${home}/.linked`);
   await NodeFSP.symlink(`${home}/.agents/skills`, `${home}/.linked/skills`);
   vi.mocked(NodeFSP.readdir).mockClear();
-  vi.mocked(NodeFSP.readFile).mockClear();
+  vi.mocked(NodeFS.createReadStream).mockClear();
+  vi.mocked(NodeFSP.stat).mockClear();
+  vi.mocked(NodeFSP.lstat).mockClear();
+  vi.mocked(NodeFSP.realpath).mockClear();
 });
 
 afterEach(async () => {
@@ -111,7 +126,7 @@ it("walks a folder several harnesses name once, and reads and works out each fil
   // The folder and its three skill folders are listed once, not once per harness.
   expect(calls(NodeFSP.readdir, `${home}/.agents/skills`)).toBe(1 + SKILLS.length);
   expect(calls(NodeFSP.readdir, `${home}/.linked`)).toBe(0);
-  expect(calls(NodeFSP.readFile, home)).toBe(SKILLS.length);
+  expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -127,7 +142,7 @@ it("reads the folder once in a scan too", async () => {
   for (const { id } of harnesses)
     expect(digests(scan.items, id)).toEqual(digests(scan.items, "one"));
   expect(digests(scan.items, "one")).toEqual(["alpha v1", "beta v1", "gamma v1"]);
-  expect(calls(NodeFSP.readFile, `${home}/.agents/skills`)).toBe(SKILLS.length);
+  expect(calls(NodeFS.createReadStream, `${home}/.agents/skills`)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -140,7 +155,7 @@ it("reads the disk again on the next call, so an edit shows", async () => {
   for (const { id } of harnesses) {
     expect(digests(items, id)).toEqual(["alpha v1", "beta v2", "delta v1", "gamma v1"]);
   }
-  expect(calls(NodeFSP.readFile, home)).toBe(2 * SKILLS.length + 1);
+  expect(calls(NodeFS.createReadStream, home)).toBe(2 * SKILLS.length + 1);
 });
 
 it.skipIf(process.getuid?.() === 0)(
@@ -149,6 +164,116 @@ it.skipIf(process.getuid?.() === 0)(
     await NodeFSP.chmod(skillFile("beta"), 0o000);
     const items = await machineItems(harnesses, { home, env: {} });
     for (const { id } of harnesses) expect(digests(items, id)).toEqual(["alpha v1", "gamma v1"]);
-    expect(calls(NodeFSP.readFile, home)).toBe(SKILLS.length);
+    expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
   },
 );
+
+it("skips non-dirs in wildcard sources and matches directFrom for every symlink layout", async () => {
+  const { harnessFiles, scanReads } = await import("../src/node/scan-sources.ts");
+  const projects = `${home}/.claude/projects`;
+  const external = `${home}/external`;
+  await NodeFSP.mkdir(`${projects}/direct/memory/sub`, { recursive: true });
+  await NodeFSP.writeFile(`${projects}/direct/memory/MEMORY.md`, "direct");
+  await NodeFSP.writeFile(`${projects}/direct/memory/sub/note.md`, "nested");
+
+  // Symlinked leaf file and symlinked nested dir inside a direct memory folder.
+  await NodeFSP.mkdir(`${external}/sub-target`, { recursive: true });
+  await NodeFSP.writeFile(`${external}/leaf.md`, "leaf");
+  await NodeFSP.writeFile(`${external}/sub-target/inner.md`, "inner");
+  await NodeFSP.symlink(`${external}/leaf.md`, `${projects}/direct/memory/link.md`);
+  await NodeFSP.symlink(`${external}/sub-target`, `${projects}/direct/memory/sym-sub`);
+
+  // Symlinked wildcard dir (`memory` is a symlink to the same real folder as `direct/memory`).
+  await NodeFSP.mkdir(`${projects}/sym-mem`, { recursive: true });
+  await NodeFSP.symlink(`${projects}/direct/memory`, `${projects}/sym-mem/memory`);
+
+  // Symlinked project dir.
+  await NodeFSP.mkdir(`${external}/proj/memory`, { recursive: true });
+  await NodeFSP.writeFile(`${external}/proj/memory/MEMORY.md`, "ext-proj");
+  await NodeFSP.symlink(`${external}/proj`, `${projects}/sym-proj`);
+
+  // Non-directory files and broken symlinks in projects/.
+  await NodeFSP.writeFile(`${projects}/stray.txt`, "not a dir");
+  await NodeFSP.symlink(`${external}/missing`, `${projects}/broken-proj`);
+  await NodeFSP.mkdir(`${projects}/broken-mem`, { recursive: true });
+  await NodeFSP.symlink(`${external}/missing`, `${projects}/broken-mem/memory`);
+
+  // Multi-segment wildcard source and globbed file source.
+  await NodeFSP.mkdir(`${projects}/direct/a/b/memory`, { recursive: true });
+  await NodeFSP.writeFile(`${projects}/direct/a/b/memory/ok.md`, "ok");
+  await NodeFSP.mkdir(`${projects}/multi-sym/a`, { recursive: true });
+  await NodeFSP.symlink(`${projects}/direct/a/b`, `${projects}/multi-sym/a/b`);
+  await NodeFSP.writeFile(`${projects}/direct/CLAUDE.md`, "direct-file");
+  await NodeFSP.symlink(`${external}/leaf.md`, `${projects}/broken-mem/CLAUDE.md`);
+
+  // Symlinked parent (`projects-link` -> `projects`).
+  await NodeFSP.symlink(projects, `${home}/.claude/projects-link`);
+
+  vi.mocked(NodeFSP.stat).mockClear();
+  vi.mocked(NodeFSP.lstat).mockClear();
+  vi.mocked(NodeFSP.realpath).mockClear();
+  vi.mocked(NodeFSP.readdir).mockClear();
+
+  const reads = scanReads();
+  const { files } = await harnessFiles(
+    {
+      home: (place) => `${place.home}/.claude`,
+      sources: (place) => [
+        `${place.home}/.claude/projects/*/memory`,
+        `${place.home}/.claude/projects/*/a/b/memory`,
+        `${place.home}/.claude/projects/*/CLAUDE.md`,
+        `${place.home}/.claude/projects-link/*/memory`,
+      ],
+      inventory: async () => [],
+    },
+    { home, env: {} },
+    reads,
+  );
+  expect(files).toBeDefined();
+
+  // Reference directFrom check for 100% parity on every path.
+  const directFrom = async (root: string, file: string) => {
+    const segments = file.slice(root.length + 1).split("/");
+    let at = root;
+    for (const [index, segment] of segments.entries()) {
+      at += `/${segment}`;
+      const info = await NodeFSP.lstat(at).catch(() => undefined);
+      if (!(index === segments.length - 1 ? info?.isFile() : info?.isDirectory())) return false;
+    }
+    return true;
+  };
+
+  // Capture call counts before running the reference check.
+  const strayLstats = calls(NodeFSP.lstat, `${projects}/stray.txt`);
+  const strayStats = calls(NodeFSP.stat, `${projects}/stray.txt`);
+  const fileLstats = calls(NodeFSP.lstat, `${projects}/direct/memory/`);
+  const directReaddir = calls(NodeFSP.readdir, `${projects}/direct/memory`);
+
+  // Non-directory entries in `projects/` were skipped without probing `<file>/memory`.
+  expect(strayLstats).toBe(0);
+  expect(strayStats).toBe(0);
+  // No per-file lstat inside `memory/`.
+  expect(fileLstats).toBe(0);
+  // Shared real `direct/memory` walked once even though reached via `direct`, `sym-mem`, and `projects-link`.
+  expect(directReaddir).toBe(3); // memory/, memory/sub/, memory/sym-sub/
+
+  // Verify exact isDirect values and parity with reference directFrom.
+  expect(await files!.isDirect?.("~/.claude/projects/direct/memory/MEMORY.md")).toBe(true);
+  expect(await files!.isDirect?.("~/.claude/projects/direct/memory/sub/note.md")).toBe(true);
+  expect(await files!.isDirect?.("~/.claude/projects/direct/memory/link.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects/direct/memory/sym-sub/inner.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects/sym-mem/memory/MEMORY.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects/sym-proj/memory/MEMORY.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects/direct/a/b/memory/ok.md")).toBe(true);
+  expect(await files!.isDirect?.("~/.claude/projects/multi-sym/a/b/memory/ok.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects/direct/CLAUDE.md")).toBe(true);
+  expect(await files!.isDirect?.("~/.claude/projects/broken-mem/CLAUDE.md")).toBe(false);
+  expect(await files!.isDirect?.("~/.claude/projects-link/direct/memory/MEMORY.md")).toBe(true);
+  expect(await files!.isDirect?.("~/.claude/projects-link/sym-mem/memory/MEMORY.md")).toBe(false);
+
+  for (const path of files!.paths) {
+    const disk = `${home}${path.slice(1)}`;
+    const root = path.includes("/projects-link/") ? `${home}/.claude/projects-link` : projects;
+    expect(await files!.isDirect?.(path), path).toBe(await directFrom(root, disk));
+  }
+});

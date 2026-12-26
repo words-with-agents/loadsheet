@@ -1,8 +1,15 @@
 // The files a harness names as its sources, as one Files, and whether the harness is installed.
+import type { Dirent, Stats } from "node:fs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { posix } from "node:path";
+import { join, posix } from "node:path";
 import type { Files, MachineReader, Place } from "../index.ts";
 import { dirFiles, onDisk } from "./files.ts";
+import { limiter } from "./limit.ts";
+
+const FS_CONCURRENCY = 64;
+const fsLimit = limiter(FS_CONCURRENCY);
+const IS_DIRECT = async () => true;
+const NOT_DIRECT = async () => false;
 
 /** `path` by its spelling alone, without a trailing `/`, as the adapters' `normalPath` spells it. */
 const normal = (path: string) => posix.normalize(path).replace(/(?<=.)\/+$/u, "");
@@ -25,31 +32,68 @@ interface SourceFile {
   text: () => Promise<string | undefined>;
   size: () => Promise<number | undefined>;
   modified: () => Promise<number | undefined>;
-  isDirect?: () => Promise<boolean>;
+  isDirect?: () => Promise<boolean | undefined>;
 }
+
+type ExpandedSource =
+  | { source: string; glob?: undefined }
+  | {
+      source: string;
+      glob: {
+        root: string;
+        entryName: string;
+        restSegments: readonly string[];
+        cleanRest: boolean;
+        entryDirect: boolean | undefined;
+        parentReal: string | undefined;
+      };
+    };
+
+const isNonTraversable = (entry: Dirent) =>
+  !entry.isDirectory() &&
+  !entry.isSymbolicLink() &&
+  (entry.isFile() ||
+    entry.isFIFO() ||
+    entry.isSocket() ||
+    entry.isBlockDevice() ||
+    entry.isCharacterDevice());
 
 /**
  * The paths a source names: itself, or with a `*` segment, such as Claude Code's
  * `projects/*` + `/memory`, every folder at that level that holds the rest of the path.
  */
-const expandSource = async (source: string): Promise<{ source: string; globRoot?: string }[]> => {
+const expandSource = async (source: string): Promise<ExpandedSource[]> => {
   const star = source.indexOf("/*/");
   if (star === -1) return [{ source }];
   const parent = source.slice(0, star);
   const rest = source.slice(star + 2);
-  const names = await readdir(parent).catch((): string[] => []);
-  return names.sort().map((name) => ({ source: `${parent}/${name}${rest}`, globRoot: parent }));
-};
-
-const directFrom = async (root: string, file: string): Promise<boolean> => {
-  const segments = file.slice(root.length + 1).split("/");
-  let at = root;
-  for (const [index, segment] of segments.entries()) {
-    at += `/${segment}`;
-    const info = await lstat(at).catch(() => undefined);
-    if (!(index === segments.length - 1 ? info?.isFile() : info?.isDirectory())) return false;
-  }
-  return true;
+  const entries = await fsLimit(() => readdir(parent, { withFileTypes: true })).catch(
+    () => undefined,
+  );
+  if (!entries || entries.length === 0) return [];
+  const kept = entries.filter((entry) => !isNonTraversable(entry));
+  if (kept.length === 0) return [];
+  kept.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const restSegments = rest.slice(1).split("/");
+  const cleanRest =
+    restSegments.length > 0 &&
+    restSegments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  const hasDirect = kept.some((entry) => entry.isDirectory());
+  const parentReal =
+    cleanRest && hasDirect
+      ? await fsLimit(() => realpath(parent)).catch(() => undefined)
+      : undefined;
+  return kept.map((entry) => ({
+    source: `${parent}/${entry.name}${rest}`,
+    glob: {
+      root: parent,
+      entryName: entry.name,
+      restSegments,
+      cleanRest,
+      entryDirect: entry.isDirectory() ? true : entry.isSymbolicLink() ? false : undefined,
+      parentReal,
+    },
+  }));
 };
 
 type Folder = Awaited<ReturnType<typeof dirFiles>>;
@@ -66,11 +110,15 @@ export interface ScanReads {
 
 export const scanReads = (): ScanReads => ({ folders: new Map(), worked: new Map() });
 
-const folderOnce = async (source: string, { folders }: ScanReads): Promise<Folder> => {
-  const real = await realpath(source);
+const folderOnce = async (
+  source: string,
+  { folders }: ScanReads,
+  knownReal?: string,
+): Promise<Folder> => {
+  const real = knownReal ?? (await fsLimit(() => realpath(source)));
   let folder = folders.get(real);
   if (!folder) {
-    folder = dirFiles(real).then((files) => {
+    folder = dirFiles(real, { real }).then((files) => {
       const texts = new Map<string, Promise<string | undefined>>();
       const text = (path: string) => {
         let read = texts.get(path);
@@ -105,11 +153,45 @@ const sourceFiles = async (
   // Every source is looked at once, and their files are keyed in the sources' order.
   const expanded = (await Promise.all(sources.map(expandSource))).flat();
   const found = await Promise.all(
-    expanded.map(async ({ source, globRoot }): Promise<[string, SourceFile][]> => {
-      const info = await stat(source).catch(() => undefined);
+    expanded.map(async ({ source, glob }): Promise<[string, SourceFile][]> => {
       const key = homeKey(source, home);
+      let info: Stats | undefined;
+      let prefixDirect = false;
+      let knownReal: string | undefined;
+
+      if (!glob) {
+        info = await fsLimit(() => stat(source)).catch(() => undefined);
+      } else {
+        const linfo = await fsLimit(() => lstat(source)).catch(() => undefined);
+        if (!linfo) return [];
+        const isLink = linfo.isSymbolicLink();
+        info = isLink ? await fsLimit(() => stat(source)).catch(() => undefined) : linfo;
+        if (!info) return [];
+        prefixDirect = !isLink && glob.entryDirect !== false;
+        if (prefixDirect && glob.entryDirect === undefined) {
+          const entryInfo = await fsLimit(() => lstat(`${glob.root}/${glob.entryName}`)).catch(
+            () => undefined,
+          );
+          if (!entryInfo?.isDirectory()) prefixDirect = false;
+        }
+        if (prefixDirect && glob.restSegments.length > 1) {
+          let at = `${glob.root}/${glob.entryName}`;
+          for (const segment of glob.restSegments.slice(0, -1)) {
+            at += `/${segment}`;
+            const segInfo = await fsLimit(() => lstat(at)).catch(() => undefined);
+            if (!segInfo?.isDirectory()) {
+              prefixDirect = false;
+              break;
+            }
+          }
+        }
+        if (prefixDirect && glob.cleanRest && glob.parentReal !== undefined) {
+          knownReal = join(glob.parentReal, glob.entryName, ...glob.restSegments);
+        }
+      }
+
       if (info?.isDirectory()) {
-        const files = await folderOnce(source, reads).catch(() => undefined);
+        const files = await folderOnce(source, reads, knownReal).catch(() => undefined);
         if (!files) return [];
         return files.paths.map((path) => [
           `${key}/${path}`,
@@ -117,24 +199,23 @@ const sourceFiles = async (
             text: () => files.text(path),
             size: () => files.size(path).catch(() => undefined),
             modified: () => files.modified(path).catch(() => undefined),
-            ...(globRoot === undefined
-              ? {}
-              : { isDirect: () => directFrom(globRoot, `${source}/${path}`) }),
+            ...(glob ? { isDirect: prefixDirect ? () => files.isDirect(path) : NOT_DIRECT } : {}),
           },
         ]);
       }
       if (info?.isFile()) {
+        const fileInfo = info;
         return [
           [
             key,
             {
               text: async () =>
-                info.size > MAX_SOURCE_FILE_BYTES
+                fileInfo.size > MAX_SOURCE_FILE_BYTES
                   ? undefined
-                  : readFile(source, "utf8").catch(() => undefined),
-              modified: async () => info.mtimeMs,
-              size: async () => info.size,
-              ...(globRoot === undefined ? {} : { isDirect: () => directFrom(globRoot, source) }),
+                  : fsLimit(() => readFile(source, "utf8")).catch(() => undefined),
+              modified: async () => fileInfo.mtimeMs,
+              size: async () => fileInfo.size,
+              ...(glob ? { isDirect: prefixDirect ? IS_DIRECT : NOT_DIRECT } : {}),
             },
           ],
         ];
