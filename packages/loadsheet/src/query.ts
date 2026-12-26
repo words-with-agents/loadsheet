@@ -4,7 +4,7 @@
 import { parseArgs } from "node:util";
 import type { Tally } from "@loadsheet/kit";
 import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
-import type { StoresQueried } from "@loadsheet/kit/node";
+import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
 import pkg from "../package.json" with { type: "json" };
 import {
   ADAPTER_MODULES,
@@ -178,45 +178,57 @@ async function scanTables(
     import("@loadsheet/harnesses"),
     import("@loadsheet/kit/node"),
   ]);
-  let parts: (TallyPart & { readonly tally: Tally })[] = [];
+  let parts: (TallyPart & { tally: Tally })[] = [];
   let stores: StoresQueried = { pulls: [], titles: [], threadLinks: [] };
   const progress = reader.progress(PROGRESS);
-  const scan = (transcriptDays?: number) =>
-    // The cache is shared with every other command: the same tool, so the same cached tallies.
-    scanMachine({
+  // The cache is shared with every other command: the same tool, so the same cached tallies.
+  const options = {
+    days,
+    tool: TOOL,
+    adapterModules: ADAPTER_MODULES,
+    onProgress: (read: ScanProgress) => progress.update(read),
+    worker: SCAN_WORKER,
+    storeWorker: SCAN_WORKER,
+    ...(values["no-cache"] ? { cacheDir: false as const } : {}),
+  };
+  /** Whether a skill called in `range` has no name yet, which an older session's listing may give. */
+  const unnamedSkill = (part: TallyPart) => {
+    const named = namedItems(part);
+    return part.tally.usage?.skills?.some(
+      ({ harness, day, item }) =>
+        (values.harness?.includes(harness) ?? true) &&
+        day >= range.since &&
+        day <= range.until &&
+        !named.has(item),
+    );
+  };
+  try {
+    await scanMachine({
+      ...options,
       harnesses,
       drivers: sessionDrivers,
       stores: [...hostTitles, ...hostPullStores, ...hostLineage],
-      days,
-      ...(transcriptDays === undefined ? {} : { transcriptDays }),
-      tool: TOOL,
-      adapterModules: ADAPTER_MODULES,
-      onProgress: (read) => progress.update(read),
-      worker: SCAN_WORKER,
-      storeWorker: SCAN_WORKER,
-      ...(values["no-cache"] ? { cacheDir: false as const } : {}),
+      // A day more than asked, for a disk whose file times are local or a clock set back since.
+      ...(reads("titles") ? {} : { transcriptDays: days + 1 }),
       onTallies: (read, stored) => {
         parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
         stores = stored;
       },
     });
-  /** Whether a skill called in `range` has no name yet, which an older session's listing may give. */
-  const unnamedSkill = () =>
-    parts.some((part) => {
-      if (values.harness && !values.harness.includes(part.harness)) return false;
-      const named = namedItems(part);
-      return part.tally.usage?.skills?.some(
-        ({ day, harness, item }) =>
-          day >= range.since &&
-          day <= range.until &&
-          (!values.harness || values.harness.includes(harness)) &&
-          !named.has(item),
-      );
-    });
-  try {
-    // A day more than asked, for a disk whose file times are local or a clock set back since.
-    await scan(reads("titles") ? undefined : days + 1);
-    if (!reads("titles") && reads("skill_calls") && unnamedSkill()) await scan();
+    const unnamed = reads("titles") || !reads("skill_calls") ? [] : parts.filter(unnamedSkill);
+    // Only the names are missing, so no driver or shared store is read again.
+    if (unnamed.length)
+      await scanMachine({
+        ...options,
+        harnesses: harnesses.filter(({ id }) => unnamed.some(({ harness }) => harness === id)),
+        onTallies: (read) => {
+          for (const { harness, tally } of read) {
+            const part = parts.find((each) => each.harness === harness);
+            if (part && tally.listedSkills)
+              part.tally = { ...part.tally, listedSkills: tally.listedSkills };
+          }
+        },
+      });
   } catch (error) {
     progress.stop();
     exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
