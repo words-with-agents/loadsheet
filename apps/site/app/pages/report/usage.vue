@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Usage } from "@loadsheet/ui";
+import Usage from "@loadsheet/ui/views/Usage.vue";
 
 definePageMeta({ name: "usage" });
 </script>

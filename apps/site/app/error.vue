@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { StateBox } from "@loadsheet/ui";
+import StateBox from "@loadsheet/ui/components/StateBox.vue";
 import type { NuxtError } from "#app";
 
 const props = defineProps<{ error: NuxtError }>();

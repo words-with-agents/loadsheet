@@ -85,17 +85,12 @@ export const packTotals = (p: SkillPack) => {
     body: p.items.reduce((n, s) => n + s.body, 0),
   };
 };
-/** Skills whose description is over the length the expensive-description rule allows. */
-const longDescriptions = (p: SkillPack) =>
-  p.findings.filter((f) => f.rule === "expensive-description");
 /** A pack as the index and the comparisons list it: its totals and how many descriptions run long. */
-export const packRow = (p: SkillPack) => ({
-  p,
-  ...packTotals(p),
-  flags: longDescriptions(p).length,
-});
-const isLong = (p: SkillPack, name: string) =>
-  longDescriptions(p).some((f) => f.item === `skill:${name}`);
+export const packRow = (p: SkillPack) => {
+  let flags = 0;
+  for (const f of p.findings) if (f.rule === "expensive-description") flags++;
+  return { p, ...packTotals(p), flags };
+};
 
 /** A share of the budget, as the pages print it. */
 export const ofBudget = (tokens: number) => {
@@ -170,10 +165,14 @@ export interface FileSource {
 
 /** A pack's files for `components/SkillFiles.vue`: each text comes from GitHub at the commit the pack was measured at. */
 export function packSource(p: SkillPack, files: SkillFiles): FileSource {
+  const longItems = new Set<string>();
+  for (const f of p.findings) {
+    if (f.rule === "expensive-description" && f.item) longItems.add(f.item);
+  }
   const skills = p.items.map((s) => {
     const dir = s.path === "SKILL.md" ? "" : s.path;
     const main = dir ? `${dir}/SKILL.md` : "SKILL.md";
-    return { dir, main, tokens: s.tokens, long: isLong(p, s.name) };
+    return { dir, main, tokens: s.tokens, long: longItems.has(`skill:${s.name}`) };
   });
   return {
     id: p.slug,

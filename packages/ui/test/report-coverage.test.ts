@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { coverage, exampleReport } from "../src/lib/report";
+import { exampleReport } from "../src/lib/examples";
+import { coverage } from "../src/lib/report";
 
 describe("installed report coverage", () => {
   it("identifies files with identical dated-prompt counts on the same machine", () => {

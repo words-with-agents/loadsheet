@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { SkillCompare } from "@loadsheet/ui";
+import SkillCompare from "@loadsheet/ui/views/SkillCompare.vue";
 import { catalog, plain } from "~/skills/catalog";
 
 definePageMeta({ name: "skill-compare" });

@@ -86,10 +86,35 @@ function laneTaker(max: number) {
   const ends: number[] = [];
   return (x: { start: number; end: number }) => {
     let i = ends.findIndex((e) => e <= x.start);
-    if (i < 0) i = ends.length < max ? ends.length : ends.indexOf(Math.min(...ends));
+    if (i < 0) {
+      if (ends.length < max) {
+        i = ends.length;
+      } else {
+        i = 0;
+        let minEnd = ends[0]!;
+        for (let j = 1; j < ends.length; j++) {
+          if (ends[j]! < minEnd) {
+            minEnd = ends[j]!;
+            i = j;
+          }
+        }
+      }
+    }
     ends[i] = x.end;
     return i;
   };
+}
+
+/** Joins many run lists without spreading them onto the call stack. */
+function joinRunLists(lists: readonly (readonly number[])[]): number[] {
+  if (lists.length === 0) return [];
+  if (lists.length === 1) return joinRuns(lists[0]!);
+  if (lists.length <= 1024) return joinRuns(...lists);
+  const flat: number[] = [];
+  for (const list of lists) {
+    for (let i = 0; i < list.length; i++) flat.push(list[i]!);
+  }
+  return joinRuns(flat);
 }
 /**
  * The lane of each subagent, sorted by start.
@@ -156,16 +181,20 @@ export function activityOf(report: Report): Activity {
     const take = laneTaker(LANES);
     const subs: Sub[] = [...t.subs]
       .map(([id, s]) => ({
-        ...lane(joinRuns(...s.runs), s.models, now),
+        ...lane(joinRunLists(s.runs), s.models, now),
         id,
         type: types.get(`${key}\0${id}`) ?? "",
       }))
       .sort((x, y) => x.start - y.start)
       .map((s) => ({ ...s, lane: take(s) }));
-    const main = lane(joinRuns(...t.runs), t.models, now);
+    const main = lane(joinRunLists(t.runs), t.models, now);
     if (main.live) liveChats += 1;
-    const start = Math.min(main.bursts.length ? main.start : Infinity, ...subs.map((s) => s.start));
-    const end = Math.max(main.bursts.length ? main.end : -Infinity, ...subs.map((s) => s.end));
+    let start = main.bursts.length ? main.start : Infinity;
+    let end = main.bursts.length ? main.end : -Infinity;
+    for (const s of subs) {
+      if (s.start < start) start = s.start;
+      if (s.end > end) end = s.end;
+    }
     const title = titles.get(key);
     const project = projectOf([...t.projects].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "unknown");
     chats.push({

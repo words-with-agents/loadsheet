@@ -10,6 +10,12 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./state": "./src/lib/state.ts",
+    "./report": "./src/lib/report.ts",
+    "./examples": "./src/lib/examples.ts",
+    "./skills": "./src/lib/skills.ts",
+    "./components/*.vue": "./src/components/*.vue",
+    "./views/*.vue": "./src/views/*.vue",
     "./styles.css": "./src/styles/index.css"
   },
   "scripts": {

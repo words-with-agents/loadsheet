@@ -1,4 +1,4 @@
-import { createLoadsheet } from "@loadsheet/ui";
+import { createLoadsheet } from "@loadsheet/ui/state";
 
 /** The report on screen, per app and per server render. A shared report rides in the fragment of /report, which only the browser sees. */
 export default defineNuxtPlugin({

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Fixes } from "@loadsheet/ui";
+import Fixes from "@loadsheet/ui/views/Fixes.vue";
 
 definePageMeta({ name: "fixes" });
 </script>
