@@ -68,101 +68,108 @@ const dayOfSeconds = (seconds: number) => {
 };
 
 export const cmpSession = (a: UsageSessionCell, b: UsageSessionCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1);
 
 export const cmpToken = (a: UsageTokenCell, b: UsageTokenCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread) ||
-  compare(a.model, b.model);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1) ||
+  (a.model === b.model ? 0 : a.model < b.model ? -1 : 1);
 
 export const cmpTurn = (a: UsageTurnCell, b: UsageTurnCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1);
 
 export const cmpHour = (a: UsageHourCell, b: UsageHourCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.thread, b.thread) ||
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1) ||
   a.hour - b.hour;
 
 export const cmpTool = (a: UsageToolCell, b: UsageToolCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.thread, b.thread) ||
-  compare(a.tool, b.tool);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1) ||
+  (a.tool === b.tool ? 0 : a.tool < b.tool ? -1 : 1);
 
 export const cmpSkill = (a: UsageSkillCell, b: UsageSkillCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread) ||
-  compare(a.item, b.item);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.thread === b.thread ? 0 : a.thread < b.thread ? -1 : 1) ||
+  (a.item === b.item ? 0 : a.item < b.item ? -1 : 1);
 
 export const cmpLimit = (a: UsageLimitCell, b: UsageLimitCell) =>
-  compare(a.day, b.day) || compare(a.harness, b.harness) || a.windowMinutes - b.windowMinutes;
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  a.windowMinutes - b.windowMinutes;
 
 export const cmpPull = (a: UsagePullCell, b: UsagePullCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.model, b.model);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.model === b.model ? 0 : a.model < b.model ? -1 : 1);
 
 export const cmpThread = (a: UsageThreadCell, b: UsageThreadCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.id, b.id);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
 
 export const cmpTitle = (a: UsageTitle, b: UsageTitle) =>
-  compare(a.harness, b.harness) || compare(a.id, b.id);
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
 
 export const cmpActivity = (a: UsageActivityCell, b: UsageActivityCell) =>
-  compare(a.harness, b.harness) ||
-  compare(a.id, b.id) ||
-  compare(a.via, b.via) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.id === b.id ? 0 : a.id < b.id ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
   compare(a.agent ?? "", b.agent ?? "") ||
-  compare(a.project, b.project) ||
-  compare(a.model, b.model);
+  (a.project === b.project ? 0 : a.project < b.project ? -1 : 1) ||
+  (a.model === b.model ? 0 : a.model < b.model ? -1 : 1);
 
 export const cmpAgent = (
   a: { harness: string; id: string; agent?: string },
   b: { harness: string; id: string; agent?: string },
-) => compare(a.harness, b.harness) || compare(a.id, b.id) || compare(a.agent ?? "", b.agent ?? "");
+) =>
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.id === b.id ? 0 : a.id < b.id ? -1 : 1) ||
+  compare(a.agent ?? "", b.agent ?? "");
 
 export const cmpSubagent = (a: UsageSubagentCell, b: UsageSubagentCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.type, b.type) ||
-  compare(a.model, b.model);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.type === b.type ? 0 : a.type < b.type ? -1 : 1) ||
+  (a.model === b.model ? 0 : a.model < b.model ? -1 : 1);
 
 export const cmpWake = (a: UsageWakeCell, b: UsageWakeCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.id, b.id) ||
-  compare(a.kind, b.kind);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1) ||
+  (a.id === b.id ? 0 : a.id < b.id ? -1 : 1) ||
+  (a.kind === b.kind ? 0 : a.kind < b.kind ? -1 : 1);
 
 export const cmpPullSpend = (a: UsagePullSpendCell, b: UsagePullSpendCell) =>
-  compare(a.day, b.day) || compare(a.harness, b.harness) || compare(a.via, b.via);
+  (a.day === b.day ? 0 : a.day < b.day ? -1 : 1) ||
+  (a.harness === b.harness ? 0 : a.harness < b.harness ? -1 : 1) ||
+  (a.via === b.via ? 0 : a.via < b.via ? -1 : 1);
 
 const sorted = <T>(cells: Map<string, T>): T[] =>
   [...cells.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, cell]) => cell);
 
-const cloneShallow = <T extends object>(cell: T): T => ({ ...cell });
 const cloneTurn = (cell: UsageTurnCell): UsageTurnCell =>
   cell.longer ? { ...cell, longer: [...cell.longer] } : { ...cell };
 const identity = <T>(cell: T): T => cell;
@@ -276,51 +283,94 @@ const takeLater = <T>(_into: T, from: T): T => from;
 const combineAgentNode = (into: UsageAgentNode, from: UsageAgentNode): UsageAgentNode =>
   from.parent !== undefined ? from : into;
 
-const mergeTwo = <T>(
-  a: T[],
-  b: T[],
-  cmp: (x: T, y: T) => number,
-  combine: (into: T, from: T) => T,
-): T[] => {
-  const out: T[] = [];
-  let i = 0;
-  let j = 0;
-  const lenA = a.length;
-  const lenB = b.length;
-  while (i < lenA && j < lenB) {
-    const c = cmp(a[i]!, b[j]!);
-    if (c < 0) out.push(a[i++]!);
-    else if (c > 0) out.push(b[j++]!);
-    else out.push(combine(a[i++]!, b[j++]!));
-  }
-  while (i < lenA) out.push(a[i++]!);
-  while (j < lenB) out.push(b[j++]!);
-  return out;
-};
-
+/** Read each sorted run once. A duplicate or out-of-order key restarts this field in the Map path. */
 const mergeRuns = <T>(
-  runs: T[][],
+  runs: (readonly T[])[],
   cmp: (a: T, b: T) => number,
+  clone: (cell: T) => T,
   combine: (into: T, from: T) => T,
-): T[] => {
-  if (runs.length === 0) return [];
-  let current = runs;
-  while (current.length > 1) {
-    const next: T[][] = [];
-    for (let i = 0; i < current.length; i += 2) {
-      const a = current[i]!;
-      const b = current[i + 1];
-      next.push(b ? mergeTwo(a, b, cmp, combine) : a);
+  valid?: (cell: T) => boolean,
+): T[] | undefined => {
+  const count = runs.length;
+  if (!count) return [];
+  const first = runs[0]!;
+  if (count === 1) {
+    const out: T[] = [];
+    for (let i = 0; i < first.length; i++) {
+      const cell = first[i]!;
+      if ((valid && !valid(cell)) || (i && cmp(first[i - 1]!, cell) >= 0)) return;
+      out[i] = clone(cell);
     }
-    current = next;
+    return out;
   }
-  return current[0]!;
+
+  const out: T[] = [];
+  if (count === 2) {
+    const second = runs[1]!;
+    let i = 0;
+    let j = 0;
+    while (i < first.length || j < second.length) {
+      const order = i === first.length ? 1 : j === second.length ? -1 : cmp(first[i]!, second[j]!);
+      if (order <= 0) {
+        const cell = first[i++]!;
+        if ((valid && !valid(cell)) || (i < first.length && cmp(cell, first[i]!) >= 0)) return;
+        out.push(clone(cell));
+      }
+      if (order >= 0) {
+        const cell = second[j++]!;
+        if ((valid && !valid(cell)) || (j < second.length && cmp(cell, second[j]!) >= 0)) return;
+        if (order === 0) out[out.length - 1] = combine(out[out.length - 1]!, cell);
+        else out.push(clone(cell));
+      }
+    }
+    return out;
+  }
+
+  // Each branch remembers the loser of its last comparison. Only the winning run
+  // advances, so replay just its path to the root. Earlier scans win ties.
+  const positions = new Uint32Array(count);
+  const heads = runs.map((run) => run[0]);
+  const losers = new Int32Array(count).fill(-1);
+  const replay = (winner: number) => {
+    for (let branch = (winner + count) >> 1; branch; branch >>= 1) {
+      const other = losers[branch]!;
+      if (other === -1) {
+        losers[branch] = winner;
+        return;
+      }
+      const a = heads[winner];
+      const b = heads[other];
+      if (b === undefined) continue;
+      const order = a === undefined ? 1 : cmp(a, b);
+      if (order > 0 || (order === 0 && other < winner)) {
+        losers[branch] = winner;
+        winner = other;
+      }
+    }
+    losers[0] = winner;
+  };
+  for (let i = count - 1; i >= 0; i--) replay(i);
+  let last: T | undefined;
+  for (;;) {
+    const run = losers[0]!;
+    const cell = heads[run];
+    if (cell === undefined) return out;
+    const source = runs[run]!;
+    const position = ++positions[run]!;
+    const next = position < source.length ? source[position] : undefined;
+    if ((valid && !valid(cell)) || (next !== undefined && cmp(cell, next) >= 0)) return;
+    heads[run] = next;
+    replay(run);
+    if (last !== undefined && cmp(last, cell) === 0) {
+      last = combine(last, cell);
+      out[out.length - 1] = last;
+    } else {
+      last = clone(cell);
+      out.push(last);
+    }
+  }
 };
 
-/**
- * Merges already-sorted usage arrays pairwise without building a Map or sorting, falling back to
- * the Map path if any input array is unsorted, holds duplicate keys, or fails `valid`.
- */
 const mergeUsageField = <T>(
   list: readonly Usage[],
   get: (usage: Usage) => readonly T[] | undefined,
@@ -331,38 +381,18 @@ const mergeUsageField = <T>(
   keep?: (cell: T) => boolean,
   valid?: (cell: T) => boolean,
 ): T[] => {
-  const runs: T[][] = [];
-  let ordered = true;
-  for (let s = 0; s < list.length; s++) {
-    const src = get(list[s]!);
+  const runs: (readonly T[])[] = [];
+  for (const usage of list) {
+    const src = get(usage);
     if (!src?.length) continue;
-    const filtered: T[] = [];
-    let prev: T | undefined;
-    for (let i = 0; i < src.length; i++) {
-      const cell = src[i]!;
-      if (keep && !keep(cell)) continue;
-      if (valid && !valid(cell)) {
-        ordered = false;
-        break;
-      }
-      if (prev !== undefined && cmp(prev, cell) >= 0) {
-        ordered = false;
-        break;
-      }
-      prev = cell;
-      filtered.push(clone(cell));
-    }
-    if (!ordered) break;
-    if (filtered.length) runs.push(filtered);
+    const run = keep ? src.filter((cell) => keep(cell)) : src;
+    if (run.length) runs.push(run);
   }
-  if (ordered) return mergeRuns(runs, cmp, combine);
+  const merged = mergeRuns(runs, cmp, clone, combine, valid);
+  if (merged) return merged;
   const map = new Map<string, T>();
-  for (let s = 0; s < list.length; s++) {
-    const src = get(list[s]!);
-    if (!src?.length) continue;
-    for (let i = 0; i < src.length; i++) {
-      const cell = src[i]!;
-      if (keep && !keep(cell)) continue;
+  for (const src of runs) {
+    for (const cell of src) {
       const id = key(cell);
       const known = map.get(id);
       if (known === undefined) map.set(id, clone(cell));
@@ -376,66 +406,82 @@ const mergeActivity = (
   list: readonly Usage[],
   keep?: (cell: { day: string; harness: string; via?: string }) => boolean,
 ): UsageActivityCell[] => {
-  const runs: UsageActivityCell[][] = [];
-  let ordered = true;
-  for (let s = 0; s < list.length; s++) {
-    const src = list[s]!.activity;
-    if (!src?.length) continue;
-    const filtered: UsageActivityCell[] = [];
-    let prev: UsageActivityCell | undefined;
-    for (let i = 0; i < src.length; i++) {
-      const cell = src[i]!;
-      let keptRuns: number[];
-      if (!keep) {
-        const len = cell.runs.length - (cell.runs.length % 3);
-        if (len === 0) continue;
-        keptRuns = cell.runs.slice(0, len);
-      } else {
-        keptRuns = [];
-        for (let index = 0; index + 2 < cell.runs.length; index += 3) {
-          const day = dayOfSeconds(cell.runs[index + 1]!);
-          if (keep({ day, harness: cell.harness, via: cell.via }))
-            keptRuns.push(cell.runs[index]!, cell.runs[index + 1]!, cell.runs[index + 2]!);
-        }
-        if (!keptRuns.length) continue;
-      }
-      if (prev !== undefined && cmpActivity(prev, cell) >= 0) {
-        ordered = false;
-        break;
-      }
-      prev = cell;
-      filtered.push({ ...cell, runs: keptRuns });
+  const runs: (readonly UsageActivityCell[])[] = [];
+  for (const { activity } of list) {
+    if (!activity?.length) continue;
+    if (!keep) {
+      runs.push(activity);
+      continue;
     }
-    if (!ordered) break;
+    const filtered: UsageActivityCell[] = [];
+    for (const cell of activity) {
+      const kept: number[] = [];
+      for (let i = 0; i + 2 < cell.runs.length; i += 3) {
+        const day = dayOfSeconds(cell.runs[i + 1]!);
+        if (keep({ day, harness: cell.harness, via: cell.via }))
+          kept.push(cell.runs[i]!, cell.runs[i + 1]!, cell.runs[i + 2]!);
+      }
+      if (kept.length) filtered.push({ ...cell, runs: kept });
+    }
     if (filtered.length) runs.push(filtered);
   }
-  if (ordered) return mergeRuns(runs, cmpActivity, combineActivity);
+  const merged = mergeRuns(
+    runs,
+    cmpActivity,
+    (cell) => ({ ...cell, runs: cell.runs.slice() }),
+    combineActivity,
+    (cell) => cell.runs.length > 0 && cell.runs.length % 3 === 0,
+  );
+  if (merged) return merged;
   const map = new Map<string, UsageActivityCell>();
-  for (let s = 0; s < list.length; s++) {
-    const src = list[s]!.activity;
-    if (!src?.length) continue;
-    for (let i = 0; i < src.length; i++) {
-      const cell = src[i]!;
-      let keptRuns: number[];
-      if (!keep) {
-        const len = cell.runs.length - (cell.runs.length % 3);
-        if (len === 0) continue;
-        keptRuns = cell.runs.slice(0, len);
-      } else {
-        keptRuns = [];
-        for (let index = 0; index + 2 < cell.runs.length; index += 3) {
-          const day = dayOfSeconds(cell.runs[index + 1]!);
-          if (keep({ day, harness: cell.harness, via: cell.via }))
-            keptRuns.push(cell.runs[index]!, cell.runs[index + 1]!, cell.runs[index + 2]!);
-        }
-        if (!keptRuns.length) continue;
-      }
+  for (const src of runs) {
+    for (const cell of src) {
+      const len = cell.runs.length - (cell.runs.length % 3);
+      if (!len) continue;
+      const keptRuns = cell.runs.slice(0, len);
       const id = activityKey(cell);
       const known = map.get(id);
       map.set(id, { ...cell, runs: known ? joinRuns(known.runs, keptRuns) : keptRuns });
     }
   }
   return sorted(map);
+};
+
+/** Activity, agent types and openers are each sorted by harness and thread. */
+export const activeAgents = (activity: UsageActivityCell[]) => {
+  const ran = new Map<string, Map<string, Set<string>>>();
+  let lastHarness: string | undefined;
+  let lastId: string | undefined;
+  let ids: Map<string, Set<string>> | undefined;
+  let names: Set<string> | undefined;
+  for (const cell of activity) {
+    // A main thread has no agent metadata.
+    if (cell.agent === undefined) continue;
+    if (cell.harness !== lastHarness) {
+      lastHarness = cell.harness;
+      lastId = undefined;
+      ids = new Map();
+      ran.set(lastHarness, ids);
+    }
+    if (cell.id !== lastId) {
+      lastId = cell.id;
+      names = new Set();
+      ids!.set(lastId, names);
+    }
+    names!.add(cell.agent);
+  }
+  return ({ harness, id, agent }: UsageAgentNode) => {
+    if (harness !== lastHarness) {
+      lastHarness = harness;
+      lastId = undefined;
+      ids = ran.get(harness);
+    }
+    if (id !== lastId) {
+      lastId = id;
+      names = ids?.get(id);
+    }
+    return names?.has(agent) ?? false;
+  };
 };
 
 const isValidHour = (cell: UsageHourCell) =>
@@ -460,7 +506,7 @@ export const sumUsage = (
     (u) => u.sessions,
     cmpSession,
     sessionKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineSession,
     keep,
   );
@@ -469,7 +515,7 @@ export const sumUsage = (
     (u) => u.tokens,
     cmpToken,
     tokenKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineToken,
     keep,
   );
@@ -487,7 +533,7 @@ export const sumUsage = (
     (u) => u.hours,
     cmpHour,
     hourKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineHour,
     keep,
     isValidHour,
@@ -497,7 +543,7 @@ export const sumUsage = (
     (u) => u.tools,
     cmpTool,
     toolKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineTool,
     keep,
   );
@@ -506,7 +552,7 @@ export const sumUsage = (
     (u) => u.skills,
     cmpSkill,
     skillKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineSkill,
     keep,
   );
@@ -532,7 +578,7 @@ export const sumUsage = (
     (u) => u.pulls,
     cmpPull,
     pullKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combinePull,
     keep,
   );
@@ -541,7 +587,7 @@ export const sumUsage = (
     (u) => u.threads,
     cmpThread,
     threadKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineThread,
     keep,
   );
@@ -551,7 +597,7 @@ export const sumUsage = (
     (u) => u.subagents,
     cmpSubagent,
     subagentKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineSubagent,
     keep,
   );
@@ -560,7 +606,7 @@ export const sumUsage = (
     (u) => u.wakes,
     cmpWake,
     wakeKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combineWake,
     keep,
   );
@@ -569,7 +615,7 @@ export const sumUsage = (
     (u) => u.pullSpend,
     cmpPullSpend,
     pullSpendKey,
-    cloneShallow,
+    (cell) => ({ ...cell }),
     combinePullSpend,
     keep,
   );
@@ -595,18 +641,16 @@ export const sumUsage = (
   // A title stays with its thread, and a subagent's type and opener with its runs or with the runs
   // of a subagent it opened: what `keep` dropped goes.
   let titles: UsageTitle[] = [];
-  if (threads.length > 0 || activity.length > 0) {
-    const counted = new Set<string>();
-    for (const cell of threads) counted.add(titleKey(cell));
-    for (const cell of activity) counted.add(titleKey(cell));
+  if ((threads.length > 0 || activity.length > 0) && list.some((u) => u.titles?.length)) {
+    const counted = threadIds(activity, threadIds(threads));
     titles = mergeUsageField(
       list,
       (u) => u.titles,
       cmpTitle,
       titleKey,
-      cloneShallow,
-      (_into, from) => cloneShallow(from),
-      (title) => counted.has(titleKey(title)),
+      (cell) => ({ ...cell }),
+      (_into, from) => ({ ...from }),
+      (title) => counted.get(title.harness)?.has(title.id) ?? false,
     );
   }
 
@@ -622,9 +666,7 @@ export const sumUsage = (
       combineAgentNode,
     );
     if (agents.length > 0 || agentTree.length > 0) {
-      const ran = new Set<string>();
-      for (const cell of activity) ran.add(agentKey(cell));
-      metadata = retainUsageAgents(agents, agentTree, (agent) => ran.has(agentKey(agent)));
+      metadata = retainUsageAgents(agents, agentTree, activeAgents(activity));
     }
   }
 
@@ -665,10 +707,36 @@ export interface ThreadTotal {
   tokens: number;
 }
 
+type Weight = Pick<ThreadTotal, "harness" | "id" | "requests" | "tokens">;
+
+const byWeight = (a: Weight, b: Weight) =>
+  b.tokens - a.tokens ||
+  b.requests - a.requests ||
+  compare(a.harness, b.harness) ||
+  compare(a.id, b.id);
+
+export const threadIds = (
+  group: Pick<Weight, "harness" | "id">[],
+  counted = new Map<string, Set<string>>(),
+) => {
+  let last: string | undefined;
+  let ids: Set<string>;
+  for (const cell of group) {
+    if (last !== cell.harness) {
+      last = cell.harness;
+      ids = counted.get(last) ?? new Set();
+      counted.set(last, ids);
+    }
+    ids!.add(cell.id);
+  }
+  return counted;
+};
+
 /** Each thread of `usage`, heaviest first, its cells summed over days, vias and projects. */
 export const threadTotals = (usage: Usage | undefined): ThreadTotal[] => {
-  const titles = new Map((usage?.titles ?? []).map((each) => [titleKey(each), each.title]));
-  const totals = new Map<string, ThreadTotal & { projects: Map<string, number> }>();
+  const titles = new Map<string, string>();
+  for (const each of usage?.titles ?? []) titles.set(titleKey(each), each.title);
+  const totals = new Map<string, ThreadTotal & { projects?: Map<string, number> }>();
   for (const cell of usage?.threads ?? []) {
     const key = titleKey(cell);
     let total = totals.get(key);
@@ -683,18 +751,21 @@ export const threadTotals = (usage: Usage | undefined): ThreadTotal[] => {
         lastDay: cell.day,
         requests: 0,
         tokens: 0,
-        projects: new Map(),
       };
       totals.set(key, total);
     }
+    if (!total.projects && cell.project !== total.project)
+      total.projects = new Map([[total.project, total.tokens]]);
+    if (total.projects)
+      total.projects.set(cell.project, (total.projects.get(cell.project) ?? 0) + cell.tokens);
     total.requests += cell.requests;
     total.tokens += cell.tokens;
     if (cell.day < total.firstDay) total.firstDay = cell.day;
     if (cell.day > total.lastDay) total.lastDay = cell.day;
-    total.projects.set(cell.project, (total.projects.get(cell.project) ?? 0) + cell.tokens);
   }
   return [...totals.values()]
     .map(({ projects, ...total }) => {
+      if (!projects) return total;
       let project = total.project;
       let most = -1;
       for (const [name, tokens] of projects) {
@@ -702,12 +773,7 @@ export const threadTotals = (usage: Usage | undefined): ThreadTotal[] => {
       }
       return { ...total, project };
     })
-    .sort(
-      (a, b) =>
-        b.tokens - a.tokens ||
-        b.requests - a.requests ||
-        (titleKey(a) < titleKey(b) ? -1 : +(titleKey(a) > titleKey(b))),
-    );
+    .sort(byWeight);
 };
 
 /** The most threads a Report keeps, heaviest first: enough for any table, small to inline. */
@@ -716,15 +782,37 @@ export const REPORT_THREADS = 500;
 /** `usage` with the cells and titles of only its `limit` heaviest threads. */
 export const heaviestThreads = (usage: Usage, limit = REPORT_THREADS): Usage => {
   if (!usage.threads) return usage;
-  const kept = new Set(threadTotals(usage).slice(0, limit).map(titleKey));
-  // The threads on the Activity page keep their titles too, however light, but not their cells.
-  const named = new Set([...kept, ...(usage.activity ?? []).map(titleKey)]);
   const { threads, titles, ...rest } = usage;
-  const keptTitles = (titles ?? []).filter((each) => named.has(titleKey(each)));
+  const totals = new Map<string, Map<string, Weight>>();
+  const entries: Weight[] = [];
+  for (const cell of threads) {
+    let ids = totals.get(cell.harness);
+    if (!ids) {
+      ids = new Map();
+      totals.set(cell.harness, ids);
+    }
+    let entry = ids.get(cell.id);
+    if (!entry) {
+      entry = { harness: cell.harness, id: cell.id, requests: 0, tokens: 0 };
+      ids.set(cell.id, entry);
+      entries.push(entry);
+    }
+    entry.requests += cell.requests;
+    entry.tokens += cell.tokens;
+  }
+  const all = entries.length <= limit;
+  const top = all ? entries : entries.sort(byWeight).slice(0, limit);
+  const kept = threadIds(top);
+  const cells = all
+    ? threads.slice()
+    : threads.filter((cell) => kept.get(cell.harness)?.has(cell.id));
+  // Activity keeps titles even when its thread cells did not make the cut.
+  if (usage.activity && titles?.length) threadIds(usage.activity, kept);
+  const keptTitles = titles?.filter((each) => kept.get(each.harness)?.has(each.id));
   return {
     ...rest,
-    threads: threads.filter((cell) => kept.has(titleKey(cell))),
-    ...(keptTitles.length ? { titles: keptTitles } : {}),
+    threads: cells,
+    ...(keptTitles?.length ? { titles: keptTitles } : {}),
   };
 };
 

@@ -110,33 +110,67 @@ export const retainUsageAgents = (
   tree: readonly UsageAgentNode[],
   ran: (agent: UsageAgentNode) => boolean,
 ): { agents?: UsageAgent[]; agentTree?: UsageAgentNode[] } => {
-  const key = ({ harness, id, agent }: UsageAgentNode, name = agent) =>
-    `${harness}\0${id}\0${name}`;
-  const known = new Map<string, UsageAgentNode>();
-  for (const node of tree) known.set(key(node), node);
-  const kept = new Set<string>();
+  // Keep the first position and last value of a repeated node, even across interleaved threads.
+  const nodes: UsageAgentNode[] = [];
+  // Each node can add at most one missing parent.
+  const kept = new Uint8Array(tree.length * 2);
+  type Slots = Map<string, number>;
+  const threads = new Map<string, Map<string, Slots>>();
+  let lastHarness: string | undefined;
+  let lastId: string | undefined;
+  let byId: Map<string, Slots>;
+  let slots: Slots;
+  const thread = ({ harness, id }: UsageAgentNode) => {
+    if (harness !== lastHarness) {
+      lastHarness = harness;
+      const known = threads.get(harness);
+      byId = known ?? new Map();
+      if (!known) threads.set(harness, byId);
+      lastId = undefined;
+    }
+    if (id !== lastId) {
+      lastId = id;
+      const known = byId.get(id);
+      slots = known ?? new Map();
+      if (!known) byId.set(id, slots);
+    }
+    return slots;
+  };
+
   for (const node of tree) {
-    if (!ran(node)) continue;
-    let each = node;
-    let id = key(each);
-    while (!kept.has(id)) {
-      kept.add(id);
+    const known = thread(node);
+    const slot = known.get(node.agent);
+    if (slot === undefined) {
+      known.set(node.agent, nodes.length);
+      nodes.push(node);
+    } else nodes[slot] = node;
+  }
+  const unique = nodes.length === tree.length;
+  for (let i = 0; i < tree.length; i++) {
+    let each = tree[i]!;
+    if (!ran(each)) continue;
+    let slot = unique ? i : thread(each).get(each.agent)!;
+    while (!kept[slot]) {
+      kept[slot] = 1;
       if (!each.parent) break;
-      id = key(each, each.parent);
-      const parent = known.get(id);
-      if (!parent) {
-        known.set(id, { harness: each.harness, id: each.id, agent: each.parent });
-        kept.add(id);
+      const known = thread(each);
+      const parent = known.get(each.parent);
+      if (parent === undefined) {
+        known.set(each.parent, nodes.length);
+        kept[nodes.length] = 1;
+        nodes.push({ harness: each.harness, id: each.id, agent: each.parent });
         break;
       }
-      each = parent;
+      slot = parent;
+      each = nodes[slot]!;
     }
   }
-  const types = agents.filter((agent) => ran(agent) || kept.has(key(agent)));
-  const ancestry: UsageAgentNode[] = [];
-  known.forEach((node, id) => {
-    if (kept.has(id)) ancestry.push(node);
+  const types = agents.filter((agent) => {
+    if (ran(agent)) return true;
+    const slot = threads.get(agent.harness)?.get(agent.id)?.get(agent.agent);
+    return slot !== undefined && kept[slot];
   });
+  const ancestry = nodes.filter((_, slot) => kept[slot]);
   return {
     ...(types.length ? { agents: types } : {}),
     ...(ancestry.length ? { agentTree: ancestry } : {}),
