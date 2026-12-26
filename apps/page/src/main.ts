@@ -1,4 +1,6 @@
-import { Overlays, cliHome, createLoadsheet, inlinedReport } from "@loadsheet/ui";
+import Overlays from "@loadsheet/ui/components/Overlays.vue";
+import { cliHome, inlinedReport } from "@loadsheet/ui/report";
+import { createLoadsheet } from "@loadsheet/ui/state";
 import { usePreferredDark, useStorage } from "@vueuse/core";
 import { createApp, h } from "vue";
 import { RouterView, createRouter, createWebHashHistory } from "vue-router";

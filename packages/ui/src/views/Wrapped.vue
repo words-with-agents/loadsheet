@@ -5,9 +5,7 @@ import { type RouteLocationRaw, useRoute, useRouter } from "vue-router";
 import CopyButton from "../components/CopyButton.vue";
 import StateBox from "../components/StateBox.vue";
 import { useLoadsheet } from "../lib/state";
-import { mergeCopy } from "../lib/wrapped/copy";
-import { ICONS } from "../lib/wrapped/icons";
-import { mountWrapped } from "../lib/wrapped/story";
+import type { mountWrapped } from "../lib/wrapped/story";
 
 /**
   loadsheet Wrapped: the user's last days with their agents as a story, from the report's usage. `?slide=` holds the
@@ -92,15 +90,22 @@ function onShareClose() {
   });
 }
 
-onMounted(() => {
+let destroyed = false;
+onMounted(async () => {
   if (!hasUsage.value || !host.value) return;
+  const [{ mergeCopy }, { ICONS }, { mountWrapped: mountStory }] = await Promise.all([
+    import("../lib/wrapped/copy"),
+    import("../lib/wrapped/icons"),
+    import("../lib/wrapped/story"),
+  ]);
+  if (destroyed || !hasUsage.value || !host.value) return;
   const w = window as { __DATA_OVERRIDE?: WrappedData; __COPY_OVERRIDE?: object }; // the checks feed fixed data and copy through these two globals
   const data = w.__DATA_OVERRIDE ?? wrappedData(report.value, { icons: ICONS });
   if (!data) {
     empty.value = true;
     return;
   }
-  story = mountWrapped(host.value, data, {
+  story = mountStory(host.value, data, {
     copy: mergeCopy(w.__COPY_OVERRIDE),
     slide: typeof route.query.slide === "string" ? Number(route.query.slide) : 1,
     auto: route.query.auto === "1",
@@ -130,6 +135,7 @@ watch(
   { flush: "sync" },
 );
 onBeforeUnmount(() => {
+  destroyed = true;
   pending.length = 0;
   story?.destroy();
 });

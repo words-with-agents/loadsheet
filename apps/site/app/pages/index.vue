@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Landing } from "@loadsheet/ui";
+import Landing from "@loadsheet/ui/views/Landing.vue";
 
 definePageMeta({ name: "home" });
 

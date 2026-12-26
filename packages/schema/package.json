@@ -15,6 +15,7 @@
     "schema"
   ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./dist/index.mjs",
     "./report.v1.json": "./schema/report.v1.json",

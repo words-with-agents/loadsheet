@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Skills } from "@loadsheet/ui";
+import Skills from "@loadsheet/ui/views/Skills.vue";
 import { catalog, plain } from "~/skills/catalog";
 
 definePageMeta({ name: "skills" });

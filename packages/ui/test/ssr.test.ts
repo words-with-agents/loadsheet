@@ -5,6 +5,7 @@ import { renderToString } from "vue/server-renderer";
 import { describe, expect, it } from "vite-plus/test";
 import { packSlug } from "../src/lib/report";
 import { firstSentence } from "../src/lib/context";
+import { getExampleReport } from "../src/lib/examples";
 import {
   Fixes,
   Landing,
@@ -48,7 +49,14 @@ async function render(url: string, pack?: Record<string, unknown>, report?: Repo
     ],
   });
   const app = createSSRApp({ render: () => [h(RouterView), h(Overlays)] })
-    .use(createLoadsheet({ report, shareBase: () => "https://loadsheet.dev/" }))
+    .use(
+      createLoadsheet({
+        report,
+        example: getExampleReport,
+        packs: bundledPacks,
+        shareBase: () => "https://loadsheet.dev/",
+      }),
+    )
     .use(router);
   await router.push(url);
   await router.isReady();
@@ -113,7 +121,13 @@ async function renderSkillPack(url: string, mainSize = 4000) {
     ],
   });
   const app = createSSRApp({ render: () => h(RouterView) })
-    .use(createLoadsheet({ shareBase: () => "https://loadsheet.dev/" }))
+    .use(
+      createLoadsheet({
+        example: getExampleReport,
+        packs: bundledPacks,
+        shareBase: () => "https://loadsheet.dev/",
+      }),
+    )
     .use(router);
   await router.push(url);
   await router.isReady();

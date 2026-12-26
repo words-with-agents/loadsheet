@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { SkillPack, packTotals } from "@loadsheet/ui";
+import { packTotals } from "@loadsheet/ui/skills";
+import SkillPack from "@loadsheet/ui/views/SkillPack.vue";
 import { catalog, filesOf, plain } from "~/skills/catalog";
 
 definePageMeta({ name: "skill-pack" });

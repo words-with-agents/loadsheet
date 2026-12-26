@@ -16,7 +16,7 @@ describe("lazy exampleReport and bundledPacks", () => {
       return { ...actual, parseReport: parseSpy };
     });
 
-    const reportMod = await import("../src/lib/report");
+    const examplesMod = await import("../src/lib/examples");
     expect(parseSpy).toHaveBeenCalledTimes(0);
 
     const { createLoadsheet } = await import("../src/lib/state");
@@ -25,20 +25,29 @@ describe("lazy exampleReport and bundledPacks", () => {
 
     const state = createLoadsheet({
       report: customReport,
+      packs: examplesMod.withBundledPacks(),
       shareBase: () => "https://loadsheet.dev/",
     });
     expect(parseSpy).toHaveBeenCalledTimes(0);
     expect(state.report.value).toBe(customReport);
 
-    expect(reportMod.exampleReport.mode).toBe(customReport.mode);
+    // Without packs/example options, createLoadsheet stays decoupled from bundled examples.
+    const bare = createLoadsheet({
+      shareBase: () => "https://loadsheet.dev/",
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+    expect(bare.isExample.value).toBe(true);
+    expect(bare.packs).toEqual({});
+
+    expect(examplesMod.exampleReport.mode).toBe(customReport.mode);
     expect(parseSpy).toHaveBeenCalledTimes(1);
-    expect(reportMod.exampleReport.sheet.length).toBe(customReport.sheet.length);
+    expect(examplesMod.exampleReport.sheet.length).toBe(customReport.sheet.length);
     expect(parseSpy).toHaveBeenCalledTimes(1);
 
-    const mattpocock = reportMod.bundledPacks["mattpocock/skills"];
+    const mattpocock = examplesMod.bundledPacks["mattpocock/skills"];
     expect(mattpocock.title).toBe("Matt Pocock's skills");
     expect(parseSpy).toHaveBeenCalledTimes(2);
-    expect(reportMod.bundledPacks["mattpocock/skills"]).toBe(mattpocock);
+    expect(examplesMod.bundledPacks["mattpocock/skills"]).toBe(mattpocock);
     expect(parseSpy).toHaveBeenCalledTimes(2);
 
     const pstack = state.packs["cursor/plugins/pstack"];
@@ -48,7 +57,7 @@ describe("lazy exampleReport and bundledPacks", () => {
     const customPack = { report: customReport, title: "Override" };
     const overridden = createLoadsheet({
       report: customReport,
-      packs: { "mattpocock/skills": customPack },
+      packs: examplesMod.withBundledPacks({ "mattpocock/skills": customPack }),
       shareBase: () => "https://loadsheet.dev/",
     });
     expect(overridden.packs["mattpocock/skills"]).toBe(customPack);

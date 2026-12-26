@@ -2,16 +2,5 @@
   "version": 2,
   "fingerprintScheme": 5,
   "doctorVersion": "0.3.3",
-  "diagnostics": [
-    {
-      "ruleId": "vite/imports/no-barrel-files",
-      "file": "src/main.ts",
-      "fingerprint": "3a6f68cd9f8ef7c86838fc3ce8af1d075207f13bda739edfa587d7ae43c76b8d"
-    },
-    {
-      "ruleId": "vite/imports/no-barrel-files",
-      "file": "src/routes.ts",
-      "fingerprint": "1e2aae9efe5da2b31e1652f596b467527174864d1808e9c0d2772dd827ae95b9"
-    }
-  ]
+  "diagnostics": []
 }

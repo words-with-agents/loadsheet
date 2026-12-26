@@ -6,14 +6,13 @@ import CopyButton from "../components/CopyButton.vue";
 import Legend from "../components/Legend.vue";
 import SiteTop from "../components/SiteTop.vue";
 import Treemap, { type Block } from "../components/Treemap.vue";
+import { bundledPacks, exampleReport } from "../lib/examples";
 import {
   costOn,
-  exampleReport,
   fmt,
   harnessName,
   isDead,
   kindOf,
-  bundledPacks,
   packRoute,
   packSlug,
   packTokens,

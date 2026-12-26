@@ -49,6 +49,21 @@ export function getBundledPack(slug: BundledPackSlug): Pack {
   return pack;
 }
 
+/** Returns a pack map containing lazy getters for the bundled packs plus any `extra` overrides. */
+export function withBundledPacks(extra?: Record<string, Pack>): Record<string, Pack> {
+  const packs: Record<string, Pack> = {};
+  for (const slug of BUNDLED_PACK_SLUGS) {
+    if (extra && Object.hasOwn(extra, slug)) continue;
+    Object.defineProperty(packs, slug, {
+      enumerable: true,
+      configurable: true,
+      get: () => getBundledPack(slug),
+    });
+  }
+  if (extra) Object.assign(packs, extra);
+  return packs;
+}
+
 /**
   Packs this page can show without a server. The two named ones were read from the repositories' own
   plugin manifests and SKILL.md files (names, descriptions and sizes), the way the pack checker will.

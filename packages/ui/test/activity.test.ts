@@ -109,6 +109,28 @@ describe("activityOf", () => {
     expect(activityOf(shareableReport(withActivity)).chats).toEqual([]);
   });
 
+  it("handles 150k subagents on one thread without overflowing the call stack", () => {
+    const baseSec = Math.floor(NOW / 1000) - 7200;
+    const count = 150_000;
+    const activity = Array.from({ length: count }, (_, i) => ({
+      harness: "claude-code",
+      id: "large-thread",
+      via: "cli",
+      agent: `sub-${i}`,
+      project: "acme/app",
+      model: "claude-sonnet-5-5",
+      runs: [baseSec + (i % 3600), baseSec + (i % 3600) + 10, 1],
+    }));
+    const act = activityOf({
+      ...withActivity,
+      usage: { sessions: [], tokens: [], activity },
+    });
+    expect(act.chats).toHaveLength(1);
+    expect(act.subs).toBe(count);
+    expect(act.chats[0]!.start).toBe(baseSec * 1000);
+    expect(act.chats[0]!.end).toBe((baseSec + 3599) * 1000 + 30_000);
+  });
+
   it("merges overlapping project bursts and resolves rowAtY by binary search", () => {
     const multi: ReportData = {
       ...withActivity,

@@ -1,9 +1,15 @@
 import { managedSource, NO_REPOSITORY, oversizedSubagentModel } from "@loadsheet/core";
-import type { Finding, Fix, Line, Report, Sheet } from "@loadsheet/schema";
+import {
+  parseReport,
+  type Finding,
+  type Fix,
+  type Line,
+  type Report,
+  type Sheet,
+} from "@loadsheet/schema";
 import { shareCode } from "./share";
 
 export type { Finding, Line, Report, Sheet };
-export { bundledPacks, exampleReport } from "./examples";
 
 export interface Pack {
   report: Report;
@@ -43,6 +49,39 @@ export type ShareForm = "hash" | "path";
 /** The page a share link opens: a shared report carries no usage, so Usage and Activity open Setup. */
 export const sharePath = (route: { name?: unknown; path: string }, setup: string) =>
   route.name === "usage" || route.name === "activity" ? setup : route.path;
+
+/** Parses a serialized Report JSON string through the schema validator. */
+export const parseReportJson = (text: string): Report => parseReport(JSON.parse(text));
+
+/**
+  Where a page the CLI wrote opens: the user's own report, or the pack it read, which it names by its source so the
+  route reads `owner/repo[/dir]`.
+*/
+export function cliHome(r: Report): {
+  route: ReturnType<typeof packRoute> | { name: "report" };
+  packs?: Record<string, Pack>;
+} {
+  if (r.mode !== "pack") return { route: { name: "report" } };
+  // A folder's name goes into the route, where `#`, `?` or `%` would change what it reads.
+  const slug =
+    packSlug(r.source ?? "") ??
+    r.source
+      ?.split(/[\\/]/)
+      .filter(Boolean)
+      .at(-1)
+      ?.replace(/[^\w.-]+/g, "-") ??
+    "pack";
+  return {
+    route: packRoute(slug),
+    packs: { [slug]: { report: r, title: lastSegment(slug) } },
+  };
+}
+
+/** `loadsheet --ui` and `loadsheet build` inline the report as `<script type="application/json" id="report">`. */
+export function inlinedReport(doc: Document): Report | undefined {
+  const el = doc.getElementById("report");
+  return el?.textContent ? parseReportJson(el.textContent) : undefined;
+}
 
 /** A link that opens `r` at `path` (and harness `h`) on the page at `base`; the report rides in the fragment, without its descriptions. */
 export async function shareLink(
