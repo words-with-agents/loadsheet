@@ -441,6 +441,51 @@ describe("the Wrapped story", () => {
     story.destroy();
   });
 
+  it("opens day details on movement, focus or tap and keeps them after a finger lifts", async () => {
+    const { host, story } = await start(rich, { slide: 6 });
+    await vi.advanceTimersByTimeAsync(4000);
+    const hits = host.querySelectorAll<HTMLElement>("#hits .hit");
+    const first = hits[0]!;
+    const second = hits[1]!;
+    const pop = host.querySelector("#pop")!;
+    const pointer = (type: string, clientX: number, pointerType = "mouse") =>
+      first.dispatchEvent(
+        new PointerEvent(type, { bubbles: type !== "pointerleave", clientX, pointerType }),
+      );
+    pointer("pointermove", 20);
+    expect(pop.getAttribute("aria-hidden")).toBe("true");
+    pointer("pointermove", 21);
+    expect(first.classList.contains("on")).toBe(true);
+    expect(pop.getAttribute("aria-hidden")).toBe("false");
+    pointer("pointerleave", 21);
+    expect(pop.getAttribute("aria-hidden")).toBe("true");
+    second.focus();
+    expect(second.classList.contains("on")).toBe(true);
+    pointer("pointerleave", 21);
+    expect(pop.getAttribute("aria-hidden")).toBe("false");
+    second.blur();
+    expect(pop.getAttribute("aria-hidden")).toBe("true");
+    pointer("pointerdown", 20, "touch");
+    pointer("pointerup", 20, "touch");
+    pointer("pointerleave", 20, "touch");
+    expect(first.classList.contains("on")).toBe(true);
+    story.destroy();
+  });
+
+  it("keeps literal markup and entities in project labels", async () => {
+    const project = 'A & "B" <test> &lt;';
+    const projects = [
+      { ...rich.projects[0]!, share: 0.9 },
+      { project, share: 0.1, tokens: 10, sessions: 1, compactions: 0 },
+    ];
+    const { host, story } = await start({ ...rich, projects, projectCount: 2 }, { slide: 10 });
+    const hit = host.querySelector<HTMLElement>('#hits [data-cell="1"]')!;
+    expect(hit.getAttribute("aria-label")).toBe(
+      `${project}, tokens 10 · 10%, chats 1, compactions 0`,
+    );
+    story.destroy();
+  });
+
   it("advances and goes back when tapping the story", async () => {
     const { host, story } = await start(data);
     const storyEl = host.querySelector("#story")!;

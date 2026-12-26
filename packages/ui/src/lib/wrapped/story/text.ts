@@ -10,6 +10,7 @@ import {
   fPct,
   gridRect,
   HARNESS_ICON,
+  listen,
   logo,
   longDate,
   need,
@@ -204,7 +205,7 @@ function popHtml(st: Ctx, d: WrappedDay) {
 }
 
 export function showPop(st: Story, el: HTMLElement, html: string) {
-  const { hitsEl, popEl, RM } = st;
+  const { chartTop, popEl, RM } = st;
   st.popFor?.classList.remove("on");
   st.popFor = el;
   el.classList.add("on");
@@ -218,11 +219,6 @@ export function showPop(st: Story, el: HTMLElement, html: string) {
     ph = popEl.offsetHeight,
     m = 12 * st.U;
   // above the bar while that stays inside the chart; beside it on tall bars, so it never covers the headline
-  const chartTop = Math.min(
-    ...[...hitsEl.querySelectorAll<HTMLElement>(".hit")].map(
-      (c) => Number(c.dataset.top) || Infinity,
-    ),
-  );
   let x = clamp(cx - pw / 2, m, st.W - pw - m),
     y = top - ph - 12 * st.U;
   // a skill dot's pile has open space above it, and the lists beside it would be covered
@@ -262,8 +258,18 @@ export function hidePop(st: Story, el?: HTMLElement) {
   popEl.style.opacity = "0";
 }
 
-// one line per popover row, its cells joined by spaces
 function plainText(st: Story, html: string) {
+  // The heading and popRow cells use esc(). Let the DOM handle literal "<1%" and other entities.
+  if (!/<[^a-z/]|&(?!(?:amp|lt|gt|quot);)/i.test(html))
+    return html
+      .replaceAll(/<div class="prow(?: mix)?">/g, ", ")
+      .replaceAll("</span><span>", " ")
+      .replaceAll(/<[^>]+>/g, "")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&amp;", "&");
+
   const { doc } = st;
   const t = doc.createElement("template");
   t.innerHTML = html;
@@ -310,23 +316,42 @@ function placeBarHit(st: Story, el: HTMLElement, h: BarHit) {
   return popHtml(st, h.day);
 }
 
+function listenHits(st: Story) {
+  const { hitsEl, hitHtml } = st;
+  function show(e: PointerEvent | FocusEvent) {
+    const el = e.target;
+    if (!(el instanceof HTMLElement)) return;
+    if (e.type === "pointermove" && (!st.realMove || st.popFor === el)) return;
+    const html = hitHtml.get(el);
+    if (html !== undefined) showPop(st, el, html);
+  }
+  function hide(e: PointerEvent | FocusEvent) {
+    if (e.target instanceof HTMLElement) hidePop(st, e.target);
+  }
+  listen(st, hitsEl, "pointermove", show, true);
+  // A finger lifting off also leaves. Touch closes the popover by tapping elsewhere.
+  listen(st, hitsEl, "pointerleave", (e) => e.pointerType === "mouse" && hide(e), true);
+  listen(st, hitsEl, "focus", show, true);
+  listen(st, hitsEl, "blur", hide, true);
+  st.hitsBound = true;
+}
+
 function enterHits(st: Story, S: Slide) {
   const { hitsEl, hitHtml } = st;
-  for (const h of S.hits ?? []) {
-    const el = div("hit", hitsEl);
+  st.chartTop = Infinity;
+  if (!S.hits?.length) return;
+  if (!st.hitsBound) listenHits(st);
+  const fragment = st.doc.createDocumentFragment();
+  for (const h of S.hits) {
+    const el = div("hit", fragment);
     const html = h.round ? placeRoundHit(st, el, h) : placeBarHit(st, el, h);
+    st.chartTop = Math.min(st.chartTop, Number(el.dataset.top) || Infinity);
     el.tabIndex = 0;
     el.setAttribute("aria-label", plainText(st, html));
     hitHtml.set(el, html);
     el.setAttribute("aria-describedby", "pop");
-    el.addEventListener("pointermove", () => {
-      if (st.realMove && st.popFor !== el) showPop(st, el, html);
-    });
-    // a finger lifting off also leaves; touch closes the popover by tapping elsewhere
-    el.addEventListener("pointerleave", (e) => e.pointerType === "mouse" && hidePop(st, el));
-    el.addEventListener("focus", () => showPop(st, el, html));
-    el.addEventListener("blur", () => hidePop(st, el));
   }
+  hitsEl.append(fragment);
 }
 
 function exitHits(st: Story) {
@@ -337,13 +362,19 @@ function exitHits(st: Story) {
 
 export function exitText(st: Story, immediate: boolean, delay = 0) {
   exitHits(st);
-  for (const el of st.liveText) {
-    if (immediate) {
-      el.remove();
-      continue;
-    }
-    const from = getComputedStyle(el).clipPath;
-    el.getAnimations().forEach((a) => a.cancel());
+  const old = st.liveText;
+  st.liveText = [];
+  if (immediate) {
+    old.forEach((el) => el.remove());
+    return;
+  }
+  const leaving = old.map((el) => ({
+    el,
+    from: getComputedStyle(el).clipPath,
+    animations: el.getAnimations(),
+  }));
+  for (const { el, from, animations } of leaving) {
+    animations.forEach((a) => a.cancel());
     el.setAttribute("aria-hidden", "true");
     el.classList.add("leaving");
     if (el.dataset.shown !== "1" || !from || from === "none") {
@@ -358,7 +389,6 @@ export function exitText(st: Story, immediate: boolean, delay = 0) {
     });
     a.onfinish = () => el.remove();
   }
-  st.liveText = [];
 }
 
 function countUp(st: Story, el: HTMLElement, it: NumText, count: number, delay: number) {

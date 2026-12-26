@@ -21,6 +21,57 @@ interface SpendRun {
  */
 export const joinSpend = (...lists: readonly (readonly number[])[]): number[] => {
   if (lists.length === 1 && lists[0]!.length === SPEND_FIELDS) return lists[0]!.slice();
+  const flat: number[] = [];
+  let prevSince = 0;
+  let prevFirst = 0;
+  let prevLast = 0;
+  let prevDay = 0;
+  let hasPrev = false;
+  let sorted = true;
+
+  outer: for (let listIndex = 0; listIndex < lists.length; listIndex += 1) {
+    const list = lists[listIndex]!;
+    for (let index = 0; index + SPEND_FIELDS - 1 < list.length; index += SPEND_FIELDS) {
+      const first = list[index]!;
+      const last = list[index + 1]!;
+      const requests = list[index + 2]!;
+      const tokens = list[index + 3]!;
+      const context = list[index + 4]!;
+      const since = list[index + 5]!;
+      if (hasPrev) {
+        if (
+          !(
+            since > prevSince ||
+            (since === prevSince &&
+              (first > prevFirst || (first === prevFirst && last >= prevLast)))
+          )
+        ) {
+          sorted = false;
+          break outer;
+        }
+        const day = Math.floor(first / 86_400);
+        const base = flat.length - SPEND_FIELDS;
+        if (since === prevSince && first - flat[base + 1]! <= RUN_GAP_SECONDS && day === prevDay) {
+          if (last > flat[base + 1]!) flat[base + 1] = last;
+          flat[base + 2]! += requests;
+          flat[base + 3]! += tokens;
+          flat[base + 4]! += context;
+        } else {
+          flat.push(first, last, requests, tokens, context, since);
+          prevDay = day;
+        }
+      } else {
+        flat.push(first, last, requests, tokens, context, since);
+        prevDay = Math.floor(first / 86_400);
+        hasPrev = true;
+      }
+      prevSince = since;
+      prevFirst = first;
+      prevLast = last;
+    }
+  }
+  if (sorted) return flat;
+
   const runs: SpendRun[] = [];
   for (const list of lists)
     for (let index = 0; index + SPEND_FIELDS - 1 < list.length; index += SPEND_FIELDS) {
@@ -49,8 +100,8 @@ export const joinSpend = (...lists: readonly (readonly number[])[]): number[] =>
       previous.context += run.context;
     } else joined.push(run);
   }
-  const flat: number[] = [];
+  const out: number[] = [];
   for (const run of joined)
-    flat.push(run.first, run.last, run.requests, run.tokens, run.context, run.since);
-  return flat;
+    out.push(run.first, run.last, run.requests, run.tokens, run.context, run.since);
+  return out;
 };

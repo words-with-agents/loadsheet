@@ -114,6 +114,20 @@ it("prints the package version for --version and -v", async () => {
   }
 });
 
+it("prints the same help with either spelling and still validates reader options", () => {
+  const help = (...args: string[]) =>
+    spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+  const full = help("--help", "--format=text");
+  expect(full.stdout).toMatch(/^Usage: loadsheet-history /);
+  for (const flag of ["-h", "--help"]) {
+    const result = help(flag);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(full.stdout);
+    expect(result.stderr).toBe("");
+  }
+  expect(help("--help", "--format=invalid").status).toBe(2);
+});
+
 it("reports unknown flags, extra arguments, bad times, and reversed ranges with exit 2", async () => {
   const runRaw = (...args: string[]) =>
     spawnSync(process.execPath, [CLI, ...args], {

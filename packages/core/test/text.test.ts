@@ -98,6 +98,16 @@ const report = (lines: Line[], findings: Finding[], extra: Partial<Report> = {})
 
 const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
+it("measures columns across 150,000 rows, including a wider final machine", () => {
+  const built = report([], []);
+  const row = coverage("desk", "claude-code");
+  built.coverage = Array.from({ length: 150_000 }, () => row);
+  built.coverage.push(coverage("last-machine", "claude-code"));
+  const text = renderText(built);
+  expect(text).toContain("  desk          claude-code");
+  expect(text).toContain("  last-machine  claude-code");
+});
+
 describe("renderText on the fleet example", () => {
   const fleet = example("report.example.json");
   const text = renderText(fleet);

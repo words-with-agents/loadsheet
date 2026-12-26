@@ -14,7 +14,7 @@ export const unparsedFrontmatter = defineRule({
   id: "unparsed-frontmatter",
   needs: [],
   run: ({ sheets, config }) => {
-    const found = new Map<Id, { files: Map<string, FrontmatterFile>; where: Where[] }>();
+    const found = new Map<Id, { files: Map<string, FrontmatterFile>; where: Map<string, Where> }>();
     const ignored = new Set(config.ignore);
     const add = (
       id: Id,
@@ -23,16 +23,15 @@ export const unparsedFrontmatter = defineRule({
       harness: string,
       status: FrontmatterFile["status"],
     ) => {
-      const entry = found.get(id) ?? { files: new Map<string, FrontmatterFile>(), where: [] };
+      const entry = found.get(id) ?? {
+        files: new Map<string, FrontmatterFile>(),
+        where: new Map<string, Where>(),
+      };
       const key = JSON.stringify([machine, harness, path]);
       if (entry.files.get(key)?.status !== "invalid") {
         entry.files.set(key, { ...(machine ? { machine } : {}), harness, path, status });
       }
-      if (
-        machine &&
-        !entry.where.some((where) => where.machine === machine && where.harness === harness)
-      )
-        entry.where.push({ machine, harness });
+      if (machine) entry.where.set(JSON.stringify([machine, harness]), { machine, harness });
       found.set(id, entry);
     };
     for (const sheet of sheets) {
@@ -53,7 +52,7 @@ export const unparsedFrontmatter = defineRule({
         rule: "unparsed-frontmatter",
         level: invalid ? "fix" : "info",
         item,
-        where,
+        where: [...where.values()],
         frontmatterFiles,
         evidence: {
           files: new Set(

@@ -12,6 +12,7 @@ import {
   createSession,
   download,
   draw,
+  drawCurrent,
   png,
   postTo,
   select,
@@ -65,7 +66,7 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
       select(s, t.value);
     } else if (isItem(s, t.dataset.item)) {
       s.state.show[t.dataset.item] = t.checked;
-      paint();
+      drawCurrent(s);
     }
   });
 

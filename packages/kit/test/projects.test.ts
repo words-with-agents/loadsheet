@@ -255,6 +255,25 @@ describe("createProjectResolver", () => {
     expect(listed).toEqual([root]);
   });
 
+  it("counts the spare sibling only for a live worktree that skips itself", () => {
+    const names = ["app-local", "app-empty", ...Array.from({ length: 31 }, (_, i) => `app-${i}`)];
+    const resolve = createProjectResolver({
+      home: "/h",
+      fs: {
+        list: () => names,
+        kind: (path) => (/app-\d+\/\.git$/.test(path) ? "dir" : undefined),
+        read: (path) => {
+          const owner = Number(/app-(\d+)/.exec(path)![1]) % 2 ? "two" : "one";
+          return remotes({ origin: `https://github.com/${owner}/app` });
+        },
+      },
+    });
+    expect(resolve("~/.t3/worktrees/app-deleted")).toBe("~/.t3/worktrees");
+    expect(resolve("~/.t3/worktrees/app-local")).toBe("one/app");
+    expect(resolve("~/.t3/worktrees/app-gone")).toBe("~/.t3/worktrees");
+    expect(resolve("~/.t3/worktrees/app-1")).toBe("two/app");
+  });
+
   it("reads a config larger than 64 KiB", () => {
     expect(resolver()("~/code/big/src")).toBe("acme/big");
   });

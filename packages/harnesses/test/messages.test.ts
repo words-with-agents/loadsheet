@@ -1160,6 +1160,55 @@ describe("a command Claude Code marked meta", () => {
       expect(Object.keys(said!.message!).sort()).toEqual(HARNESS_KEYS);
     }
   });
+
+  it("tracks 3,000 concurrent subagent calls and clears state.calls when answered", () => {
+    const N = 3000;
+    const state = claudeMessages.initial();
+    const context = { place: PLACE, source: claudeMessages.fromPath!(FILES[0]!) };
+    let lineIndex = 0;
+    const send = (record: object) =>
+      claudeMessages.parse(JSON.stringify(record), state, { ...context, lineIndex: lineIndex++ });
+    for (let i = 0; i < N; i++) {
+      send({
+        type: "assistant",
+        uuid: `a-${i}`,
+        sessionId: SESSION,
+        entrypoint: "cli",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        message: {
+          role: "assistant",
+          model: "claude-opus-5-5",
+          content: [{ type: "tool_use", id: `toolu_${i}`, name: "Agent", input: { prompt: "go" } }],
+        },
+      });
+    }
+    expect(state.calls?.size).toBe(N);
+    let results = 0;
+    for (let i = 0; i < N; i++) {
+      const [said] = send({
+        type: "user",
+        uuid: `u-${i}`,
+        sessionId: SESSION,
+        entrypoint: "cli",
+        timestamp: "2026-01-10T10:00:01.000Z",
+        toolUseResult: { agentId: `ag_${i}`, status: "completed" },
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: `toolu_${i}`, content: `ok ${i}` }],
+        },
+      });
+      if (
+        said?.message?.by === "agent" &&
+        said.message.kind === "result" &&
+        said.message.call === threadHash(`toolu_${i}`) &&
+        said.message.agent === threadHash(`ag_${i}`)
+      ) {
+        results += 1;
+      }
+    }
+    expect(results).toBe(N);
+    expect(state.calls).toBeUndefined();
+  });
 });
 
 describe("@loadsheet/harnesses/messages", () => {

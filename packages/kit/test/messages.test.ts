@@ -456,6 +456,35 @@ describe("readMessages", () => {
     expect(seenWindows[0]).toEqual({ since: t0, until: t0 + 10, child: false });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "reports the first stat failure in listing order",
+    async () => {
+      await NodeFSP.symlink("missing", file("a.jsonl"));
+      await NodeFSP.symlink("b.jsonl", file("b.jsonl"));
+      await NodeFSP.symlink("c.jsonl", file("c.jsonl"));
+      await expect(walk({ since: t0 })).rejects.toThrow(
+        `readMessages: cannot read ${file("b.jsonl")}`,
+      );
+    },
+  );
+
+  it("filters in directory order and reads overlapping roots once in path order", async () => {
+    await NodeFSP.writeFile(file("subagents/child.jsonl"), row({ n: 1 }));
+    await NodeFSP.writeFile(file("subagents.jsonl"), row({ n: 2 }));
+    const filtered: string[] = [];
+    const { found, summary } = await drain({
+      since: t0,
+      format: { ...format(), roots: () => [sessions, file("subagents")] },
+      filter: (_, path) => {
+        filtered.push(NodePath.basename(path));
+        return true;
+      },
+    });
+    expect(filtered).toEqual(["child.jsonl", "subagents.jsonl"]);
+    expect(texts(found)).toEqual(["text 2", "text 1"]);
+    expect(summary.files).toBe(2);
+  });
+
   it("skips files excluded by filter before opening them and omits them from summary", async () => {
     await NodeFSP.writeFile(file(), `${row({ n: 1 })}\n`);
     await NodeFSP.writeFile(file("subagents/agent-1.jsonl"), `${row({ n: 2, thread: "two" })}\n`);
@@ -593,36 +622,39 @@ describe("@loadsheet/kit/messages", () => {
   });
 });
 
-it.each(["success", "shrink", "error"])("wipes the seek buffer after %s", async (mode) => {
-  const lines = Array.from({ length: 300 }, (_, i) => row({ n: (i - 299) * 60_000, pad: 4000 }));
-  NodeFS.writeFileSync(file(), lines.join("\n"));
-  const reader = format();
-  let buffer: Uint8Array | undefined;
-  let enteredTail = false;
-  const result = await drain({
-    since: t0 - 10 * 60_000,
-    until: t0 + 1,
-    format: {
-      ...reader,
-      seek: {
-        prepare: () => "ready",
-        timestamp(bytes) {
-          buffer ??= new Uint8Array(bytes.buffer);
-          if (mode === "error") throw new Error("failed probe");
-          const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
-          return { at: line.at };
+it.each(["success", "shrink", "error", "fallback"])(
+  "wipes the seek buffer after %s",
+  async (mode) => {
+    const lines = Array.from({ length: 300 }, (_, i) => row({ n: (i - 299) * 60_000, pad: 4000 }));
+    NodeFS.writeFileSync(file(), lines.join("\n"));
+    const reader = format();
+    let buffer: Uint8Array | undefined;
+    let enteredTail = false;
+    const result = await drain({
+      since: t0 - 10 * 60_000,
+      until: t0 + 1,
+      format: {
+        ...reader,
+        seek: {
+          prepare: () => (mode === "fallback" ? "scan" : "ready"),
+          timestamp(bytes) {
+            buffer ??= new Uint8Array(bytes.buffer);
+            if (mode === "error") throw new Error("failed probe");
+            const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
+            return { at: line.at };
+          },
+        },
+        parse(line, state, context) {
+          if (context.tail && !enteredTail) {
+            enteredTail = true;
+            if (mode === "shrink") NodeFS.truncateSync(file(), 0);
+          }
+          return reader.parse(line, state, context);
         },
       },
-      parse(line, state, context) {
-        if (context.tail && !enteredTail) {
-          enteredTail = true;
-          if (mode === "shrink") NodeFS.truncateSync(file(), 0);
-        }
-        return reader.parse(line, state, context);
-      },
-    },
-  });
-  expect(enteredTail).toBe(mode !== "error");
-  expect(buffer?.every((byte) => byte === 0)).toBe(true);
-  expect(texts(result.found)).toHaveLength(mode === "shrink" ? 0 : 11);
-});
+    });
+    expect(enteredTail).toBe(mode === "shrink" || mode === "success");
+    expect(buffer?.every((byte) => byte === 0)).toBe(true);
+    expect(texts(result.found)).toHaveLength(mode === "shrink" ? 0 : 11);
+  },
+);

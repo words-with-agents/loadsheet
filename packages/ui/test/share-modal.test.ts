@@ -90,8 +90,12 @@ function setup(data: ShareInput = input, copy: typeof COPY.share = COPY.share, t
     }
     return el;
   };
+  const paints: string[] = [];
   const canvas = {
-    getContext: () => context,
+    getContext(this: { dataset?: { thumb: string } }) {
+      paints.push(this.dataset?.thumb ?? "main");
+      return context;
+    },
     toBlob: (callback: BlobCallback) => blobs.push(callback),
   };
   const listeners: Record<string, (e: unknown) => void> = {};
@@ -116,7 +120,7 @@ function setup(data: ShareInput = input, copy: typeof COPY.share = COPY.share, t
     replaceChildren: noop,
   };
   const modal = mountShareModal(root as unknown as HTMLElement, data, copy);
-  return { modal, root, ops, blobs, stub, listeners, events, tabStops };
+  return { modal, root, ops, paints, blobs, stub, listeners, events, tabStops };
 }
 
 // FNV-1a over the text: enough to tell two renders apart, and runs where node:crypto doesn't
@@ -218,10 +222,8 @@ describe("the share dialog's drawing", () => {
     `);
   });
 
-  it("paints each card's thumbnail before the card", async () => {
+  it("paints every thumbnail on the first selection before opening", () => {
     const { modal, ops } = setup(input, COPY.share, true);
-    await modal.ready;
-    ops.length = 0;
     modal.select("setup");
     expect(ops.filter((o) => o.startsWith("setTransform("))).toEqual([
       "setTransform(0.6,0,0,0.6,0,0)",
@@ -230,6 +232,22 @@ describe("the share dialog's drawing", () => {
       "setTransform(2,0,0,2,0,0)",
     ]);
     expect(digest(ops)).toMatchInlineSnapshot(`"f571d59c"`);
+    modal.destroy();
+  });
+
+  it("only repaints the selected thumbnail when its items change", async () => {
+    const { modal, paints, listeners } = setup(input, COPY.share, true);
+    await modal.ready;
+    const all = ["overview", "setup", "rhythm", "main"];
+    expect(paints).toEqual([...all, ...all]);
+    paints.length = 0;
+    const radio = Object.assign(new FakeInput(), { name: "lss-tpl", value: "setup" });
+    listeners.change!({ target: radio });
+    expect(paints).toEqual(["main"]);
+    paints.length = 0;
+    const toggle = Object.assign(new FakeInput(), { dataset: { item: "back" }, checked: false });
+    listeners.change!({ target: toggle });
+    expect(paints).toEqual(["setup", "main"]);
     modal.destroy();
   });
 

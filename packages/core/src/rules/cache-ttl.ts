@@ -46,7 +46,9 @@ export const cacheTtl = defineRule({
             cacheRewrite,
             days: recent.length,
           };
-          byVia.set(cache.via, [...(byVia.get(cache.via) ?? []), hit]);
+          const hits = byVia.get(cache.via);
+          if (hits) hits.push(hit);
+          else byVia.set(cache.via, [hit]);
         }
       }
     }

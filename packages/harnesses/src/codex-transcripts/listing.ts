@@ -5,8 +5,58 @@ import type { CodexState } from "../codex-transcripts.ts";
 /** The user instruction file's item name: Codex loads `AGENTS.md` (or `AGENTS.override.md`) from its home. */
 export const CODEX_INSTRUCTIONS = "~/.codex/AGENTS.md";
 
-const LOCATOR_KINDS = "file|executor package|cloud package|custom resource";
-const SKILL_LINE = new RegExp(`^- (.+?): (?:(.*) )?\\((?:${LOCATOR_KINDS}): (.+)\\)$`, "u");
+const LOCATOR_PREFIXES = [
+  "(file: ",
+  "(executor package: ",
+  "(cloud package: ",
+  "(custom resource: ",
+] as const;
+const SPACED_LOCATOR_PREFIXES = LOCATOR_PREFIXES.map((prefix) => ` ${prefix}`);
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
+
+/** Parses `- <name>: [description ] (<kind>: <locator>)` in linear time without backtracking. */
+const parseSkillLine = (
+  line: string,
+): { name: string; bare: boolean; locator: string } | undefined => {
+  if (!line.startsWith("- ") || !line.endsWith(")") || LINE_BREAK.test(line)) return undefined;
+  const colon = line.indexOf(": ", 3);
+  if (colon === -1) return undefined;
+  const afterColon = colon + 2;
+  const end = line.length - 1;
+  if (afterColon >= end) return undefined;
+
+  let bestPos = -1;
+  let bestLen = 0;
+  for (let i = 0; i < SPACED_LOCATOR_PREFIXES.length; i += 1) {
+    const prefix = SPACED_LOCATOR_PREFIXES[i]!;
+    const maxPos = end - 1 - prefix.length;
+    if (maxPos < afterColon) continue;
+    const pos = line.lastIndexOf(prefix, maxPos);
+    if (pos >= afterColon && pos > bestPos) {
+      bestPos = pos;
+      bestLen = prefix.length;
+    }
+  }
+  if (bestPos !== -1) {
+    return {
+      name: line.slice(2, colon),
+      bare: bestPos === afterColon,
+      locator: line.slice(bestPos + bestLen, end),
+    };
+  }
+
+  for (let i = 0; i < LOCATOR_PREFIXES.length; i += 1) {
+    const prefix = LOCATOR_PREFIXES[i]!;
+    if (afterColon + prefix.length < end && line.startsWith(prefix, afterColon)) {
+      return {
+        name: line.slice(2, colon),
+        bare: true,
+        locator: line.slice(afterColon + prefix.length, end),
+      };
+    }
+  }
+  return undefined;
+};
 const ROOT_LINE = /^- `(r\d+)` = `(.+)`$/u;
 // A match starts only where a path can: tried from inside a long word, the scan would run to the
 // word's end from each of its characters.
@@ -306,17 +356,16 @@ export const readSkillListing = (
   // A name in two roots (a repo's and the user's) is listed twice: one Fact carries both lines.
   const chars = new Map<string, { chars: number; bare: boolean }>();
   for (const line of lines) {
-    const match = SKILL_LINE.exec(line);
+    const parsed = parseSkillLine(line);
     // Codex writes a skill's name and description on one line, so a line whose name is not a
     // skill's name is other text, such as a description's second line holding a path.
-    if (!match || !SKILL_NAME.test(match[1]!)) continue;
-    const name = match[1]!;
+    if (!parsed || !SKILL_NAME.test(parsed.name)) continue;
+    const { name, bare, locator } = parsed;
     const known = chars.get(name);
     chars.set(name, {
       chars: (known?.chars ?? 0) + line.length + 1,
-      bare: (known?.bare ?? true) && !match[2],
+      bare: (known?.bare ?? true) && bare,
     });
-    const locator = match[3]!;
     const slash = locator.indexOf("/");
     const alias = slash === -1 ? undefined : roots.get(locator.slice(0, slash));
     let root: string;
@@ -343,28 +392,63 @@ export interface ListedInput {
   bare: boolean;
 }
 
+interface SkillIndex {
+  length: number;
+  byRoot: Map<string, Map<string, string>>;
+  /** Unique skill name for a `<rel>` hash, or `null` when more than one skill shares it. */
+  byRel: Map<string, string | null>;
+}
+
+const skillIndexes = new WeakMap<CodexState["listed"], SkillIndex>();
+
+const skillIndexOf = (listed: CodexState["listed"]): SkillIndex => {
+  let index = skillIndexes.get(listed);
+  if (index === undefined || index.length > listed.length) {
+    index = { length: 0, byRoot: new Map(), byRel: new Map() };
+    skillIndexes.set(listed, index);
+  }
+  for (; index.length < listed.length; index.length += 1) {
+    const entry = listed[index.length]!;
+    const [name, root] = entry;
+    const rel = entry[2] ?? rootHash(`${baseOf(name)}/SKILL.md`);
+    let byRel = index.byRoot.get(root);
+    if (byRel === undefined) index.byRoot.set(root, (byRel = new Map()));
+    if (!byRel.has(rel)) byRel.set(rel, name);
+    const existing = index.byRel.get(rel);
+    if (existing === undefined) index.byRel.set(rel, name);
+    else if (existing !== null && existing !== name) index.byRel.set(rel, null);
+  }
+  return index;
+};
+
 /**
  * The listed skill a `SKILL.md` path names, by its root's hash. A path that is not absolute (relative,
  * `~` or `$VAR`) may also name one by a unique `<rel>` suffix.
  */
 export const skillAt = (path: string, state: CodexState): string | undefined => {
-  const relOf = (entry: CodexState["listed"][number]) =>
-    entry[2] ?? rootHash(`${baseOf(entry[0])}/SKILL.md`);
-  for (let index = path.indexOf("/", 1); index !== -1; index = path.indexOf("/", index + 1)) {
-    const hash = rootHash(path.slice(0, index));
-    const rest = rootHash(path.slice(index + 1));
-    const found = state.listed.find((entry) => entry[1] === hash && relOf(entry) === rest);
-    if (found) return found[0];
+  if (state.listed.length === 0) return undefined;
+  const index = skillIndexOf(state.listed);
+  for (let at = path.indexOf("/", 1); at !== -1; at = path.indexOf("/", at + 1)) {
+    const byRel = index.byRoot.get(rootHash(path.slice(0, at)));
+    if (byRel === undefined) continue;
+    const found = byRel.get(rootHash(path.slice(at + 1)));
+    if (found !== undefined) return found;
   }
   if (path.startsWith("/")) return undefined;
-  const suffixes = new Set([rootHash(path)]);
-  for (let index = path.indexOf("/"); index !== -1; index = path.indexOf("/", index + 1)) {
-    suffixes.add(rootHash(path.slice(index + 1)));
+  let match: string | undefined;
+  const checkRel = (rel: string): boolean => {
+    const name = index.byRel.get(rel);
+    if (name === undefined) return true;
+    if (name === null) return false;
+    if (match !== undefined && match !== name) return false;
+    match = name;
+    return true;
+  };
+  if (!checkRel(rootHash(path))) return undefined;
+  for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) {
+    if (!checkRel(rootHash(path.slice(at + 1)))) return undefined;
   }
-  const candidates = new Set(
-    state.listed.filter((entry) => suffixes.has(relOf(entry))).map((entry) => entry[0]),
-  );
-  return candidates.size === 1 ? [...candidates][0] : undefined;
+  return match;
 };
 
 /** The listed MCP server a `mcp__…` token names: the longest listed name it starts with. */
