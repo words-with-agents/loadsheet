@@ -166,35 +166,44 @@ const PI_HEAD_BYTES = 512;
 interface PiHead {
   type?: string;
   at?: number;
+  hasId?: boolean;
   role?: string;
+  contentArray?: boolean;
 }
 
-const readPiRole = (bytes: Uint8Array, open: number): string | undefined => {
+const readPiMessage = (bytes: Uint8Array, open: number, head: PiHead): void => {
   let at = open;
   for (;;) {
     at = skipSpace(bytes, at + 1);
     const keyEnd = plainEnd(bytes, at);
-    if (keyEnd === -1) return undefined;
+    if (keyEnd === -1) return;
     const key = at;
     at = skipSpace(bytes, keyEnd + 1);
-    if (bytes[at] !== COLON) return undefined;
+    if (bytes[at] !== COLON) return;
     at = skipSpace(bytes, at + 1);
     const first = bytes[at];
-    if (first === OPEN || first === BRACKET || at >= bytes.length) return undefined;
+    if (first === BRACKET) {
+      if (isToken(bytes, key, keyEnd, "content")) head.contentArray = true;
+      return;
+    }
+    if (first === OPEN || at >= bytes.length) return;
     if (first === QUOTE) {
       const close = plainEnd(bytes, at);
       if (isToken(bytes, key, keyEnd, "role")) {
-        return close === -1 ? undefined : tokenIn(bytes, at, close, PI_ROLES);
+        head.role = close === -1 ? undefined : tokenIn(bytes, at, close, PI_ROLES);
+        if (head.role !== "assistant" || head.contentArray) return;
+        at = close + 1;
+      } else {
+        const end = close === -1 ? stringEnd(bytes, at) : close;
+        if (end === -1) return;
+        at = end + 1;
       }
-      const end = close === -1 ? stringEnd(bytes, at) : close;
-      if (end === -1) return undefined;
-      at = end + 1;
     } else {
       at = scalarEnd(bytes, at);
-      if (at === bytes.length) return undefined;
+      if (at === bytes.length) return;
     }
     at = skipSpace(bytes, at);
-    if (bytes[at] !== COMMA) return undefined;
+    if (bytes[at] !== COMMA) return;
   }
 };
 
@@ -212,10 +221,7 @@ const readPiHead = (bytes: Uint8Array): PiHead => {
     at = skipSpace(bytes, at + 1);
     const first = bytes[at];
     if (first === OPEN) {
-      if (isToken(bytes, key, keyEnd, "message")) {
-        const role = readPiRole(bytes, at);
-        if (role !== undefined) head.role = role;
-      }
+      if (isToken(bytes, key, keyEnd, "message")) readPiMessage(bytes, at, head);
       return head;
     }
     if (first === BRACKET || at >= bytes.length) return head;
@@ -226,6 +232,16 @@ const readPiHead = (bytes: Uint8Array): PiHead => {
           head.type = tokenIn(bytes, at, close, PI_TYPES);
           at = close + 1;
         } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "id")) {
+        if (close !== -1) {
+          head.hasId = close > at + 1;
+          at = close + 1;
+        } else {
+          head.hasId = false;
           const end = stringEnd(bytes, at);
           if (end === -1) return head;
           at = end + 1;
@@ -249,7 +265,9 @@ const readPiHead = (bytes: Uint8Array): PiHead => {
       const start = at;
       at = scalarEnd(bytes, at);
       if (at === bytes.length) return head;
-      if (isToken(bytes, key, keyEnd, "timestamp")) {
+      if (isToken(bytes, key, keyEnd, "id")) {
+        head.hasId = false;
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
         const parsed = parsePlainIntBytes(bytes, start, at);
         if (parsed !== undefined) head.at = parsed;
       }
@@ -274,6 +292,16 @@ const skipPiLine = (line: LineBytes, state: PiMessagesState, window: MessageWind
   if (head.at < window.since || head.at >= window.until) return true;
   if (piCopied(head.at, state.since)) {
     return type !== "message" || (head.role !== undefined && head.role !== "user");
+  }
+  if (
+    type === "message" &&
+    head.role === "assistant" &&
+    head.hasId === true &&
+    head.contentArray === true &&
+    !line.includes('"text"') &&
+    !line.includes("\\u")
+  ) {
+    return true;
   }
   return false;
 };

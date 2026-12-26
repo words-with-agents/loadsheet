@@ -18,7 +18,8 @@ export const parseJson = (text: string): unknown => {
 const isJsonWhitespace = (code: number): boolean =>
   code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
 
-const looksLikeJsonObject = (text: string): boolean => {
+/** Whether the text could hold a JSON object: starts with `{` and ends with `}` around whitespace. */
+export const looksLikeJsonObject = (text: string): boolean => {
   let start = 0;
   let end = text.length;
   while (start < end && isJsonWhitespace(text.charCodeAt(start))) start += 1;

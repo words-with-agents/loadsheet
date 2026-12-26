@@ -1,5 +1,5 @@
 import { knownServer, mcpServer } from "../claude-code-transcripts/records.ts";
-import { jsonRecord, recordOf, stringOf } from "../json.ts";
+import { jsonRecord, looksLikeJsonObject, recordOf, stringOf } from "../json.ts";
 import type { Status, Step } from "../workflows.ts";
 
 const DROP_SERVER = /(?:^|-)drop$/u;
@@ -21,7 +21,9 @@ const hasErrorKey = (text: string): boolean =>
   text.includes('"isError"') || text.includes('"is_error"');
 
 const maybeFailed = (value: unknown): boolean =>
-  typeof value === "string" ? hasErrorKey(value) && failed(jsonRecord(value)) : failed(value);
+  typeof value === "string"
+    ? looksLikeJsonObject(value) && hasErrorKey(value) && failed(jsonRecord(value))
+    : failed(value);
 
 const toolResultFailed = (
   toolUseResult: unknown,
@@ -30,12 +32,14 @@ const toolResultFailed = (
 ): boolean => {
   if (hasSoleResult) {
     if (typeof toolUseResult === "string") {
-      if (hasErrorKey(toolUseResult)) {
-        const parsed = jsonRecord(toolUseResult);
-        if (parsed !== undefined) return failed(parsed);
-      } else {
-        if (!maybeFailed(content)) return false;
-        return jsonRecord(toolUseResult) === undefined;
+      if (looksLikeJsonObject(toolUseResult)) {
+        if (hasErrorKey(toolUseResult)) {
+          const parsed = jsonRecord(toolUseResult);
+          if (parsed !== undefined) return failed(parsed);
+        } else {
+          if (!maybeFailed(content)) return false;
+          return jsonRecord(toolUseResult) === undefined;
+        }
       }
     } else {
       const record = recordOf(toolUseResult);

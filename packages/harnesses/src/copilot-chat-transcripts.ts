@@ -41,6 +41,7 @@ import {
   turnFact,
   turnStart,
 } from "./store-facts.ts";
+import { BACKSLASH, QUOTE, stringEnd } from "./transcript-usage.ts";
 
 /** What the reader keeps of one request: numbers and hashes. */
 interface ChatRequest {
@@ -305,10 +306,27 @@ const parts = (state: CopilotChatState, request: ChatRequest, value: unknown): F
   return facts;
 };
 
+// A request-list rewrite repeats earlier request ids. Keep the hash cache out of saved state.
+const requestIdsByState = new WeakMap<CopilotChatState, Map<string, string>>();
+
+const requestIdOf = (state: CopilotChatState, raw: string): string => {
+  let cache = requestIdsByState.get(state);
+  if (cache === undefined) {
+    cache = new Map();
+    requestIdsByState.set(state, cache);
+  }
+  let hashed = cache.get(raw);
+  if (hashed === undefined) {
+    hashed = threadHash(raw);
+    cache.set(raw, hashed);
+  }
+  return hashed;
+};
+
 /** A whole request at `index`: new ones start a turn, known ones add only what grew. */
 const whole = (state: CopilotChatState, index: number, value: unknown): Fact[] => {
   if (!isRecord(value) || typeof value.requestId !== "string" || !value.requestId) return [];
-  const id = threadHash(value.requestId);
+  const id = requestIdOf(state, value.requestId);
   state.ids[index] = id;
   const facts: Fact[] = [];
   let request = state.requests[id];
@@ -394,6 +412,32 @@ const requestAt = (state: CopilotChatState, index: number) => {
 
 const needsUtf8 = (value: unknown) => typeof value === "string" && /[^\x20-\x7e]/u.test(value);
 
+const MAX_ESCAPED_TOKEN = 150;
+const LETTER_U = 0x75;
+
+/**
+ * True when any `\u` escape sits inside a JSON string of at most `MAX_ESCAPED_TOKEN` bytes.
+ * `"toolInvocationSerialized"` is 24 chars (at most 144 bytes if every char is `\uXXXX`), so a
+ * `\u` inside a longer markdown or code string body cannot spell it.
+ */
+const hasShortUnicodeToken = (bytes: Uint8Array): boolean => {
+  let at = 0;
+  for (;;) {
+    const open = bytes.indexOf(QUOTE, at);
+    if (open === -1) return false;
+    const close = stringEnd(bytes, open);
+    if (close === -1) return false;
+    if (close - open - 1 <= MAX_ESCAPED_TOKEN) {
+      for (let i = open + 1; i < close - 1; i += 1) {
+        if (bytes[i] !== BACKSLASH) continue;
+        if (bytes[i + 1] === LETTER_U) return true;
+        i += 1;
+      }
+    }
+    at = close + 1;
+  }
+};
+
 const FIELDS = new Set([
   "modelId",
   "result",
@@ -426,7 +470,10 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
     if (!field) return false;
     if (field[2] === ",") return true;
     if (field[1] === "response")
-      return !line.includes('"toolInvocationSerialized"') && !line.includes("\\u");
+      return (
+        !line.includes('"toolInvocationSerialized"') &&
+        (!line.includes("\\u") || !hasShortUnicodeToken(line.bytes))
+      );
     return op[1] !== "1" || !FIELDS.has(field[1]!);
   },
   quick(line, state) {
