@@ -78,6 +78,7 @@ describe("site performance configuration", () => {
       new URL("../app/layouts/default.vue", import.meta.url),
       "utf8",
     );
+    expect(defaultLayout).toMatch(/^body\s*\{\s*margin:\s*0;/m);
     expect(defaultLayout).not.toMatch(/from\s+["']@loadsheet\/ui["']/);
     const packPage = readFileSync(
       new URL("../app/pages/pack/[...slug].vue", import.meta.url),

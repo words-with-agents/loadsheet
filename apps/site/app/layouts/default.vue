@@ -12,6 +12,10 @@ import Overlays from "@loadsheet/ui/components/Overlays.vue";
 </template>
 
 <style>
+body {
+  margin: 0;
+}
+
 .ls-page {
   min-height: 100dvh;
 }
