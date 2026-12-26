@@ -383,7 +383,7 @@ class LineSplitter<State, Entry> {
   ) {
     this.#format = format;
     // The cache holds the state this format wrote at the position.
-    this.#state = structuredClone(from === undefined ? format.initial() : (from.state as State));
+    this.#state = from === undefined ? format.initial() : structuredClone(from.state as State);
     this.#gate = gateOf(format);
     this.#maxLineBytes = maxLineBytes;
     this.#wipe = wipe;
