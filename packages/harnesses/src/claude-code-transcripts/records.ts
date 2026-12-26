@@ -145,11 +145,27 @@ export const mcpToolLabel = (name: string, server: string): string | undefined =
   return `mcp:${server}/${suffix}`;
 };
 
+const parentPath = (child: string): string | undefined => {
+  let end: number;
+  if (child.endsWith(".jsonl")) end = child.length - 6;
+  else if (child.endsWith(".jsonl.zst")) end = child.length - 10;
+  else return undefined;
+  if (end < 18) return undefined;
+  let sep = child.lastIndexOf("/", end - 1);
+  if (sep === -1 || child.indexOf("\\", sep + 1) !== -1) {
+    sep = Math.max(sep, child.lastIndexOf("\\", end - 1));
+  }
+  if (sep < 10 || sep + 7 >= end || !child.startsWith("agent-", sep + 1)) return undefined;
+  const subStart = sep - 9;
+  const before = child.charCodeAt(subStart - 1);
+  if ((before !== 47 && before !== 92) || !child.startsWith("subagents", subStart)) {
+    return undefined;
+  }
+  return `${child.slice(0, subStart - 1)}.jsonl`;
+};
+
 export const parent: TranscriptParent = {
-  path: (child) => {
-    const match = /^(.*)[/\\]subagents[/\\]agent-[^/\\]+\.jsonl(?:\.zst)?$/u.exec(child);
-    return match ? `${match[1]}.jsonl` : undefined;
-  },
+  path: parentPath,
   markers: ['"mcp_instructions_delta"', '"deferred_tools_delta"'],
   collect(line, names) {
     // A line cut off mid-write lists nothing.

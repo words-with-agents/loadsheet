@@ -319,6 +319,8 @@ const runScan = async (
   opts: {
     cache?: string | false;
     days?: number;
+    usageDays?: number;
+    transcriptDays?: number;
     queries?: QueryMode;
     drivers?: SessionDriver[];
     onTallies?: (parts: readonly { harness: string; tally: Tally }[]) => void;
@@ -328,6 +330,8 @@ const runScan = async (
   return scanMachine({
     harnesses: [harness as Harness],
     days: opts.days ?? 30,
+    ...(opts.usageDays !== undefined ? { usageDays: opts.usageDays } : {}),
+    ...(opts.transcriptDays !== undefined ? { transcriptDays: opts.transcriptDays } : {}),
     tool: "loadsheet@0.0.0-test",
     machine: "test-machine",
     now: NOW,
@@ -658,6 +662,188 @@ describe("two-tier scan rollup", () => {
       expect(parseCount).toBe(0); // Fell back cleanly to .cache without re-parsing transcripts!
       expect(recovered).toEqual(await runScan({ cache: false, queries: "rules" }));
     }
+  });
+
+  it("skips decoding cached.position.state when rebuilding a rollup without threadFallback", async () => {
+    await populateSessions();
+    const expected = await runScan({ queries: "rules" });
+
+    // Replace one unchanged entry's encoded state in .cache with a malformed array [0] and reseal it.
+    // A harness without threadFallback must never evaluate cached.position.state while building a rollup.
+    const cacheFile = NodePath.join(cacheDir, "fake-rollup.cache");
+    const rPath = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const rawLines = (await NodeFSP.readFile(cacheFile, "utf8")).split("\n").slice(0, -1);
+    const header = JSON.parse(rawLines[0]!.split("\t")[1]!) as { generation: string };
+    const { crc32 } = await import("node:zlib");
+    const seed = crc32(header.generation);
+    const fIdx = rawLines.findIndex((l) => l.startsWith("F\t"));
+    const fields = rawLines[fIdx]!.split("\t");
+    fields[3] = "[0]";
+    const body = fields.slice(0, -1).join("\t");
+    rawLines[fIdx] = `${body}\t${crc32(body, seed).toString(16).padStart(8, "0")}`;
+    await NodeFSP.writeFile(cacheFile, `${rawLines.join("\n")}\n`);
+    await NodeFSP.rm(rPath, { force: true });
+
+    parseCount = 0;
+    const rebuilt = await runScan({ queries: "rules" });
+    expect(parseCount).toBe(0);
+    expect(rebuilt).toEqual(expected);
+  });
+
+  it("hits Tier 2 read-only for bounded usage --days N without opening .cache or overwriting .rollup", async () => {
+    await populateSessions();
+    // Add a today-dated recent session so narrower usageDays (e.g. 1 vs 7 vs 30) filters distinctly.
+    const todayAt = Math.floor(NOW.getTime() / 1000) - 600;
+    const todayDay = NOW.toISOString().slice(0, 10);
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/secret-today-sid.jsonl"),
+      jsonl([
+        { t: "session", day: todayDay, id: threadHash("secret-today-sid"), at: todayAt },
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-sid"),
+          at: todayAt,
+          since: todayAt,
+          input: 777,
+        },
+        { t: "title", id: threadHash("secret-today-sid"), text: "Today session" },
+      ]),
+      NOW,
+    );
+
+    // Build full .rollup first.
+    await runScan({ queries: "rules" });
+    const cacheFile = NodePath.join(cacheDir, "fake-rollup.cache");
+    const rPath = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const rollupBefore = await NodeFSP.readFile(rPath);
+
+    // Make .cache unreadable to prove bounded usageDays hits Tier 2 without ever opening .cache.
+    await NodeFSP.chmod(cacheFile, 0o000);
+    try {
+      for (const usageDays of [30, 7, 1]) {
+        const expected = await runScan({ cache: false, days: 30, usageDays, queries: "rules" });
+        parseCount = 0;
+        const hit = await runScan({ days: 30, usageDays, queries: "rules" });
+        expect(parseCount).toBe(0);
+        expect(hit).toEqual(expected);
+      }
+      // .rollup must never be modified or overwritten on !whole runs.
+      expect(await NodeFSP.readFile(rPath)).toEqual(rollupBefore);
+    } finally {
+      await NodeFSP.chmod(cacheFile, 0o600);
+    }
+
+    // Wider usageDays (includes old files outside Tier 2): manifest mismatch falls back cleanly to .cache.
+    const expectedWide = await runScan({ cache: false, days: 30, usageDays: 90, queries: "rules" });
+    parseCount = 0;
+    const wide = await runScan({ days: 30, usageDays: 90, queries: "rules" });
+    expect(parseCount).toBe(0);
+    expect(wide).toEqual(expectedWide);
+    expect(await NodeFSP.readFile(rPath)).toEqual(rollupBefore);
+
+    // Changed recent file: manifest mismatch falls back cleanly to .cache and parses only the new line.
+    const recentPath = NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl");
+    const recentAt = Math.floor(RECENT_DATE.getTime() / 1000) + 180;
+    await NodeFSP.appendFile(
+      recentPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: RECENT_DAY,
+          id: threadHash("secret-recent-sid-001"),
+          at: recentAt,
+          since: recentAt,
+          input: 888,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(recentPath, RECENT_DATE, RECENT_DATE);
+
+    const expectedMutated = await runScan({
+      cache: false,
+      days: 30,
+      usageDays: 30,
+      queries: "rules",
+    });
+    parseCount = 0;
+    const mutated = await runScan({ days: 30, usageDays: 30, queries: "rules" });
+    expect(parseCount).toBe(1);
+    expect(mutated).toEqual(expectedMutated);
+    expect(await NodeFSP.readFile(rPath)).toEqual(rollupBefore);
+  });
+
+  it("falls back cleanly from Tier 2 when a recent parent has an old subagent or straddling activity", async () => {
+    await populateSessions();
+    const recentAt = Math.floor(RECENT_DATE.getTime() / 1000);
+    const oldAt = Math.floor(OLD_DATE.getTime() / 1000);
+    // Recent parent + OLD subagent: full scan includes the old subagent in Tier 2,
+    // while bounded usageDays: 30 lists only the recent parent -> manifest mismatch -> .cache fallback.
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/parent-old-sub.jsonl"),
+      jsonl([{ t: "session", day: RECENT_DAY, id: threadHash("parent-old-sub"), at: recentAt }]),
+      RECENT_DATE,
+    );
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/parent-old-sub/subagents/agent-old.jsonl"),
+      jsonl([
+        {
+          t: "tokens",
+          day: OLD_DAY,
+          id: threadHash("parent-old-sub"),
+          agent: threadHash("old-sub"),
+          at: oldAt,
+          since: -1,
+          input: 123,
+        },
+      ]),
+      OLD_DATE,
+    );
+    await runScan({ queries: "rules" });
+
+    const expected = await runScan({ cache: false, days: 30, usageDays: 30, queries: "rules" });
+    parseCount = 0;
+    const actual = await runScan({ days: 30, usageDays: 30, queries: "rules" });
+    expect(parseCount).toBe(0);
+    expect(actual).toEqual(expected);
+
+    // Cross-midnight multi-file activity for usageDays: 1 falls back cleanly to .cache for exact parity.
+    const midnight = Date.UTC(2026, 11, 26, 0, 0, 0) / 1000;
+    const sharedId = threadHash("midnight-span");
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/span-a.jsonl"),
+      jsonl([
+        {
+          t: "tokens",
+          day: "2026-12-25",
+          id: sharedId,
+          at: midnight - 120,
+          since: midnight - 120,
+          input: 10,
+        },
+      ]),
+      NOW,
+    );
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/span-b.jsonl"),
+      jsonl([
+        {
+          t: "tokens",
+          day: "2026-12-26",
+          id: sharedId,
+          at: midnight + 120,
+          since: midnight + 120,
+          input: 20,
+        },
+      ]),
+      NOW,
+    );
+    await runScan({ queries: "rules" });
+    const expectedSpan = await runScan({ cache: false, days: 30, usageDays: 1, queries: "rules" });
+    parseCount = 0;
+    const actualSpan = await runScan({ days: 30, usageDays: 1, queries: "rules" });
+    expect(parseCount).toBe(0);
+    expect(actualSpan).toEqual(expectedSpan);
   });
 });
 

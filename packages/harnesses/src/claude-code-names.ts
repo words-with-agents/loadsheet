@@ -10,6 +10,9 @@ export const claudeConfigDir = (place: Place): string => agentLocations(HARNESS,
 
 export const claudeRoots = (place: Place): string[] => [`${claudeConfigDir(place)}/projects`];
 
+const JSONL = ".jsonl";
+const SUBAGENTS = "/subagents/";
+
 /**
  * A transcript's id under the roots, for the stores that keep copies of it: a main session's file
  * is `projects/<folder>/<session id>.jsonl`, named by its session id, and a subagent's is any file
@@ -17,11 +20,15 @@ export const claudeRoots = (place: Place): string[] => [`${claudeConfigDir(place
  * usage cache keeps each file apart.
  */
 export const claudeSessionId = (path: string): string | undefined => {
-  const subagent = /(?:^|\/)([^/]+\/subagents\/.+\.jsonl)$/u.exec(path);
-  if (subagent) return subagent[1];
-  const name = path.split("/").pop();
-  if (!name?.endsWith(".jsonl")) return undefined;
-  return name.slice(0, -".jsonl".length) || undefined;
+  if (!path.endsWith(JSONL)) return undefined;
+  const bodyEnd = path.length - JSONL.length;
+  for (let sub = path.indexOf(SUBAGENTS); sub !== -1; sub = path.indexOf(SUBAGENTS, sub + 1)) {
+    if (sub > 0 && path.charCodeAt(sub - 1) !== 47 && sub + SUBAGENTS.length < bodyEnd) {
+      return path.slice(path.lastIndexOf("/", sub - 1) + 1);
+    }
+  }
+  const start = path.lastIndexOf("/") + 1;
+  return start < bodyEnd ? path.slice(start, bodyEnd) : undefined;
 };
 
 /** A name loadsheet will put in an id: no spaces, markup, quotes, path separators or invisible characters. */
