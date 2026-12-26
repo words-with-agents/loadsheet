@@ -2,7 +2,7 @@
 import type { Day, Usage } from "@loadsheet/schema";
 import type { ModelPrice } from "../wrapped/types.ts";
 import { PRICES, priceOf } from "../wrapped/usage.ts";
-import type { QueryTables, TallyPart } from "./tables.ts";
+import type { QueryTables, TableRange, TallyPart } from "./tables.ts";
 
 /** Per-call model-to-price cache for `addThreads` and `addUsage`. */
 export type PriceCache = Map<string, ModelPrice | null>;
@@ -60,6 +60,7 @@ const rowUsd = (
 
 /** Which days and harnesses a TableRange keeps. */
 export interface Keep {
+  reads: (key: keyof QueryTables) => boolean;
   wanted: (harness: string) => boolean;
   inRange: (day: Day) => boolean;
 }
@@ -95,9 +96,10 @@ const agentMetaOf = (index: AgentIndex, harness: string, id: string, agent: stri
  * Index the subagent types and openers a Tally's usage names, by harness, thread and subagent.
  * Returns null when the tally names neither so row builders can skip lookups entirely.
  */
-export const indexAgents = (tally: TallyPart["tally"]): AgentIndex | null => {
-  const agents = tally.usage?.agents;
-  const tree = tally.usage?.agentTree;
+export const indexAgents = (
+  agents: Usage["agents"],
+  tree?: Usage["agentTree"],
+): AgentIndex | null => {
   if (!agents?.length && !tree?.length) return null;
   const index: AgentIndex = new Map();
   if (agents) {
@@ -119,39 +121,36 @@ export const indexAgents = (tally: TallyPart["tally"]): AgentIndex | null => {
   return index.size > 0 ? index : null;
 };
 
+/** Reject runs outside the UTC window before formatting each distinct day once. */
+export const runDays = ({ since, until }: TableRange, days = new Map<number, string>()) => {
+  const start = Date.parse(since) / 1000;
+  const end = Date.parse(until) / 1000 + 86_400;
+  return (first: number) => {
+    if (first < start || first >= end) return;
+    return dayOfNumber(Math.floor(first / 86_400), days);
+  };
+};
+
 /** Add one row per run in the harness's spend, with the agent type and opener its usage names. */
 export const addRuns = (
   tables: QueryTables,
   tally: TallyPart["tally"],
-  keep: Keep,
-  agents?: AgentIndex | null,
-  dayCache: Map<number, string> = new Map(),
+  dayOfRun: ReturnType<typeof runDays>,
+  byAgent: AgentIndex | null,
+  include: (harness: string, id: string, type: string | null) => boolean,
 ) => {
-  const spend = tally.spend;
-  if (!spend?.length) return;
-  const byAgent = agents === undefined ? indexAgents(tally) : agents;
-  let cachedDayNum = Number.NaN;
-  let cachedDay = "";
-  for (const cell of spend) {
-    if (!keep.wanted(cell.harness)) continue;
+  for (const cell of tally.spend ?? []) {
     const { harness, via, project, id, model, runs } = cell;
     const agent = cell.agent ?? null;
     const meta = agent === null ? undefined : byAgent?.get(harness)?.get(id)?.get(agent);
     const thread = agent === null ? ("main" as const) : ("subagent" as const);
     const agentType = meta?.type ?? null;
+    if (!include(harness, id, agentType)) continue;
     const parent = meta?.parent ?? null;
     for (let index = 0; index + 5 < runs.length; index += 6) {
       const first = runs[index]!;
-      const dayNum = Math.floor((first * 1000) / 86_400_000);
-      let day: string;
-      if (dayNum === cachedDayNum) {
-        day = cachedDay;
-      } else {
-        day = dayOfNumber(dayNum, dayCache);
-        cachedDayNum = dayNum;
-        cachedDay = day;
-      }
-      if (!keep.inRange(day)) continue;
+      const day = dayOfRun(first);
+      if (day === undefined) continue;
       const since = runs[index + 5]!;
       tables.runs.push({
         day,
@@ -175,17 +174,16 @@ export const addRuns = (
   }
 };
 
-/** The thread token, thread tool and title rows of one harness's Tally, added to `tables`. */
+/** The thread token, tool and compaction rows of one harness's Tally, added to `tables`. */
 export const addThreads = (
   tables: QueryTables,
   tally: TallyPart["tally"],
   keep: Keep,
-  agents?: AgentIndex | null,
-  priceCache: PriceCache = new Map(),
+  byAgent: AgentIndex | null,
+  priceCache: PriceCache,
 ) => {
-  const threadTokens = tally.threadTokens;
+  const threadTokens = keep.reads("threadTokens") ? tally.threadTokens : undefined;
   if (threadTokens?.length) {
-    const byAgent = agents === undefined ? indexAgents(tally) : agents;
     for (const cell of threadTokens) {
       if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
       const agent = cell.agent ?? null;
@@ -218,12 +216,12 @@ export const addThreads = (
       });
     }
   }
-  for (const cell of tally.threadTools ?? []) {
+  for (const cell of keep.reads("threadTools") ? (tally.threadTools ?? []) : []) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     const { day, harness, id, tool, calls, errors } = cell;
     tables.threadTools.push({ day, harness, id, agent: cell.agent ?? null, tool, calls, errors });
   }
-  for (const cell of tally.threadCompactions ?? []) {
+  for (const cell of keep.reads("threadCompactions") ? (tally.threadCompactions ?? []) : []) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     const { day, harness, id, thread, compactions, manual } = cell;
     tables.threadCompactions.push({
@@ -253,9 +251,9 @@ export const addUsage = (
   part: TallyPart,
   usage: Usage,
   keep: Keep,
-  priceCache: PriceCache = new Map(),
+  priceCache: PriceCache,
 ) => {
-  for (const cell of usage.tokens) {
+  for (const cell of keep.reads("tokens") ? usage.tokens : []) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     tables.tokens.push({
       day: cell.day,
@@ -277,7 +275,7 @@ export const addUsage = (
       usd: rowUsd(cell, priceCache),
     });
   }
-  for (const cell of usage.sessions) {
+  for (const cell of keep.reads("conversations") ? usage.sessions : []) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     tables.conversations.push({
       day: cell.day,
@@ -291,7 +289,7 @@ export const addUsage = (
       manualCompactions: cell.manualCompactions,
     });
   }
-  if (usage.skills?.length) {
+  if (keep.reads("skillCalls") && usage.skills?.length) {
     const named = namedItems(part);
     for (const cell of usage.skills) {
       if (!keep.inRange(cell.day) || !keep.wanted(cell.harness) || !named.has(cell.item)) continue;

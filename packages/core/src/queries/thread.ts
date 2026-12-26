@@ -58,12 +58,13 @@ export const findThreads = (
   const all = [...threads.values()];
   const by = (found: (thread: ThreadCandidate) => boolean) => all.filter(found);
   const exact = by((thread) => thread.id === match.hash);
-  const found =
-    exact.length > 0
-      ? exact
-      : text.length >= 6 && by((thread) => thread.id.startsWith(text)).length > 0
-        ? by((thread) => thread.id.startsWith(text))
-        : by((thread) => thread.title?.toLowerCase().includes(text) ?? false);
+  const prefix =
+    !exact.length && text.length >= 6 ? by((thread) => thread.id.startsWith(text)) : [];
+  const found = exact.length
+    ? exact
+    : prefix.length
+      ? prefix
+      : by((thread) => thread.title?.toLowerCase().includes(text) ?? false);
   return found.sort((a, b) => b.usd - a.usd || compare(a.id, b.id));
 };
 
@@ -117,10 +118,15 @@ const groupBy = <T>(items: readonly T[], key: (item: T) => string) => {
   return groups;
 };
 
-const span = (rows: readonly ThreadTokenRow[]) => ({
-  first: Math.min(...rows.map((row) => row.first)),
-  last: Math.max(...rows.map((row) => row.last)),
-});
+const span = (rows: readonly ThreadTokenRow[]) => {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const row of rows) {
+    first = Math.min(first, row.first);
+    last = Math.max(last, row.last);
+  }
+  return { first, last };
+};
 
 /** A host thread another one opened, with what its sessions spent in the range. */
 interface Delegate extends Sums {
@@ -157,13 +163,8 @@ const delegatesOf = (
   );
   if (!children.has(own.thread)) return [];
   const byThread = groupBy(tables.threadLinks, (link) => link.thread);
-  const bySession = groupBy(tables.threadTokens, (row) => keyOf(row.harness, row.id));
-  const byAgent = groupBy(
-    tables.threadTokens.filter((row) => row.agent !== null),
-    (row) => keyOf(row.harness, row.agent!),
-  );
-  const delegates: Delegate[] = [];
-  const targets: { link: ThreadLinkRow; delegate: Delegate }[] = [];
+  const neededKeys = new Set<string>();
+  const descendants: { sessions: ThreadLinkRow[]; title: string | null; depth: number }[] = [];
   const seen = new Set([own.thread]);
   let level = [own.thread];
   for (let depth = 1; level.length > 0; depth += 1) {
@@ -175,32 +176,56 @@ const delegatesOf = (
         seen.add(child);
         next.push(child);
         const sessions = byThread.get(child) ?? [];
-        const matching = sessions.flatMap((link) => {
-          const key = keyOf(link.harness, link.id);
-          const agents = byAgent.get(key);
-          const rows = agents ?? bySession.get(key);
-          const idKind: Delegate["idKind"] = agents ? "agent" : "session";
-          return rows ? [{ link, idKind, rows }] : [];
-        });
-        const primary = matching.find(({ idKind }) => idKind === "session") ?? matching[0];
-        if (!primary) continue;
-        const rows = [...new Set(matching.flatMap((match) => match.rows))];
-        for (const row of rows) countedRows.add(row);
-        const delegate: Delegate = {
-          harness: primary.link.harness,
-          id: primary.link.id,
-          idKind: primary.idKind,
-          title: links.find((link) => link.title !== null)?.title ?? null,
-          relation: "subagent",
+        for (const link of sessions) neededKeys.add(keyOf(link.harness, link.id));
+        descendants.push({
+          sessions,
           depth,
-          models: [...new Set(rows.map((row) => row.model))].sort(),
-          ...sumRows(rows),
-        };
-        delegates.push(delegate);
-        for (const { link } of matching) targets.push({ link, delegate });
+          title: links.find((link) => link.title !== null)?.title ?? null,
+        });
       }
     }
     level = next;
+  }
+
+  // A native subagent can also be a linked session. Keep both matches until we resolve it.
+  const bySession = new Map<string, ThreadTokenRow[]>();
+  const byAgent = new Map<string, ThreadTokenRow[]>();
+  const collect = (index: Map<string, ThreadTokenRow[]>, key: string, row: ThreadTokenRow) => {
+    if (!neededKeys.has(key)) return;
+    const rows = index.get(key);
+    if (rows) rows.push(row);
+    else index.set(key, [row]);
+  };
+  for (const row of tables.threadTokens) {
+    collect(bySession, keyOf(row.harness, row.id), row);
+    if (row.agent !== null) collect(byAgent, keyOf(row.harness, row.agent), row);
+  }
+  const delegates: Delegate[] = [];
+  const targets: { link: ThreadLinkRow; delegate: Delegate }[] = [];
+  for (const { sessions, depth, title } of descendants) {
+    const matching = sessions.flatMap((link) => {
+      const key = keyOf(link.harness, link.id);
+      const agents = byAgent.get(key);
+      const rows = agents ?? bySession.get(key);
+      const idKind: Delegate["idKind"] = agents ? "agent" : "session";
+      return rows ? [{ link, idKind, rows }] : [];
+    });
+    const primary = matching.find(({ idKind }) => idKind === "session") ?? matching[0];
+    if (!primary) continue;
+    const rows = [...new Set(matching.flatMap((match) => match.rows))];
+    for (const row of rows) countedRows.add(row);
+    const delegate: Delegate = {
+      harness: primary.link.harness,
+      id: primary.link.id,
+      idKind: primary.idKind,
+      title,
+      relation: "subagent",
+      depth,
+      models: [...new Set(rows.map((row) => row.model))].sort(),
+      ...sumRows(rows),
+    };
+    delegates.push(delegate);
+    for (const { link } of matching) targets.push({ link, delegate });
   }
   if (targets.length === 0) return [];
   if (targets.length === 1) {

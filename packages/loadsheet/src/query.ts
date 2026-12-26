@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { Tally } from "@loadsheet/kit";
 import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
 import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
+import type { LoadTables } from "./sql.ts";
 import pkg from "../package.json" with { type: "json" };
 import {
   ADAPTER_MODULES,
@@ -122,50 +123,86 @@ const parse = (argv: string[]) => {
 type Values = ReturnType<typeof parse>["values"];
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** Use the recorded repository in queries, and sum cells that only differed by checkout. */
-const queryTally = (
+/** The scan already folded each tally. Only a change of project can make two rows coincide. */
+export const queryTally = (
   tally: Tally,
   splitRecordedProject: typeof import("@loadsheet/kit").splitRecordedProject,
   sumTallies: typeof import("@loadsheet/kit").sumTallies,
+  only: ReadonlySet<keyof QueryTables>,
 ): Tally => {
   const repositories = new Map<string, string>();
-  const recordedNames = <Cell extends { project: string }>(cells: Cell[]) =>
-    cells.map((cell) => {
+  const recordedNames = <Cell extends { project: string }>(
+    table: keyof QueryTables,
+    cells: Cell[] | undefined,
+  ) => {
+    if (!cells || !only.has(table)) return;
+    let renamed: Cell[] | undefined;
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i]!;
       const repo = repositories.get(cell.project) ?? splitRecordedProject(cell.project)?.repo;
-      if (repo === undefined) return cell;
+      if (repo === undefined) continue;
       repositories.set(cell.project, repo);
-      return { ...cell, project: repo };
-    });
-  const { usage, spend, threadTokens, firsts, wakes } = tally;
-  const named = {
+      renamed ??= cells.slice();
+      renamed[i] = { ...cell, project: repo };
+    }
+    return renamed;
+  };
+  const { usage } = tally;
+  const sessions = recordedNames("conversations", usage?.sessions);
+  const tokens = recordedNames("tokens", usage?.tokens);
+  const skills = recordedNames("skillCalls", usage?.skills);
+  const spend = recordedNames("runs", tally.spend);
+  const threadTokens = recordedNames("threadTokens", tally.threadTokens);
+  const firsts = recordedNames("firstTurns", tally.firsts);
+  const wakes = recordedNames("wakes", tally.wakes);
+  if (!repositories.size) return tally;
+
+  // Spend and thread tokens are sorted by thread id before project. Only neighboring
+  // checkouts of the same thread can merge or change order. First turns key on id alone.
+  const multipleProjects = (rows: readonly { id: string; project: string }[]) =>
+    rows.some(
+      (row, i) => i > 0 && row.id === rows[i - 1]!.id && row.project !== rows[i - 1]!.project,
+    );
+  const merged = sumTallies([
+    {
+      sessions: [],
+      cells: [],
+      versions: [],
+      usage: { sessions: sessions ?? [], tokens: tokens ?? [], skills },
+      spend: spend && multipleProjects(tally.spend!) ? spend : undefined,
+      threadTokens:
+        threadTokens && multipleProjects(tally.threadTokens!) ? threadTokens : undefined,
+      wakes,
+    },
+  ]);
+  return {
     ...tally,
     ...(usage && {
       usage: {
         ...usage,
-        sessions: recordedNames(usage.sessions),
-        tokens: recordedNames(usage.tokens),
-        ...(usage.skills && { skills: recordedNames(usage.skills) }),
+        ...(sessions && { sessions: merged.usage!.sessions }),
+        ...(tokens && { tokens: merged.usage!.tokens }),
+        ...(skills && { skills: merged.usage!.skills }),
       },
     }),
-    ...(spend && { spend: recordedNames(spend) }),
-    ...(threadTokens && { threadTokens: recordedNames(threadTokens) }),
-    ...(firsts && { firsts: recordedNames(firsts) }),
-    ...(wakes && { wakes: recordedNames(wakes) }),
+    ...(spend && { spend: merged.spend ?? spend }),
+    ...(threadTokens && { threadTokens: merged.threadTokens ?? threadTokens }),
+    ...(firsts && { firsts }),
+    ...(wakes && { wakes: merged.wakes }),
   };
-  return repositories.size ? sumTallies([named]) : tally;
 };
 
 /**
  * The transcript tallies, stored titles and linked pull requests as typed tables for `range`, from
- * the sessions that changed in the last `days` days. `reads` says whether the answer takes a table
- * whose rows older sessions decide: `titles` lists every thread's, and a call is in `skill_calls`
- * when any session on the machine listed its skill.
+ * the sessions that changed in the last `days` days. SQL can ask for every title, and a call
+ * is in `skill_calls` when any session on the machine listed its skill.
  */
 async function scanTables(
   values: Values,
   range: { since: string; until: string; includeAllThreadLinks?: boolean },
   days: number,
-  reads: (table: "titles" | "skill_calls") => boolean,
+  only: ReadonlySet<keyof QueryTables>,
+  allTitles = false,
 ): Promise<QueryTables> {
   const [
     { splitRecordedProject, sumTallies },
@@ -209,13 +246,13 @@ async function scanTables(
       drivers: sessionDrivers,
       stores: [...hostTitles, ...hostPullStores, ...hostLineage],
       // A day more than asked, for a disk whose file times are local or a clock set back since.
-      ...(reads("titles") ? {} : { transcriptDays: days + 1 }),
+      ...(allTitles ? {} : { transcriptDays: days + 1 }),
       onTallies: (read, stored) => {
         parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
         stores = stored;
       },
     });
-    const unnamed = reads("titles") || !reads("skill_calls") ? [] : parts.filter(unnamedSkill);
+    const unnamed = allTitles || !only.has("skillCalls") ? [] : parts.filter(unnamedSkill);
     // Only the names are missing, so no driver or shared store is read again.
     if (unnamed.length)
       await scanMachine({
@@ -236,17 +273,18 @@ async function scanTables(
   progress.stop();
   return queryTables(
     parts.map((part) =>
-      part.harness === "codex"
-        ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies) }
+      part.harness === "codex" && (!values.harness || values.harness.includes(part.harness))
+        ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies, only) }
         : part,
     ),
     { ...range, ...(values.harness ? { harnesses: values.harness } : {}) },
     stores,
+    only,
   );
 }
 
 async function printSql(
-  tables: QueryTables,
+  load: LoadTables,
   sql: string,
   range: { since: string; until: string },
   style: Style | undefined,
@@ -257,7 +295,7 @@ async function printSql(
   ]);
   let result;
   try {
-    result = await runSql(tables, sql);
+    result = await runSql(sql, load);
   } catch (error) {
     if (!(error instanceof SqlError)) throw error;
     exit(`--sql: ${error.message}`);
@@ -322,25 +360,19 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   const splitAt = dayFlag("split-at", values["split-at"]);
   if (since > until) fail(`--since ${since} is after --until ${until}`);
   const range = { since, until };
-  const { sql } = values;
-  const tables = await scanTables(
-    values,
-    range,
-    Math.max(1, daysFrom(since, currentDay)),
-    (table) =>
-      sql === undefined
-        ? table === "skill_calls" && (audit || id === "skill-weight")
-        : sql.toLowerCase().includes(table),
-  );
-
+  const days = Math.max(1, daysFrom(since, currentDay));
   if (values.sql !== undefined) {
-    process.exitCode = await printSql(tables, values.sql, range, style);
+    const load: LoadTables = (only) => scanTables(values, range, days, only, only.has("titles"));
+    process.exitCode = await printSql(load, values.sql, range, style);
     return;
   }
 
+  const selected = audit ? queries : query ? [query] : [];
+  const only = new Set(selected.flatMap((each) => [...each.tables]));
+  const tables = await scanTables(values, range, days, only);
   const split = splitAt ? { splitAt } : {};
   const meta = { tool: `loadsheet ${pkg.version}`, range: `${since} to ${until}` };
-  const answers = (audit ? queries : query ? [query] : []).map((each) => ({
+  const answers = selected.map((each) => ({
     query: each,
     answer: each.run(tables, split),
   }));
@@ -419,7 +451,15 @@ export async function runThread(argv: string[]): Promise<void> {
       values,
       { ...range, includeAllThreadLinks: true },
       Math.max(1, daysFrom(since, today())),
-      () => false,
+      new Set([
+        "threadTokens",
+        "threadTools",
+        "threadCompactions",
+        "threadLinks",
+        "titles",
+        "wakes",
+        "pulls",
+      ]),
     ),
     import("@loadsheet/kit"),
     import("@loadsheet/core"),

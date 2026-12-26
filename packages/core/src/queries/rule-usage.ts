@@ -9,6 +9,7 @@ import type {
   UsageWakeCell,
 } from "@loadsheet/schema";
 import { pullSpends } from "./spend-after-pull.ts";
+import { addRuns, indexAgents, runDays } from "./table-rows.ts";
 import { queryTables, type StorePull, type TallyPart } from "./tables.ts";
 
 const SEP = "\u0000";
@@ -25,7 +26,17 @@ export const ruleUsage = (
   range: { since: string; until: string },
   stores: { readonly pulls: readonly StorePull[] } = { pulls: [] },
 ): Pick<Usage, "subagents" | "wakes" | "pullSpend"> => {
-  const tables = queryTables(parts, range, stores);
+  const tables = queryTables(parts, range, stores, new Set(["pulls", "wakes"]));
+  const linked = new Set<string>();
+  for (const { harness, thread, linkedAt } of tables.pulls)
+    if (thread !== null && linkedAt !== null) linked.add(`${harness} ${thread}`);
+  const dayOfRun = runDays(range);
+  const include = (harness: string, id: string, type: string | null) =>
+    type !== null || linked.has(`${harness} ${id}`);
+  for (const { tally } of parts) {
+    if (!tally.spend?.length || (!linked.size && !tally.usage?.agents?.length)) continue;
+    addRuns(tables, tally, dayOfRun, indexAgents(tally.usage?.agents), include);
+  }
   const subagents = new Map<string, UsageSubagentCell>();
   for (const row of tables.runs) {
     // A subagent whose type was never read cannot be named in a finding or fixed.
