@@ -62,7 +62,8 @@ export interface ScanMachineOptions {
   readonly tool: string;
   /**
    * A module of each package the harnesses' adapters come from, as `import.meta.resolve` gives it.
-   * The cache then lasts until the code that fills it changes (`codeKey`), whatever the `tool`.
+   * The cache then lasts until the code that fills it changes (`codeKey`: kit, those packages,
+   * everything they depend on, and the `worker` modules), whatever the `tool`.
    * Without it nothing tells when the adapters changed, so a new `tool` starts the cache cold.
    */
   readonly adapterModules?: readonly string[];
@@ -272,8 +273,13 @@ const inventoryOf = async (
 
 type Inventory = Awaited<ReturnType<typeof inventoryOf>>;
 
-const cacheCode = ({ adapterModules, tool }: ScanMachineOptions) =>
-  adapterModules ? codeKey(adapterModules) : `${codeKey([])} ${tool}`;
+const cacheCode = ({ adapterModules, tool, worker, storeWorker }: ScanMachineOptions) =>
+  adapterModules
+    ? codeKey(
+        adapterModules,
+        [worker, storeWorker].filter((module) => module !== undefined).map(String),
+      )
+    : `${codeKey([])} ${tool}`;
 
 /**
  * Lists every harness's transcripts at once and calls `planned` with each plan. All settle before

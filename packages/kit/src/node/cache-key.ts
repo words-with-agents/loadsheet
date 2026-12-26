@@ -1,8 +1,9 @@
 // What a scan cache is valid for: the code that can shape one of its entries. That code is kit,
-// schema, the adapters' packages and every package those depend on, so the key hashes the files of
-// the first three as they are installed, and names the rest by version, which says what a package
-// from a registry holds. A release that changes none of them keeps the cache warm; nothing has to
-// be bumped by hand. The key reads no version of the hashed packages and no path outside them.
+// the adapters' packages and every package those depend on, however deep, so the key hashes every
+// file of each as it is installed, and the modules the scan loads in its worker threads. A release
+// that changes none of them keeps the cache warm; nothing has to be bumped by hand. The key reads
+// no version of a package and no path outside them, so moving an install or bumping its version
+// keeps it, and a change of one byte of what a reader runs, or of Node itself, changes it.
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -41,46 +42,67 @@ const hashFiles = (hash: Hash, dir: string, prefix = "") => {
   }
 };
 
-const keys = new Map<string, string>();
-
 /**
- * The key of a cache that kit fills with the adapters of `modules`' packages, each a module's URL
- * as `import.meta.resolve` gives it. It is the same for as long as the code this process loaded
- * from them is.
+ * The directory of every package the adapters of `modules` load, `undefined` when one cannot be
+ * told: kit's own package, each module's, and what each of those names under `dependencies`
+ * (and `optionalDependencies` or `peerDependencies`, when installed) wherever Node finds it.
  */
-export const codeKey = (modules: readonly string[]): string => {
-  const id = modules.join("\n");
-  const kept = keys.get(id);
-  if (kept !== undefined) return kept;
-  const adapters = modules.map(packageOf);
+export const codePackages = (modules: readonly string[]): string[] | undefined => {
   const kit = packageOf(import.meta.url);
-  // Code in no package cannot be told, so it matches no cache.
-  if (kit === undefined || adapters.includes(undefined)) return randomUUID();
-  const hashed = new Set([kit, installed("@loadsheet/schema", kit), ...adapters]);
-  const hash = createHash("sha256");
+  const roots = [kit, ...modules.map(packageOf)];
   const seen = new Set<string>();
   const missing: string[] = [];
   const visit = (dir: string | undefined) => {
     if (dir === undefined || seen.has(dir)) return;
     seen.add(dir);
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    if (hashed.has(dir)) {
-      // What of package.json decides which file an import loads.
-      hash.update(JSON.stringify([pkg.name, pkg.type, pkg.main, pkg.exports, pkg.imports]));
-      hashFiles(hash, dir);
-    } else hash.update(`${pkg.name}@${pkg.version}\n`);
-    // A package imports what it names here. An optional one that is not installed cannot be
-    // imported; a dependency that is not where Node keeps them is code this key cannot tell, so
-    // it matches no cache.
     const needs = { ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
-    for (const name of Object.keys(needs).sort()) {
+    for (const name of Object.keys(needs)) {
       const found = installed(name, dir);
+      // An optional one that is not installed cannot be imported; a dependency that is not where
+      // Node keeps them is code this key cannot tell.
       if (found === undefined && pkg.dependencies?.[name] !== undefined) missing.push(name);
       visit(found);
     }
   };
-  for (const dir of hashed) visit(dir);
-  if (missing.length > 0) return randomUUID();
+  // Code in no package cannot be told either.
+  if (roots.includes(undefined)) return undefined;
+  for (const root of roots) visit(root);
+  return missing.length === 0 ? [...seen].sort() : undefined;
+};
+
+const keys = new Map<string, string>();
+
+/**
+ * The key of a cache that kit fills with the adapters of `modules`' packages, each a module's URL
+ * as `import.meta.resolve` gives it, and the worker `files` (paths or URLs) that call them. It is
+ * the same for as long as the code this process loads from them is, and it is a new value each
+ * time when that cannot be told, so such a process caches nothing a later one can use.
+ */
+export const codeKey = (modules: readonly string[], files: readonly string[] = []): string => {
+  const id = JSON.stringify([modules, files]);
+  const kept = keys.get(id);
+  if (kept !== undefined) return kept;
+  const hash = createHash("sha256").update(`node ${process.version}\n`);
+  try {
+    const dirs = codePackages(modules);
+    if (dirs === undefined) return randomUUID();
+    for (const dir of dirs) {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      // What of package.json decides which file an import loads.
+      hash.update(JSON.stringify([pkg.name, pkg.type, pkg.main, pkg.exports, pkg.imports]));
+      hashFiles(hash, dir);
+    }
+    // Where a worker is says nothing of what it runs, so only its bytes count.
+    for (const file of files) {
+      hash
+        .update("worker\0")
+        .update(readFileSync(file.startsWith("file:") ? fileURLToPath(file) : file));
+    }
+  } catch {
+    // A file that cannot be read is code this key cannot tell.
+    return randomUUID();
+  }
   const key = hash.digest("hex");
   keys.set(id, key);
   return key;
