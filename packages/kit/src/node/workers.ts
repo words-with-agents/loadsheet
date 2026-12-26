@@ -133,7 +133,7 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
       if (!driver) throw new Error(`the store reader has no driver ${name}`);
       return driver;
     });
-    return readDrivers(drivers, place, sinceMs);
+    return readDrivers(drivers, place, sinceMs, { sync: true });
   }
   const { machines, extra, place, usage, listed, withSessions, driven } = request.stores;
   const owned = machines.flatMap((id) => {
@@ -154,7 +154,7 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
     if (!store) throw new Error(`the store reader has no store ${harness}/${id}`);
     return store;
   });
-  return readStores(owned, named, place, usage, listed, withSessions, driven);
+  return readStores(owned, named, place, usage, listed, withSessions, driven, request.stores.cache);
 };
 
 /**

@@ -13,7 +13,9 @@ import {
   type SqliteStore,
   type StoreFact,
 } from "../src/index.ts";
+import { StoreBatch } from "../src/node/stores.ts";
 import { readStores } from "../src/node/scan-stores.ts";
+import { databaseStamp } from "../src/node/store-cache.ts";
 import { readDriver, readStore, scanMachine } from "../src/node/index.ts";
 
 const NOW = new Date("2026-11-24T15:00:00.000Z");
@@ -363,6 +365,26 @@ const session = async (cwd: string, id: string, meta: object, mtime: number, ext
 };
 
 describe("readStore on a folder", () => {
+  it("bounds the journal when alternating windows over unchanged folders", async () => {
+    await session("app", "old", { day: "2026-11-10", input: 5 }, BEFORE);
+    await session("app", "new", { day: "2026-11-20", input: 7 }, IN);
+    const cacheDir = NodePath.join(tmp, "cache");
+    const batch = new StoreBatch();
+    const read = async (since: number) =>
+      (await batch.folders(folderStore, "fold", place(), since, { cacheDir, code: "test" }, false))
+        .hit;
+    const wide = await read(0);
+    const file = NodePath.join(cacheDir, (await NodeFSP.readdir(cacheDir))[0]!);
+    const size = (await NodeFSP.stat(file)).size;
+    const narrow = await read(SINCE);
+    expect(narrow).not.toEqual(wide);
+    for (let i = 0; i < 10; i++) {
+      expect(await read(0)).toEqual(wide);
+      expect(await read(SINCE)).toEqual(narrow);
+    }
+    expect((await NodeFSP.stat(file)).size).toBeLessThan(size * 3);
+  });
+
   it("reads the session folders changed in the window, in folder order", async () => {
     await session("code/b", "s2", { day: "2026-11-21", input: 7 }, IN);
     await session("code/a", "s1", { day: "2026-11-20", input: 5 }, IN, false);
@@ -396,30 +418,34 @@ describe("readStore on a folder", () => {
     expect(sizes).toEqual([limit / 2, -1]);
   });
 
-  it("keeps nested driver records in order, then unique root records, within the file limit", async () => {
-    for (const dir of ["b", "a", ""]) {
-      await NodeFSP.mkdir(`${home}/${dir}`, { recursive: true });
-      await NodeFSP.writeFile(`${home}/${dir}/shared.json`, dir);
-      await NodeFSP.writeFile(`${home}/${dir}/${dir || "root"}.json`, dir || "root");
-    }
-    await NodeFSP.writeFile(`${home}/large.json`, "");
-    await NodeFSP.truncate(`${home}/large.json`, 8 * 1024 * 1024 + 1);
-    const result = await readDriver(
-      {
-        harness: "driver",
-        name: "records",
-        root: () => home,
-        depth: 1,
-        includeRoot: true,
-        read: (text) => ({ harness: "cli", via: "driver", ids: [text], facts: [] }),
-      },
-      place(),
-      SINCE,
-    );
-    expect(
-      result && "sessions" in result && result.sessions.flatMap((session) => session.ids),
-    ).toEqual(["a", "a", "b", "root"]);
-  });
+  it.each([true, false])(
+    "keeps nested driver records in order, then unique root records, within the file limit (sync: %s)",
+    async (sync) => {
+      for (const dir of ["b", "a", ""]) {
+        await NodeFSP.mkdir(`${home}/${dir}`, { recursive: true });
+        await NodeFSP.writeFile(`${home}/${dir}/shared.json`, dir);
+        await NodeFSP.writeFile(`${home}/${dir}/${dir || "root"}.json`, dir || "root");
+      }
+      await NodeFSP.writeFile(`${home}/large.json`, "");
+      await NodeFSP.truncate(`${home}/large.json`, 8 * 1024 * 1024 + 1);
+      const result = await readDriver(
+        {
+          harness: "driver",
+          name: "records",
+          root: () => home,
+          depth: 1,
+          includeRoot: true,
+          read: (text) => ({ harness: "cli", via: "driver", ids: [text], facts: [] }),
+        },
+        place(),
+        SINCE,
+        { sync },
+      );
+      expect(
+        result && "sessions" in result && result.sessions.flatMap((session) => session.ids),
+      ).toEqual(["a", "a", "b", "root"]);
+    },
+  );
 
   it("gives nothing when the folder is not there", async () => {
     expect(await readStore(folderStore, place(), SINCE)).toBeUndefined();
@@ -802,5 +828,180 @@ describe("stores beside native transcripts", () => {
     await makeCopies([LISTED_ID]);
     // Without the harness, nothing says which of its sessions have transcripts.
     expect(sessionsBy(await scanCopies([]))).toEqual({ "elsewhere driver": 1 });
+  });
+});
+
+describe("folded SQLite cache", () => {
+  const cached = (stores: SqliteStore[], native: string[] = [], via = "paseo", code = "one") =>
+    readStores(
+      [],
+      stores.map((store) => ({ ...store, harness: "test" })),
+      place(),
+      { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE },
+      new Map([["pi", new Set(native)]]),
+      new Map(),
+      {
+        sessions: [],
+        ids: new Map([["other", new Map([["session-canary", via]])]]),
+        unread: new Map(),
+      },
+      { cacheDir: `${tmp}/cache`, code },
+    );
+
+  beforeEach(async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+  });
+
+  it("isolates a WAL insert, truncate and recycled frames from another store", async () => {
+    const path = `${home}/.db/sessions.db`;
+    makeDb(false).close();
+    await NodeFSP.copyFile(path, path + ".other");
+    const writer = new DatabaseSync(path);
+    const first = vi.spyOn(sqliteStore(), "facts");
+    const second = vi.spyOn(sqliteStore(), "facts");
+    const stores = [
+      sqliteStore({ facts: first }),
+      sqliteStore({ name: "other", path: () => path + ".other", facts: second }),
+    ];
+    const insert = () =>
+      writer.exec(`INSERT INTO sessions VALUES (${IN},'~/code/app',1,1,'private')`);
+    try {
+      writer.exec("PRAGMA journal_mode=WAL");
+      insert();
+      const original = await cached(stores);
+      expect(await cached(stores)).toEqual(original);
+      expect(first).toHaveBeenCalledTimes(1);
+      insert();
+      expect((await cached(stores)).usage?.sessions[0]?.sessions).toBe(6);
+      expect(first).toHaveBeenCalledTimes(2);
+      writer.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      expect(await cached(stores)).toEqual(await scanStores(...stores));
+      for (let i = 0; i < 8; i++) insert();
+      writer.exec("PRAGMA wal_checkpoint(RESTART)");
+      insert();
+      const time = new Date(IN);
+      await NodeFSP.utimes(path + "-wal", time, time);
+      const before = await NodeFSP.readFile(path + "-wal");
+      const index = await NodeFSP.readFile(path + "-shm");
+      const shadow = path + ".shadow";
+      for (const suffix of ["", "-wal", "-shm"])
+        await NodeFSP.copyFile(path + suffix, shadow + suffix);
+      const info = await NodeFSP.stat(shadow);
+      const stamp = databaseStamp(shadow, info);
+      const warm = await cached(stores);
+      expect(await cached(stores)).toEqual(warm);
+      insert();
+      await NodeFSP.utimes(path + "-wal", time, time);
+      const after = await NodeFSP.readFile(path + "-wal");
+      expect(after.length).toBe(before.length);
+      expect(after.subarray(0, 32)).toEqual(before.subarray(0, 32));
+      expect((await NodeFSP.readFile(path + "-shm")).subarray(0, 48)).not.toEqual(
+        index.subarray(0, 48),
+      );
+      // Hold every other byte and stat in the key fixed, including the WAL's ctime.
+      await NodeFSP.copyFile(path + "-shm", shadow + "-shm");
+      expect(databaseStamp(shadow, info)).not.toBeNull();
+      expect(databaseStamp(shadow, info)).not.toEqual(stamp);
+      expect((await cached(stores)).usage?.sessions[0]?.sessions).toBe(16);
+      expect(second).toHaveBeenCalledTimes(2); // One cold read and the uncached comparison.
+    } finally {
+      writer.close();
+    }
+  });
+
+  it("bypasses a missing, short or mid-commit WAL index", async () => {
+    const writer = makeDb(true);
+    const path = `${home}/.db/sessions.db`;
+    const copy = path + ".copy";
+    try {
+      for (const suffix of ["", "-wal", "-shm"])
+        await NodeFSP.copyFile(path + suffix, copy + suffix);
+    } finally {
+      writer.close();
+    }
+    const info = await NodeFSP.stat(copy);
+    const shm = await NodeFSP.readFile(copy + "-shm");
+    expect(databaseStamp(copy, info)).not.toBeNull();
+    shm[48] = shm[48]! ^ 1;
+    await NodeFSP.writeFile(copy + "-shm", shm);
+    expect(databaseStamp(copy, info)).toBeNull();
+    await NodeFSP.writeFile(copy + "-shm", shm.subarray(0, 95));
+    expect(databaseStamp(copy, info)).toBeNull();
+    await NodeFSP.unlink(copy + "-shm");
+    expect(databaseStamp(copy, info)).toBeNull();
+    expect((await cached([sqliteStore({ path: () => copy })])).unread.get("test")).toEqual([
+      "sessions.db",
+    ]);
+  });
+
+  it("keys only the relevant native and driven ids and keeps them out of the cache", async () => {
+    makeDb(false).close();
+    const native = vi.spyOn(sqliteStore(), "facts");
+    const driven = vi.spyOn(sqliteStore(), "facts");
+    const query = sqliteStore().query;
+    const stores = [
+      sqliteStore({
+        id: "a",
+        native: "pi",
+        query: query.replace("ORDER BY", "AND json_valid($native) ORDER BY"),
+        facts: native,
+      }),
+      sqliteStore({
+        id: "b",
+        driven: "other",
+        query: query.replace("ORDER BY", "AND json_valid($driven) ORDER BY"),
+        facts: driven,
+      }),
+    ];
+    const ids = ["pi-canary", "another"];
+    await cached(stores, ids);
+    await cached(stores, [...ids].reverse());
+    expect(native).toHaveBeenCalledTimes(1);
+    await cached(stores, []);
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(driven).toHaveBeenCalledTimes(1);
+    await cached(stores, [], "different");
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(driven).toHaveBeenCalledTimes(2);
+    await cached(stores, [], "different", "two");
+    expect(native).toHaveBeenCalledTimes(3);
+    expect(driven).toHaveBeenCalledTimes(3);
+    const dir = `${tmp}/cache`;
+    expect((await NodeFSP.stat(dir)).mode & 0o777).toBe(0o700);
+    for (const name of await NodeFSP.readdir(dir)) {
+      expect((await NodeFSP.stat(NodePath.join(dir, name))).mode & 0o777).toBe(0o600);
+      const text = await NodeFSP.readFile(NodePath.join(dir, name), "utf8");
+      for (const secret of [home, "pi-canary", "session-canary", "a private title"])
+        expect(text).not.toContain(secret);
+    }
+  });
+
+  it("re-reads after clock reversal or cache damage and never saves an unread database", async () => {
+    makeDb(false).close();
+    const facts = vi.spyOn(sqliteStore(), "facts");
+    const stores = [sqliteStore({ facts })];
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const expected = await cached(stores);
+      clock.mockReturnValue(now - 1);
+      expect(await cached(stores)).toEqual(expected);
+      expect(facts).toHaveBeenCalledTimes(2);
+      const dir = `${tmp}/cache`;
+      const file = NodePath.join(dir, (await NodeFSP.readdir(dir))[0]!);
+      const text = await NodeFSP.readFile(file, "utf8");
+      await NodeFSP.writeFile(file, text.replace("~/code/app", "~/bad"));
+      expect(await cached(stores)).toEqual(expected);
+      expect(facts).toHaveBeenCalledTimes(3);
+      await NodeFSP.writeFile(`${home}/.db/sessions.db`, "not SQLite");
+      await NodeFSP.unlink(file);
+      expect((await cached(stores)).unread.get("test")).toEqual(["sessions.db"]);
+      expect(await NodeFSP.readdir(dir)).toEqual([]);
+      await NodeFSP.unlink(`${home}/.db/sessions.db`);
+      makeDb(false).close();
+      expect(await cached(stores)).toEqual(expected);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
