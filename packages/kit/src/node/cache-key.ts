@@ -1,13 +1,20 @@
 // What a scan cache is valid for: the code that can shape one of its entries. That code is kit,
-// the adapters' packages and every package those depend on, however deep, so the key hashes every
-// file of each as it is installed, and the modules the scan loads in its worker threads. A release
-// that changes none of them keeps the cache warm; nothing has to be bumped by hand. The key reads
-// no version of a package and no path outside them, so moving an install or bumping its version
-// keeps it, and a change of one byte of what a reader runs, or of Node itself, changes it.
+// the adapters' packages and every package those depend on, however deep, so the key hashes the
+// runtime files of each as it is installed, and the modules the scan loads in its worker threads.
+// A release that changes none of them keeps the cache warm; nothing has to be bumped by hand. The
+// key reads no version of a package and no path outside them, so moving an install or bumping its
+// version keeps it, and a change of one byte of what a reader runs, or of Node itself, changes it.
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "../helpers.ts";
+
+/** Top-level package folders that hold tests or docs, never runtime code Node loads. */
+const NON_RUNTIME_DIRS = new Set(["test", "tests", "__tests__", "docs"]);
+
+/** File extensions Node never executes at runtime (type declarations, source maps, Markdown). */
+const NON_RUNTIME_FILE = /\.(?:d\.[cm]?ts|map|md)$/iu;
 
 /** The directory of the package that holds a module, given its URL. */
 const packageOf = (module: string) => {
@@ -26,7 +33,24 @@ const installed = (name: string, from: string) => {
   }
 };
 
-/** Every file of a package but its `package.json` and what is installed under it. */
+/** Parses a package's `package.json` as an object, or `undefined` if it is not one. */
+const readManifest = (dir: string): Record<string, unknown> | undefined => {
+  const parsed: unknown = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  return isRecord(parsed) ? parsed : undefined;
+};
+
+/** Whether a `peerDependencies` entry is marked optional in `peerDependenciesMeta`. */
+const isOptionalPeer = (pkg: Record<string, unknown>, name: string): boolean => {
+  const meta = pkg.peerDependenciesMeta;
+  if (!isRecord(meta)) return false;
+  const entry = meta[name];
+  return isRecord(entry) && entry.optional === true;
+};
+
+/**
+ * Every runtime file of a package, skipping root `package.json`, `node_modules`, top-level
+ * tests/docs folders, and non-runtime files (type declarations, source maps, Markdown).
+ */
 const hashFiles = (hash: Hash, dir: string, prefix = "") => {
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name < b.name ? -1 : 1,
@@ -34,8 +58,11 @@ const hashFiles = (hash: Hash, dir: string, prefix = "") => {
   for (const entry of entries) {
     const path = `${prefix}${entry.name}`;
     if (path === "package.json" || entry.name === "node_modules") continue;
-    if (entry.isDirectory()) hashFiles(hash, join(dir, entry.name), `${path}/`);
-    else {
+    if (entry.isDirectory()) {
+      if (prefix === "" && NON_RUNTIME_DIRS.has(entry.name)) continue;
+      hashFiles(hash, join(dir, entry.name), `${path}/`);
+    } else {
+      if (NON_RUNTIME_FILE.test(entry.name)) continue;
       const bytes = readFileSync(join(dir, entry.name));
       hash.update(`${path}\0${bytes.length}\0`).update(bytes);
     }
@@ -45,7 +72,8 @@ const hashFiles = (hash: Hash, dir: string, prefix = "") => {
 /**
  * The directory of every package the adapters of `modules` load, `undefined` when one cannot be
  * told: kit's own package, each module's, and what each of those names under `dependencies`
- * (and `optionalDependencies` or `peerDependencies`, when installed) wherever Node finds it.
+ * (and `optionalDependencies` or non-optional `peerDependencies`, when installed) wherever Node
+ * finds it.
  */
 export const codePackages = (modules: readonly string[], hash?: Hash): string[] | undefined => {
   const kit = packageOf(import.meta.url);
@@ -59,13 +87,29 @@ export const codePackages = (modules: readonly string[], hash?: Hash): string[] 
     if (seen.has(dir)) return seen.get(dir);
     const id = seen.size;
     seen.set(dir, id);
-    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    const needs = { ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
-    for (const name of Object.keys(needs).sort()) {
+    const pkg = readManifest(dir);
+    if (pkg === undefined) {
+      missing.push(dir);
+      return undefined;
+    }
+    const deps = isRecord(pkg.dependencies) ? pkg.dependencies : undefined;
+    const optionalDeps = isRecord(pkg.optionalDependencies) ? pkg.optionalDependencies : undefined;
+    const peerDeps = isRecord(pkg.peerDependencies) ? pkg.peerDependencies : undefined;
+    const names = new Set<string>();
+    if (deps !== undefined) for (const name of Object.keys(deps)) names.add(name);
+    if (optionalDeps !== undefined) for (const name of Object.keys(optionalDeps)) names.add(name);
+    if (peerDeps !== undefined) {
+      for (const name of Object.keys(peerDeps)) {
+        if (!isOptionalPeer(pkg, name)) names.add(name);
+      }
+    }
+    for (const name of [...names].sort()) {
       const found = installed(name, dir);
-      // An optional one that is not installed cannot be imported; a dependency that is not where
-      // Node keeps them is code this key cannot tell.
-      if (found === undefined && pkg.dependencies?.[name] !== undefined) missing.push(name);
+      // An optional or peer one that is not installed cannot be imported; a dependency that is not
+      // where Node keeps them is code this key cannot tell.
+      if (found === undefined && deps !== undefined && Object.hasOwn(deps, name)) {
+        missing.push(name);
+      }
       const target = visit(found);
       hash?.update(JSON.stringify([id, name, target]));
     }
@@ -95,7 +139,8 @@ export const codeKey = (modules: readonly string[], files: readonly string[] = [
     const dirs = codePackages(modules, hash);
     if (dirs === undefined) return randomUUID();
     for (const dir of dirs) {
-      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+      const pkg = readManifest(dir);
+      if (pkg === undefined) return randomUUID();
       // What of package.json decides which file an import loads.
       hash.update(JSON.stringify([pkg.name, pkg.type, pkg.main, pkg.exports, pkg.imports]));
       hashFiles(hash, dir);
