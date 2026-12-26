@@ -447,7 +447,7 @@ export const planTranscripts = async (
       }
     }
     if (candidates.length !== tier.fileCount) return undefined;
-    if (manifestOf(candidates) !== tier.manifestHash) return undefined;
+    if (manifestOf(baseFiles) !== tier.manifestHash) return undefined;
     let externalParentPaths: string[] = [];
     if (parent) {
       const { stamps, outsideAllPaths } = await resolveExternalParents(
@@ -644,6 +644,7 @@ export const planTranscripts = async (
   const keptParents = new Map<string, ParentContext>();
   const keptSidecars = new Map<string, SidecarEntry>();
   const sidecarFacts: UsageAgentFact[] = [];
+  const incompleteTiers = new Set<TierBuilder>();
 
   if (sidecar) {
     const found = new Map<string, UsageAgentFact | undefined>();
@@ -660,7 +661,11 @@ export const planTranscripts = async (
         else {
           const text = await readFile(info.source, "utf8").catch(() => undefined);
           // A failed read is not kept, so the next run tries the sidecar again.
-          if (text === undefined) return;
+          if (text === undefined) {
+            const owned = builderOf(path);
+            if (owned) incompleteTiers.add(owned.builder);
+            return;
+          }
           const fact = sidecar.fact(path, text);
           entry = { stamp: info.stamp, ...(fact ? { fact } : {}) };
         }
@@ -965,7 +970,7 @@ export const planTranscripts = async (
       ords.map((ord) => orders.get(builder.baseFiles[ord - 1]!.path)!);
     const hasActivity = (tally.usage?.activity?.length ?? 0) > 0;
     const input: RollupTierInput | undefined =
-      candidates.length === 0 && skippedKeys.length === 0
+      incompleteTiers.has(builder) || (candidates.length === 0 && skippedKeys.length === 0)
         ? undefined
         : {
             queries: options.queries as "none" | "rules",
@@ -974,7 +979,8 @@ export const planTranscripts = async (
             activityFloor: builder.activityFloor,
             drivenByThreadHash: hasActivity ? drivenHash : null,
             fileCount: candidates.length,
-            manifestHash: manifestOf(candidates),
+            // A changed tail needs another chance to join the tier.
+            manifestHash: manifestOf(builder.baseFiles),
             skippedKeys,
             externalParentsHash: externalParentsDigest(salt, extStamps),
             fallbackDeps: [...builder.fallbackDeps.entries()].sort(([a], [b]) =>

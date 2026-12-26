@@ -678,11 +678,11 @@ export const openCache = async (
       const added: object[] = [];
       let ino: number;
       let bytesWritten: number;
+      let strings = 0;
       try {
         let pending = header(generation, reuse ? stale : 0);
         let chunk: string[] = [];
         let size = 0;
-        let strings = 0;
         const flush = async () => {
           const fresh = target.strings.slice(strings);
           if (fresh.length > 0) pending += lineOf(seed, `S\t${strings}\t${JSON.stringify(fresh)}`);
@@ -733,7 +733,8 @@ export const openCache = async (
         seed,
         mustCompact: false,
         table: target,
-        strings: target.strings.length,
+        // keep() can extend the shared table while the last flush or rename awaits I/O.
+        strings,
         dead: 0,
       };
       for (const entry of added) written.add(entry);

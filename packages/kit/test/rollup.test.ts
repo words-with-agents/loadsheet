@@ -3,7 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { findCanaryInDir } from "@loadsheet/fixtures";
 import type { Scan } from "@loadsheet/schema";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   defineHarness,
   foldFacts,
@@ -19,6 +19,11 @@ import { decodeTally, encodeTally, openTally, retableTally } from "../src/node/c
 import { resolveProjects, scanMachine, type QueryMode } from "../src/node/index.ts";
 import { readRollup } from "../src/node/rollup.ts";
 import { Accumulator } from "../src/sum.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof NodeFSP>();
+  return { ...fs, rename: vi.fn(fs.rename), readFile: vi.fn(fs.readFile) };
+});
 
 const NOW = new Date("2026-12-26T12:00:00.000Z");
 const DAY_MS = 86_400_000;
@@ -370,6 +375,22 @@ describe("two-tier scan rollup", () => {
     }
   });
 
+  it("includes a recovered transcript in the next snapshot", async () => {
+    await populateSessions();
+    const path = NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl");
+    const content = await NodeFSP.readFile(path, "utf8");
+    await writeFileAt(path, content.trimEnd(), RECENT_DATE);
+    const skipped = async () => {
+      const raw = await NodeFSP.readFile(NodePath.join(cacheDir, "fake-rollup.rollup"), "utf8");
+      return JSON.parse(raw.split("\n")[1]!).tier2.skippedKeys;
+    };
+    await runScan();
+    expect(await skipped()).toHaveLength(1);
+    await writeFileAt(path, content.trimEnd() + "\n", RECENT_DATE);
+    await runScan();
+    expect(await skipped()).toHaveLength(0);
+  });
+
   it("keeps Tier 1 frozen hit when a recent file changes, and falls back cleanly when an old file changes", async () => {
     await populateSessions();
     await runScan({ queries: "rules" });
@@ -477,6 +498,18 @@ describe("two-tier scan rollup", () => {
       }),
       RECENT_DATE,
     );
+
+    const read = vi.mocked(NodeFSP.readFile);
+    const original = read.getMockImplementation()!;
+    read.mockImplementation((path, options) => {
+      if (path === sidecarPath) return Promise.reject(new Error("transient read failure"));
+      return original(path, options);
+    });
+    try {
+      await runScan({ queries: "rules" });
+    } finally {
+      read.mockImplementation(original);
+    }
 
     // 1. Initial build
     const base = await runScan({ queries: "rules" });
@@ -679,8 +712,14 @@ describe("cold-scan double-retable fix and strided retableTally", () => {
     };
 
     for (let i = 0; i < 5; i += 1) kept.set(cache.key(`/f/${i}`), makeEntry(i));
+    const rename = vi.mocked(NodeFSP.rename);
+    const move = rename.getMockImplementation()!;
+    rename.mockImplementationOnce(async (from, to) => {
+      kept.set(cache.key("/f/5"), makeEntry(5));
+      await move(from, to);
+    });
     await cache.checkpoint(kept, new Map(), new Map());
-    for (let i = 5; i < 10; i += 1) kept.set(cache.key(`/f/${i}`), makeEntry(i));
+    for (let i = 6; i < 10; i += 1) kept.set(cache.key(`/f/${i}`), makeEntry(i));
     await cache.save(kept, new Map(), new Map(), true);
 
     // Reopen and verify every single entry round-trips identically
