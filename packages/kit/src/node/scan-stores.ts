@@ -11,7 +11,7 @@ import type {
 } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import type { MachineStore } from "./scan.ts";
-import { readDriver, readStore, type DrivenId, type InputDocuments } from "./stores.ts";
+import { readDriver, StoreBatch, type DrivenId, type StoreRead } from "./stores.ts";
 
 export interface MachineHarness {
   readonly harness: Harness;
@@ -120,25 +120,25 @@ export const readStores = async (
     ),
     ...extra.map((store) => ({ harness: store.harness, store })),
   ];
-  // Stores that read one JSON input share its parse.
-  const documents: InputDocuments = new Map();
-  const reads = await Promise.all(
-    stores.map(async ({ harness, store }) => {
-      const native = store.kind === "sqlite" && store.native ? listed.get(store.native) : undefined;
-      const ids =
-        store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined;
-      const drivenIds: DrivenId[] = [...(ids ?? [])].map(([id, via]) => ({ id, via }));
-      const read = await readStore(
-        store,
-        place,
-        usageWindow.sinceMs,
-        [...(native ?? [])],
-        documents,
-        drivenIds,
-      ).catch(() => ({ unread: true }) as const);
-      return { harness, store, read };
-    }),
-  );
+  const batch = new StoreBatch();
+  let reads;
+  try {
+    reads = await Promise.all(
+      stores.map(async ({ harness, store }) => {
+        const native =
+          store.kind === "sqlite" && store.native ? listed.get(store.native) : undefined;
+        const ids =
+          store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined;
+        const drivenIds: DrivenId[] = [...(ids ?? [])].map(([id, via]) => ({ id, via }));
+        const result = await batch
+          .read(store, place, usageWindow.sinceMs, [...(native ?? [])], drivenIds)
+          .catch(() => () => ({ unread: true }) as const);
+        return { harness, store, result };
+      }),
+    );
+  } finally {
+    await batch.close();
+  }
   const counters = new Accumulator();
   const unread = new Map(driven.unread);
   const backfill = new Map<string, Backfill[]>();
@@ -166,7 +166,13 @@ export const readStores = async (
     } else if (readHere.has(harness)) continue;
     for (const fact of facts) counters.fact(harness, fact);
   }
-  for (const { harness, store, read } of reads) {
+  for (const { harness, store, result } of reads) {
+    let read: StoreRead;
+    try {
+      read = result();
+    } catch {
+      read = { unread: true };
+    }
     if (!read) continue;
     const supplies = new Set(store.kind === "sqlite" ? (store.supplies ?? []) : []);
     if (read.unread && !(store.kind === "sqlite" && store.titles)) {

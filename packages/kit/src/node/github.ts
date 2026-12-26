@@ -1,5 +1,5 @@
 import { gunzipSync } from "node:zlib";
-import { memoryFiles, type Files } from "../index.ts";
+import type { Files } from "../index.ts";
 import { MAX_FILE_BYTES } from "./files.ts";
 
 /** A GitHub repository, optionally at a ref and inside a folder. */
@@ -218,9 +218,8 @@ export const githubFiles = async (
 
   // codeload puts everything under one `<repo>-<sha>/` folder.
   const prefix = subdir ? `${subdir}/` : "";
-  const record: Record<string, string> = {};
+  const files = new Map<string, Uint8Array | string>();
   const present = new Set<string>();
-  const utf8 = new TextDecoder();
   for (const [path, bytes] of archive) {
     const inRepo = path.slice(path.indexOf("/") + 1);
     if (!inRepo.startsWith(prefix)) continue;
@@ -234,13 +233,21 @@ export const githubFiles = async (
       if (slash < 0) break;
       entry = entry.slice(0, slash);
     }
-    if (bytes.length <= maxBytes) record[relative] = utf8.decode(bytes);
+    if (bytes.length <= maxBytes) files.set(relative, bytes);
   }
   if (subdir && present.size === 0) {
     throw new Error(`${name}@${at} has no folder ${subdir}`);
   }
   return {
-    ...memoryFiles(record, name),
+    name,
+    paths: [...files.keys()].sort(),
+    text: async (path) => {
+      const entry = files.get(path);
+      if (entry === undefined || typeof entry === "string") return entry;
+      const text = decoder.decode(entry);
+      files.set(path, text);
+      return text;
+    },
     exists: async (path) => path === "." || present.has(path),
   };
 };

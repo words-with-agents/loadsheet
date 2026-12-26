@@ -187,6 +187,52 @@ const usageFacts = (
   return facts;
 };
 
+const assistant = (
+  state: PiState,
+  message: Record<string, unknown>,
+  moment: NonNullable<ReturnType<typeof instantOf>>,
+) => {
+  const model = modelOf(message.model);
+  if (model !== undefined) state.model = model;
+  const requested = instantOf(message.timestamp) ?? moment;
+  const facts = isRecord(message.usage)
+    ? usageFacts(message.usage, model ?? state.model, requested, state)
+    : [];
+  const content = Array.isArray(message.content) ? message.content : [];
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== "toolCall") continue;
+    const name = stringOf(block.name);
+    facts.push({
+      type: "usage-tool",
+      day: moment.day,
+      thread: "main",
+      ...(state.threadId ? { threadId: state.threadId } : {}),
+      tool: name !== undefined && TOOLS.has(name) ? toolName(name) : "other",
+    });
+    if (state.turn !== undefined) {
+      facts.push(turnFact(state.turn.day, VIA, state.project ?? "unknown", { toolCalls: 1 }));
+    }
+  }
+  if (state.turn !== undefined) {
+    state.turn.end = moment.ms;
+    if (message.stopReason === "aborted") state.turn.aborted = true;
+  }
+  return facts;
+};
+
+const ENTRIES = new Set([
+  "session",
+  "message",
+  "usage",
+  "compaction",
+  "branch_summary",
+  "model_change",
+  "session_info",
+]);
+// Anchor at the entry itself so a nested message in a different field cannot supply the role.
+const ROLE =
+  /^\{"type":"message",(?:"id":"[^"\\]*",)?(?:"parentId":(?:"[^"\\]*"|null),)?(?:"timestamp":"[^"\\]*",)?"message":\{"role":"([^"\\]+)"/u;
+
 /**
  * Pi's session JSONL. The header opens a session in its working directory's project. A turn is a
  * `user` message: it is timed from the prompt to its last assistant message, when the next prompt
@@ -195,15 +241,29 @@ const usageFacts = (
  * entry's name (`/name`) is the thread's title.
  */
 export const piTranscripts: TranscriptFormat<PiState> = {
-  markers: [
-    '"type":"session"',
-    '"type":"message"',
-    '"type":"usage"',
-    '"type":"compaction"',
-    '"type":"branch_summary"',
-    '"type":"model_change"',
-    '"type":"session_info"',
-  ],
+  markers: ["}"],
+  skip(line) {
+    const head = line.slice(0, 256);
+    const type = /^\{"type":"([^"\\]+)"/u.exec(head)?.[1];
+    if (type !== "message") return type !== undefined && !ENTRIES.has(type);
+    const role = ROLE.exec(head)?.[1];
+    return role !== undefined && role !== "user" && role !== "assistant";
+  },
+  quick(line, state) {
+    if (line.length < 4096 || ROLE.exec(line.slice(0, 256))?.[1] !== "assistant") return undefined;
+    // JSON.parse checks the entire line. Only timestamps and the trimmed model can
+    // use characters outside ASCII. Tool and block names match fixed ASCII strings.
+    const entry = jsonRecord(line.slice(0));
+    if (!entry || !isRecord(entry.message)) return [];
+    const message = entry.message;
+    if (entry.type !== "message" || message.role !== "assistant") return undefined;
+    for (const field of [entry.timestamp, message.timestamp, message.model]) {
+      if (typeof field === "string" && /[^\x20-\x7e]/u.test(field)) return undefined;
+    }
+    const moment = instantOf(entry.timestamp);
+    if (!state.day || !moment || piCopied(moment.ms, state.since)) return [];
+    return assistant(state, message, moment);
+  },
   initial: () => ({ prompt: 0, tokens: false, spoke: false, compacted: false }),
   parse(line, state, place) {
     const entry = jsonRecord(line);
@@ -241,32 +301,7 @@ export const piTranscripts: TranscriptFormat<PiState> = {
       }
 
       if (message.role !== "assistant") return [];
-      const model = modelOf(message.model);
-      if (model !== undefined) state.model = model;
-      const requested = instantOf(message.timestamp) ?? moment;
-      const facts = isRecord(message.usage)
-        ? usageFacts(message.usage, model ?? state.model, requested, state)
-        : [];
-      const content = Array.isArray(message.content) ? message.content : [];
-      for (const block of content) {
-        if (!isRecord(block) || block.type !== "toolCall") continue;
-        const name = stringOf(block.name);
-        facts.push({
-          type: "usage-tool",
-          day: moment.day,
-          thread: "main",
-          ...(state.threadId ? { threadId: state.threadId } : {}),
-          tool: name !== undefined && TOOLS.has(name) ? toolName(name) : "other",
-        });
-        if (state.turn !== undefined) {
-          facts.push(turnFact(state.turn.day, VIA, project, { toolCalls: 1 }));
-        }
-      }
-      if (state.turn !== undefined) {
-        state.turn.end = moment.ms;
-        if (message.stopReason === "aborted") state.turn.aborted = true;
-      }
-      return facts;
+      return assistant(state, message, moment);
     }
 
     if (entry.type === "model_change") {

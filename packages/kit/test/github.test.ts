@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   ArchiveTooLargeError,
   githubFiles,
@@ -156,6 +156,46 @@ describe("githubFiles", () => {
       longName.slice("repo-sha/".length),
     ]);
     expect(await files.text("skills/a/SKILL.md")).toBe("---\nname: a\n---\nbody é\n");
+  });
+
+  it("decodes a file only on its first read and keeps oversized files visible", async () => {
+    const binary = new Uint8Array(513).fill(0xff);
+    binary.set([0xef, 0xbb, 0xbf, 0, 0xc3, 0xa9]);
+    const body = gzipSync(
+      Buffer.concat([
+        header("repo-sha/data.bin", binary.length, "0"),
+        padded(binary),
+        header("repo-sha/unused.bin", 512, "0"),
+        binary.subarray(0, 512),
+        header("repo-sha/assets/large", 514, "0"),
+        new Uint8Array(1024),
+        new Uint8Array(1024),
+      ]),
+    );
+    const expected = new TextDecoder().decode(binary);
+    const decode = vi.spyOn(TextDecoder.prototype, "decode");
+    // Header fields are shorter than any of the file bodies.
+    const decoded = () => decode.mock.calls.filter(([bytes]) => (bytes?.byteLength ?? 0) >= 512);
+    try {
+      const files = await githubFiles("https://github.com/o/r", {
+        fetch: serve(200, body).get,
+        maxBytes: binary.length,
+      });
+      expect(files.paths).toEqual(["data.bin", "unused.bin"]);
+      expect(files).not.toHaveProperty("size");
+      expect(await files.exists(".")).toBe(true);
+      expect(await files.exists("assets")).toBe(true);
+      expect(await files.exists("assets/large")).toBe(true);
+      expect(await files.exists("missing")).toBe(false);
+      expect(await files.text("assets/large")).toBeUndefined();
+      expect(await files.text("missing")).toBeUndefined();
+      expect(decoded()).toHaveLength(0);
+      expect(await files.text("data.bin")).toBe(expected);
+      expect(await files.text("data.bin")).toBe(expected);
+      expect(decoded()).toHaveLength(1);
+    } finally {
+      decode.mockRestore();
+    }
   });
 
   it("narrows to a folder at a ref", async () => {

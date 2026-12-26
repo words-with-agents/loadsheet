@@ -11,7 +11,6 @@
 // first source that has it: itself when its id is in `$native`, else the cache, else the host's
 // turns for a main conversation. The queries, which name the columns, come from whohosts.
 import {
-  threadHash,
   threadTitle,
   type DrivenSession,
   type Place,
@@ -33,6 +32,7 @@ import {
   modelName,
   noTokens,
   projectOfCwd,
+  threadHashes,
   tokensOf,
 } from "./store-facts.ts";
 
@@ -67,10 +67,10 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     providerHarness(provider, sessions.providers);
 
   /** A row's thread, hashed, for its tokens to count in. */
-  const threadOf = (row: StoreRow): { threadId?: string } =>
-    typeof row.threadId === "string" && row.threadId ? { threadId: threadHash(row.threadId) } : {};
+  const threadOf = (row: StoreRow, hash: (id: string) => string): { threadId?: string } =>
+    typeof row.threadId === "string" && row.threadId ? { threadId: hash(row.threadId) } : {};
 
-  const rowFacts = (row: StoreRow, place: Place): StoreFact[] => {
+  const rowFacts = (row: StoreRow, place: Place, hash: (id: string) => string): StoreFact[] => {
     const harness = harnessOf(row.provider);
     const at = instantOf(row.at);
     if (!harness || !at) return [];
@@ -130,7 +130,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
           requests,
           ...tokens,
           ...(activeSeconds ? { activeSeconds } : {}),
-          ...threadOf(row),
+          ...threadOf(row, hash),
         },
       ];
     }
@@ -151,7 +151,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
       model: modelName(row.model),
       requests: 1,
       ...tokens,
-      ...threadOf(row),
+      ...threadOf(row, hash),
     });
     facts.push({
       type: "usage-hour",
@@ -202,6 +202,11 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     return facts;
   };
 
+  const usageFacts = (rows: readonly StoreRow[], place: Place) => {
+    const hash = threadHashes();
+    return rows.flatMap((row) => rowFacts(row, place, hash));
+  };
+
   /**
    * the host's database, read for the usage of the agents loadsheet has no reader for, and of the
    * Claude Code sessions whose transcripts are gone.
@@ -229,15 +234,13 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
                 gap: activeGap,
               }),
             fallback: (value, place, sinceMs) =>
-              cache
-                .standalone(value, sinceMs, "claude-code")
-                .flatMap((row) => rowFacts(row, place)),
+              usageFacts(cache.standalone(value, sinceMs, "claude-code"), place),
           },
         ]
       : [],
     query: sessions.queries.usage,
     since: "iso",
-    facts: (rows, place) => rows.flatMap((row) => rowFacts(row, place)),
+    facts: usageFacts,
   };
 
   /** Attribute native Pi sessions and keep the host's usage when their transcripts are unavailable. */
@@ -248,6 +251,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     path: statePath,
     query: sessions.queries.piSessions,
     readRows(rows, place) {
+      const hash = threadHashes();
       const sessions = new Map<string, DrivenSession & { facts: StoreFact[] }>();
       const counted = new Set<string>();
       for (const row of rows) {
@@ -284,6 +288,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
           ...rowFacts(
             { ...row, at: at ?? null, provider: "pi", driven: 1, threadId: id ?? row.app },
             place,
+            hash,
           ),
         );
       }
@@ -304,6 +309,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     query: sessions.queries.lineage,
     since: "none",
     facts: (rows) => {
+      const hash = threadHashes();
       // The last row of a session wins.
       const sessions = new Map<string, StoreFact>();
       for (const row of rows) {
@@ -320,12 +326,12 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
         sessions.set(`${harness} ${id}`, {
           type: "usage-lineage",
           harness,
-          threadId: threadHash(id),
-          thread: threadHash(thread),
+          threadId: hash(id),
+          thread: hash(thread),
           ...(title ? { title } : {}),
           ...(opener
             ? {
-                opener: threadHash(opener),
+                opener: hash(opener),
                 relation: relation === "subagent" || relation === "fork" ? relation : "other",
               }
             : {}),
@@ -344,16 +350,18 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     path: statePath,
     query: sessions.queries.titles,
     since: "none",
-    facts: (rows) =>
-      rows.flatMap((row): StoreFact[] => {
+    facts: (rows) => {
+      const hash = threadHashes();
+      return rows.flatMap((row): StoreFact[] => {
         const harness = harnessOf(row.provider);
         const title = threadTitle(row.title);
         const id =
           typeof row.id !== "string" ? undefined : harness === "pi" ? piSessionId(row.id) : row.id;
         return harness && title && id
-          ? [{ type: "usage-title", harness, threadId: threadHash(id), title }]
+          ? [{ type: "usage-title", harness, threadId: hash(id), title }]
           : [];
-      }),
+      });
+    },
   };
 
   return { usage, pi, lineage, titles, harnessOf, host, sessions, statePath, stateName };

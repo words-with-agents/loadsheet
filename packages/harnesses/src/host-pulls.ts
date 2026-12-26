@@ -27,16 +27,10 @@
 // or branch leaves SQLite, and the id of the thread that linked it leaves only to be hashed: the
 // native session id of the linking provider's thread for Claude Code, Codex and Pi, the ids their
 // transcripts are keyed by, else the host's own thread id, so pulls join to their thread's tokens.
-import {
-  threadHash,
-  type Place,
-  type SqliteStore,
-  type StoreFact,
-  type StoreRow,
-} from "@loadsheet/kit";
+import { type Place, type SqliteStore, type StoreFact, type StoreRow } from "@loadsheet/kit";
 import { trimSlash } from "./inventory.ts";
 import { piSessionId } from "./pi-transcripts.ts";
-import { count, instantOf, modelName } from "./store-facts.ts";
+import { count, instantOf, modelName, threadHashes } from "./store-facts.ts";
 import type { HostStores } from "./host-code.ts";
 
 /** A GitHub repository as the host names it: `owner/repo`. */
@@ -122,7 +116,7 @@ export const githubRows = (document: unknown): GithubRow[] => {
 /** The pull requests the host's agents opened, read from its database. */
 export const hostPulls = (stores: HostStores) => {
   const { host } = stores;
-  const rowFacts = (row: StoreRow): StoreFact[] => {
+  const rowFacts = (row: StoreRow, hash: (id: string) => string): StoreFact[] => {
     const harness = stores.harnessOf(row.provider);
     const opened = instantOf(row.opened);
     const project = row.repo;
@@ -148,7 +142,7 @@ export const hostPulls = (stores: HostStores) => {
           ? { mergeSeconds: Math.max(0, Math.round((merged.ms - opened.ms) / 1000)) }
           : {}),
         ...(checked ? { commits: count(row.commits), commitsAfterOpen: count(row.after) } : {}),
-        ...(native ? { threadId: threadHash(native) } : {}),
+        ...(native ? { threadId: hash(native) } : {}),
         ...(linked ? { linkedAt: Math.floor(linked.ms / 1000) } : {}),
       },
     ];
@@ -163,7 +157,10 @@ export const hostPulls = (stores: HostStores) => {
     inputs: [{ param: "$github", path: githubPullsPath, read: githubRows }],
     query: stores.sessions.queries.pulls,
     since: "iso",
-    facts: (rows) => rows.flatMap(rowFacts),
+    facts: (rows) => {
+      const hash = threadHashes();
+      return rows.flatMap((row) => rowFacts(row, hash));
+    },
   };
 
   return pulls;

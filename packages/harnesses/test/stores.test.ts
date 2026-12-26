@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { findCanary } from "@loadsheet/fixtures";
 import { threadHash, type Harness } from "@loadsheet/kit";
-import { scanMachine } from "@loadsheet/kit/node";
+import { readStore, scanMachine } from "@loadsheet/kit/node";
 import { parseScan, type Scan } from "@loadsheet/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
@@ -19,6 +19,7 @@ import {
   sessionDrivers,
   sessionStores,
 } from "../src/index.ts";
+import { codexStateDb } from "../src/codex-state.ts";
 import { noTokens, tokensOf } from "../src/store-facts.ts";
 
 const hostUsage = hostUsageStores[0]!;
@@ -2317,6 +2318,85 @@ describe("Codex's state database", () => {
     expect(threads.has(threadHash("id-canary-b"))).toBe(false);
     expect([...threads.values()].reduce((sum, tokens) => sum + tokens, 0)).toBe(3210);
     expect(findCanary(result, [tmp, SECRET, "id-canary"])).toEqual([]);
+  });
+
+  it("climbs exactly sixteen parents through old and native threads, including cycles", async () => {
+    const { db, row } = await makeCodexState();
+    const child = (id: string, parent: string) =>
+      row(
+        id,
+        OLD,
+        {
+          ...spawned,
+          source: JSON.stringify({ subagent: { thread_spawn: { parent_thread_id: parent } } }),
+        },
+        0,
+        null,
+      );
+    for (let i = 1; i <= 18; i++) child(`deep-${i}`, `deep-${i - 1}`);
+    child("a", "b");
+    child("b", "c");
+    child("c", "a");
+    db.close();
+    const cache = (id: string, input: number) => [
+      `${home}/.codex/sessions/2026/11/22/rollout-2026-11-22T10-00-00-${id}.jsonl`,
+      { p: "codex", r: [request(IN.toISOString(), [input, 0, 0, 0], null, { model: 2 })] },
+    ];
+    await scanCache(
+      Object.fromEntries([cache("deep-18", 42), cache("deep-10", 99), cache("a", 7)]),
+    );
+    const store = codexStateDb(() => `${home}/.codex`);
+    const read = await readStore(store, { home, env: {} }, IN.getTime(), ["deep-10"], new Map(), [
+      { id: "deep-18", via: "paseo" },
+      { id: "deep-18", via: "z-driver" },
+    ]);
+    expect(read && "facts" in read && read.facts).toEqual([
+      expect.objectContaining({
+        type: "usage-tokens",
+        threadId: threadHash("deep-2"),
+        via: "paseo",
+        input: 42,
+      }),
+      expect.objectContaining({
+        type: "usage-tokens",
+        threadId: threadHash("b"),
+        via: "codex_exec",
+        input: 7,
+      }),
+    ]);
+  });
+
+  it("uses the millisecond start boundary and the UTC day for cached requests", async () => {
+    const { db, row } = await makeCodexState();
+    row("before", new Date(IN.getTime() - 1), plain, 0, null);
+    row("exact", IN, plain, 0, null);
+    row("seconds", IN, plain, 0, null);
+    db.exec("UPDATE threads SET created_at_ms=NULL WHERE id='seconds'");
+    db.close();
+    await scanCache({
+      [`${home}/.codex/sessions/2026/11/22/rollout-2026-11-22T10-00-00-before.jsonl`]: {
+        p: "codex",
+        r: [
+          request(OLD.toISOString(), [23, 0, 0, 0], null),
+          request("2026-11-22T00:00:00.000Z", [11, 0, 0, 0], null),
+        ],
+      },
+    });
+    const read = await readStore(
+      codexStateDb(() => `${home}/.codex`),
+      { home, env: {} },
+      IN.getTime(),
+    );
+    expect(read && "facts" in read && read.facts).toEqual([
+      expect.objectContaining({ type: "usage-session", day: "2026-11-22" }),
+      expect.objectContaining({ type: "usage-session", day: "2026-11-22" }),
+      expect.objectContaining({
+        type: "usage-tokens",
+        day: "2026-11-22",
+        input: 11,
+        threadId: threadHash("before"),
+      }),
+    ]);
   });
 
   it("reads the newest Codex state database", async () => {

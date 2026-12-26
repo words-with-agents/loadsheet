@@ -98,6 +98,12 @@ export interface CodexState {
   at?: number;
 }
 
+const turnContext = (state: CodexState, model: unknown) => {
+  state.turn = [];
+  if (typeof model === "string" && MODEL.test(model)) state.model = model;
+  return [];
+};
+
 /**
  * Codex's rollout JSONL (`~/.codex/sessions/**`). Each session opens with `session_meta`; its
  * listing is a developer message, or a `world_state` line in newer versions; a skill the user
@@ -123,29 +129,7 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
       return { from: threadId, to: nestedOpener };
     return undefined;
   },
-  markers: [
-    '"session_meta"',
-    '"world_state"',
-    "<skills_instructions>",
-    "# AGENTS.md instructions",
-    "<tools>",
-    '"token_count"',
-    '"task_started"',
-    '"task_complete"',
-    '"turn_aborted"',
-    '"mcp_tool_call_end"',
-    '"McpToolCall"',
-    '"custom_tool_call"',
-    '"function_call"',
-    '"local_shell_call"',
-    '"web_search_call"',
-    '"tool_search_call"',
-    "<skill>",
-    '"turn_context"',
-    '"compacted"',
-    // A task's prompt, for its tone; quietMessage skips the rest of the user's messages unread.
-    '"role":"user"',
-  ],
+  markers: ["}", '"compacted"'],
   initial: () => ({
     started: false,
     copying: false,
@@ -160,8 +144,35 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
   skip,
   quick(line, state) {
     // A compaction's line holds the whole history it replaced, megabytes of it: avoid decoding it.
-    if (readHead(line.bytes.subarray(0, HEAD_BYTES)).type === "compacted") return compaction(state);
-    return undefined;
+    const { type } = readHead(line.bytes.subarray(0, HEAD_BYTES));
+    if (type === "compacted") return compaction(state);
+    if (line.length < 4096 || state.day === undefined || state.via === undefined) return undefined;
+    const patch =
+      type === "response_item" &&
+      !state.copying &&
+      line.slice(0, HEAD_BYTES).includes('"apply_patch"');
+    if (!patch && type !== "turn_context") return undefined;
+    // JSON punctuation and the model alphabet are ASCII. Parse the bytes as latin1
+    // only where non-ASCII text is discarded, including the body of a patch.
+    const value = jsonRecord(line.slice(0));
+    const payload = recordOf(value?.payload);
+    if (!value || !payload) return [];
+    if (value.type === "turn_context") return turnContext(state, payload.model);
+    if (
+      value.type !== "response_item" ||
+      payload.type !== "custom_tool_call" ||
+      payload.name !== "apply_patch" ||
+      payload.namespace != null ||
+      typeof value.timestamp !== "string" ||
+      /[^\x20-\x7e]/u.test(value.timestamp)
+    )
+      return undefined;
+    return toolCall(
+      { state, facts: [], day: state.day, via: state.via },
+      payload.type,
+      payload,
+      value.timestamp,
+    );
   },
   parse(line, state, place) {
     const head = line.slice(0, HEAD_BYTES);
@@ -176,12 +187,7 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
     if (state.day === undefined || state.via === undefined) return [];
     const read: LineRead = { state, facts: [], day: state.day, via: state.via };
     if (value.type === "world_state") return worldState(read, payload);
-    if (value.type === "turn_context") {
-      state.turn = [];
-      const model = payload.model;
-      if (typeof model === "string" && MODEL.test(model)) state.model = model;
-      return [];
-    }
+    if (value.type === "turn_context") return turnContext(state, payload.model);
     if (value.type === "event_msg") return eventMsg(read, payload, value.timestamp);
     if (value.type !== "response_item") return [];
     if (payload.type === "message") return responseMessage(read, payload, value.timestamp);
