@@ -1,10 +1,11 @@
+import { writeFileSync } from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { findCanary, findCanaryInDir } from "@loadsheet/fixtures";
 import { parseScan, type Signal, type Grade } from "@loadsheet/schema";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   defineHarness,
   type FolderStore,
@@ -12,7 +13,8 @@ import {
   type SqliteStore,
   type StoreFact,
 } from "../src/index.ts";
-import { readStore, scanMachine } from "../src/node/index.ts";
+import { readStores } from "../src/node/scan-stores.ts";
+import { readDriver, readStore, scanMachine } from "../src/node/index.ts";
 
 const NOW = new Date("2026-11-24T15:00:00.000Z");
 // The 7-day window ending on NOW starts on 2026-11-18.
@@ -90,6 +92,61 @@ const makeDb = (wal: boolean) => {
 
 const listing = async () => (await NodeFSP.readdir(`${home}/.db`)).sort();
 
+const scanStores = (...stores: SqliteStore[]) =>
+  readStores(
+    [],
+    stores.map((store) => ({ ...store, harness: "test" })),
+    place(),
+    { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE },
+    new Map(),
+    new Map(),
+    { sessions: [], ids: new Map(), unread: new Map() },
+  );
+
+describe("SQLite handles in one scan", () => {
+  it.each([true, false])(
+    "shares a handle across queries, even if one fails (WAL: %s)",
+    async (wal) => {
+      await NodeFSP.mkdir(`${home}/.db`);
+      const writer = makeDb(wal);
+      if (!wal) writer.close();
+      const close = vi.spyOn(DatabaseSync.prototype, "close");
+      try {
+        const first = sqliteStore();
+        const second = sqliteStore({ path: () => `${home}/.db/./sessions.db`, name: "second" });
+        const bad = sqliteStore({
+          name: "broken",
+          query: "SELECT missing FROM sessions WHERE $since",
+        });
+        const scan = await scanStores(first, bad, second);
+        expect(scan.unread.get("test")).toEqual(["broken"]);
+        expect(scan.usage?.sessions[0]?.sessions).toBe(4);
+        expect(close).toHaveBeenCalledTimes(1);
+        await scanStores(first, second);
+        expect(close).toHaveBeenCalledTimes(2);
+      } finally {
+        close.mockRestore();
+        if (wal) writer.close();
+      }
+    },
+  );
+
+  it("discards every immutable result if a WAL appears before close", async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+    makeDb(false).close();
+    const writer = sqliteStore({
+      name: "later",
+      facts: () => {
+        writeFileSync(`${home}/.db/sessions.db-wal`, "");
+        return [];
+      },
+    });
+    const result = await scanStores(sqliteStore(), writer);
+    expect(result.unread.get("test")).toEqual(["sessions.db", "later"]);
+    expect(result.usage).toBeUndefined();
+  });
+});
+
 describe("readStore on SQLite", () => {
   it("reads a closed database and creates no file beside it", async () => {
     await NodeFSP.mkdir(`${home}/.db`, { recursive: true });
@@ -141,6 +198,8 @@ describe("readStore on SQLite", () => {
       const before = await listing();
       const copy = sqliteStore({ path: () => `${dir}/copy.db` });
       expect(await readStore(copy, place(), SINCE)).toEqual({ unread: true });
+      const result = await scanStores(copy, { ...copy, name: "another" });
+      expect(result.unread.get("test")).toEqual(["sessions.db", "another"]);
       expect(await listing()).toEqual(before);
     } finally {
       writer.close();
@@ -316,6 +375,50 @@ describe("readStore on a folder", () => {
       tokens("2026-11-20", "~/code/a", 5, 0),
       tokens("2026-11-21", "~/code/b", 7, 1),
     ]);
+  });
+
+  it("reads UTF-8 through the exact folder size limit and skips larger files", async () => {
+    await session("code/a", "s1", { day: "2026-11-20", input: 5 }, IN);
+    const dir = `${home}/.fold/code%2Fa/s1`;
+    const limit = 8 * 1024 * 1024;
+    await NodeFSP.writeFile(`${dir}/extra.json`, "é".repeat(limit / 2));
+    const sizes: number[] = [];
+    const store: FolderStore = {
+      ...folderStore,
+      facts: ({ files }) => {
+        sizes.push(files["extra.json"]?.length ?? -1);
+        return [];
+      },
+    };
+    await readStore(store, place(), SINCE);
+    await NodeFSP.appendFile(`${dir}/extra.json`, "x");
+    await readStore(store, place(), SINCE);
+    expect(sizes).toEqual([limit / 2, -1]);
+  });
+
+  it("keeps nested driver records in order, then unique root records, within the file limit", async () => {
+    for (const dir of ["b", "a", ""]) {
+      await NodeFSP.mkdir(`${home}/${dir}`, { recursive: true });
+      await NodeFSP.writeFile(`${home}/${dir}/shared.json`, dir);
+      await NodeFSP.writeFile(`${home}/${dir}/${dir || "root"}.json`, dir || "root");
+    }
+    await NodeFSP.writeFile(`${home}/large.json`, "");
+    await NodeFSP.truncate(`${home}/large.json`, 8 * 1024 * 1024 + 1);
+    const result = await readDriver(
+      {
+        harness: "driver",
+        name: "records",
+        root: () => home,
+        depth: 1,
+        includeRoot: true,
+        read: (text) => ({ harness: "cli", via: "driver", ids: [text], facts: [] }),
+      },
+      place(),
+      SINCE,
+    );
+    expect(
+      result && "sessions" in result && result.sessions.flatMap((session) => session.ids),
+    ).toEqual(["a", "a", "b", "root"]);
   });
 
   it("gives nothing when the folder is not there", async () => {

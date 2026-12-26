@@ -1,8 +1,21 @@
 // What the session stores and transcript readers share: reading a row's counters and days, naming
 // a project, a model or a harness, and a turn's Facts.
-import type { Fact, UsageTokensFact, UsageTurnFact } from "@loadsheet/kit";
+import { threadHash, type Fact, type UsageTokensFact, type UsageTurnFact } from "@loadsheet/kit";
 import type { Day } from "@loadsheet/schema";
 export { projectOfCwd } from "./path.ts";
+
+/** Keep raw thread ids only for the lifetime of one store read. */
+export const threadHashes = () => {
+  const hashes = new Map<string, string>();
+  return (id: string) => {
+    let hash = hashes.get(id);
+    if (hash === undefined) {
+      hash = threadHash(id);
+      hashes.set(id, hash);
+    }
+    return hash;
+  };
+};
 
 /** A column as a count: a whole number of 0 or more, else 0. */
 export const count = (value: unknown): number => {
@@ -29,16 +42,48 @@ const dayName = (number: number): Day => {
   let day = dayNames.get(number);
   if (day === undefined) {
     day = new Date(number * DAY_MS).toISOString().slice(0, 10);
+    if (dayNames.size >= 4096) dayNames.clear();
     dayNames.set(number, day);
   }
   return day;
 };
+
+const dayEpoch = new Map<string, number>();
+const UTC_TIME = /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}Z$/u;
+
+/** Only remember calendar days that round-trip. Date.parse rolls some dates into the next month. */
+const midnight = (day: string) => {
+  const known = dayEpoch.get(day);
+  if (known !== undefined) return known;
+  if (!/^\d{4}-\d\d-\d\d$/u.test(day)) return undefined;
+  const ms = Date.parse(day);
+  if (!Number.isFinite(ms) || dayName(ms / DAY_MS) !== day) return undefined;
+  if (dayEpoch.size >= 4096) dayEpoch.clear();
+  dayEpoch.set(day, ms);
+  return ms;
+};
+
+const pair = (text: string, at: number) =>
+  (text.charCodeAt(at) - 48) * 10 + text.charCodeAt(at + 1) - 48;
 
 /** An instant as utcDay reads it: its epoch milliseconds, UTC day and UTC hour. */
 export const instantOf = (value: unknown): { ms: number; day: Day; hour: number } | undefined => {
   let ms: number | undefined;
   if (typeof value === "number" || typeof value === "bigint") ms = Number(value);
   else if (typeof value === "string") {
+    if (value.length === 10) {
+      const ms = midnight(value);
+      if (ms !== undefined) return { ms, day: value, hour: 0 };
+    } else if (value.length === 24 && UTC_TIME.test(value)) {
+      const day = value.slice(0, 10);
+      const start = midnight(day);
+      if (start !== undefined) {
+        const hour = pair(value, 11);
+        const seconds = hour * 3600 + pair(value, 14) * 60 + pair(value, 17);
+        const fraction = pair(value, 20) * 10 + value.charCodeAt(22) - 48;
+        return { ms: start + seconds * 1000 + fraction, day, hour };
+      }
+    }
     // Date.parse takes three fraction digits at most; Grok writes nine.
     ms = Date.parse(value.replace(/(\.\d{3})\d+/u, "$1"));
   }
