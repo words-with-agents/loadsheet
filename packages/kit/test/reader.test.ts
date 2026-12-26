@@ -854,6 +854,23 @@ describe("lineGate", () => {
 });
 
 describe("cold initial state", () => {
+  it("isolates nested templates across cold reads", async () => {
+    const path = NodePath.join(dir, "cold.jsonl");
+    await NodeFSP.writeFile(path, JSON.stringify({ k: "rec", n: 1, text: "a" }) + "\n");
+    const counter = { count: 0 };
+    const format: LineFormat<{ counter: typeof counter }, Entry> = {
+      markers: counting.markers,
+      initial: () => ({ counter }),
+      parse: (text, state) => counting.parse(text, state.counter),
+    };
+
+    for (let i = 0; i < 2; i++) {
+      const result = await readTranscript(path, format);
+      expect(result?.records[0]?.seq).toBe(1);
+    }
+    expect(counter.count).toBe(0);
+  });
+
   it("uses format.initial() directly on cold reads while cloning resumed state", async () => {
     const path = NodePath.join(dir, "cold.jsonl");
     await NodeFSP.writeFile(path, JSON.stringify({ k: "rec", n: 1, text: "a" }) + "\n");
@@ -861,6 +878,7 @@ describe("cold initial state", () => {
     const seen: { count: number }[] = [];
     const tracked: LineFormat<{ count: number }, Entry> = {
       ...counting,
+      freshInitialState: true,
       initial() {
         const state = { count: 0 };
         created.push(state);

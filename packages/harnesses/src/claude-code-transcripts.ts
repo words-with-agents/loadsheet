@@ -126,6 +126,7 @@ export interface OpenTurn {
 export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   // Every line loadsheet reads carries its entrypoint, but titles; request logs do not.
   markers: ['"entrypoint"', `"${CUSTOM_TITLE}"`, `"${AI_TITLE}"`],
+  freshInitialState: true,
   initial: () => ({ started: false, tokens: false, listed: {}, builtIn: {}, mcp: {}, project: {} }),
   forkState,
   parent,

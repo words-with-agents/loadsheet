@@ -313,6 +313,7 @@ export const copilotTranscripts: TranscriptFormat<CopilotState> = {
     }
     return eventFacts(event, state);
   },
+  freshInitialState: true,
   initial: () => ({
     at: {},
     tokens: false,

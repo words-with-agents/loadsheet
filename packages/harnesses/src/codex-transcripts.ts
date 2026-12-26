@@ -132,6 +132,7 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
     return undefined;
   },
   markers: ["}", '"compacted"'],
+  freshInitialState: true,
   initial: () => ({
     started: false,
     copying: false,

@@ -427,6 +427,8 @@ export interface TranscriptFormat<State> {
    * holds nothing a Scan may not hold.
    */
   initial(): State;
+  /** Skip the copy only when each initial() call owns all mutable state, including nested objects. */
+  readonly freshInitialState?: boolean;
   /** Copies state for a provisional tail, including any metadata held only in memory. */
   forkState?(state: State): State;
   /** False if reading more lines requires replaying the transcript. */
