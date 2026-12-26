@@ -1,6 +1,7 @@
-import type { Stats } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { createReadStream, type Stats } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { MAX_FILE_BYTES } from "@loadsheet/schema";
 import type { Files } from "../index.ts";
 import { limiter } from "./limit.ts";
@@ -121,7 +122,11 @@ export const dirFiles = async (
     text: async (path) => {
       if (!known.has(path)) return undefined;
       if ((await statOf(path)).size > maxBytes) return undefined;
-      return fsLimit(() => readFile(join(root, path), "utf8"));
+      return fsLimit(async () => {
+        // The file may have grown since stat. The inclusive end allows one overflow byte.
+        const bytes = await buffer(createReadStream(join(root, path), { end: maxBytes }));
+        return bytes.length > maxBytes ? undefined : bytes.toString("utf8");
+      });
     },
     modified: async (path) => (known.has(path) ? (await statOf(path)).mtimeMs : undefined),
     exists: (path) => onDisk(join(root, path)),

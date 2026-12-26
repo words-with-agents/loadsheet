@@ -209,7 +209,7 @@ const walkTree = (
 interface Reach {
   roots: string[];
   way: Set<string>;
-  treeId?: string;
+  treePath?: string;
 }
 
 /** An Item's path on the disk: `~/...` under `home`, an absolute path as it is, else undefined. */
@@ -225,18 +225,18 @@ const treeNeedsOf = (
   entry: Entry,
   trees: Map<string, Set<string> | undefined>,
 ): Set<string> | undefined => {
-  if (trees.has(entry.id)) return trees.get(entry.id);
+  if (trees.has(path)) return trees.get(path);
   const treeNeeds = new Set<string>();
   try {
     walkTree(disk, path, entry, treeNeeds, new Set(), { left: MAX_REACH_ENTRIES });
   } catch (error) {
     if (error instanceof Unknown) {
-      trees.set(entry.id, undefined);
+      trees.set(path, undefined);
       return undefined;
     }
     throw error;
   }
-  trees.set(entry.id, treeNeeds);
+  trees.set(path, treeNeeds);
   return treeNeeds;
 };
 
@@ -256,12 +256,13 @@ const reachOfPath = (
           : place
             ? [place.entry.id]
             : [];
-    let treeId: string | undefined;
+    let treePath: string | undefined;
     if (place?.entry.kind === "dir") {
       if (treeNeedsOf(disk, place.path, place.entry, trees) === undefined) return undefined;
-      treeId = place.entry.id;
+      // Bind mounts can share an inode but resolve relative links against different parents.
+      treePath = place.path;
     }
-    return { roots, way, treeId };
+    return { roots, way, treePath };
   } catch (error) {
     if (error instanceof Unknown) return undefined;
     throw error;
@@ -303,14 +304,14 @@ export const reachesOf = (
   for (const [path, reach] of reaches) {
     if (!reach) continue;
     for (const id of reach.way) neededBy.get(id)?.push(path);
-    if (reach.treeId !== undefined) {
-      const list = pathsByTree.get(reach.treeId);
+    if (reach.treePath !== undefined) {
+      const list = pathsByTree.get(reach.treePath);
       if (list) list.push(path);
-      else pathsByTree.set(reach.treeId, [path]);
+      else pathsByTree.set(reach.treePath, [path]);
     }
   }
-  for (const [treeId, treePaths] of pathsByTree) {
-    const treeNeeds = trees.get(treeId);
+  for (const [treePath, treePaths] of pathsByTree) {
+    const treeNeeds = trees.get(treePath);
     if (!treeNeeds) continue;
     if (treeNeeds.size <= neededBy.size) {
       for (const id of treeNeeds) {

@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,12 +8,16 @@ import { defineHarness, once, type Harness } from "../src/index.ts";
 import { machineItems, scanMachine } from "../src/node/index.ts";
 
 // The disk calls a scan makes are counted, not timed: the real ones still run.
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof NodeFS>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
+
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof NodeFSP>();
   return {
     ...actual,
     readdir: vi.fn(actual.readdir),
-    readFile: vi.fn(actual.readFile),
     stat: vi.fn(actual.stat),
     lstat: vi.fn(actual.lstat),
     realpath: vi.fn(actual.realpath),
@@ -103,7 +108,7 @@ beforeEach(async () => {
   await NodeFSP.mkdir(`${home}/.linked`);
   await NodeFSP.symlink(`${home}/.agents/skills`, `${home}/.linked/skills`);
   vi.mocked(NodeFSP.readdir).mockClear();
-  vi.mocked(NodeFSP.readFile).mockClear();
+  vi.mocked(NodeFS.createReadStream).mockClear();
   vi.mocked(NodeFSP.stat).mockClear();
   vi.mocked(NodeFSP.lstat).mockClear();
   vi.mocked(NodeFSP.realpath).mockClear();
@@ -121,7 +126,7 @@ it("walks a folder several harnesses name once, and reads and works out each fil
   // The folder and its three skill folders are listed once, not once per harness.
   expect(calls(NodeFSP.readdir, `${home}/.agents/skills`)).toBe(1 + SKILLS.length);
   expect(calls(NodeFSP.readdir, `${home}/.linked`)).toBe(0);
-  expect(calls(NodeFSP.readFile, home)).toBe(SKILLS.length);
+  expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -137,7 +142,7 @@ it("reads the folder once in a scan too", async () => {
   for (const { id } of harnesses)
     expect(digests(scan.items, id)).toEqual(digests(scan.items, "one"));
   expect(digests(scan.items, "one")).toEqual(["alpha v1", "beta v1", "gamma v1"]);
-  expect(calls(NodeFSP.readFile, `${home}/.agents/skills`)).toBe(SKILLS.length);
+  expect(calls(NodeFS.createReadStream, `${home}/.agents/skills`)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -150,7 +155,7 @@ it("reads the disk again on the next call, so an edit shows", async () => {
   for (const { id } of harnesses) {
     expect(digests(items, id)).toEqual(["alpha v1", "beta v2", "delta v1", "gamma v1"]);
   }
-  expect(calls(NodeFSP.readFile, home)).toBe(2 * SKILLS.length + 1);
+  expect(calls(NodeFS.createReadStream, home)).toBe(2 * SKILLS.length + 1);
 });
 
 it.skipIf(process.getuid?.() === 0)(
@@ -159,7 +164,7 @@ it.skipIf(process.getuid?.() === 0)(
     await NodeFSP.chmod(skillFile("beta"), 0o000);
     const items = await machineItems(harnesses, { home, env: {} });
     for (const { id } of harnesses) expect(digests(items, id)).toEqual(["alpha v1", "gamma v1"]);
-    expect(calls(NodeFSP.readFile, home)).toBe(SKILLS.length);
+    expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
   },
 );
 

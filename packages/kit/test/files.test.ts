@@ -108,7 +108,7 @@ describe("dirFiles", () => {
     }
   });
 
-  it("caches stat metadata across size, modified and text calls and accepts a known real path", async () => {
+  it("caches metadata but enforces maxBytes on the current contents", async () => {
     const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-stat-"));
     try {
       const target = join(work, "target.md");
@@ -118,9 +118,10 @@ describe("dirFiles", () => {
       await writeFile(target, "world!");
       await symlink(target, join(root, "sym.md"));
 
-      const files = await dirFiles(root, { real: root });
+      const files = await dirFiles(root, { real: root, maxBytes: 6 });
       expect(await files.size("plain.md")).toBe(5);
       const firstMtime = await files.modified("plain.md");
+      expect(await files.text("sym.md")).toBe("world!");
       expect(typeof firstMtime).toBe("number");
 
       // Overwrite both files after listing/stat: cached stat keeps original size and mtime.
@@ -131,6 +132,8 @@ describe("dirFiles", () => {
       expect(await files.modified("plain.md")).toBe(firstMtime);
       // Symlinked file's stat was already captured during walk.
       expect(await files.size("sym.md")).toBe(6);
+      expect(await files.text("plain.md")).toBeUndefined();
+      expect(await files.text("sym.md")).toBeUndefined();
       expect(await files.size("missing.md")).toBeUndefined();
       expect(await files.modified("missing.md")).toBeUndefined();
     } finally {
