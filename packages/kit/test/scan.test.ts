@@ -1286,7 +1286,7 @@ describe("a parent transcript's names", () => {
     expect(grown).toEqual(await scanNested(home, false));
   });
 
-  it("reads again the subagents of a grown parent whose names changed", async () => {
+  it("reads again only the subagents that looked up a name a grown parent now gives", async () => {
     const home = await makeNested();
     await scanNested(home, cacheDir());
     await append(parentPath(home), json([{ t: "names", names: ["search"] }]));
@@ -1294,13 +1294,33 @@ describe("a parent transcript's names", () => {
     parsed = 0;
     const grown = await scanNested(home, cacheDir());
     expect(items(grown)).toEqual(["mcp:files", "mcp:search"]);
-    // The parent's new line, and each subagent's two lines again.
-    expect([collected, parsed]).toEqual([1, 5]);
+    // The parent's new line, and the two lines of the subagent that called `search`.
+    expect([collected, parsed]).toEqual([1, 3]);
     expect(grown).toEqual(await scanNested(home, false));
     collected = 0;
     parsed = 0;
     expect(await scanNested(home, cacheDir())).toEqual(grown);
     expect([collected, parsed]).toEqual([0, 0]);
+  });
+
+  it("reads a subagent again for a name it looked up before or after it resumed", async () => {
+    const home = await makeNested();
+    const child = NodePath.join(NodePath.dirname(parentPath(home)), sid, "subagents/agent-a.jsonl");
+    await scanNested(home, cacheDir());
+    await append(child, json([{ t: "call", name: "later" }]));
+    parsed = 0;
+    await scanNested(home, cacheDir());
+    expect(parsed).toBe(1);
+
+    // A rewritten parent no longer gives `files`, which only the lines before the resume used.
+    await write(parentPath(home), json([start, { t: "names", names: ["later"] }]), LATER);
+    const later = await scanNested(home, cacheDir());
+    expect(items(later)).toEqual(["mcp:later", "mcp:unverified"]);
+    expect(later).toEqual(await scanNested(home, false));
+    await write(parentPath(home), json([start, { t: "names", names: ["files", "x"] }]));
+    const both = await scanNested(home, cacheDir());
+    expect(items(both)).toEqual(["mcp:files", "mcp:unverified"]);
+    expect(both).toEqual(await scanNested(home, false));
   });
 
   it("counts the names of a parent's unterminated last line this run, and once it ends, keeps them", async () => {

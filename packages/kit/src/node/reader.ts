@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import type { LineBytes, Place, TranscriptParent } from "../index.ts";
+import type { LineBytes, ParentNames, Place, TranscriptParent } from "../index.ts";
 import { limiter } from "./limit.ts";
 import { zstdFrames } from "./zstd.ts";
 
@@ -64,7 +64,7 @@ export interface LineFormat<State, Entry> {
     line: string,
     state: State,
     place?: Place,
-    parentNames?: ReadonlySet<string>,
+    parentNames?: ParentNames,
     lineIndex?: number,
   ): readonly Entry[];
   provisional?(state: State): readonly Entry[];
@@ -77,7 +77,12 @@ export interface ReadPosition {
   readonly guardLength: number;
   readonly guardHash: number;
   readonly state: unknown;
-  readonly parentNamesHash?: string;
+  /**
+   * For a file with a parent: each name `parse` looked up among the parent's, as a hash and `+` or
+   * `-` for whether the parent gave it. The lines before `offset` read the same under any parent
+   * that answers the same.
+   */
+  readonly parentAnswers?: readonly string[];
   /** For a file read `asParent`: the names its lines before `offset` give its subagents. */
   readonly names?: readonly string[];
 }
@@ -131,7 +136,6 @@ export interface ReadOptions {
 
 export interface ParentContext {
   readonly names: ReadonlySet<string>;
-  readonly hash: string;
   readonly stamp?: string;
 }
 
@@ -515,16 +519,19 @@ export async function readTranscript<State, Entry>(
     options?.parentContext ??
     (source && parent ? await readParentContext(source, parent, options) : undefined);
   const names = context?.names;
-  const parentNamesHash = context?.hash;
+  const asked = new Map<string, boolean>();
   const asParent = options?.asParent ? parent : undefined;
   const resume =
-    resumeFrom?.parentNamesHash === parentNamesHash &&
+    sameAnswers(resumeFrom?.parentAnswers, names) &&
     (!resumeFrom || format.canResume?.(resumeFrom.state as State) !== false) &&
     (!asParent || resumeFrom?.names !== undefined)
       ? resumeFrom
       : undefined;
   const splitting: Splitting<State, Entry> = {
-    format: options?.place || names ? placed(format, options?.place, names) : format,
+    format:
+      options?.place || names
+        ? placed(format, options?.place, names && recorded(names, asked))
+        : format,
     maxLineBytes: options?.maxLineBytes ?? MAX_LINE_BYTES,
     chunkBytes: options?.chunkBytes ?? CHUNK_BYTES,
     wipe: options?.wipe === true,
@@ -535,8 +542,10 @@ export async function readTranscript<State, Entry>(
     : options?.sync
       ? readPlainSync(path, splitting, resume)
       : await readPlain(path, splitting, resume);
-  if (!result || parentNamesHash === undefined) return result;
-  return { ...result, position: { ...result.position, parentNamesHash } };
+  if (!result || !names) return result;
+  const parentAnswers = new Set(result.resumed ? resume?.parentAnswers : undefined);
+  for (const [name, given] of asked) parentAnswers.add(nameHash(name) + (given ? "+" : "-"));
+  return { ...result, position: { ...result.position, parentAnswers: [...parentAnswers] } };
 }
 
 /** The parent's ordinary or compressed transcript, including when it is outside the scan window. */
@@ -554,13 +563,41 @@ const parentTranscript = async (
   return undefined;
 };
 
-/** A parent's context from its names: the same names give the same hash, whatever their order. */
-export const parentContextOf = (names: ReadonlySet<string>): ParentContext => ({
-  names,
-  hash: createHash("sha256")
-    .update(JSON.stringify([...names].sort()))
-    .digest("hex"),
+/** The names, noting in `asked` each one looked up and whether it is there. */
+const recorded = (names: ReadonlySet<string>, asked: Map<string, boolean>): ParentNames => ({
+  has(name) {
+    const given = names.has(name);
+    asked.set(name, given);
+    return given;
+  },
 });
+
+const nameHashes = new Map<string, string>();
+/** A name a call used may be one nothing listed, so the cache keeps its hash. */
+const nameHash = (name: string): string => {
+  let hash = nameHashes.get(name);
+  if (hash === undefined) {
+    hash = createHash("sha256").update(name).digest("hex").slice(0, 16);
+    nameHashes.set(name, hash);
+  }
+  return hash;
+};
+
+const hashesOf = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
+/** Whether a parent with these names gives every answer in `answers`; both absent for a file with no parent. */
+export const sameAnswers = (
+  answers: readonly string[] | undefined,
+  names: ReadonlySet<string> | undefined,
+): boolean => {
+  if (!answers || !names) return !answers && !names;
+  if (answers.length === 0) return true;
+  let hashes = hashesOf.get(names);
+  if (!hashes) {
+    hashes = new Set([...names].map(nameHash));
+    hashesOf.set(names, hashes);
+  }
+  return answers.every((answer) => hashes.has(answer.slice(0, -1)) === answer.endsWith("+"));
+};
 
 /** A parent transcript found on disk, and the stat stamp that says whether it changed. */
 export interface ParentFile {
@@ -596,9 +633,9 @@ export const collectParent = async (
       return [];
     },
   };
-  if (!found) return parentContextOf(names);
+  if (!found) return { names };
   const read = await readTranscript(found.file.path, collector, undefined, options);
-  return read ? { ...parentContextOf(names), stamp: found.stamp } : parentContextOf(new Set());
+  return read ? { names, stamp: found.stamp } : { names: new Set() };
 };
 
 export const readParentContext = async (
@@ -610,7 +647,7 @@ export const readParentContext = async (
 const placed = <State, Entry>(
   format: LineFormat<State, Entry>,
   place: Place | undefined,
-  parentNames: ReadonlySet<string> | undefined,
+  parentNames: ParentNames | undefined,
 ): LineFormat<State, Entry> => ({
   markers: format.markers,
   initial: () => format.initial(),

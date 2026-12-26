@@ -1,5 +1,5 @@
 // What a line's record says: built-in agents and tools, prompts, errors, instructions, skills.
-import { isRecord, toolName, type TranscriptParent } from "@loadsheet/kit";
+import { isRecord, toolName, type ParentNames, type TranscriptParent } from "@loadsheet/kit";
 import { MCP_NAME, mcpToolName } from "../claude-code-names.ts";
 import { jsonRecord, stringList } from "../json.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
@@ -121,7 +121,7 @@ export const BUILT_IN_TOOLS = new Set([
 export const knownServer = (
   name: string,
   known: ClaudeState["knownMcp"],
-  parent?: ReadonlySet<string>,
+  parent?: ParentNames,
 ): string | undefined => {
   if (!name.startsWith("mcp__")) return undefined;
   for (let split = name.lastIndexOf("__"); split > 5; split = name.lastIndexOf("__", split - 1)) {

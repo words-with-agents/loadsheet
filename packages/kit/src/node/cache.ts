@@ -106,7 +106,6 @@ const MAGIC = "loadsheet-cache";
 /** A line's tab and sum. */
 const SUM_BYTES = 65;
 const CHUNK_BYTES = 1 << 20;
-const HEX64 = /^[\da-f]{64}$/u;
 const HEX32 = /^[\da-f]{32}$/u;
 
 const parseJson = (text: string): unknown => {
@@ -198,12 +197,13 @@ const retable = (raw: unknown, from: readonly string[], to: StringTable): unknow
 };
 
 // A CachedFile's line is `F`, its key, then JSON: [size, mtimeMs, ctimeMs, hasTail (0 or 1),
-// offset, guardLength, guardHash, parent hash?], the state and the tally. A parent's meta has its
-// parent hash or null and then its names, as indices.
+// offset, guardLength, guardHash, parent answers?], the state and the tally. A parent's meta has its
+// answers or null and then its names.
 
 const encodeMeta = (file: CachedFile, table: StringTable): unknown[] => {
   const { position } = file;
-  const { parentNamesHash, names } = position;
+  const { parentAnswers, names } = position;
+  const refs = (texts: readonly string[]) => texts.map((text) => table.ref(text));
   return [
     file.size,
     file.mtimeMs,
@@ -213,10 +213,10 @@ const encodeMeta = (file: CachedFile, table: StringTable): unknown[] => {
     position.guardLength,
     position.guardHash,
     ...(names !== undefined
-      ? [parentNamesHash ?? null, names.map((name) => table.ref(name))]
-      : parentNamesHash === undefined
+      ? [parentAnswers ? refs(parentAnswers) : null, refs(names)]
+      : parentAnswers === undefined
         ? []
-        : [parentNamesHash]),
+        : [refs(parentAnswers)]),
   ];
 };
 
@@ -242,16 +242,27 @@ const decodeFile = (
   const meta = text(second + 1, third);
   const state = text(third + 1, fourth);
   if (!Array.isArray(meta) || meta.length < 7 || meta.length > 9) throw new Malformed();
-  const [size, mtimeMs, ctimeMs, hasTail, offset, guardLength, guardHash, hash = null, rawNames] =
-    meta;
+  const [
+    size,
+    mtimeMs,
+    ctimeMs,
+    hasTail,
+    offset,
+    guardLength,
+    guardHash,
+    rawAnswers = null,
+    rawNames,
+  ] = meta;
   if (
-    (hash === null && meta.length === 8) ||
-    (hash !== null && (typeof hash !== "string" || !HEX64.test(hash)))
+    (rawAnswers === null && meta.length === 8) ||
+    (rawAnswers !== null && !Array.isArray(rawAnswers))
   ) {
     throw new Malformed();
   }
   if (rawNames !== undefined && !Array.isArray(rawNames)) throw new Malformed();
-  const parentNamesHash: string | undefined = hash ?? undefined;
+  const parentAnswers: string[] | undefined = rawAnswers?.map((answer: unknown) =>
+    decoder.text(answer),
+  );
   const names: string[] | undefined = rawNames?.map((name: unknown) => decoder.text(name));
   if (typeof mtimeMs !== "number" || typeof ctimeMs !== "number") throw new Malformed();
   if (hasTail !== 0 && hasTail !== 1) throw new Malformed();
@@ -271,7 +282,7 @@ const decodeFile = (
       offset: decoder.count(offset),
       guardLength: decoder.count(guardLength),
       guardHash: decoder.count(guardHash),
-      ...(parentNamesHash === undefined ? {} : { parentNamesHash }),
+      ...(parentAnswers === undefined ? {} : { parentAnswers }),
       ...(names === undefined ? {} : { names }),
       get state() {
         decoded ??= { value: decodeValue(state, strings) };
@@ -291,16 +302,14 @@ const tallyOf = (bytes: Buffer, { tallyStart, tallyEnd }: Held): unknown =>
   JSON.parse(bytes.toString("utf8", tallyStart, tallyEnd));
 
 const parseParent = (raw: unknown): ParentContext | undefined => {
-  if (!Array.isArray(raw) || raw.length !== 3) return undefined;
-  const [stamp, hash, names]: unknown[] = raw;
+  if (!Array.isArray(raw) || raw.length !== 2) return undefined;
+  const [stamp, names]: unknown[] = raw;
   if (
     typeof stamp === "string" &&
-    typeof hash === "string" &&
-    HEX64.test(hash) &&
     Array.isArray(names) &&
     names.every((name): name is string => typeof name === "string")
   )
-    return { stamp, hash, names: new Set(names) };
+    return { stamp, names: new Set(names) };
   return undefined;
 };
 
@@ -529,8 +538,8 @@ export const openCache = async (
     const { state, tally } = encodeEntry(entry, target);
     return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
   };
-  const parentBody = (key: string, { stamp, hash, names }: ParentContext) =>
-    `P\t${key}\t${JSON.stringify([stamp, hash, [...names]])}`;
+  const parentBody = (key: string, { stamp, names }: ParentContext) =>
+    `P\t${key}\t${JSON.stringify([stamp, [...names]])}`;
   const sidecarBody = (key: string, { stamp, fact }: SidecarEntry) =>
     `C\t${key}\t${JSON.stringify(fact ? [stamp, fact.threadId, fact.agent, fact.parent] : [stamp])}`;
 

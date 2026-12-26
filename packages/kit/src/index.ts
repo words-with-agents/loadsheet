@@ -447,12 +447,7 @@ export interface TranscriptFormat<State> {
    * the machine's, for writing a working directory the way the Files keys paths; nothing of it
    * goes into `state`. kit's readers always pass it; a test may leave it out.
    */
-  parse(
-    line: string,
-    state: State,
-    place?: Place,
-    parentNames?: ReadonlySet<string>,
-  ): readonly Fact[];
+  parse(line: string, state: State, place?: Place, parentNames?: ParentNames): readonly Fact[];
   /** Facts for the current end of the log. Must not mutate state; recomputed rather than cached. */
   provisional?(state: State): readonly Fact[];
   /** Verified names a child can inherit from the main transcript of its session. */
@@ -468,6 +463,12 @@ export interface TranscriptFormat<State> {
     fact(transcript: string, text: string): UsageAgentFact | undefined;
   };
 }
+
+/**
+ * The names a parent gives, to look up only: kit notes each answer, and keeps what it read of a
+ * child until the parent answers one of them differently.
+ */
+export type ParentNames = Pick<ReadonlySet<string>, "has">;
 
 /** Where things are on one machine. A harness derives its own paths from it and reads nothing. */
 export interface Place {

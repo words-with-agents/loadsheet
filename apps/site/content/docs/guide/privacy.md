@@ -52,7 +52,7 @@ npx loadsheet --scan | jq '{titles: .usage.titles, skills: [.items[] | select(.i
 
 The default cache directory is `$XDG_CACHE_HOME/loadsheet` or `~/.cache/loadsheet`. Flag `--no-cache` reads transcripts in full without writing the scan cache or HTML snapshots. With `--github`, loadsheet still writes `github-pulls.json` there, and `npx` may still use npm's package cache.
 
-Cache entries use salted path hashes, pre-resolution working-folder keys (`~/...` under home, absolute outside home), and Claude Code's last counted message ID hash. Cached entries keep titles, subagent types, parent hashes and activity past `3` days until files vanish or caches invalidate. Verified MCP tool names (`mcp:<server>/<tool>`) and error counts stay in caches and query tables.
+Cache entries use salted path hashes, pre-resolution working-folder keys (`~/...` under home, absolute outside home), Claude Code's last counted message ID hash, and a hash of each MCP name a subagent looked up in its parent. Cached entries keep titles, subagent types, parent hashes and activity past `3` days until files vanish or caches invalidate. Verified MCP tool names (`mcp:<server>/<tool>`) and error counts stay in caches and query tables.
 
 T3 Code, OpenCode and Codex SQLite stores open read-only without sidecars. T3's usage cache, backfills and Paseo records skip the scan cache, though results reach Reports. Locally, `usage thread`, `usage query` and `usage audit` populate `thread_links` from T3 without putting it in any Scan, Report, cache or share link. For Paseo, loadsheet reads `$PASEO_HOME/agents` or `~/.paseo/agents` for provider, folder, start date and in-memory session IDs without titles, plus custom `extends` in Paseo's `config.json`.
 

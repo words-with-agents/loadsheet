@@ -392,7 +392,7 @@ const openAll = async (count: number) => {
   return { cache, files };
 };
 
-const hashOf = "a".repeat(64);
+const answers = ["0123456789abcdef+", "fedcba9876543210-"];
 
 describe("the scan cache file", () => {
   it("round-trips spend with unknown and not-yet-started prompt times", async () => {
@@ -494,34 +494,34 @@ describe("the scan cache file", () => {
     expect(strings.filter((text) => text === "skill:alpha")).toHaveLength(1);
   });
 
-  it("keeps a parent transcript's names in its entry, with or without its own parent hash", async () => {
-    const withNames = (seed: number, parentNamesHash?: string): CachedFile => {
+  it("keeps a parent transcript's names in its entry, with or without its own parent's answers", async () => {
+    const withNames = (seed: number, parentAnswers?: string[]): CachedFile => {
       const file = cachedFile(seed);
       const names = ["files", "mcp:files/read"];
       return {
         ...file,
         position: {
           ...file.position,
-          ...(parentNamesHash ? { parentNamesHash } : {}),
+          ...(parentAnswers ? { parentAnswers } : {}),
           names,
         },
       };
     };
     const files = new Map([
       ["parent", withNames(1)],
-      ["nested", withNames(2, hashOf)],
+      ["nested", withNames(2, answers)],
       ["plain", cachedFile(3)],
     ]);
     await (await open()).save(files);
     const all = await lines();
     expect(entryOf(all, "parent").meta).toHaveLength(9);
     expect(entryOf(all, "parent").meta[7]).toBeNull();
-    expect(entryOf(all, "nested").meta[7]).toBe(hashOf);
+    expect(entryOf(all, "nested").meta[7]).toHaveLength(2);
     expect(entryOf(all, "plain").meta).toHaveLength(7);
     const opened = await open();
     for (const [key, file] of files) expect(opened.get(key)).toEqual(file);
 
-    // A null hash with no names after it is not one loadsheet saved.
+    // Null answers with no names after it is not one loadsheet saved.
     const bad = entryOf(all, "parent");
     bad.meta = bad.meta.slice(0, 8);
     all.push([
@@ -728,9 +728,7 @@ describe("the scan cache file", () => {
   });
 
   describe("a save that is not whole", () => {
-    const parents = new Map([
-      ["p1", { stamp: "[1,2,3]", hash: hashOf, names: new Set(["files"]) }],
-    ]);
+    const parents = new Map([["p1", { stamp: "[1,2,3]", names: new Set(["files"]) }]]);
     const sidecars = new Map([["c1", { stamp: "[7,8,9]" }]]);
     const none = new Map<string, never>();
 
@@ -891,7 +889,6 @@ describe("the scan cache file", () => {
   it("round-trips parents and sidecars, with deletes, and writes nothing when they are unchanged", async () => {
     const parent = (stamp: string, ...names: string[]) => ({
       stamp,
-      hash: hashOf,
       names: new Set(names),
     });
     const fact = {
