@@ -2,9 +2,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { claudeCode, codex } from "@loadsheet/harnesses";
+import { claudeCode, codex, harnesses } from "@loadsheet/harnesses";
+import { builtinInventories, claudeCode as packClaudeCode } from "@loadsheet/harnesses/pack";
 import { dirFiles, githubFiles } from "@loadsheet/kit/node";
-import { MAX_FILE_BYTES, parseReport } from "@loadsheet/schema";
+import { defaultConfig, MAX_FILE_BYTES, parseReport } from "@loadsheet/schema";
 import { resolveSource } from "skills";
 import { create, Header } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -88,6 +89,25 @@ afterEach(() => {
 describe("resolvePack", () => {
   const archive = tarball(fixtureDir);
   const now = new Date("2026-11-25T12:00:00Z");
+
+  it("weighs the same pack with the standalone and full Claude Code defaults", async () => {
+    const { get } = serve(archive);
+    const report = await resolvePack("acme/pack", { fetch: get, now });
+    expect(report).toEqual(
+      await resolvePack("acme/pack", {
+        fetch: get,
+        now,
+        harness: claudeCode,
+        config: defaultConfig,
+      }),
+    );
+  });
+
+  it("recognizes the built-in inventories by function, including the standalone one", () => {
+    for (const harness of [packClaudeCode, ...harnesses])
+      expect(builtinInventories.has(harness.inventory), harness.id).toBe(true);
+    expect(builtinInventories.has((files) => claudeCode.inventory(files))).toBe(false);
+  });
 
   it("weighs a nested marketplace identically with 5,000 binary assets around it", async () => {
     const deep = "packages/one/two/three/four/five/six";

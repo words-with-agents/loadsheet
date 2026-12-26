@@ -158,6 +158,33 @@ describe("--github", () => {
     expect(query.match(/commits\(last: 100\)/gu)).toHaveLength(3);
   });
 
+  it("groups interleaved repositories before splitting queries and keeps every answer", async () => {
+    const keys = keysOf(80).flatMap(({ number }) => [
+      { repo: "acme/gone", number },
+      { repo: "acme/app", number },
+    ]);
+    const queries: string[] = [];
+    const ask = async (query: string) => {
+      queries.push(query);
+      if (query.includes('name: "gone"'))
+        return { data: { r0: null }, errors: [{ type: "NOT_FOUND", path: ["r0"] }] };
+      return { data: { r0: replies(query) } };
+    };
+    await refreshPulls(keys, path, { ask, now: () => NOW });
+    expect(queries).toHaveLength(2);
+    for (const query of queries) expect(query.match(/repository\(/gu)).toHaveLength(1);
+    const checkedAt = NOW.toISOString();
+    const found = keptOf(pull(openedAt, []), checkedAt);
+    expect((await readCache(path)).pulls).toEqual(
+      Object.fromEntries(
+        keys.map(({ repo, number }) => [
+          `${repo}#${number}`,
+          repo === "acme/gone" ? { gone: true, checkedAt } : found,
+        ]),
+      ),
+    );
+  });
+
   it("asks in batches, keeps the answers in a private file, and skips what is up to date", async () => {
     const queries: string[] = [];
     const ask = async (query: string) => {
@@ -353,8 +380,8 @@ describe("--github", () => {
       errors: [
         { type: "NOT_FOUND", path: ["r0", "p1"] },
         { type: "SERVICE_UNAVAILABLE", path: ["r0", "p2", "commits"] },
-        { type: "NOT_FOUND", path: ["r1"] },
-        { type: "SERVICE_UNAVAILABLE", path: ["r2"] },
+        { type: "SERVICE_UNAVAILABLE", path: ["r1"] },
+        { type: "NOT_FOUND", path: ["r2"] },
       ],
     });
     const keys = [

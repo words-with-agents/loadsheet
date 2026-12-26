@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { request } from "node:http";
+import { request, type IncomingHttpHeaders } from "node:http";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -426,6 +426,13 @@ describe("loadsheet build", () => {
   });
 });
 
+interface UiResponse {
+  status: number;
+  type: string;
+  body: string;
+  headers: IncomingHttpHeaders;
+}
+
 /** A raw GET, so a path such as `/../x` reaches the server as written. */
 const get = (
   port: number,
@@ -433,7 +440,7 @@ const get = (
   host = `127.0.0.1:${port}`,
   headers: Record<string, string> = {},
 ) =>
-  new Promise<{ status: number; type: string; body: string }>((done, failed) => {
+  new Promise<UiResponse>((done, failed) => {
     const req = request(
       { host: "127.0.0.1", port, path, headers: { ...headers, host } },
       (response) => {
@@ -442,6 +449,7 @@ const get = (
         response.on("data", (chunk: string) => (body += chunk));
         response.on("end", () =>
           done({
+            headers: response.headers,
             status: response.statusCode ?? 0,
             type: response.headers["content-type"] ?? "",
             body,
@@ -479,6 +487,36 @@ const startUi = (
 };
 
 describe("loadsheet --ui", () => {
+  it("revalidates only the report and sends no body for a matching tag", async () => {
+    const { child, port, exited } = startUi(["pack"], root);
+    try {
+      const bound = await port;
+      const page = await get(bound, "/");
+      const tag = page.headers.etag!;
+      expect(tag).toMatch(/^"[a-f0-9]{64}"$/u);
+      expect(page.headers["cache-control"]).toBe("private, no-cache");
+      const reload = (path: string, value: string) =>
+        get(bound, path, undefined, { "if-none-match": value });
+      for (const value of [tag, `"old", W/${tag}`, "*"]) {
+        expect(await reload("/index.html", value)).toMatchObject({
+          status: 304,
+          headers: { etag: tag, "cache-control": "private, no-cache" },
+          body: "",
+        });
+      }
+      expect(await reload("/", '"old"')).toMatchObject({ status: 200, body: page.body });
+      for (const path of ["/assets/app.js", "/skill-files.json"]) {
+        expect(await reload(path, tag)).toMatchObject({
+          status: 200,
+          headers: { "cache-control": "no-store" },
+        });
+      }
+    } finally {
+      child.kill("SIGINT");
+      await exited;
+    }
+  });
+
   it("serves the page and its asset on 127.0.0.1, nothing outside them, writes nothing, and stops on Ctrl+C", async () => {
     const cwd = mkdtempSync(join(root, "serve-"));
     const { child, port: started, exited } = startUi([join(root, "pack")], cwd);
