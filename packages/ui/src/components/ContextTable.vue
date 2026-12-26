@@ -17,7 +17,6 @@ import {
 } from "../lib/context";
 import { harnessName } from "../lib/report";
 import { esc, hideTip, onKey, showTip, tipBeside } from "../lib/ui";
-import TableArrow from "./TableArrow.vue";
 
 /**
   The same segments as rows. Skills open into where they come from; every list shows its top five and folds the
@@ -28,6 +27,44 @@ const props = withDefaults(defineProps<{ free?: boolean }>(), { free: true });
 const view = useView();
 const st = view.st;
 const TOP = 5;
+
+const prepare = (i: CItem) => ({
+  ...i,
+  nameLo: i.name.toLowerCase(),
+  summary: i.description && firstSentence(i.description),
+});
+type Item = ReturnType<typeof prepare>;
+
+const prepared = computed(() =>
+  view.ctx().segments.map((s) => {
+    const items = s.items.map(prepare);
+    const loaded = items.filter((i) => i.tokens > 0);
+    const groups =
+      s.id === "skill"
+        ? [...Map.groupBy(loaded, (i) => i.group)]
+            .map(([group, items]) => ({
+              key: `${s.id}:${group}`,
+              name: groupName(group),
+              note: groupNote(group, items),
+              items,
+              off: false,
+              tokens: items.reduce((n, i) => n + i.tokens, 0),
+            }))
+            .sort((a, b) => b.tokens - a.tokens)
+        : [];
+    if (s.id === "skill" && loaded.length < items.length) {
+      groups.push({
+        key: "skill:off",
+        name: "Installed, not loaded",
+        note: "they add nothing before you type",
+        items: items.filter((i) => i.tokens === 0),
+        off: true,
+        tokens: 0,
+      });
+    }
+    return { s, items, loaded: loaded.length, groups };
+  }),
+);
 
 type Row =
   | { t: "grp"; key: string; s: Segment; open: boolean; canOpen: boolean; n: number }
@@ -42,83 +79,62 @@ type Row =
       open: boolean;
       off: boolean;
     }
-  | { t: "it"; key: string; s: Segment; i: CItem; lvl: number; desc?: string; open: boolean }
+  | { t: "it"; key: string; s: Segment; i: Item; lvl: number; open: boolean }
   | { t: "more"; key: string; list: string; lvl: number; n: number; tokens: number }
   | { t: "fewer"; key: string; list: string; lvl: number }
   | { t: "free"; key: string; tokens: number | undefined }
   | { t: "none"; key: string };
 
 const rows = computed<Row[]>(() => {
-  const { segments } = view.ctx();
   const q = st.q.trim().toLowerCase();
-  const hit = (i: CItem) => !q || i.name.toLowerCase().includes(q);
+  const matching = (items: Item[]) => (q ? items.filter((i) => i.nameLo.includes(q)) : items);
   const out: Row[] = [];
-  const list = (s: Segment, items: CItem[], key: string, lvl: number) => {
+  const list = (s: Segment, items: Item[], key: string, lvl: number) => {
     const full = st.all || !!q || st.more.has(key) || items.length <= TOP + 1;
-    const shown = full ? items : items.slice(0, TOP);
-    const flashed = !full && items.find((i) => st.flash === `item:${s.id}:${i.id}`);
-    if (flashed && !shown.includes(flashed)) shown.push(flashed);
-    for (const i of shown) {
+    let n = 0;
+    let tokens = 0;
+    for (const [index, i] of items.entries()) {
+      if (!full && index >= TOP && (!st.flash || st.flash !== `item:${s.id}:${i.id}`)) {
+        n++;
+        tokens += i.tokens;
+        continue;
+      }
       const k = `${s.id}:${i.id}`;
-      const desc = i.description;
-      out.push({ t: "it", key: `it:${k}`, s, i, lvl, desc, open: !!desc && st.desc.has(k) });
+      out.push({ t: "it", key: `it:${k}`, s, i, lvl, open: !!i.description && st.desc.has(k) });
     }
     if (!full) {
-      const rest = items.filter((i) => !shown.includes(i));
-      out.push({
-        t: "more",
-        key: `more:${key}`,
-        list: key,
-        lvl,
-        n: rest.length,
-        tokens: rest.reduce((n, i) => n + i.tokens, 0),
-      });
+      out.push({ t: "more", key: `more:${key}`, list: key, lvl, n, tokens });
     } else if (st.more.has(key) && !st.all && !q && items.length > TOP + 1)
       out.push({ t: "fewer", key: `more:${key}`, list: key, lvl });
   };
-  for (const s of segments) {
-    const loaded = s.items.filter((i) => i.tokens > 0);
-    const off = s.items.filter((i) => i.tokens === 0);
-    const canOpen = s.items.length > 0;
+  for (const { s, items, loaded, groups } of prepared.value) {
+    const canOpen = items.length > 0;
     const open = canOpen && (st.all || !!q || st.open.has(s.id));
-    const n = q ? s.items.filter(hit).length : loaded.length;
+    if (s.id !== "skill") {
+      const hits = matching(items);
+      if (q && !hits.length) continue;
+      out.push({ t: "grp", key: `grp:${s.id}`, s, open, canOpen, n: q ? hits.length : loaded });
+      if (open) list(s, hits, s.id, 1);
+      continue;
+    }
+    const matches = q ? groups.map((g) => ({ ...g, items: matching(g.items) })) : groups;
+    const n = q ? matches.reduce((total, g) => total + g.items.length, 0) : loaded;
     if (q && !n) continue;
     out.push({ t: "grp", key: `grp:${s.id}`, s, open, canOpen, n });
     if (!open) continue;
-    if (s.id !== "skill") {
-      list(s, s.items.filter(hit), s.id, 1);
-      continue;
-    }
-    const by = new Map<string, CItem[]>();
-    for (const i of loaded) {
-      let group = by.get(i.group);
-      if (!group) by.set(i.group, (group = []));
-      group.push(i);
-    }
-    const groups = [...by]
-      .map(([g, items]) => ({
-        g,
-        items,
-        off: false,
-        tokens: items.reduce((n, i) => n + i.tokens, 0),
-      }))
-      .sort((a, b) => b.tokens - a.tokens);
-    if (off.length) groups.push({ g: "off", items: off, off: true, tokens: 0 });
-    for (const g of groups) {
-      const items = g.items.filter(hit);
-      if (q && !items.length) continue;
-      const key = `${s.id}:${g.g}`;
+    for (const { key, name, note, tokens, items, off } of matches) {
+      if (!items.length) continue;
       const gopen = st.all || !!q || st.src.has(key);
       out.push({
         t: "src",
         key: `src:${key}`,
         s,
-        name: g.off ? "Installed, not loaded" : groupName(g.g),
-        note: g.off ? "they add nothing before you type" : groupNote(g.g, g.items),
-        tokens: g.tokens,
+        name,
+        note,
+        tokens,
         n: items.length,
         open: gopen,
-        off: g.off,
+        off,
       });
       if (gopen) list(s, items, key, 2);
     }
@@ -208,7 +224,22 @@ watch(
             @keydown="onKey($event, () => toggleGrp(r.s, r.canOpen))"
           >
             <td>
-              <span class="car"><TableArrow v-if="r.canOpen" /></span
+              <span class="car"
+                ><svg
+                  v-if="r.canOpen"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 12 12"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M4.5 2.5 8 6 4.5 9.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg></span
               ><span class="sw" :style="{ background: KVAR[r.s.id] }" />{{ r.s.label }}
               <template v-if="r.s.id === 'harness'"
                 ><span class="note">{{ r.s.sub }}</span
@@ -242,8 +273,17 @@ watch(
             @keydown="onKey($event, () => toggle(st.src, r.key.slice(4)))"
           >
             <td>
-              <span class="car"><TableArrow /></span>{{ r.name
-              }}<span v-if="r.note" class="note">{{ r.note }}</span>
+              <span class="car"
+                ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <path
+                    d="M4.5 2.5 8 6 4.5 9.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg></span
+              >{{ r.name }}<span v-if="r.note" class="note">{{ r.note }}</span>
             </td>
             <td class="r num">{{ r.off ? "0" : short(r.tokens) }}</td>
             <td class="c-bar">
@@ -261,18 +301,29 @@ watch(
               `l${r.lvl}`,
               {
                 off: r.i.tokens === 0,
-                'has-d': r.desc,
+                'has-d': r.i.description,
                 'd-open': r.open,
                 flash: lit && st.flash === `item:${r.s.id}:${r.i.id}`,
               },
             ]"
-            :tabindex="r.desc ? 0 : -1"
-            :aria-expanded="r.desc ? r.open : undefined"
-            @click="r.desc && toggle(st.desc, `${r.s.id}:${r.i.id}`)"
-            @keydown="r.desc && onKey($event, () => toggle(st.desc, `${r.s.id}:${r.i.id}`))"
+            :tabindex="r.i.description ? 0 : -1"
+            :aria-expanded="r.i.description ? r.open : undefined"
+            @click="r.i.description && toggle(st.desc, `${r.s.id}:${r.i.id}`)"
+            @keydown="
+              r.i.description && onKey($event, () => toggle(st.desc, `${r.s.id}:${r.i.id}`))
+            "
           >
             <td>
-              <span v-if="r.desc" class="car ic"><TableArrow /></span
+              <span v-if="r.i.description" class="car ic"
+                ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <path
+                    d="M4.5 2.5 8 6 4.5 9.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg></span
               ><span class="nm">{{ r.i.name }}</span
               ><span
                 v-if="r.i.project && r.s.id !== 'pskill'"
@@ -280,8 +331,8 @@ watch(
                 :style="{ background: KVAR[r.s.id] }"
                 >project</span
               >
-              <span v-if="r.desc && r.open" class="dfull"
-                >{{ r.desc
+              <span v-if="r.i.description && r.open" class="dfull"
+                >{{ r.i.description
                 }}<button
                   type="button"
                   class="dhelp"
@@ -296,7 +347,7 @@ watch(
                   ?
                 </button></span
               >
-              <span v-else-if="r.desc" class="desc">{{ firstSentence(r.desc) }}</span>
+              <span v-else-if="r.i.description" class="desc">{{ r.i.summary }}</span>
             </td>
             <td class="r num">{{ r.i.tokens === 0 ? "0" : short(r.i.tokens) }}</td>
             <td class="c-bar">
@@ -317,7 +368,17 @@ watch(
                   st.flash = null;
                 "
               >
-                <span class="mi" :class="{ up: r.t === 'fewer' }"><TableArrow down /></span>
+                <span class="mi" :class="{ up: r.t === 'fewer' }"
+                  ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                    <path
+                      d="M2.5 4.5 6 8l3.5-3.5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    /></svg
+                ></span>
                 <template v-if="r.t === 'more'"
                   >Show {{ r.n }} more<span class="mv num">{{ tok(r.tokens) }}</span></template
                 >

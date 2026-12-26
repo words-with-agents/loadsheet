@@ -29,6 +29,7 @@ const props = defineProps<{
 }>();
 
 const ROWS = 12;
+const STEP = 40;
 const TOP = 5;
 
 type Filter = "called" | "narrow";
@@ -37,7 +38,7 @@ type Col = "n" | "projects" | "tokens";
 const filter = ref<Filter>("called");
 const pick = ref<string | null>(null);
 const col = ref<string | null>(null);
-const more = ref(false);
+const limit = ref(ROWS);
 const moreMoves = ref(false);
 
 const cov = computed(() =>
@@ -49,13 +50,14 @@ watch(
   () => props.harness,
   () => {
     pick.value = null;
-    more.value = moreMoves.value = false;
+    limit.value = ROWS;
+    moreMoves.value = false;
   },
 );
 function setFilter(f: Filter) {
   filter.value = f;
   pick.value = null;
-  more.value = false;
+  limit.value = ROWS;
   Object.assign(sort, { key: f === "narrow" ? "n" : "projects", dir: "desc" });
 }
 
@@ -98,12 +100,15 @@ const maxima = computed(() => {
 /** Whether the grid folds after ROWS rows, or the move list after TOP; one more row is shown rather than folded. */
 const foldGrid = (n: number) => folds(n, ROWS);
 const foldMoves = (n: number) => folds(n, TOP);
-const rowsShown = computed(() =>
-  foldList(rows.value, ROWS, more.value).map((row) => ({
-    row,
-    cells: cov.value.projects.map(({ id }) => ({ id, calls: cov.value.cell(row.s, id)?.n })),
-  })),
-);
+const rowsShown = computed(() => {
+  const projects = cov.value.projects;
+  const shown = foldGrid(rows.value.length) ? rows.value.slice(0, limit.value) : rows.value;
+  return shown.map((row) => {
+    const calls = new Map(row.projects);
+    return { row, cells: projects.map(({ id }) => ({ id, calls: calls.get(id) })) };
+  });
+});
+const remaining = computed(() => rows.value.length - rowsShown.value.length);
 
 const picked = computed(() => rows.value.find((r) => r.s === pick.value));
 const column = computed(() => cov.value.projects.find((p) => p.id === col.value));
@@ -112,9 +117,13 @@ const narrowSaves = computed(() => cov.value.narrow.reduce((n, s) => n + s.saves
 const dimRow = (s: string) => !!pick.value && pick.value !== s;
 const dimCol = (p: string) => !!col.value && col.value !== p;
 
-function onCell(e: MouseEvent, row: CoverageSkill, p: string) {
-  const c = cov.value.cell(row.s, p);
-  const head = `<span class="mono">${esc(itemName(row.s))}</span> in <span class="mono">${esc(p)}</span><br>`;
+function onCell(e: MouseEvent) {
+  const cell = e.target instanceof Element && e.target.closest<HTMLElement>("td.cv-x");
+  if (!cell) return hideTip();
+  const skill = cell.parentElement!.dataset.skill!;
+  const p = cell.dataset.project!;
+  const c = cov.value.cell(skill, p);
+  const head = `<span class="mono">${esc(itemName(skill))}</span> in <span class="mono">${esc(p)}</span><br>`;
   if (!c) return showTip(e, `${head}<span class="muted">not called here</span>`);
   const by =
     c.by.size > 1
@@ -223,8 +232,8 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
             >
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="{ row, cells } in rowsShown" :key="row.s">
+        <tbody @mouseover="onCell" @mousemove="onCell" @mouseleave="hideTip">
+          <tr v-for="{ row, cells } in rowsShown" :key="row.s" :data-skill="row.s">
             <th scope="row" class="cv-nm">
               <button
                 type="button"
@@ -235,14 +244,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
                 {{ itemName(row.s) }}
               </button>
             </th>
-            <td
-              v-for="p in cells"
-              :key="p.id"
-              class="cv-x"
-              @mouseenter="onCell($event, row, p.id)"
-              @mousemove="onCell($event, row, p.id)"
-              @mouseleave="hideTip"
-            >
+            <td v-for="p in cells" :key="p.id" class="cv-x" :data-project="p.id">
               <i
                 :class="{
                   on: p.calls !== undefined,
@@ -272,8 +274,13 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           </tr>
           <tr v-if="foldGrid(rows.length)" class="more-row">
             <td :colspan="np + 4">
-              <button type="button" class="more-b" :aria-expanded="more" @click="more = !more">
-                <span class="mi" :class="{ up: more }"
+              <button
+                type="button"
+                class="more-b"
+                :aria-expanded="limit > ROWS"
+                @click="limit = remaining ? limit + STEP : ROWS"
+              >
+                <span class="mi" :class="{ up: !remaining }"
                   ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                     <path
                       :d="chev"
@@ -284,7 +291,12 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
                       stroke-linejoin="round"
                     /></svg
                 ></span>
-                {{ more ? "Show less" : `Show ${rows.length - ROWS} more` }}
+                <template v-if="remaining"
+                  >Show {{ Math.min(STEP, remaining) }} more<template v-if="remaining > STEP">
+                    of {{ remaining }}</template
+                  ></template
+                >
+                <template v-else>Show less</template>
               </button>
             </td>
           </tr>
