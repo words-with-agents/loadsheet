@@ -1,6 +1,6 @@
 // From Facts to a Scan's counters, and Scans of one machine back into one. Every step is a sum or
 // a union, so folding sessions A and B together equals merging the Scan of A with the Scan of B.
-import { retainUsageAgents } from "@loadsheet/schema";
+import { joinRuns, retainUsageAgents } from "@loadsheet/schema";
 import type {
   Backfill,
   Cell,
@@ -13,10 +13,20 @@ import type {
   Settings,
   Signal,
   Usage,
+  UsageSessionCell,
 } from "@loadsheet/schema";
 import type { Fact } from "./index.ts";
 import { byKey, SEP } from "./sum-cells.ts";
-import { Accumulator } from "./sum.ts";
+import {
+  Accumulator,
+  addSession,
+  addCell,
+  addUsageSession,
+  addUsageTokens,
+  addUsageHour,
+  addUsageThread,
+  addUsageTurn,
+} from "./sum.ts";
 
 /** A harness version a session that started on `day` ran. */
 export interface VersionSeen {
@@ -368,6 +378,173 @@ export interface HarnessScan {
   readonly backfill?: readonly Backfill[];
 }
 
+type Order<T> = (a: T, b: T) => number;
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const byDay: Order<Pick<SessionCell, "day" | "harness">> = (a, b) =>
+  compare(a.day, b.day) || compare(a.harness, b.harness);
+const bySession: Order<Pick<SessionCell, "day" | "harness" | "via">> = (a, b) =>
+  byDay(a, b) || compare(a.via, b.via);
+const byCell: Order<Cell> = (a, b) => bySession(a, b) || compare(a.item, b.item);
+const byProject: Order<Pick<UsageSessionCell, "day" | "harness" | "via" | "project">> = (a, b) =>
+  bySession(a, b) || compare(a.project, b.project);
+const byUsage: Order<Pick<UsageSessionCell, "day" | "harness" | "via" | "project" | "thread">> = (
+  a,
+  b,
+) => byProject(a, b) || compare(a.thread, b.thread);
+
+const sorted = <T>(rows: readonly T[], order: Order<T>): boolean => {
+  for (let i = 1; i < rows.length; i++) if (order(rows[i - 1]!, rows[i]!) >= 0) return false;
+  return true;
+};
+
+/** Only the running total owns its cells. A new key gets a fresh cell, a match adds to it. */
+const mergeRows = <T>(
+  lists: (readonly T[] | undefined)[],
+  order: Order<T>,
+  add: (from: T, into?: T) => T,
+): T[] | undefined => {
+  let total: T[] = [];
+  for (const rows of lists) {
+    if (!rows?.length) continue;
+    if (!sorted(rows, order)) return;
+    const merged: T[] = [];
+    let left = 0;
+    let right = 0;
+    while (left < total.length && right < rows.length) {
+      const result = order(total[left]!, rows[right]!);
+      if (result < 0) merged.push(total[left++]!);
+      else merged.push(add(rows[right++]!, result === 0 ? total[left++] : undefined));
+    }
+    while (left < total.length) merged.push(total[left++]!);
+    while (right < rows.length) merged.push(add(rows[right++]!));
+    total = merged;
+  }
+  return total;
+};
+
+type ScanCounters = Pick<Tally, "sessions" | "cells" | "usage">;
+
+/** Merge the large sorted sections directly. The accumulator still handles gauges, rule
+ * counters and agent metadata, where a reading can replace just one field. */
+const scanCounters = (parts: ScanCounters[]): ScanCounters => {
+  const usage = parts.flatMap((part) => (part.usage ? [part.usage] : []));
+  const sessions = mergeRows(
+    parts.map((part) => part.sessions),
+    bySession,
+    addSession,
+  );
+  const cells = mergeRows(
+    parts.map((part) => part.cells),
+    byCell,
+    addCell,
+  );
+  const projects = mergeRows(
+    usage.map((u) => u.sessions),
+    byUsage,
+    addUsageSession,
+  );
+  const tokens = mergeRows(
+    usage.map((u) => u.tokens),
+    (a, b) => byUsage(a, b) || compare(a.model, b.model),
+    addUsageTokens,
+  );
+  const turns = mergeRows(
+    usage.map((u) => u.turns),
+    byUsage,
+    addUsageTurn,
+  );
+  const hours = mergeRows(
+    usage.map((u) => u.hours),
+    (a, b) => byDay(a, b) || compare(a.thread, b.thread) || a.hour - b.hour,
+    addUsageHour,
+  );
+  const tools = mergeRows(
+    usage.map((u) => u.tools),
+    (a, b) => byDay(a, b) || compare(a.thread, b.thread) || compare(a.tool, b.tool),
+    (from, cell) => {
+      const { day, harness, thread, tool, calls, unattributedMcp } = from;
+      cell ??= { day, harness, thread, tool, calls: 0 };
+      cell.calls += calls;
+      if (unattributedMcp) cell.unattributedMcp = (cell.unattributedMcp ?? 0) + unattributedMcp;
+      return cell;
+    },
+  );
+  const skills = mergeRows(
+    usage.map((u) => u.skills),
+    (a, b) => byUsage(a, b) || compare(a.item, b.item),
+    (from, cell) => {
+      const { day, harness, via, project, thread, item, calls } = from;
+      return { day, harness, via, project, thread, item, calls: (cell?.calls ?? 0) + calls };
+    },
+  );
+  const threads = mergeRows(
+    usage.map((u) => u.threads),
+    (a, b) => byProject(a, b) || compare(a.id, b.id),
+    addUsageThread,
+  );
+  const titles = mergeRows(
+    usage.map((u) => u.titles),
+    (a, b) => compare(a.harness, b.harness) || compare(a.id, b.id),
+    ({ harness, id, title }) => ({ harness, id, title }),
+  );
+  const activity = mergeRows(
+    usage.map((u) => u.activity?.filter((cell) => cell.runs.length >= 3)),
+    (a, b) =>
+      compare(a.harness, b.harness) ||
+      compare(a.id, b.id) ||
+      compare(a.via, b.via) ||
+      compare(a.agent ?? "", b.agent ?? "") ||
+      compare(a.project, b.project) ||
+      compare(a.model, b.model),
+    (from, cell) => {
+      const { harness, id, via, agent, project, model, runs } = from;
+      if (cell) return { ...cell, runs: joinRuns(cell.runs, runs) };
+      return {
+        harness,
+        id,
+        via,
+        ...(agent === undefined ? {} : { agent }),
+        project,
+        model,
+        runs: runs.length === 3 ? runs.slice() : joinRuns(runs),
+      };
+    },
+  );
+  if (
+    !sessions ||
+    !cells ||
+    !projects ||
+    !tokens ||
+    !turns ||
+    !hours ||
+    !tools ||
+    !skills ||
+    !threads ||
+    !titles ||
+    !activity
+  )
+    return sumTallies(
+      parts.map(({ sessions, cells, usage }) => ({ sessions, cells, usage, versions: [] })),
+    );
+  const rest = new Accumulator();
+  for (const u of usage) rest.usageDetails(u);
+  const combined = rest.usageResult() ?? { sessions: [], tokens: [] };
+  combined.sessions = projects;
+  combined.tokens = tokens;
+  if (turns.length) combined.turns = turns;
+  if (hours.length) combined.hours = hours;
+  if (tools.length) combined.tools = tools;
+  if (skills.length) combined.skills = skills;
+  if (threads.length) combined.threads = threads;
+  if (titles.length) combined.titles = titles;
+  if (activity.length) combined.activity = activity;
+  return {
+    sessions,
+    cells,
+    ...(Object.values(combined).some((rows) => rows.length) ? { usage: combined } : {}),
+  };
+};
+
 /**
  * A machine's Scan from each harness's part, keeping only the counters inside `window`. Usage is
  * not cut by it: a Scan's usage holds every day its parts hold.
@@ -379,16 +556,25 @@ export const buildScan = (input: {
   window: [Day, Day];
   harnesses: readonly HarnessScan[];
 }): Scan => {
-  // Coverage needs each harness's window. Usage spans all days and only needs summing once.
+  // Coverage and listings use the window, while usage spans every day.
+  const inside = (cell: { day: Day }) => cell.day >= input.window[0] && cell.day <= input.window[1];
   const windowed = input.harnesses.map((part) => {
     const { sessions, cells, versions, windows } = part.tally;
-    const tally = sumTallies(
-      [{ sessions, cells, versions, ...(windows ? { windows } : {}) }],
-      input.window,
-    );
+    const tally =
+      sorted(sessions, bySession) && sorted(cells, byCell)
+        ? {
+            sessions: sessions.filter(inside),
+            cells: cells.filter(inside),
+            versions: versions.filter(inside),
+            ...(windows ? { windows: windows.filter(inside) } : {}),
+          }
+        : sumTallies(
+            [{ sessions, cells, versions, ...(windows ? { windows } : {}) }],
+            input.window,
+          );
     return { part, tally };
   });
-  const total = sumTallies(
+  const total = scanCounters(
     windowed.map(({ part, tally }) =>
       part.tally.usage ? { ...tally, usage: part.tally.usage } : tally,
     ),
@@ -492,16 +678,7 @@ export const mergeScans = (first: Scan, ...rest: Scan[]): Scan => {
     (scans.some((scan) => Number.isNaN(instant(scan))) ||
       instant(ordered.at(-2)!) === instant(latest));
 
-  const counters = new Accumulator();
-  for (const scan of ordered) {
-    counters.tally({
-      sessions: scan.sessions,
-      cells: scan.cells,
-      versions: [],
-      ...(scan.usage ? { usage: scan.usage } : {}),
-    });
-  }
-  const total = counters.result();
+  const total = scanCounters(ordered);
 
   const coverage = new Map<string, Coverage>();
   for (const scan of ordered) {

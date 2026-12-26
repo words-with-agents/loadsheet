@@ -1088,3 +1088,101 @@ describe("mergeScans", () => {
     }
   });
 });
+
+describe("sorted scan counters", () => {
+  const day = "2026-11-20";
+  const request = {
+    ...tokens(day, "main", 2),
+    threadId: "t",
+    at: 100,
+    unsplit: 1,
+    activeSeconds: 2,
+  };
+  const shared: Fact[] = [
+    ...all,
+    request,
+    { type: "usage-turn", day, ...web, thread: "main", longer: [0, 1], yelled: 1 },
+    { type: "usage-tool", day, thread: "main", tool: "Bash", unattributedMcp: 2 },
+    { type: "usage-skill", day, ...web, thread: "main", item: "skill:a" },
+  ];
+  const part = (harness: string, extra: Fact[] = []): HarnessScan => ({
+    harness,
+    signals,
+    items: [],
+    installed: true,
+    tally: foldFacts(harness, [...shared, ...extra]),
+  });
+  const build = (...harnesses: HarnessScan[]) =>
+    buildScan({
+      machine: "m",
+      tool: "t",
+      window: [day, "2026-11-21"],
+      scannedAt: "2026-11-22T00:00:00Z",
+      harnesses,
+    });
+
+  it("adds overlapping sorted cells without changing the inputs, keeping the latest title, type and opener independently", () => {
+    const agent = { type: "usage-agent", threadId: "t", agent: "child" } as const;
+    const title = { type: "usage-title", threadId: "t" } as const;
+    const first = part("a", [
+      { ...title, title: "old" },
+      { ...agent, agentType: "first", parent: "root" },
+    ]);
+    const second = part("a", [
+      { ...title, title: "new" },
+      { ...agent, agentType: "second" },
+      { ...request, at: 105 },
+    ]);
+    const third = part("a", [{ ...agent, parent: "other" }]);
+    const other = part("b");
+    const inputs = [first, other, second, third];
+    const original = structuredClone(inputs);
+    const expected = sumTallies(inputs.map((input) => input.tally));
+    const together = build(...inputs);
+    const earlier = { ...build(first, other), scannedAt: "2026-11-21T00:00:00Z" };
+    const later = { ...build(third), scannedAt: "2026-11-23T00:00:00Z" };
+    const merged = mergeScans(later, earlier, build(second));
+    for (const result of [together, merged]) {
+      expect(result.sessions).toStrictEqual(expected.sessions);
+      expect(result.cells).toStrictEqual(expected.cells);
+      expect(result.usage).toStrictEqual({
+        ...expected.usage,
+        skills: expected.usage!.skills!.filter((cell) => cell.item === "skill:a"),
+        agentTree: [
+          { harness: "a", id: "t", agent: "child", parent: "other" },
+          { harness: "a", id: "t", agent: "other" },
+        ],
+      });
+    }
+    expect(inputs).toStrictEqual(original);
+    expect(earlier.usage).toStrictEqual(build(first, other).usage);
+  });
+
+  it("omits conversations with no activity runs", () => {
+    const input = part("a");
+    const usage = input.tally.usage!;
+    usage.activity = [{ ...usage.activity![0]!, runs: [] }];
+    expect(build(input).usage).not.toHaveProperty("activity");
+    const scan = build(input);
+    scan.usage!.activity = usage.activity;
+    expect(mergeScans(scan).usage).not.toHaveProperty("activity");
+  });
+
+  it("sums unsorted tallies and scans and coalesces repeated keys within one list", () => {
+    const a = part("a");
+    const b = part("b");
+    const expected = build(a, b);
+    const scan = build(a);
+    const reversed = structuredClone(a);
+    reversed.tally.sessions.reverse();
+    reversed.tally.cells.reverse();
+    reversed.tally.usage!.tokens.reverse();
+    expect(build(reversed, b)).toStrictEqual(expected);
+    scan.usage!.hours!.reverse();
+    expect(mergeScans(scan, build(b))).toStrictEqual(expected);
+    const repeated = part("a");
+    const tools = repeated.tally.usage!.tools!;
+    tools.push(tools.at(-1)!);
+    expect(build(repeated).usage!.tools).toStrictEqual(sumTallies([repeated.tally]).usage!.tools);
+  });
+});
