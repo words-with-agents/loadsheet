@@ -19,7 +19,7 @@ import {
   toast,
   whenReady,
 } from "./share-modal/session.ts";
-import { setPopover } from "./share-modal/markup.ts";
+import { renderSteps, setPopover } from "./share-modal/markup.ts";
 
 export type { ShareInput };
 export type ShareModal = ReturnType<typeof mountShareModal>;
@@ -32,13 +32,40 @@ const isItem = (s: Session, k: string | undefined): k is Item => k !== undefined
 export function mountShareModal(root: HTMLElement, input: ShareInput, copy: ShareCopy) {
   const s = createSession(root, input, copy);
 
+  const exportButtons = ["copy", "download", ...NETWORKS].map((act) =>
+    root.querySelector<HTMLButtonElement>(`[data-act=${act}]`)!,
+  );
+  let readyPromise: Promise<void> | null = null;
+
+  function setExportDisabled(disabled: boolean) {
+    for (const button of exportButtons) button.disabled = disabled;
+  }
+
+  function paint() {
+    draw(s);
+  }
+
+  function ensureReady() {
+    if (!s.painted) paint();
+    if (!readyPromise) {
+      setExportDisabled(true);
+      // A redraw invalidates pending clipboard writes. Enable posting only after the last asset redraw.
+      readyPromise = whenReady(s).then(() => {
+        if (s.destroyed) return;
+        setExportDisabled(false);
+      });
+    }
+    return readyPromise;
+  }
+
   root.addEventListener("change", (e) => {
     const t = e.target;
     if (!(t instanceof HTMLInputElement)) return;
-    if (t.name === "lss-tpl") select(s, t.value);
-    else if (isItem(s, t.dataset.item)) {
+    if (t.name === "lss-tpl") {
+      select(s, t.value);
+    } else if (isItem(s, t.dataset.item)) {
       s.state.show[t.dataset.item] = t.checked;
-      draw(s);
+      paint();
     }
   });
 
@@ -49,17 +76,25 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     }
     const target = e.target;
     if (!(target instanceof Element)) return;
-    const act = target.closest<HTMLElement>("[data-act]")?.dataset.act;
+    const button = target.closest<HTMLButtonElement>("[data-act]");
+    if (button?.disabled) return;
+    const act = button?.dataset.act;
     if (act === "items") {
       setPopover(s.dom, s.dom.popover.hidden !== false);
       return;
     }
     if (!target.closest(".lss-pop")) setPopover(s.dom, false);
     const net = NETWORKS.find((n) => n === act);
-    if (act === "copy") void copyStep(s);
-    else if (act === "download") void download(s).then(() => toast(s, copy.downloaded));
-    else if (net) void postTo(s, net);
-    else if (act === "close") close();
+    if (act === "copy") {
+      if (!s.painted) paint();
+      void copyStep(s);
+    } else if (act === "download") {
+      if (!s.painted) paint();
+      void download(s).then(() => toast(s, copy.downloaded));
+    } else if (net) {
+      if (!s.painted) paint();
+      void postTo(s, net);
+    } else if (act === "close") close();
   });
 
   // Escape closes; Tab stays inside the dialog
@@ -76,7 +111,7 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     if (e.key !== "Tab") return;
     const list = [
       ...root.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-        "button, input:not([disabled])",
+        "button:not([disabled]), input:not([disabled])",
       ),
     ].filter(
       (el) =>
@@ -102,6 +137,7 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     root.tabIndex = -1;
     root.style.outline = "none";
     root.focus({ preventScroll: true });
+    void ensureReady();
   }
   function close() {
     setPopover(s.dom, false);
@@ -120,17 +156,21 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
   }
 
   showItems(s);
-  draw(s);
-  const ready = whenReady(s);
+  renderSteps(s.dom, s.T, false);
 
   return {
     open,
     close,
     destroy,
     select: (tpl: string) => select(s, tpl),
-    ready,
-    draw: () => draw(s),
-    png: () => png(s),
+    get ready() {
+      return ensureReady();
+    },
+    draw: paint,
+    png: () => {
+      if (!s.painted) paint();
+      return png(s);
+    },
     state: s.state,
     templates: s.cards.map((c) => c.tpl),
   };

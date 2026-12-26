@@ -1,40 +1,15 @@
 import { managedSource, NO_REPOSITORY, oversizedSubagentModel } from "@loadsheet/core";
-import {
-  parseReport,
-  type Finding,
-  type Fix,
-  type Line,
-  type Report,
-  type Sheet,
-} from "@loadsheet/schema";
-import example from "../../../../examples/report.example.json";
-import packExample from "../../../../examples/report.pack.example.json";
+import type { Finding, Fix, Line, Report, Sheet } from "@loadsheet/schema";
 import { shareCode } from "./share";
-import mattpocock from "../data/pack.mattpocock-skills.json";
-import pstack from "../data/pack.pstack.json";
 
 export type { Finding, Line, Report, Sheet };
+export { bundledPacks, exampleReport } from "./examples";
 
-/** The example the landing page draws, whatever report is open. */
-export const exampleReport = parseReport(example);
 export interface Pack {
   report: Report;
   title: string;
   by?: string;
 }
-/**
-  Packs this page can show without a server. The two named ones were read from the repositories' own
-  plugin manifests and SKILL.md files (names, descriptions and sizes), the way the pack checker will.
-*/
-export const bundledPacks = {
-  "mattpocock/skills": {
-    report: parseReport(mattpocock),
-    title: "Matt Pocock's skills",
-    by: "Matt Pocock",
-  },
-  "cursor/plugins/pstack": { report: parseReport(pstack), title: "pstack", by: "Lauren Tan" },
-  "northwind-ai/agent-skills": { report: parseReport(packExample), title: "agent-skills" },
-} as const satisfies Readonly<Record<string, Pack>>;
 /** Why a server couldn't read a pack: the `code` of its answer, such as `not-found`, and its message. */
 export interface PackError {
   code: string;

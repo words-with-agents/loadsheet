@@ -18,5 +18,6 @@ export { default as SkillCompare } from "./views/SkillCompare.vue";
 export { default as Overlays } from "./components/Overlays.vue";
 export { default as StateBox } from "./components/StateBox.vue";
 export { cliHome, createLoadsheet, inlinedReport } from "./lib/state";
-export { type PackError, bundledPacks, exampleReport } from "./lib/report";
+export { bundledPacks, exampleReport } from "./lib/examples";
+export { type PackError } from "./lib/report";
 export { type SkillCatalog, type SkillFiles, packTotals } from "./lib/skills";

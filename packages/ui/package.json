@@ -5,6 +5,9 @@
   "description": "loadsheet's Vue views, components and styles, shared by the static report page and loadsheet.dev; source only, built by the app that uses it.",
   "license": "MIT",
   "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./styles.css": "./src/styles/index.css"

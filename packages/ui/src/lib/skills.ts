@@ -13,7 +13,6 @@ interface SkillItem {
   listed: number;
   /** Characters in the SKILL.md body, excluding front matter and supporting files. */
   body: number;
-  description: string;
 }
 
 export const LISTING_NOTE =
