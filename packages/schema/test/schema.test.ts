@@ -1,16 +1,21 @@
 import { readFileSync } from "node:fs";
 import { Ajv } from "ajv";
 import formats from "ajv-formats";
+import * as v from "valibot";
 import { format } from "vite-plus/fmt";
 import { describe, expect, it } from "vite-plus/test";
 import {
   defaultConfig,
+  joinRuns,
+  orgOf,
   parseConfig,
   parseId,
   parseReport,
   parseScan,
   refId,
+  ReportSchema,
   resolveConfig,
+  retainUsageAgents,
   RULES,
   SchemaError,
   shareableReport,
@@ -479,6 +484,151 @@ describe("parsing", () => {
       "$.windw",
     ]);
   });
+});
+
+describe("parseReport parity with Valibot", () => {
+  const skill = {
+    day: "2026-11-20",
+    harness: "codex",
+    via: "cli",
+    project: "acme/web",
+    thread: "main",
+    item: "skill:review",
+    calls: 2,
+  };
+  const activity = {
+    harness: "codex",
+    id: "thread",
+    via: "cli",
+    project: "acme/web",
+    model: "model",
+    runs: [100, 120, 2],
+  };
+
+  const expectIssues = (input: unknown) => {
+    const result = v.safeParse(ReportSchema, input);
+    if (result.success) throw new Error("expected invalid report");
+    const expected = result.issues.map(({ message, path }) => ({
+      path:
+        "$" +
+        path!.map(({ key }) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`)).join(""),
+      message,
+    }));
+    expect(issuesOf(() => parseReport(input))).toEqual(expected);
+  };
+
+  it("accepts every setting type and preserves optional fields in listings", () => {
+    const report = fleet();
+    const finding = report.findings[0]!;
+    finding.fixes = ["", 0, false].map((value) => ({
+      ...finding.fixes[0]!,
+      set: { key: "setting", value },
+    }));
+    const listing = {
+      machine: "laptop",
+      scope: "user",
+      path: "~/file",
+      listed: 1,
+      pack: undefined,
+      extra: true,
+    } as const;
+    report.sheet[0]!.lines[0]!.listings = [listing];
+    expect(parseReport(report)).toStrictEqual(v.parse(ReportSchema, report));
+  });
+
+  it.each([null, {}, Number.NaN])("rejects a setting value of %s", (value) => {
+    const report = fleet();
+    Object.assign(report.findings[0]!.fixes[0]!.set!, { value });
+    expectIssues(report);
+  });
+
+  it("copies large skill and activity lists, including extra keys and optional agents", () => {
+    const report = fleet();
+    const skills = Array.from({ length: 5000 }, (_, calls) => ({ ...skill, calls }));
+    const lanes = Array.from({ length: 5000 }, (_, i) =>
+      i % 2 ? { ...activity, agent: String(i) } : activity,
+    );
+    const usage = {
+      ...report.usage,
+      skills: [...skills, { ...skill, extra: true }],
+      activity: [...lanes, { ...activity, agent: undefined, extra: true }],
+    };
+    const input = { ...report, usage };
+    const parsed = parseReport(input);
+    expect(parsed).toStrictEqual(v.parse(ReportSchema, input));
+    expect(parsed.usage!.activity![0]!.runs).not.toBe(activity.runs);
+    expectIssues({
+      ...input,
+      usage: { ...usage, activity: [...lanes, { ...activity, runs: [1, 2, -1] }] },
+    });
+  });
+
+  it("reports all errors in usage arrays, cells, fields and individual run values", () => {
+    const report = fleet();
+    for (const usage of [
+      null,
+      { sessions: [], tokens: [], skills: {}, activity: false },
+      { sessions: [], tokens: [], skills: [null], activity: [null] },
+      { sessions: [], tokens: [], skills: [{ ...skill, item: "mcp:bad" }] },
+      { sessions: [], tokens: [], activity: [{ ...activity, agent: "" }] },
+      { sessions: [], tokens: [], activity: [{ ...activity, runs: [1, 2] }] },
+      {
+        sessions: [],
+        tokens: [],
+        skills: [{ ...skill, item: "mcp:bad", project: "/home/ada", calls: -1 }],
+        activity: [
+          { ...activity, agent: "" },
+          { ...activity, runs: [1, 2] },
+          { ...activity, runs: [1.5, 8_640_000_000_001, -1] },
+        ],
+      },
+    ])
+      expectIssues({ ...report, usage });
+  });
+});
+
+describe("joinRuns", () => {
+  it("merges overlaps, ties and gaps of at most 300 seconds across lists", () => {
+    expect(joinRuns()).toEqual([]);
+    expect(joinRuns([1, 10, 3, 1, 20, 2], [], [10, 30, 2, 330, 340, 1, 641, 641, 1])).toEqual([
+      1, 340, 8, 641, 641, 1,
+    ]);
+  });
+
+  it("sorts the whole input when a later list starts earlier or a list is out of order", () => {
+    const expected = [10, 50, 3, 500, 530, 4];
+    expect(joinRuns([10, 30, 1, 500, 530, 4], [40, 50, 2])).toEqual(expected);
+    expect(joinRuns([500, 530, 4, 40, 50, 2, 10, 30, 1])).toEqual(expected);
+    expect(joinRuns([1000, 1200, 1, 1000, 100, 1])).toEqual([1000, 100, 1, 1000, 1200, 1]);
+  });
+});
+
+it("retains active agents and their openers in tree order, including cycles and missing parents", () => {
+  const root = { harness: "codex", id: "thread", agent: "a", parent: "b" };
+  const child = { ...root, agent: "b", parent: "a" };
+  const orphan = { ...root, agent: "c", parent: "missing" };
+  const tree = [root, { ...root, id: "other" }, child, orphan];
+  const agents = tree.map(({ harness, id, agent }) => ({ harness, id, agent, type: "worker" }));
+  expect(retainUsageAgents(agents, tree, () => false)).toEqual({});
+  expect(retainUsageAgents(agents, tree, (node) => node.agent !== "a")).toEqual({
+    agents: [agents[0], agents[2], agents[3]],
+    agentTree: [root, child, orphan, { harness: "codex", id: "thread", agent: "missing" }],
+  });
+});
+
+it.each([
+  ["owner/repo", "owner"],
+  ["owner/", "owner"],
+  ["~/work/site", "~/work"],
+  ["~/", "~"],
+  ["~//site", "~"],
+  ["/abs/path", "/abs"],
+  ["/abs/", "/abs"],
+  ["/", "/"],
+  ["unknown", "unknown"],
+  ["", ""],
+])("orgOf(%s) returns %s", (project, org) => {
+  expect(orgOf(project)).toBe(org);
 });
 
 describe("resolveConfig", () => {

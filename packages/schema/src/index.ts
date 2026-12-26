@@ -54,6 +54,16 @@ export const MAX_FILE_BYTES = 1024 * 1024;
 export const titleKey = (title: { harness: string; id: string }) =>
   [title.harness, title.id].join("\u0000");
 
+const appendRun = (joined: number[], start: number, end: number, requests: number) => {
+  const last = joined.length - 1;
+  if (last >= 0 && start - joined[last - 1]! <= RUN_GAP_SECONDS) {
+    joined[last - 1] = Math.max(joined[last - 1]!, end);
+    joined[last] = joined[last]! + requests;
+  } else {
+    joined.push(start, end, requests);
+  }
+};
+
 /**
  * Lists of runs, flattened as an activity cell's `runs`, joined into the fewest runs, oldest
  * first: runs that overlap or are at most `RUN_GAP_SECONDS` apart become one, their requests
@@ -61,6 +71,24 @@ export const titleKey = (title: { harness: string; id: string }) =>
  * join to the runs of all of it.
  */
 export const joinRuns = (...lists: readonly (readonly number[])[]): number[] => {
+  const joined: number[] = [];
+  let previousStart = -Infinity;
+  let previousEnd = -Infinity;
+  for (const list of lists) {
+    for (let i = 0; i + 2 < list.length; i += 3) {
+      const start = list[i]!;
+      const end = list[i + 1]!;
+      const ordered = start > previousStart || (start === previousStart && end >= previousEnd);
+      if (!ordered) return joinUnsortedRuns(lists);
+      appendRun(joined, start, end, list[i + 2]!);
+      previousStart = start;
+      previousEnd = end;
+    }
+  }
+  return joined;
+};
+
+const joinUnsortedRuns = (lists: readonly (readonly number[])[]): number[] => {
   const runs: [number, number, number][] = [];
   for (const list of lists) {
     for (let index = 0; index + 2 < list.length; index += 3) {
@@ -68,18 +96,11 @@ export const joinRuns = (...lists: readonly (readonly number[])[]): number[] => 
     }
   }
   runs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const joined: [number, number, number][] = [];
-  for (const run of runs) {
-    const previous = joined.at(-1);
-    if (previous && run[0] - previous[1] <= RUN_GAP_SECONDS) {
-      previous[1] = Math.max(previous[1], run[1]);
-      previous[2] += run[2];
-    } else {
-      joined.push(run);
-    }
-  }
-  return joined.flat();
+  const joined: number[] = [];
+  for (const run of runs) appendRun(joined, run[0], run[1], run[2]);
+  return joined;
 };
+
 export { ConfigSchema, ReportSchema, RULES, SIGNALS, ScanSchema, TURN_LENGTH_SECONDS };
 export { isProjectKey, isRepositoryKey } from "./schemas.ts";
 
@@ -89,25 +110,33 @@ export const retainUsageAgents = (
   tree: readonly UsageAgentNode[],
   ran: (agent: UsageAgentNode) => boolean,
 ): { agents?: UsageAgent[]; agentTree?: UsageAgentNode[] } => {
-  const key = ({ harness, id, agent }: UsageAgentNode) => [harness, id, agent].join("\0");
-  const known = new Map(tree.map((node) => [key(node), node]));
+  const key = ({ harness, id, agent }: UsageAgentNode, name = agent) =>
+    `${harness}\0${id}\0${name}`;
+  const known = new Map<string, UsageAgentNode>();
+  for (const node of tree) known.set(key(node), node);
   const kept = new Set<string>();
   for (const node of tree) {
     if (!ran(node)) continue;
     let each = node;
-    while (!kept.has(key(each))) {
-      const id = key(each);
+    let id = key(each);
+    while (!kept.has(id)) {
       kept.add(id);
       if (!each.parent) break;
-      const opener = { harness: each.harness, id: each.id, agent: each.parent };
-      const openerKey = key(opener);
-      let parent = known.get(openerKey);
-      if (!parent) known.set(openerKey, (parent = opener));
+      id = key(each, each.parent);
+      const parent = known.get(id);
+      if (!parent) {
+        known.set(id, { harness: each.harness, id: each.id, agent: each.parent });
+        kept.add(id);
+        break;
+      }
       each = parent;
     }
   }
   const types = agents.filter((agent) => ran(agent) || kept.has(key(agent)));
-  const ancestry = [...known].filter(([id]) => kept.has(id)).map(([, node]) => node);
+  const ancestry: UsageAgentNode[] = [];
+  known.forEach((node, id) => {
+    if (kept.has(id)) ancestry.push(node);
+  });
   return {
     ...(types.length ? { agents: types } : {}),
     ...(ancestry.length ? { agentTree: ancestry } : {}),
@@ -447,6 +476,16 @@ const compileCheck = (raw: unknown): FastCheck | null => {
     return (value) => set.has(value);
   }
 
+  if (base.type === "union" && actions.length === 0 && base.options) {
+    const checks: FastCheck[] = [];
+    for (const option of base.options) {
+      const check = compileCheck(option);
+      if (!check) return null;
+      checks.push(check);
+    }
+    return (value) => checks.some((check) => check(value));
+  }
+
   if (base.type === "nullable" && actions.length === 0 && base.default === undefined) {
     const inner = compileCheck(base.wrapped);
     if (!inner) return null;
@@ -529,10 +568,12 @@ const USAGE_HOUR_KEYS = [
   "activeSeconds",
 ] as const;
 const USAGE_TOOL_KEYS = ["day", "harness", "thread", "tool", "calls", "unattributedMcp"] as const;
+const USAGE_SKILL_KEYS = ["day", "harness", "via", "project", "thread", "item", "calls"] as const;
+const USAGE_ACTIVITY_KEYS = ["harness", "id", "via", "agent", "project", "model", "runs"] as const;
 const USAGE_THREAD_KEYS = ["day", "harness", "via", "project", "id", "requests", "tokens"] as const;
 
-// Monomorphic fast paths for the 8 high-volume Scan cell shapes, guarded by exact schema key and
-// check counts and reusing each field's compiled regex check from ScanSchema so they cannot drift.
+// Match high-volume Scan and Report cells by their exact keys and check counts.
+// Reuse the compiled field checks for regexes and nested arrays.
 const compileFastCell = (
   keys: readonly string[],
   entries: readonly CompiledEntry[],
@@ -901,6 +942,50 @@ const compileFastCell = (
     };
   }
 
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_SKILL_KEYS)) {
+    const checkProject = entryCheck("project");
+    const checkItem = entryCheck("item");
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { day, harness, via, project, thread, item, calls } = input;
+      if (
+        !isDay(day) ||
+        !isNonEmpty(harness) ||
+        !isNonEmpty(via) ||
+        !checkProject(project) ||
+        !isThread(thread) ||
+        !checkItem(item) ||
+        !isCount(calls)
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, 7)) return fallbackKeep(input);
+      return { day, harness, via, project, thread, item, calls };
+    };
+  }
+
+  if (checkCount === 0 && hasExactKeys(keys, USAGE_ACTIVITY_KEYS)) {
+    const parseRuns = entries.find((entry) => entry.key === "runs")!.parse;
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const { harness, id, via, agent, project, model } = input;
+      if (
+        !isNonEmpty(harness) ||
+        !isNonEmpty(id) ||
+        !isNonEmpty(via) ||
+        (agent !== undefined && !isNonEmpty(agent)) ||
+        !isNonEmpty(project) ||
+        !isNonEmpty(model)
+      )
+        return INVALID;
+      if (!strip && !hasKeyCount(input, agent === undefined ? 6 : 7)) return fallbackKeep(input);
+      const runs = parseRuns(input.runs);
+      if (runs === INVALID) return INVALID;
+      return agent === undefined
+        ? { harness, id, via, project, model, runs }
+        : { harness, id, via, agent, project, model, runs };
+    };
+  }
+
   if (checkCount === 0 && hasExactKeys(keys, USAGE_THREAD_KEYS)) {
     return (input) => {
       if (!isPlainObject(input)) return INVALID;
@@ -1096,8 +1181,9 @@ const compileNode = (raw: unknown, strip: boolean): CompiledNode | null => {
               const entry = entries[i]!;
               const value = input[entry.key];
               if (value === undefined) {
-                if (entry.optional) continue;
-                return INVALID;
+                if (!entry.optional) return INVALID;
+                if (!strip && entry.key in input) out[entry.key] = undefined;
+                continue;
               }
               if (entry.check !== undefined) {
                 if (!entry.check(value)) return INVALID;
@@ -1185,23 +1271,29 @@ const stripFallback = (raw: unknown, value: unknown): unknown => {
   return value;
 };
 
-const parseScanValibot = parser(ScanSchema, "Scan");
-const fastScanKeep = compileNode(ScanSchema, false)?.parse;
-const fastScanStrip = compileNode(ScanSchema, true)?.parse;
+// Compile only the modes this process uses. Valibot still owns all diagnostics.
+const compiledParser = <T>(schema: v.GenericSchema<unknown, T>, what: string, strip = false) => {
+  const validate = parser(schema, what);
+  let compiled: CompiledNode | null | undefined;
+  return (input: unknown): T => {
+    if (compiled === undefined) compiled = compileNode(schema, strip);
+    if (compiled) {
+      const result = compiled.parse(input);
+      if (result !== INVALID) return result as T;
+    }
+    const parsed = validate(input);
+    return strip ? (stripFallback(schema, parsed) as T) : parsed;
+  };
+};
+
+const parseScanKeep = compiledParser(ScanSchema, "Scan");
+const parseScanStrip = compiledParser(ScanSchema, "Scan", true);
 
 /** Validates a Scan; keeps unknown keys by default, or strips them when `strip` is true. */
-export const parseScan = (input: unknown, options?: { strip?: boolean }): Scan => {
-  const strip = options?.strip === true;
-  const fast = strip ? fastScanStrip : fastScanKeep;
-  if (fast) {
-    const result = fast(input);
-    if (result !== INVALID) return result as Scan;
-  }
-  const parsed = parseScanValibot(input);
-  return strip ? (stripFallback(ScanSchema, parsed) as Scan) : parsed;
-};
+export const parseScan = (input: unknown, options?: { strip?: boolean }): Scan =>
+  options?.strip === true ? parseScanStrip(input) : parseScanKeep(input);
 /** Validates a Report; keys it does not know are kept. */
-export const parseReport: (input: unknown) => Report = parser(ReportSchema, "Report");
+export const parseReport = compiledParser(ReportSchema, "Report");
 /** Validates a config file; a key it does not know is an error. */
 export const parseConfig: (input: unknown) => Config = parser(ConfigSchema, "config");
 
@@ -1232,12 +1324,11 @@ export const parseId = (id: Id): Ref => {
 
 /** The organisation a usage project belongs to: the owner of `owner/repo`, else the first folder of its key. */
 export const orgOf = (project: string): string => {
-  if (project.startsWith("/")) return `/${project.split("/")[1] ?? ""}`;
-  if (project === "~" || project.startsWith("~/")) {
-    const first = project.split("/")[1];
-    return first ? `~/${first}` : "~";
-  }
-  return project.split("/")[0]!;
+  const home = project.startsWith("~/");
+  const start = home ? 2 : project.startsWith("/") ? 1 : 0;
+  const end = project.indexOf("/", start);
+  if (home && (end === 2 || project.length === 2)) return "~";
+  return end === -1 ? project : project.slice(0, end);
 };
 
 const DEFAULT_RULES: ResolvedConfig["rules"] = {
