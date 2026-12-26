@@ -28,7 +28,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { LineBytes, ParentNames, Place, TranscriptParent } from "../index.ts";
 import { limiter } from "./limit.ts";
-import { zstdFrames } from "./zstd.ts";
+import { decodeZstdFrames } from "./zstd.ts";
 
 export interface TranscriptFile {
   readonly path: string;
@@ -240,6 +240,7 @@ export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer
     pattern.test(line.toString("latin1"));
 }
 
+// Key on `format.markers` rather than `format`, which `placed()` wraps into a fresh object per file.
 const gates = new WeakMap<readonly [string, ...string[]], (line: Buffer) => boolean>();
 const gateOf = (format: LineFormat<unknown, unknown>): ((line: Buffer) => boolean) => {
   let gate = gates.get(format.markers);
@@ -537,11 +538,12 @@ export async function readTranscript<State, Entry>(
     wipe: options?.wipe === true,
     asParent,
   };
+  const resetAsked = () => asked.clear();
   const result = path.endsWith(".jsonl.zst")
     ? await readCompressed(path, splitting)
     : options?.sync
-      ? readPlainSync(path, splitting, resume)
-      : await readPlain(path, splitting, resume);
+      ? readPlainSync(path, splitting, resume, resetAsked)
+      : await readPlain(path, splitting, resume, resetAsked);
   if (!result || !names) return result;
   const parentAnswers = new Set(result.resumed ? resume?.parentAnswers : undefined);
   for (const [name, given] of asked) parentAnswers.add(nameHash(name) + (given ? "+" : "-"));
@@ -725,6 +727,7 @@ function readPlainSync<State, Entry>(
   path: string,
   splitting: Splitting<State, Entry>,
   resumeFrom: ReadPosition | undefined,
+  onRetry?: () => void,
 ): ReadResult<Entry> | null {
   let fd: number;
   try {
@@ -732,16 +735,25 @@ function readPlainSync<State, Entry>(
   } catch {
     return null;
   }
-  const read = plainRead(splitting, resumeFrom);
+  const run = (from: ReadPosition | undefined): ReadResult<Entry> | null => {
+    const read = plainRead(splitting, from);
+    try {
+      let step = read.next();
+      while (!step.done) step = read.next(NodeFS.readSync(fd, ...step.value));
+      return step.value;
+    } catch {
+      return null;
+    } finally {
+      // A read that threw stops at its yield; returning runs its `finally`, which gives the window back.
+      read.return(null);
+    }
+  };
   try {
-    let step = read.next();
-    while (!step.done) step = read.next(NodeFS.readSync(fd, ...step.value));
-    return step.value;
-  } catch {
-    return null;
+    const result = run(resumeFrom);
+    if (result !== null || resumeFrom === undefined) return result;
+    onRetry?.();
+    return run(undefined);
   } finally {
-    // A read that threw stops at its yield; returning runs its `finally`, which gives the window back.
-    read.return(null);
     NodeFS.closeSync(fd);
   }
 }
@@ -750,6 +762,7 @@ async function readPlain<State, Entry>(
   path: string,
   splitting: Splitting<State, Entry>,
   resumeFrom: ReadPosition | undefined,
+  onRetry?: () => void,
 ): Promise<ReadResult<Entry> | null> {
   let handle: NodeFSP.FileHandle;
   try {
@@ -757,15 +770,24 @@ async function readPlain<State, Entry>(
   } catch {
     return null;
   }
-  const read = plainRead(splitting, resumeFrom);
+  const run = async (from: ReadPosition | undefined): Promise<ReadResult<Entry> | null> => {
+    const read = plainRead(splitting, from);
+    try {
+      let step = read.next();
+      while (!step.done) step = read.next((await handle.read(...step.value)).bytesRead);
+      return step.value;
+    } catch {
+      return null;
+    } finally {
+      read.return(null);
+    }
+  };
   try {
-    let step = read.next();
-    while (!step.done) step = read.next((await handle.read(...step.value)).bytesRead);
-    return step.value;
-  } catch {
-    return null;
+    const result = await run(resumeFrom);
+    if (result !== null || resumeFrom === undefined) return result;
+    onRetry?.();
+    return await run(undefined);
   } finally {
-    read.return(null);
     await handle.close().catch(() => undefined);
   }
 }
@@ -783,13 +805,14 @@ async function readCompressed<State, Entry>(
   }
   let lines: LineSplitter<State, Entry> | undefined;
   try {
-    lines = new LineSplitter(splitting);
+    const splitter = new LineSplitter(splitting);
+    lines = splitter;
     const input = handle.createReadStream({
       autoClose: false,
       highWaterMark: splitting.chunkBytes,
     });
-    for await (const chunk of zstdFrames(input)) lines.push(chunk);
-    return resultOf(lines, false, { offset: 0, guardLength: 0, guardHash: 0 });
+    await decodeZstdFrames(input, (chunk) => splitter.push(chunk));
+    return resultOf(splitter, false, { offset: 0, guardLength: 0, guardHash: 0 });
   } catch {
     return null;
   } finally {

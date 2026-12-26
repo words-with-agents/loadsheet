@@ -544,6 +544,90 @@ describe("readTranscript", () => {
     expect(await readTranscript(NodePath.join(dir, "missing.jsonl"), counting)).toBeNull();
   });
 
+  it("caches the line gate across placed() calls sharing the same markers", async () => {
+    const path = NodePath.join(dir, "gate-cache.jsonl");
+    await NodeFSP.writeFile(path, line(1) + line(2));
+    let reads = 0;
+    const raw: readonly [string, ...string[]] = ['"k":"rec"', '"k":"rèc"'];
+    const markers = new Proxy(raw, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) reads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const format: LineFormat<{ count: number }, Entry> = { ...counting, markers };
+    for (let index = 0; index < 5; index += 1) {
+      const result = await readTranscript(path, format, undefined, {
+        place: { home: `${dir}/${index}`, env: {} },
+      });
+      expect(result?.records.map((entry) => entry.n)).toEqual([1, 2]);
+    }
+    expect(reads).toBe(1);
+  });
+
+  it.each([false, true])(
+    "replays from byte 0 when a resumed read throws, sync %s",
+    async (sync) => {
+      const path = NodePath.join(dir, "replay.jsonl");
+      const firstLine = JSON.stringify({ k: "rec", n: 1, text: "seed" }) + "\n";
+      const secondLine = JSON.stringify({ k: "rec", n: 2, text: "answer" }) + "\n";
+      await NodeFSP.writeFile(path, firstLine);
+      const memory = new WeakMap<{ count: number }, string>();
+      const format: LineFormat<{ count: number }, Entry> = {
+        markers: counting.markers,
+        initial: () => ({ count: 0 }),
+        parse(raw, state) {
+          const value = JSON.parse(raw) as { n: number; text: string };
+          state.count += 1;
+          if (value.text === "seed") memory.set(state, "recovered");
+          if (value.text === "answer") {
+            const label = memory.get(state);
+            if (label === undefined) throw new Error("needs replay");
+            return [{ n: value.n, text: label, seq: state.count }];
+          }
+          return [{ n: value.n, text: value.text, seq: state.count }];
+        },
+      };
+      const first = await readTranscript(path, format, undefined, { sync });
+      expect(first?.resumed).toBe(false);
+      await NodeFSP.appendFile(path, secondLine);
+      const saved = JSON.parse(JSON.stringify(first!.position)) as ReadPosition;
+      const replayed = await readTranscript(path, format, saved, { sync });
+      expect(replayed?.resumed).toBe(false);
+      expect(replayed?.records).toEqual([
+        { n: 1, text: "seed", seq: 1 },
+        { n: 2, text: "recovered", seq: 2 },
+      ]);
+    },
+  );
+
+  it("reads large multi-frame .jsonl.zst files past the 256 KiB chunk size and returns null on parser throw", async () => {
+    const path = NodePath.join(dir, "large-multi.jsonl.zst");
+    const pad = "x".repeat(512);
+    const frameA = Array.from({ length: 700 }, (_, i) => line(i + 1, pad)).join("");
+    const frameB = Array.from({ length: 700 }, (_, i) => line(701 + i, pad)).join("");
+    const compressed = Buffer.concat([
+      NodeZlib.zstdCompressSync(frameA),
+      NodeZlib.zstdCompressSync(frameB),
+    ]);
+    await NodeFSP.writeFile(path, compressed);
+    const plain = NodePath.join(dir, "large-multi.jsonl");
+    await NodeFSP.writeFile(plain, frameA + frameB);
+    const expected = await read(plain);
+    const actual = await read(path);
+    expect(actual.records).toEqual(expected.records);
+    expect(actual.tail).toEqual(expected.tail);
+
+    const failing: LineFormat<{ count: number }, Entry> = {
+      ...counting,
+      parse(raw, state) {
+        if (state.count === 10) throw new Error("boom");
+        return counting.parse(raw, state);
+      },
+    };
+    expect(await readTranscript(path, failing)).toBeNull();
+  });
+
   describe("asParent", () => {
     const parent: LineFormat<{ count: number }, Entry> = {
       ...counting,

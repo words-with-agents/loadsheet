@@ -132,6 +132,38 @@ describe("scanMachine on worker threads", () => {
       "No transcript format for unknown",
     );
   });
+
+  it("strips place.env when posting TranscriptJobs to workers while keeping path fields", async () => {
+    const source = `import { parentPort } from "node:worker_threads";
+      parentPort.on("message", ({ id, job }) => parentPort.postMessage({ id, read: job.place }));`;
+    const pool = openTranscriptPool(
+      new URL(`data:text/javascript,${encodeURIComponent(source)}`),
+      1,
+    );
+    try {
+      const received = await pool.read(
+        {
+          harness: "counting",
+          path: "unused.jsonl",
+          place: {
+            home: "/home/test",
+            cwd: "/home/test/app",
+            pathStyle: "posix",
+            env: { SECRET: "should-not-clone", PATH: "/usr/bin" },
+          },
+        },
+        1,
+      );
+      expect(received).toEqual({
+        home: "/home/test",
+        cwd: "/home/test/app",
+        pathStyle: "posix",
+        env: {},
+      });
+    } finally {
+      await pool.close();
+    }
+  });
 });
 
 describe("scanMachine's stores on a worker thread", () => {

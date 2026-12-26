@@ -77,10 +77,7 @@ export const readTranscriptTally = async (
     ...(job.parentContext ? { parentContext: job.parentContext } : {}),
     ...(job.asParent ? { asParent: true } : {}),
   };
-  let read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed);
-  if (read === null && job.position) {
-    read = await readTranscript<unknown, Fact>(job.path, format, undefined, placed);
-  }
+  const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed);
   if (read === null) return null;
   const table = new StringTable();
   return {
@@ -219,6 +216,10 @@ const READS_PER_WORKER = 2;
 /** A read's objects die young, so a larger young generation only adds memory to every thread. */
 const READER_LIMITS = { maxYoungGenerationSizeMb: 4 };
 
+/** Transcript parsers read paths, never `env`, so omit `env` from worker IPC. */
+const EMPTY_ENV: Readonly<Record<string, string | undefined>> = {};
+const transcriptPlace = (place: Place): Place => ({ ...place, env: EMPTY_ENV });
+
 export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool => {
   type Queued = {
     readonly request: Request;
@@ -339,7 +340,8 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
       while (slots.length < size) slots.push(start());
       dispatch();
     },
-    read: (job, bytes) => ask({ job }, bytes),
+    read: (job, bytes) =>
+      ask({ job: job.place ? { ...job, place: transcriptPlace(job.place) } : job }, bytes),
     parent: (job, bytes) => ask({ parent: job }, bytes),
     close: async () => {
       if (closed) return;

@@ -199,6 +199,9 @@ export const unlistedCall = (state: ClaudeState, id: string, label: string): voi
   unlisted.set(state, calls.set(id, label));
 };
 
+/** Thrown when a resumed read answers an unlisted MCP call whose name is only known from byte 0. */
+const REPLAY_NEEDED = new Error("needs replay");
+
 /**
  * Retires the call a result answers, by the hash of its id: counts an error against the call's
  * cell, and names the MCP tool that ran. Drops `state.calls` once it is empty.
@@ -207,10 +210,11 @@ export const answered = (state: ClaudeState, id: string, error: boolean, facts: 
   const calls = state.calls;
   const call = calls?.[id];
   if (!call) return;
-  const { needsReplay: _needsReplay, ...pending } = call;
+  const { needsReplay, ...pending } = call;
+  const named = unlisted.get(state)?.get(id);
+  if (!error && needsReplay && named === undefined) throw REPLAY_NEEDED;
   delete calls[id];
   if (Object.keys(calls).length === 0) delete state.calls;
-  const named = unlisted.get(state)?.get(id);
   unlisted.get(state)?.delete(id);
   if (error) facts.push({ type: "usage-tool", ...pending, calls: 0, errors: 1 });
   else if (named !== undefined) {

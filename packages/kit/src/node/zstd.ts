@@ -1,6 +1,9 @@
 // A zstd stream decoded frame by frame, for `.jsonl.zst` transcripts.
 import * as NodeZlib from "node:zlib";
 
+/** Matches `reader.ts`'s read chunk size, avoiding 16 KiB slices on large transcripts. */
+const ZSTD_CHUNK_BYTES = 256 * 1024;
+
 /** One zstd decoder and what its events said since. */
 interface ZstdDecoder {
   readonly decoder: NodeZlib.ZstdDecompress;
@@ -10,15 +13,23 @@ interface ZstdDecoder {
   wake: () => void;
 }
 
-function openZstdDecoder(): ZstdDecoder {
-  const decoder = NodeZlib.createZstdDecompress();
+function openZstdDecoder(onChunk: (chunk: Buffer) => void): ZstdDecoder {
+  const decoder = NodeZlib.createZstdDecompress({ chunkSize: ZSTD_CHUNK_BYTES });
   const state: ZstdDecoder = {
     decoder,
     ended: false,
     failure: undefined,
     wake: () => undefined,
   };
-  decoder.on("readable", () => state.wake());
+  decoder.on("data", (chunk: Buffer) => {
+    if (state.failure !== undefined) return;
+    try {
+      onChunk(chunk);
+    } catch (error) {
+      state.failure = error;
+      state.wake();
+    }
+  });
   decoder.on("end", () => {
     state.ended = true;
     state.wake();
@@ -28,6 +39,16 @@ function openZstdDecoder(): ZstdDecoder {
     state.wake();
   });
   return state;
+}
+
+async function waitUntil(current: ZstdDecoder, reached: () => boolean): Promise<void> {
+  while (!reached()) {
+    if (current.failure !== undefined) throw current.failure;
+    await new Promise<void>((resolve) => {
+      current.wake = resolve;
+    });
+  }
+  if (current.failure !== undefined) throw current.failure;
 }
 
 const ZSTD_MAGIC = 0xfd2fb528;
@@ -101,50 +122,52 @@ function zstdFrameTracker() {
 }
 
 /**
- * Decodes every frame of a zstd stream, reading the output as it comes so the decoder never
- * holds more than its own buffer. Node's decoder closes when a frame ends inside a chunk and
- * drops the rest of that chunk, so the rest goes to a new decoder. Throws on a stream that is
- * empty or stops inside a frame.
+ * Decodes every frame of a zstd stream and passes each decoded buffer directly to `onChunk`,
+ * reading the output as it comes so the decoder never holds more than its own buffer. Node's
+ * decoder closes when a frame ends inside a chunk and drops the rest of that chunk, so the rest
+ * goes to a new decoder. Throws on a stream that is empty or stops inside a frame.
  */
-export async function* zstdFrames(input: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+export async function decodeZstdFrames(
+  input: AsyncIterable<Buffer>,
+  onChunk: (chunk: Buffer) => void,
+): Promise<void> {
   const tracker = zstdFrameTracker();
-  let current = openZstdDecoder();
-  async function* decodedUntil(reached: () => boolean): AsyncGenerator<Buffer> {
-    for (;;) {
-      if (current.failure !== undefined) throw current.failure;
-      // With no encoding set, a Transform reads Buffers.
-      const piece: Buffer | null = current.decoder.read();
-      if (piece !== null) yield piece;
-      else if (reached()) return;
-      else await new Promise<void>((resolve) => (current.wake = resolve));
-    }
-  }
+  let current = openZstdDecoder(onChunk);
   try {
     for await (const chunk of input) {
       tracker.write(chunk);
       let rest = chunk;
       while (rest.length > 0) {
+        if (current.ended) {
+          current.decoder.destroy();
+          current = openZstdDecoder(onChunk);
+        }
         const { decoder } = current;
         const before = decoder.bytesWritten;
         let written = false;
-        decoder.write(rest, () => {
+        decoder.write(rest, (error) => {
+          if (error) current.failure ??= error;
           written = true;
           current.wake();
         });
-        yield* decodedUntil(() => written);
+        await waitUntil(current, () => written);
         const used = decoder.bytesWritten - before;
         if (used === 0) throw new Error("the zstd decoder read nothing");
         rest = rest.subarray(used);
         if (rest.length > 0) {
-          yield* decodedUntil(() => current.ended);
+          await waitUntil(current, () => current.ended);
           decoder.destroy();
-          current = openZstdDecoder();
+          current = openZstdDecoder(onChunk);
         }
       }
     }
     if (!tracker.whole()) throw new Error("the zstd stream is empty or stops inside a frame");
-    current.decoder.end();
-    yield* decodedUntil(() => current.ended);
+    if (!current.ended) {
+      current.decoder.end();
+      await waitUntil(current, () => current.ended);
+    } else if (current.failure !== undefined) {
+      throw current.failure;
+    }
   } finally {
     current.decoder.destroy();
   }
