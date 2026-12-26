@@ -1082,6 +1082,93 @@ describe("Claude Code turns, hours, tools and limits", () => {
     }
   });
 
+  it("resumes without replaying while an unlisted MCP tool is unanswered or fails, and replays only on non-error answer", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "claude-optimistic-resume-"));
+    try {
+      const path = NodePath.join(dir, "session-one.jsonl");
+      await NodeFSP.writeFile(
+        path,
+        [
+          prompt("2026-03-02T10:00:00Z", "Run it", { sessionId: "session-one" }),
+          line({
+            type: "attachment",
+            attachment: { type: "mcp_instructions_delta", addedNames: ["srv"] },
+          }),
+          reply(
+            "a",
+            "2026-03-02T10:00:02Z",
+            [
+              { ...use("mcp__srv__never_answered"), id: "toolu_abandoned" },
+              { ...use("mcp__srv__fails_later"), id: "toolu_fails" },
+              { ...use("mcp__srv__succeeds_later"), id: "toolu_ok" },
+            ],
+            { sessionId: "session-one" },
+          ),
+          "",
+        ].join("\n"),
+      );
+      const cold = (await readTranscript(path, claudeTranscripts, undefined, { place: jo }))!;
+      expect(cold.resumed).toBe(false);
+      const saved1 = JSON.parse(JSON.stringify(cold.position)) as ReadPosition;
+      expect(findCanary(saved1, ["never_answered", "fails_later", "succeeds_later"])).toEqual([]);
+
+      // Unrelated appends resume from the cached offset without replaying from byte 0.
+      await NodeFSP.appendFile(
+        path,
+        [
+          prompt("2026-03-02T10:01:00Z", "Continue", { sessionId: "session-one" }),
+          reply("b", "2026-03-02T10:01:02Z", [use("Bash")], { sessionId: "session-one" }),
+          "",
+        ].join("\n"),
+      );
+      const afterAppend = (await readTranscript(path, claudeTranscripts, saved1, { place: jo }))!;
+      expect(afterAppend.resumed).toBe(true);
+      const saved2 = JSON.parse(JSON.stringify(afterAppend.position)) as ReadPosition;
+
+      // An error result for an unlisted call retires it and counts the error without replaying.
+      await NodeFSP.appendFile(
+        path,
+        toolAnswer("2026-03-02T10:01:05Z", "toolu_fails", true) + "\n",
+      );
+      const afterError = (await readTranscript(path, claudeTranscripts, saved2, { place: jo }))!;
+      expect(afterError.resumed).toBe(true);
+      expect(ofType(afterError.records, "usage-tool")).toEqual([
+        {
+          type: "usage-tool",
+          day: "2026-03-02",
+          thread: "main",
+          tool: "mcp:srv",
+          threadId: threadHash("session-one"),
+          calls: 0,
+          errors: 1,
+        },
+      ]);
+      const saved3 = JSON.parse(JSON.stringify(afterError.position)) as ReadPosition;
+
+      // A non-error result for an unlisted call triggers byte-0 replay and recovers its name.
+      await NodeFSP.appendFile(path, toolAnswer("2026-03-02T10:01:06Z", "toolu_ok") + "\n");
+      const afterOk = (await readTranscript(path, claudeTranscripts, saved3, { place: jo }))!;
+      expect(afterOk.resumed).toBe(false);
+      const whole = (await readTranscript(path, claudeTranscripts, undefined, { place: jo }))!;
+      expect(afterOk.records).toEqual(whole.records);
+      expect(ofType(afterOk.records, "usage-tool").filter((fact) => fact.named)).toEqual([
+        {
+          type: "usage-tool",
+          day: "2026-03-02",
+          thread: "main",
+          tool: "mcp:srv",
+          threadId: threadHash("session-one"),
+          calls: 0,
+          named: "mcp:srv/succeeds_later",
+        },
+      ]);
+      // Candidate name of still-unanswered call still never leaks into cached state.
+      expect(findCanary(afterOk.position, ["never_answered", "fails_later"])).toEqual([]);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a fresh turn for a prompt that begins with markup", () => {
     const { facts } = parseLines(
       [

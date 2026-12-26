@@ -128,7 +128,6 @@ export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   markers: ['"entrypoint"', `"${CUSTOM_TITLE}"`, `"${AI_TITLE}"`],
   initial: () => ({ started: false, tokens: false, listed: {}, builtIn: {}, mcp: {}, project: {} }),
   forkState,
-  canResume: (state) => !Object.values(state.calls ?? {}).some((call) => call.needsReplay),
   parent,
   sidecar: {
     path: (path) =>
