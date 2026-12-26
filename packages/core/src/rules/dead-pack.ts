@@ -50,9 +50,9 @@ export const deadPack = defineRule({
           list.push(install);
         }
         for (const [pack, own] of installs) {
+          const machines = new Set(own.map(({ machine }) => machine));
           const mine =
-            own.length === all.length &&
-            line.machines.every((machine) => own.some((install) => install.machine === machine));
+            own.length === all.length && line.machines.every((machine) => machines.has(machine));
           const member = {
             line,
             installs: own,
@@ -114,12 +114,9 @@ export const deadPack = defineRule({
           value: Math.max(...group.map(({ members }) => tokens(members))),
           basis: "estimated",
         },
-        // Only the pack's installs are removed, through a sheet that holds no other.
         fixes: uniqueFixes(
           group.flatMap(({ sheet, members }) =>
-            members.flatMap(({ line, installs }) =>
-              removeFixes({ ...sheet, installs: () => installs }, line, unfiltered, "listed"),
-            ),
+            members.flatMap(({ line }) => removeFixes(sheet, line, unfiltered, "listed", pack)),
           ),
         ),
       });

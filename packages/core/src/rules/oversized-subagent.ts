@@ -6,7 +6,7 @@ interface Group {
   model: string;
   requests: number;
   context: number;
-  where: Where[];
+  where: Map<string, Where>;
 }
 
 const findingPrefix = (item: string) =>
@@ -41,13 +41,21 @@ export const oversizedSubagent = defineRule({
           const key = JSON.stringify([cell.type, cell.model]);
           let group = groups.get(key);
           if (!group) {
-            group = { type: cell.type, model: cell.model, requests: 0, context: 0, where: [] };
+            group = {
+              type: cell.type,
+              model: cell.model,
+              requests: 0,
+              context: 0,
+              where: new Map(),
+            };
             groups.set(key, group);
           }
           group.requests += cell.requests;
           group.context += cell.context;
-          if (!group.where.some((at) => at.machine === machine && at.harness === sheet.harness))
-            group.where.push({ machine, harness: sheet.harness });
+          group.where.set(JSON.stringify([machine, sheet.harness]), {
+            machine,
+            harness: sheet.harness,
+          });
         }
       }
     }
@@ -62,7 +70,7 @@ export const oversizedSubagent = defineRule({
         rule: "oversized-subagent",
         level: "info",
         item,
-        where: group.where,
+        where: [...group.where.values()],
         evidence: {
           context,
           requests: group.requests,
