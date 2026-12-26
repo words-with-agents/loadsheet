@@ -231,8 +231,6 @@ const reachOfPath = (disk: Disk, path: string): Reach | undefined => {
   }
 };
 
-const meets = (ids: readonly string[], set: Set<string>) => ids.some((id) => set.has(id));
-
 /**
  * For each path, the other paths among `paths` that removing it reaches, sorted; undefined when
  * that is not known, as for a path that is neither `~/...` (under `home`) nor absolute.
@@ -248,20 +246,33 @@ export const reachesOf = (
     const real = onDisk(path, home);
     reaches.set(path, real === undefined ? undefined : reachOfPath(disk, real));
   }
+  const unknown: string[] = [];
+  const rootedAt = new Map<string, string[]>();
+  for (const [path, reach] of reaches) {
+    if (!reach) unknown.push(path);
+    for (const id of reach?.roots ?? []) {
+      const paths = rootedAt.get(id);
+      if (paths) paths.push(path);
+      else rootedAt.set(id, [path]);
+    }
+  }
+  const neededBy = new Map([...rootedAt.keys()].map((id) => [id, [] as string[]]));
+  for (const [path, reach] of reaches) {
+    for (const id of reach?.needs ?? []) neededBy.get(id)?.push(path);
+  }
   const result = new Map<string, string[] | undefined>();
   for (const [path, mine] of reaches) {
     if (!mine) {
       result.set(path, undefined);
       continue;
     }
-    const reached: string[] = [];
-    for (const [other, theirs] of reaches) {
-      if (other === path) continue;
-      if (!theirs || meets(mine.roots, theirs.needs) || meets(theirs.roots, mine.way)) {
-        reached.push(other);
-      }
-    }
-    result.set(path, reached.sort());
+    const reached = new Set([
+      ...unknown,
+      ...mine.roots.flatMap((id) => neededBy.get(id)!),
+      ...[...mine.way].flatMap((id) => rootedAt.get(id) ?? []),
+    ]);
+    reached.delete(path);
+    result.set(path, [...reached].sort());
   }
   return result;
 };
