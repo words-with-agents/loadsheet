@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { Tally } from "@loadsheet/kit";
 import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
 import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
+import type { LoadTables } from "./sql.ts";
 import pkg from "../package.json" with { type: "json" };
 import {
   ADAPTER_MODULES,
@@ -157,15 +158,15 @@ const queryTally = (
 
 /**
  * The transcript tallies, stored titles and linked pull requests as typed tables for `range`, from
- * the sessions that changed in the last `days` days. `reads` says whether the answer takes a table
- * whose rows older sessions decide: `titles` lists every thread's, and a call is in `skill_calls`
- * when any session on the machine listed its skill.
+ * the sessions that changed in the last `days` days. SQL can ask for every title, and a call
+ * is in `skill_calls` when any session on the machine listed its skill.
  */
 async function scanTables(
   values: Values,
   range: { since: string; until: string; includeAllThreadLinks?: boolean },
   days: number,
-  reads: (table: "titles" | "skill_calls") => boolean,
+  only: ReadonlySet<keyof QueryTables>,
+  allTitles = false,
 ): Promise<QueryTables> {
   const [
     { splitRecordedProject, sumTallies },
@@ -209,13 +210,13 @@ async function scanTables(
       drivers: sessionDrivers,
       stores: [...hostTitles, ...hostPullStores, ...hostLineage],
       // A day more than asked, for a disk whose file times are local or a clock set back since.
-      ...(reads("titles") ? {} : { transcriptDays: days + 1 }),
+      ...(allTitles ? {} : { transcriptDays: days + 1 }),
       onTallies: (read, stored) => {
         parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
         stores = stored;
       },
     });
-    const unnamed = reads("titles") || !reads("skill_calls") ? [] : parts.filter(unnamedSkill);
+    const unnamed = allTitles || !only.has("skillCalls") ? [] : parts.filter(unnamedSkill);
     // Only the names are missing, so no driver or shared store is read again.
     if (unnamed.length)
       await scanMachine({
@@ -242,11 +243,12 @@ async function scanTables(
     ),
     { ...range, ...(values.harness ? { harnesses: values.harness } : {}) },
     stores,
+    only,
   );
 }
 
 async function printSql(
-  tables: QueryTables,
+  load: LoadTables,
   sql: string,
   range: { since: string; until: string },
   style: Style | undefined,
@@ -257,7 +259,7 @@ async function printSql(
   ]);
   let result;
   try {
-    result = await runSql(tables, sql);
+    result = await runSql(sql, load);
   } catch (error) {
     if (!(error instanceof SqlError)) throw error;
     exit(`--sql: ${error.message}`);
@@ -322,25 +324,19 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   const splitAt = dayFlag("split-at", values["split-at"]);
   if (since > until) fail(`--since ${since} is after --until ${until}`);
   const range = { since, until };
-  const { sql } = values;
-  const tables = await scanTables(
-    values,
-    range,
-    Math.max(1, daysFrom(since, currentDay)),
-    (table) =>
-      sql === undefined
-        ? table === "skill_calls" && (audit || id === "skill-weight")
-        : sql.toLowerCase().includes(table),
-  );
-
+  const days = Math.max(1, daysFrom(since, currentDay));
   if (values.sql !== undefined) {
-    process.exitCode = await printSql(tables, values.sql, range, style);
+    const load: LoadTables = (only) => scanTables(values, range, days, only, only.has("titles"));
+    process.exitCode = await printSql(load, values.sql, range, style);
     return;
   }
 
+  const selected = audit ? queries : query ? [query] : [];
+  const only = new Set(selected.flatMap((each) => [...each.tables]));
+  const tables = await scanTables(values, range, days, only);
   const split = splitAt ? { splitAt } : {};
   const meta = { tool: `loadsheet ${pkg.version}`, range: `${since} to ${until}` };
-  const answers = (audit ? queries : query ? [query] : []).map((each) => ({
+  const answers = selected.map((each) => ({
     query: each,
     answer: each.run(tables, split),
   }));
@@ -419,7 +415,15 @@ export async function runThread(argv: string[]): Promise<void> {
       values,
       { ...range, includeAllThreadLinks: true },
       Math.max(1, daysFrom(since, today())),
-      () => false,
+      new Set([
+        "threadTokens",
+        "threadTools",
+        "threadCompactions",
+        "threadLinks",
+        "titles",
+        "wakes",
+        "pulls",
+      ]),
     ),
     import("@loadsheet/kit"),
     import("@loadsheet/core"),

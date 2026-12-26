@@ -8,6 +8,7 @@ import {
   addThreads,
   addUsage,
   indexAgents,
+  runDays,
   utcMinuteOf,
   type Keep,
   type PriceCache,
@@ -513,9 +514,8 @@ export interface TableRange {
 }
 
 /**
- * The rows of every table from each harness's Tally and Items, inside `range`. A skill call
- * counts only when an Item or a listing names its skill, as in a Scan: its name comes from
- * transcript text.
+ * Rows from each harness's Tally and Items inside `range`. Tables omitted from `only` stay empty.
+ * A skill call counts only when an Item or a listing names its skill, as in a Scan.
  */
 export const queryTables = (
   parts: readonly TallyPart[],
@@ -525,13 +525,16 @@ export const queryTables = (
     readonly titles?: readonly TitleRow[];
     readonly threadLinks?: readonly StoreThreadLink[];
   } = { pulls: [] },
+  only?: ReadonlySet<keyof QueryTables>,
 ): QueryTables => {
   const keep: Keep = {
+    reads: (key) => !only || only.has(key),
     wanted: (harness) => !range.harnesses || range.harnesses.includes(harness),
     inRange: (day) => day >= range.since && day <= range.until,
   };
-  const { wanted, inRange } = keep;
+  const { wanted, inRange, reads } = keep;
   const dayCache = new Map<number, string>();
+  const dayOfRun = reads("runs") ? runDays(range, dayCache) : undefined;
   const priceCache: PriceCache = new Map();
   const titleIndex = new Map<string, Map<string, number>>();
   const tables: QueryTables = {
@@ -566,7 +569,7 @@ export const queryTables = (
       tables.titles.push(row);
     }
   };
-  for (const link of stores.threadLinks ?? []) {
+  for (const link of reads("threadLinks") ? (stores.threadLinks ?? []) : []) {
     if (!range.includeAllThreadLinks && !wanted(link.harness)) continue;
     const { harness, id, thread } = link;
     tables.threadLinks.push({
@@ -578,7 +581,7 @@ export const queryTables = (
       relation: link.relation ?? null,
     });
   }
-  for (const pull of stores.pulls) {
+  for (const pull of reads("pulls") ? stores.pulls : []) {
     if (!inRange(pull.day) || !wanted(pull.harness)) continue;
     const { day, harness, via, project, model, state } = pull;
     tables.pulls.push({
@@ -595,7 +598,7 @@ export const queryTables = (
   for (const part of parts) {
     const { harness, items, tally } = part;
     if (!wanted(harness)) continue;
-    for (const item of items) {
+    for (const item of reads("items") ? items : []) {
       tables.items.push({
         harness,
         id: item.id,
@@ -613,28 +616,32 @@ export const queryTables = (
         memoryStale: item.memory?.stale ?? null,
       });
     }
-    for (const cell of tally.sessions) {
+    for (const cell of reads("sessions") ? tally.sessions : []) {
       if (!inRange(cell.day) || !wanted(cell.harness)) continue;
       const { day, via, sessions, fixedTokens, measured } = cell;
       tables.sessions.push({ day, harness: cell.harness, via, sessions, fixedTokens, measured });
     }
-    for (const first of tally.firsts ?? []) {
+    for (const first of reads("firstTurns") ? (tally.firsts ?? []) : []) {
       if (!inRange(first.day) || !wanted(first.harness)) continue;
       const { day, via, project, id, at, tokens } = first;
       const time = utcMinuteOf(at, dayCache);
       tables.firstTurns.push({ day, harness: first.harness, via, project, id, at, time, tokens });
     }
-    for (const cell of tally.wakes ?? []) {
+    for (const cell of reads("wakes") ? (tally.wakes ?? []) : []) {
       if (!inRange(cell.day) || !wanted(cell.harness)) continue;
       const { day, via, project, id, kind, wakes } = cell;
       tables.wakes.push({ day, harness: cell.harness, via, project, id, kind, wakes });
     }
-    const agents = tally.spend?.length || tally.threadTokens?.length ? indexAgents(tally) : null;
-    addRuns(tables, tally, keep, agents, dayCache);
+    const needsAgents =
+      (dayOfRun && tally.spend?.length) || (reads("threadTokens") && tally.threadTokens?.length);
+    const agents = needsAgents ? indexAgents(tally.usage?.agents, tally.usage?.agentTree) : null;
+    if (dayOfRun) addRuns(tables, tally, dayOfRun, agents, wanted);
     addThreads(tables, tally, keep, agents, priceCache);
-    for (const title of tally.usage?.titles ?? []) addTitle(title);
+    if (reads("titles")) for (const title of tally.usage?.titles ?? []) addTitle(title);
     if (tally.usage) addUsage(tables, part, tally.usage, keep, priceCache);
   }
-  for (const title of stores.titles ?? []) addTitle(title);
+  if (reads("titles")) {
+    for (const title of stores.titles ?? []) addTitle(title);
+  }
   return tables;
 };

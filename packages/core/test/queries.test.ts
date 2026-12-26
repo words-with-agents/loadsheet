@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   findQuery,
   findThreads,
+  pullSpends,
+  QUERY_TABLES,
   queries,
   queryTables,
   renderQuery,
@@ -57,7 +59,7 @@ const calls = (day: string, thread: "main" | "subagent", item: string, count: nu
   calls: count,
 });
 
-const part: TallyPart = {
+const usagePart: TallyPart = {
   harness: "claude-code",
   items: [skill("brew-notes", 4000)],
   tally: {
@@ -81,7 +83,19 @@ const part: TallyPart = {
     ],
     cells: [],
     usage: {
-      sessions: [],
+      sessions: [
+        {
+          day: "2026-11-10",
+          harness: "claude-code",
+          via: "cli",
+          project: "~/work/site",
+          thread: "main",
+          sessions: 1,
+          compacted: 0,
+          compactions: 0,
+          manualCompactions: 0,
+        },
+      ],
       tokens: [
         tokens("2026-11-10", "claude-opus-5-5", "main", 1_000_000),
         tokens("2026-11-21", "claude-opus-5-5", "subagent", 1_000_000),
@@ -101,7 +115,7 @@ const part: TallyPart = {
   },
 };
 
-const tables = queryTables([part], { since: "2026-11-09", until: "2026-11-30" });
+const tables = queryTables([usagePart], { since: "2026-11-09", until: "2026-11-30" });
 
 describe("query tables", () => {
   it("keep the days asked for and the skills an Item or a listing names", () => {
@@ -174,7 +188,7 @@ describe("named queries", () => {
       memory: { lines, bytes, files, stale: files - 1 },
     });
     const memoryTables = queryTables(
-      [{ ...part, items: [index("~-site", 12, 900, 3), index("~-big", 240, 30_000, 2)] }],
+      [{ ...usagePart, items: [index("~-site", 12, 900, 3), index("~-big", 240, 30_000, 2)] }],
       { since: "2026-11-09", until: "2026-11-30" },
     );
     const query = findQuery("memory-weight")!;
@@ -421,6 +435,73 @@ describe("thread queries", () => {
     },
   );
 
+  it.each([30, 365])("matches full query tables over %i days of unsorted runs", (days) => {
+    const end = Date.parse("2026-12-01") / 1000;
+    const start = end - days * 86_400;
+    const since = new Date(start * 1000).toISOString().slice(0, 10);
+    const range = { since, until: "2026-11-30" };
+    const agent = threadPart.tally.spend![1]!;
+    const times = [end - 1, start - 1, t0, start, end, t0 - 60 * 86_400, end - 2];
+    const parts = [
+      {
+        ...threadPart,
+        tally: {
+          ...threadPart.tally,
+          spend: [
+            { ...agent, runs: times.flatMap((at) => [at, at, 2, 100, 50, -1]) },
+            { ...agent, agent: "untyped" },
+            { ...agent, id: "unlinked" },
+            ...threadPart.tally.spend!,
+          ],
+          wakes: [
+            ...threadPart.tally.wakes!,
+            { ...threadPart.tally.wakes![0]!, day: "2024-01-01" },
+          ],
+        },
+      },
+    ];
+    const stores = {
+      pulls: [
+        { ...pull, state: "merged" as const, id: "t1", linkedAt: t0 + 100 },
+        { ...pull, state: "open" as const },
+        { ...pull, state: "closed" as const, day: "2026-12-01" },
+      ],
+    };
+    const full = queryTables(parts, range, stores);
+    const typed = full.runs.filter((row) => row.agentType !== null);
+    expect(typed.map(({ first }) => first)).toEqual([
+      ...times.filter((at) => at >= start && at < end),
+      t0 + 300,
+    ]);
+    const { spends } = pullSpends(full);
+    const { harness, via, model } = agent;
+    expect(ruleUsage(parts, range, stores)).toEqual({
+      subagents: [...new Set(typed.map((row) => row.day))].sort().map((day) => {
+        const rows = typed.filter((row) => row.day === day);
+        return {
+          day,
+          harness,
+          via,
+          type: "Explore",
+          model,
+          requests: rows.reduce((sum, row) => sum + row.requests, 0),
+          context: rows.reduce((sum, row) => sum + row.context, 0),
+        };
+      }),
+      wakes: full.wakes.map(({ day, id, kind, wakes }) => ({ day, harness, via, id, kind, wakes })),
+      pullSpend: [
+        {
+          day: pull.day,
+          harness,
+          via,
+          pulls: full.pulls.length,
+          joined: spends.length,
+          tokens: spends.reduce((sum, spend) => sum + spend.tokens, 0),
+        },
+      ],
+    });
+  });
+
   it("ruleUsage carries what subagent-cost, wakes and spend-after-pull count, as Scan cells", () => {
     const parts = ruleUsage(
       [threadPart],
@@ -646,6 +727,36 @@ describe("one thread's stats", () => {
     pulls: [{ ...pull, state: "merged", id: "aaaaaaaaaaaaaaaa", linkedAt: t0 }],
   });
 
+  it("keeps every requested table and gives every named query the same answer", () => {
+    const parts = [usagePart, part, threadPart];
+    const stores = {
+      pulls: [{ ...pull, state: "merged" as const, id: "t1", linkedAt: t0 + 100 }],
+      threadLinks: [{ harness: part.harness, id: "t1", thread: "host" }],
+    };
+    const full = queryTables(parts, range, stores);
+    for (const { key } of QUERY_TABLES) {
+      expect(full[key].length, key).toBeGreaterThan(0);
+      const selected = queryTables(parts, range, stores, new Set([key]));
+      for (const { key: other } of QUERY_TABLES)
+        expect(selected[other]).toEqual(key === other ? full[key] : []);
+    }
+    for (const query of queries) {
+      const selected = queryTables(parts, range, stores, query.tables);
+      const options = { splitAt: "2026-11-20" };
+      expect(query.run(selected, options), query.id).toEqual(query.run(full, options));
+    }
+  });
+
+  it("computes spans for a thread and a subagent with over 150,000 rows", () => {
+    const row = threads.threadTokens[1]!;
+    const threadTokens = Array.from({ length: 150_001 }, () => row);
+    threadTokens[0] = { ...row, last: t0 + 200 };
+    threadTokens[150_000] = { ...row, first: t0 - 1 };
+    const stats = threadStats({ ...threads, threadTokens }, row);
+    expect(stats.wallSeconds).toBe(201);
+    expect(stats.subagents.rows[0]).toMatchObject({ first: t0 - 1, last: t0 + 200 });
+  });
+
   it("builds token, run and thread rows with every column in order", () => {
     const rows = [tables.tokens[0], threadTables.runs.at(-1), threads.threadTokens[1]];
     expect(rows.map((row) => JSON.stringify(row))).toMatchInlineSnapshot(`
@@ -722,6 +833,24 @@ describe("one thread's stats", () => {
       },
     };
     const linked = queryTables([withFork, codex], range, { pulls: [], threadLinks: links });
+    const selected = queryTables(
+      [withFork, codex],
+      range,
+      { pulls: [], threadLinks: links },
+      new Set([
+        "threadTokens",
+        "threadTools",
+        "threadCompactions",
+        "threadLinks",
+        "titles",
+        "wakes",
+        "pulls",
+      ]),
+    );
+    const match = { hash: "none", text: "aaaaaa" };
+    expect(findThreads(selected, match)).toEqual(findThreads(linked, match));
+    const root = { harness: "claude-code", id: "aaaaaaaaaaaaaaaa" };
+    expect(threadStats(selected, root)).toEqual(threadStats(linked, root));
     expect(linked.threadLinks).toHaveLength(5);
     expect(linked.threadLinks.find((link) => link.id === "eeeeeeeeeeeeeeee")?.relation).toBe(
       "fork",
@@ -895,7 +1024,8 @@ describe("one thread's stats", () => {
     const ids = (text: string, hash = "no-such-hash") =>
       findThreads(threads, { hash, text }).map((thread) => thread.id);
     expect(ids("typed id", "bbbbbbbbbbbbbbbb")).toEqual(["bbbbbbbbbbbbbbbb"]);
-    expect(ids("aaaaaa")).toEqual(["aaaaaaaaaaaaaaaa"]);
+    expect(ids("aaaaaa", "bbbbbbbbbbbbbbbb")).toEqual(["bbbbbbbbbbbbbbbb"]);
+    expect(ids("AAAAAA")).toEqual(["aaaaaaaaaaaaaaaa"]);
     // Under 6 characters an id is no prefix, so it reads as part of a title.
     expect(ids("aaaaa")).toEqual([]);
     expect(ids("IMPROVE")).toEqual(["aaaaaaaaaaaaaaaa"]);
