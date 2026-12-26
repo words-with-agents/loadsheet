@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import "@loadsheet/ui/styles.css";
 import { Overlays } from "@loadsheet/ui";
 </script>
 
