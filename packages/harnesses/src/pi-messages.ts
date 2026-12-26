@@ -7,12 +7,32 @@
 // Source: https://github.com/earendil-works/pi, `packages/coding-agent/docs/session-format.md`,
 // and `src/core/messages.ts` (`BashExecutionMessage`, `CustomMessage`) and
 // `src/core/agent-session.ts` (`_expandSkillCommand`, `parseSkillBlock`).
-import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
-import type { MessageContext, MessageLine } from "@loadsheet/kit/messages";
+import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
+import type { MessageContext, MessageLine, MessageWindow } from "@loadsheet/kit/messages";
 import { jsonRecord, recordOf } from "./json.ts";
 import { PI_VIA, piCopied, piRoots, piSession, piSessionId } from "./pi-transcripts.ts";
 import { instantOf } from "./store-facts.ts";
-import { messageLine, type RecordMessageFormat, type Written } from "./written-messages.ts";
+import {
+  BRACKET,
+  COLON,
+  COMMA,
+  isToken,
+  OPEN,
+  OTHER,
+  plainEnd,
+  QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
+} from "./transcript-usage.ts";
+import {
+  messageLine,
+  parsePlainIntBytes,
+  parseUtcIsoBytes,
+  type RecordMessageFormat,
+  type Written,
+} from "./written-messages.ts";
 
 /**
  * What one session file remembers between lines: what its header said of the session, as the
@@ -138,6 +158,125 @@ const parsePiRecord = (
   return text ? [{ ...where, reply: { id, at, text } }] : [];
 };
 
+const PI_TYPES = ["session", "message", "compaction", "branch_summary", "custom_message"] as const;
+const PI_ROLES = ["user", "assistant", "bashExecution", "custom"] as const;
+const PI_HEAD_BYTES = 512;
+
+interface PiHead {
+  type?: string;
+  at?: number;
+  role?: string;
+}
+
+const readPiRole = (bytes: Uint8Array, open: number): string | undefined => {
+  let at = open;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return undefined;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return undefined;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET || at >= bytes.length) return undefined;
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "role")) {
+        return close === -1 ? undefined : tokenIn(bytes, at, close, PI_ROLES);
+      }
+      const end = close === -1 ? stringEnd(bytes, at) : close;
+      if (end === -1) return undefined;
+      at = end + 1;
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return undefined;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return undefined;
+  }
+};
+
+const readPiHead = (bytes: Uint8Array): PiHead => {
+  const head: PiHead = {};
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return head;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return head;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return head;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN) {
+      if (isToken(bytes, key, keyEnd, "message")) {
+        const role = readPiRole(bytes, at);
+        if (role !== undefined) head.role = role;
+      }
+      return head;
+    }
+    if (first === BRACKET || at >= bytes.length) return head;
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (close !== -1) {
+          head.type = tokenIn(bytes, at, close, PI_TYPES);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+        if (close !== -1) {
+          const parsed = parseUtcIsoBytes(bytes, at + 1, close);
+          if (parsed !== undefined) head.at = parsed;
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else {
+        const end = close === -1 ? stringEnd(bytes, at) : close;
+        if (end === -1) return head;
+        at = end + 1;
+      }
+    } else {
+      const start = at;
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return head;
+      if (isToken(bytes, key, keyEnd, "timestamp")) {
+        const parsed = parsePlainIntBytes(bytes, start, at);
+        if (parsed !== undefined) head.at = parsed;
+      }
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return head;
+  }
+};
+
+/**
+ * True only when `parse` would return no records inside `[window.since, window.until)` and leave
+ * `state` unchanged. Pi mutates state only on its first valid `session` header.
+ */
+const skipPiLine = (line: LineBytes, state: PiMessagesState, window: MessageWindow): boolean => {
+  const head = readPiHead(line.bytes.subarray(0, PI_HEAD_BYTES));
+  const { type } = head;
+  if (type === undefined) return false;
+  if (type === OTHER) return true;
+  if (type === "session") return state.started;
+  if (type === "message" && head.role === OTHER) return true;
+  if (head.at === undefined) return false;
+  if (head.at < window.since || head.at >= window.until) return true;
+  if (piCopied(head.at, state.since)) {
+    return type !== "message" || (head.role !== undefined && head.role !== "user");
+  }
+  return false;
+};
+
 /**
  * Pi's messages, from its session files. Each `message` entry of the user's role is one message: a
  * prompt the user wrote (an image alone has no text), an agent's, a notification, or a `/skill:`
@@ -181,13 +320,14 @@ export const piMessages: RecordMessageFormat<PiMessagesState> = {
   },
   // The usage reader's own markers for the lines read here, and an extension's message beside.
   markers: [
-    '"type":"session"',
     '"type":"message"',
+    '"type":"session"',
     '"type":"compaction"',
     '"type":"branch_summary"',
     '"type":"custom_message"',
   ],
   initial: () => ({ started: false }),
+  skip: skipPiLine,
   parseRecord: parsePiRecord,
   parse(line, state, context) {
     return parsePiRecord(jsonRecord(line), state, context);

@@ -2,7 +2,7 @@
 // program that called `readMessages` in `@loadsheet/kit/messages`, and to nothing else: no Fact,
 // State, Tally, Scan, Report or cache has a field for it. These types are exported from that entry
 // alone, never from the kit's root or `@loadsheet/kit/node`.
-import type { Place } from "./index.ts";
+import type { LineBytes, Place } from "./index.ts";
 import type { WakeKind } from "./tone.ts";
 
 /**
@@ -180,6 +180,22 @@ export interface MessageContext {
 }
 
 /**
+ * The time window and file metadata handed to `MessageFormat.skip`. A reader may inspect it to
+ * skip lines outside `[since, until)` that cannot change state needed by later in-window lines.
+ * Valid only during the `skip` call it is passed to.
+ *
+ * @experimental
+ */
+export interface MessageWindow {
+  /** The window's start, in epoch milliseconds (inclusive). */
+  readonly since: number;
+  /** The window's end, in epoch milliseconds (exclusive). */
+  readonly until: number;
+  /** What `fromPath` said of the current file. */
+  readonly source?: MessageSource;
+}
+
+/**
  * How a harness's transcript lines become messages. It has the shape of the `LineFormat` that
  * `readTranscript` in `@loadsheet/kit/node` reads, with a state of its own that holds no text, and
  * no cache ever stores that state: each file is read from its start.
@@ -200,6 +216,12 @@ export interface MessageFormat<State = unknown> {
   readonly markers: readonly [string, ...string[]];
   /** Plain JSON data, with no text of a message in it. */
   initial(): State;
+  /**
+   * True only when `parse` would return no records inside `[window.since, window.until)` and leave
+   * all state needed for later in-window lines unchanged. Called before the marker test and before
+   * the line is decoded.
+   */
+  skip?(line: LineBytes, state: State, window: MessageWindow): boolean;
   /** May mutate `state`. A throw fails the whole file, and the walk, so catch malformed lines inside. */
   parse(line: string, state: State, context: MessageContext): readonly MessageLine[];
 }

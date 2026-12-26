@@ -159,4 +159,69 @@ describe("readHistory", () => {
       ["unknown", "reply", "Reply b"],
     ]);
   });
+
+  it("pre-filters native subagent and T3-delegated files before opening them", async () => {
+    const permissions = process.platform !== "win32" && process.getuid?.() !== 0;
+    const home = await tempHome();
+    const project = NodePath.join(home, "projects/site");
+    const mainId = "5e55a000-0000-4000-8000-00000000000a";
+    const delegatedId = "5e55b000-0000-4000-8000-00000000000b";
+    const subDir = NodePath.join(project, mainId, "subagents");
+    await NodeFS.mkdir(subDir, { recursive: true });
+    const makeLine = (sessionId: string, text: string, side = false) =>
+      `${JSON.stringify({
+        type: "user",
+        isSidechain: side,
+        entrypoint: "cli",
+        sessionId,
+        uuid: `${sessionId}-1`,
+        timestamp: "2026-01-10T10:00:00.000Z",
+        message: { role: "user", content: text },
+      })}\n`;
+    await NodeFS.writeFile(
+      NodePath.join(project, `${mainId}.jsonl`),
+      makeLine(mainId, "Main prompt"),
+    );
+    const subFile = NodePath.join(subDir, "agent-sub1.jsonl");
+    const delegatedFile = NodePath.join(project, `${delegatedId}.jsonl`);
+    await NodeFS.writeFile(subFile, makeLine(mainId, "Subagent brief", true));
+    await NodeFS.writeFile(delegatedFile, makeLine(delegatedId, "Delegated brief"));
+
+    const t3Dir = NodePath.join(home, ".t3/userdata");
+    await NodeFS.mkdir(t3Dir, { recursive: true });
+    using db = new DatabaseSync(NodePath.join(t3Dir, "statev2.sqlite"));
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT,
+        updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT,
+        thread_id TEXT, provider TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_turns (provider_thread_id TEXT, payload_json TEXT);
+      CREATE TABLE provider_session_runtime (thread_id TEXT, provider_name TEXT, resume_cursor_json TEXT,
+        runtime_payload_json TEXT);
+    `);
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?)").run(
+      "Delegated",
+      "Delegated",
+      "2026-01-10",
+      JSON.stringify({ lineage: { parentThreadId: "Parent", relationshipToParent: "subagent" } }),
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?,?,?)").run(
+      "Delegated-provider",
+      "Delegated",
+      "claudeAgent",
+      JSON.stringify({ nativeThreadRef: { nativeId: delegatedId } }),
+    );
+
+    if (permissions) {
+      await NodeFS.chmod(subFile, 0o000);
+      await NodeFS.chmod(delegatedFile, 0o000);
+      onTestFinished(async () => {
+        await NodeFS.chmod(subFile, 0o600).catch(() => undefined);
+        await NodeFS.chmod(delegatedFile, 0o600).catch(() => undefined);
+      });
+    }
+
+    const rows = await history(home, home);
+    expect(rows.map((row) => [row.kind, row.text])).toEqual([["prompt", "Main prompt"]]);
+  });
 });
