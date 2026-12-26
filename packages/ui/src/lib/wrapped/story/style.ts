@@ -124,7 +124,7 @@ export function bezier(x1: number, y1: number, x2: number, y2: number) {
   const X = (t: number) => ((ax * t + bx) * t + cx) * t,
     Y = (t: number) => ((ay * t + by) * t + cy) * t;
   const dX = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
-  return (x: number) => {
+  const solve = (x: number) => {
     if (x <= 0) return 0;
     if (x >= 1) return 1;
     let t = x;
@@ -144,6 +144,19 @@ export function bezier(x1: number, y1: number, x2: number, y2: number) {
       t = (lo + hi) / 2;
     }
     return Y(t);
+  };
+  let lut: Float64Array | null = null;
+  return (x: number) => {
+    const idx = x * SAMPLES;
+    const ri = Math.round(idx);
+    if (ri >= 0 && ri <= SAMPLES && Math.abs(idx - ri) < 1e-12) {
+      if (!lut) {
+        lut = new Float64Array(SAMPLES + 1);
+        for (let k = 0; k <= SAMPLES; k++) lut[k] = solve(k / SAMPLES);
+      }
+      return lut[ri]!;
+    }
+    return solve(x);
   };
 }
 

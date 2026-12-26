@@ -293,54 +293,102 @@ export function layoutCells(values: number[], fit: Box, hard = 0): CellLayout {
   };
 }
 
-type Pt = [number, number];
 interface Disc {
   x: number;
   y: number;
   r: number;
 }
 
+const CUT_BUF = new Float64Array(ANGLES);
+const BLUR1_BUF = new Float64Array(ANGLES);
+const PTS_X = new Float64Array(ANGLES);
+const PTS_Y = new Float64Array(ANGLES);
+let nearDx = new Float64Array(128);
+let nearDy = new Float64Array(128);
+let nearSdd = new Float64Array(128);
+const nearScratch: CellNode[] = [];
+
 // the cell's circle, cut at the power bisector with each neighbour less half the gap, smoothed twice
-function shapeOf(n: Disc, near: Disc[]) {
-  const cut = Array.from({ length: ANGLES }, (_, i) => {
+function shapeOf(n: Disc, near: readonly CellNode[], nearLen: number) {
+  if (nearLen > nearDx.length) {
+    const cap = Math.max(nearLen, nearDx.length * 2);
+    nearDx = new Float64Array(cap);
+    nearDy = new Float64Array(cap);
+    nearSdd = new Float64Array(cap);
+  }
+  const nx = n.x,
+    ny = n.y,
+    nr = n.r,
+    nr2 = nr * nr;
+  for (let j = 0; j < nearLen; j++) {
+    const m = near[j]!;
+    const dx = m.x - nx,
+      dy = m.y - ny;
+    const d2 = dx * dx + dy * dy;
+    const dd = Math.sqrt(d2);
+    const s = (d2 + nr2 - m.r * m.r) / (2 * dd) - GAP / 2;
+    nearDx[j] = dx;
+    nearDy[j] = dy;
+    nearSdd[j] = s * dd;
+  }
+  for (let i = 0; i < ANGLES; i++) {
     const ux = ANGLE_COS[i]!,
       uy = ANGLE_SIN[i]!;
-    let best = n.r;
-    for (const m of near) {
-      const dx = m.x - n.x,
-        dy = m.y - n.y,
-        ud = ux * dx + uy * dy;
+    let best = nr;
+    for (let j = 0; j < nearLen; j++) {
+      const ud = ux * nearDx[j]! + uy * nearDy[j]!;
       if (ud <= 0) continue;
-      const d2 = dx * dx + dy * dy,
-        dd = Math.sqrt(d2),
-        s = (d2 + n.r * n.r - m.r * m.r) / (2 * dd) - GAP / 2;
-      best = Math.min(best, (s * dd) / ud);
+      const cand = nearSdd[j]! / ud;
+      if (cand < best) best = cand;
     }
-    return Math.max(0, best);
-  });
+    CUT_BUF[i] = best > 0 ? best : 0;
+  }
   // a ring: the angle after the last is the first
-  const blur = (t: number[]) =>
-    t.map((_, i) => {
-      let s = 0;
-      for (let k = -SMOOTH; k <= SMOOTH; k++) s += at(t, (i + k + ANGLES) % ANGLES);
-      return Math.min(s / (2 * SMOOTH + 1), n.r);
-    });
-  const reach = blur(blur(cut));
-  const pts = reach.map((v, i): Pt => [n.x + ANGLE_COS[i]! * v, n.y + ANGLE_SIN[i]! * v]);
-  return { pts, rm: reach.reduce((a, b) => a + b, 0) / ANGLES };
+  const w = 2 * SMOOTH + 1;
+  const mask = ANGLES - 1;
+  for (let i = 0; i < ANGLES; i++) {
+    let s = 0;
+    for (let k = -SMOOTH; k <= SMOOTH; k++) s += CUT_BUF[(i + k + ANGLES) & mask]!;
+    const v = s / w;
+    BLUR1_BUF[i] = v < nr ? v : nr;
+  }
+  let sumR = 0,
+    cx = 0,
+    cy = 0;
+  for (let i = 0; i < ANGLES; i++) {
+    let s = 0;
+    for (let k = -SMOOTH; k <= SMOOTH; k++) s += BLUR1_BUF[(i + k + ANGLES) & mask]!;
+    let v = s / w;
+    if (v > nr) v = nr;
+    sumR += v;
+    const px = nx + ANGLE_COS[i]! * v;
+    const py = ny + ANGLE_SIN[i]! * v;
+    PTS_X[i] = px;
+    PTS_Y[i] = py;
+    cx += px;
+    cy += py;
+  }
+  return { rm: sumR / ANGLES, cx: cx / ANGLES, cy: cy / ANGLES };
 }
 
-// a closed Catmull-Rom curve through the points
-function pathOf(p: Pt[]) {
-  const N = p.length,
-    f = (v: number) => v.toFixed(1);
-  let d = `M${f(at(p, 0)[0])},${f(at(p, 0)[1])}`;
+// a closed Catmull-Rom curve through PTS_X / PTS_Y
+function pathOf() {
+  const N = ANGLES;
+  const mask = N - 1;
+  let d = `M${PTS_X[0]!.toFixed(1)},${PTS_Y[0]!.toFixed(1)}`;
   for (let i = 0; i < N; i++) {
-    const p0 = at(p, (i - 1 + N) % N),
-      p1 = at(p, i),
-      p2 = at(p, (i + 1) % N),
-      p3 = at(p, (i + 2) % N);
-    d += `C${f(p1[0] + (p2[0] - p0[0]) / 6)},${f(p1[1] + (p2[1] - p0[1]) / 6)} ${f(p2[0] - (p3[0] - p1[0]) / 6)},${f(p2[1] - (p3[1] - p1[1]) / 6)} ${f(p2[0])},${f(p2[1])}`;
+    const i0 = (i - 1 + N) & mask;
+    const i2 = (i + 1) & mask;
+    const i3 = (i + 2) & mask;
+    const p0x = PTS_X[i0]!,
+      p0y = PTS_Y[i0]!;
+    const p1x = PTS_X[i]!,
+      p1y = PTS_Y[i]!;
+    const p2x = PTS_X[i2]!,
+      p2y = PTS_Y[i2]!;
+    const p3x = PTS_X[i3]!,
+      p3y = PTS_Y[i3]!;
+    d += `C${(p1x + (p2x - p0x) / 6).toFixed(1)},${(p1y + (p2y - p0y) / 6).toFixed(1)} ${(p2x - (p3x - p1x) / 6).toFixed(1)},${(p2y - (p3y - p1y) / 6).toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}`;
   }
   return d + "Z";
 }
@@ -367,6 +415,14 @@ interface CellNode extends Disc {
   rim: SVGCircleElement;
   mem: SVGCircleElement;
   art: Art | null;
+  idx: number;
+  cands: CellNode[];
+  lastRim: string;
+  lastMem: string;
+  wasHidden: boolean;
+  lastName: string | null;
+  lastTextOp: string;
+  lastChipOp: string;
 }
 
 interface Swell {
@@ -485,6 +541,14 @@ function buildNode(
     rim: mk(doc, "circle", { cx: p.x, cy: p.y }, layers.rim),
     mem: mk(doc, "circle", { cx: p.x, cy: p.y }, layers.mem),
     art: null,
+    idx: 0,
+    cands: [],
+    lastRim: "",
+    lastMem: "",
+    wasHidden: false,
+    lastName: null,
+    lastTextOp: "",
+    lastChipOp: "",
   };
   if (spec.ghost) return node;
   const shape = mk(
@@ -511,80 +575,111 @@ function buildNode(
 }
 
 /** Places a cell's label and chip on the shape's centre, and shows each only where it fits and the cell has grown. */
-function placeLabel(n: CellNode, art: Art, pts: Pt[], rm: number) {
-  let cx = 0,
-    cy = 0;
-  for (const [x, y] of pts) {
-    cx += x;
-    cy += y;
-  }
-  cx /= pts.length;
-  cy /= pts.length;
+function placeLabel(n: CellNode, art: Art, cx: number, cy: number, rm: number) {
   const whole = n.spec.label,
     short = whole.slice(whole.lastIndexOf("/") + 1),
     name = fits(whole, rm) ? whole : fits(short, rm) ? short : null;
   const settled = n.r > n.base * 0.8;
-  art.name.textContent = name ?? "";
-  art.name.setAttribute("x", cx.toFixed(1));
+  const nameStr = name ?? "";
+  if (n.lastName !== nameStr) {
+    n.lastName = nameStr;
+    art.name.textContent = nameStr;
+  }
+  const cxs = cx.toFixed(1);
+  art.name.setAttribute("x", cxs);
   art.name.setAttribute("y", (cy - 1).toFixed(1));
-  art.share.setAttribute("x", cx.toFixed(1));
+  art.share.setAttribute("x", cxs);
   art.share.setAttribute("y", (cy + 16).toFixed(1));
-  art.text.style.opacity = name && rm > 24 && settled ? "1" : "0";
+  const textOp = name && rm > 24 && settled ? "1" : "0";
+  if (n.lastTextOp !== textOp) {
+    n.lastTextOp = textOp;
+    art.text.style.opacity = textOp;
+  }
   if (art.chip) {
     const ok = rm > 70 && settled ? "1" : "0";
     art.chip.box.setAttribute("x", (cx - 17).toFixed(1));
     art.chip.box.setAttribute("y", (cy - 58).toFixed(1));
     art.chip.img.setAttribute("x", (cx - 11).toFixed(1));
     art.chip.img.setAttribute("y", (cy - 52).toFixed(1));
-    art.chip.box.style.opacity = art.chip.img.style.opacity = ok;
+    if (n.lastChipOp !== ok) {
+      n.lastChipOp = ok;
+      art.chip.box.style.opacity = art.chip.img.style.opacity = ok;
+    }
   }
 }
 
-/** Sets every cell's membrane radii, then redraws shapes and labels only when radii changed. */
-function render(nodes: CellNode[], flood: number, shapesDirty: boolean) {
-  for (const n of nodes) {
+/** Sets every cell's membrane radii, then redraws shapes and labels only for cells whose radius or neighbour changed. */
+function render(nodes: CellNode[], flood: number, shapesDirty: boolean, dirtyNodes?: Uint8Array) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
     const vis = n.r > 0.3,
       grow = Math.min(1, n.r / 14);
-    n.rim.setAttribute("r", ((vis ? n.r + PAD * grow : 0) + flood).toFixed(2));
-    n.mem.setAttribute("r", ((vis ? Math.max(0, n.r + (PAD - RIM) * grow) : 0) + flood).toFixed(2));
+    const rimR = ((vis ? n.r + PAD * grow : 0) + flood).toFixed(2);
+    const memR = ((vis ? Math.max(0, n.r + (PAD - RIM) * grow) : 0) + flood).toFixed(2);
+    if (rimR !== n.lastRim) {
+      n.lastRim = rimR;
+      n.rim.setAttribute("r", rimR);
+    }
+    if (memR !== n.lastMem) {
+      n.lastMem = memR;
+      n.mem.setAttribute("r", memR);
+    }
   }
   if (!shapesDirty) return;
-  const live = nodes.filter((n) => n.r > 0.3);
-  for (const n of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
     const { art } = n;
     if (!art) continue;
+    if (dirtyNodes && !dirtyNodes[i]) continue;
     if (n.r <= 0.3) {
-      art.shape.setAttribute("d", "");
-      n.g.style.opacity = "0";
+      if (!n.wasHidden) {
+        n.wasHidden = true;
+        art.shape.setAttribute("d", "");
+        n.g.style.opacity = "0";
+      }
       continue;
     }
-    n.g.style.opacity = "";
-    const near = live.filter((m) => {
-      if (m === n) return false;
+    if (n.wasHidden) {
+      n.wasHidden = false;
+      n.g.style.opacity = "";
+    }
+    let nearLen = 0;
+    const cands = n.cands;
+    for (let j = 0; j < cands.length; j++) {
+      const m = cands[j]!;
+      if (m.r <= 0.3) continue;
       const lim = n.r + m.r + GAP + 2;
       const dx = m.x - n.x,
         dy = m.y - n.y;
-      return Math.abs(dx) < lim && dx * dx + dy * dy < lim * lim;
-    });
-    const { pts, rm } = shapeOf(n, near);
-    art.shape.setAttribute("d", pathOf(pts));
-    placeLabel(n, art, pts, rm);
+      if (Math.abs(dx) < lim && dx * dx + dy * dy < lim * lim) {
+        nearScratch[nearLen++] = m;
+      }
+    }
+    const { rm, cx, cy } = shapeOf(n, nearScratch, nearLen);
+    art.shape.setAttribute("d", pathOf());
+    placeLabel(n, art, cx, cy, rm);
   }
+  nearScratch.length = 0;
 }
 
 /** One animation frame: the radii close in on their targets, and the flood follows the clock. */
-function advance(nodes: CellNode[], anim: Anim, now: number) {
+function advance(nodes: CellNode[], anim: Anim, now: number, dirtyNodes: Uint8Array) {
   const dt = Math.min(64, now - (anim.last || now)),
     a = 1 - Math.exp(-dt / TAU);
   anim.last = now;
+  dirtyNodes.fill(0);
   let moving = false,
     radiiChanged = false;
-  for (const n of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
     if (n.r === n.tr) continue;
     radiiChanged = true;
     n.r += (n.tr - n.r) * a;
     if (Math.abs(n.tr - n.r) < 0.3) n.r = n.tr;
     else moving = true;
+    dirtyNodes[i] = 1;
+    const cands = n.cands;
+    for (let j = 0; j < cands.length; j++) dirtyNodes[cands[j]!.idx] = 1;
   }
   const sw = anim.swelling;
   if (sw) {
@@ -630,17 +725,34 @@ export function mountCells(parent: HTMLElement, o: CellsOptions) {
     mem: mk(doc, "g", { class: "mem", filter: `url(#${id}-goo)` }, view),
     cells: mk(doc, "g", {}, view),
   };
-  const nodes = o.layout.nodes.map((p, i) =>
-    buildNode(doc, p, at(o.cells, i), o.start, layers, hatch),
-  );
+  const nodes = o.layout.nodes.map((p, i) => {
+    const node = buildNode(doc, p, at(o.cells, i), o.start, layers, hatch);
+    node.idx = i;
+    return node;
+  });
+  // Centres never move and radii stay within `base`, so candidate neighbours are static after layout.
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i]!;
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j]!;
+      const lim = a.base + b.base + GAP + 2;
+      const dx = b.x - a.x,
+        dy = b.y - a.y;
+      if (Math.abs(dx) < lim && dx * dx + dy * dy < lim * lim) {
+        a.cands.push(b);
+        b.cands.push(a);
+      }
+    }
+  }
+  const dirtyNodes = new Uint8Array(nodes.length);
   const full = () => Math.hypot(o.stage.w, o.stage.h) / k;
   const anim: Anim = { flood: o.start === "flooded" ? full() : 0, swelling: null, raf: 0, last: 0 };
 
   function tick(now: number) {
     anim.raf = 0;
     if (!svg.isConnected) return;
-    const { moving, radiiChanged } = advance(nodes, anim, now);
-    render(nodes, anim.flood, radiiChanged);
+    const { moving, radiiChanged } = advance(nodes, anim, now, dirtyNodes);
+    render(nodes, anim.flood, radiiChanged, dirtyNodes);
     if (moving) wake();
   }
   function wake() {

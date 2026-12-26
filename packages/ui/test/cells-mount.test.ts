@@ -187,4 +187,46 @@ describe("mountCells", () => {
     expect(pathDWrites).toBeGreaterThan(0);
     cells.destroy();
   });
+
+  it("skips path and membrane redraws for distant cells whose neighbours did not move", () => {
+    const manyShares = Array.from({ length: 24 }, (_, i) => 1 / (i + 2));
+    const manySpecs: CellSpec[] = manyShares.map((_, i) => ({
+      fill: "#2563eb",
+      ink: "#fff",
+      label: `p${i}`,
+      share: "4%",
+    }));
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const cells = mountCells(parent, {
+      layout: layoutCells(manyShares, fit),
+      cells: manySpecs,
+      unit: 1,
+      stage: { w: 900, h: 700 },
+      start: "grown",
+    });
+    const dists = cells.distances(0);
+    const farthest = dists.indexOf(Math.max(...dists));
+    const farPath = cells.svg.querySelectorAll("path.shape")[farthest]!;
+    const farRim = cells.svg.querySelectorAll(".rim circle")[farthest]!;
+    let farDWrites = 0;
+    let farRWrites = 0;
+    const origD = farPath.setAttribute.bind(farPath);
+    vi.spyOn(farPath, "setAttribute").mockImplementation((k, v) => {
+      if (k === "d") farDWrites++;
+      origD(k, v);
+    });
+    const origR = farRim.setAttribute.bind(farRim);
+    vi.spyOn(farRim, "setAttribute").mockImplementation((k, v) => {
+      if (k === "r") farRWrites++;
+      origR(k, v);
+    });
+
+    cells.size(0, false);
+    settle();
+    expect(farDWrites).toBe(0);
+    expect(farRWrites).toBe(0);
+    cells.destroy();
+    parent.remove();
+  });
 });
