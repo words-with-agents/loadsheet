@@ -59,4 +59,82 @@ describe("dirFiles", () => {
   it("throws on a missing directory", async () => {
     await expect(dirFiles(join(dir, "nope"))).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("throws when the path is a file, not a directory", async () => {
+    await expect(dirFiles(join(dir, "big.md"))).rejects.toThrow(/not a directory/u);
+  });
+
+  it("handles multi-hop cycles, upward symlinks, symlinked files, broken symlinks and diamond links", async () => {
+    const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-cycles-"));
+    try {
+      await mkdir(join(work, "root/a"), { recursive: true });
+      await mkdir(join(work, "root/b"), { recursive: true });
+      await mkdir(join(work, "root/c"), { recursive: true });
+      await mkdir(join(work, "shared/sub"), { recursive: true });
+      await writeFile(join(work, "shared/sub/note.md"), "shared-note");
+      await writeFile(join(work, "ext.md"), "external");
+
+      // Multi-hop cycle: a -> b -> c -> a
+      await symlink(join(work, "root/b"), join(work, "root/a/to-b"));
+      await symlink(join(work, "root/c"), join(work, "root/b/to-c"));
+      await symlink(join(work, "root/a"), join(work, "root/c/to-a"));
+      // Upward symlink to parent of root (regular dir `root` underneath hits ancestor cycle)
+      await symlink(work, join(work, "root/up"));
+      // Diamond symlinks: two siblings pointing to the same real directory
+      await symlink(join(work, "shared"), join(work, "root/d1"));
+      await symlink(join(work, "shared"), join(work, "root/d2"));
+      // Symlinked file & broken symlink
+      await symlink(join(work, "ext.md"), join(work, "root/link.md"));
+      await symlink(join(work, "missing.md"), join(work, "root/broken.md"));
+      await writeFile(join(work, "root/a/direct.md"), "direct");
+
+      const files = await dirFiles(join(work, "root"));
+      expect(files.paths).toContain("a/direct.md");
+      expect(files.paths).toContain("d1/sub/note.md");
+      expect(files.paths).toContain("d2/sub/note.md");
+      expect(files.paths).toContain("link.md");
+      expect(files.paths).toContain("up/ext.md");
+      expect(files.paths).not.toContain("broken.md");
+
+      // isDirect tracks whether any segment below root traversed a symlink.
+      expect(await files.isDirect("a/direct.md")).toBe(true);
+      expect(await files.isDirect("d1/sub/note.md")).toBe(false);
+      expect(await files.isDirect("d2/sub/note.md")).toBe(false);
+      expect(await files.isDirect("link.md")).toBe(false);
+      expect(await files.isDirect("up/ext.md")).toBe(false);
+      expect(await files.isDirect("nonexistent.md")).toBeUndefined();
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("caches stat metadata across size, modified and text calls and accepts a known real path", async () => {
+    const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-stat-"));
+    try {
+      const target = join(work, "target.md");
+      const root = join(work, "root");
+      await mkdir(root, { recursive: true });
+      await writeFile(join(root, "plain.md"), "hello");
+      await writeFile(target, "world!");
+      await symlink(target, join(root, "sym.md"));
+
+      const files = await dirFiles(root, { real: root });
+      expect(await files.size("plain.md")).toBe(5);
+      const firstMtime = await files.modified("plain.md");
+      expect(typeof firstMtime).toBe("number");
+
+      // Overwrite both files after listing/stat: cached stat keeps original size and mtime.
+      await writeFile(join(root, "plain.md"), "hello world updated");
+      await writeFile(target, "much longer symlink target");
+
+      expect(await files.size("plain.md")).toBe(5);
+      expect(await files.modified("plain.md")).toBe(firstMtime);
+      // Symlinked file's stat was already captured during walk.
+      expect(await files.size("sym.md")).toBe(6);
+      expect(await files.size("missing.md")).toBeUndefined();
+      expect(await files.modified("missing.md")).toBeUndefined();
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
 });

@@ -127,14 +127,17 @@ const follow = (disk: Disk, from: string, path: string, way: Set<string>): Walke
   let entry = disk.lstat(cur);
   if (!entry) return {};
   way.add(entry.id);
-  const pending = componentsOf(path).map((name, index, all) => ({
-    name,
-    last: index === all.length - 1,
-  }));
+  const parts = componentsOf(path);
+  // Stack with the next component at the end so popping is O(1); only index 0 is the original last.
+  const pending: string[] = [];
+  for (let i = parts.length - 1; i >= 0; i -= 1) pending.push(parts[i]!);
+  let lastPending = pending.length > 0;
   const walked: Walked = {};
   let links = 0;
   while (pending.length > 0) {
-    const { name, last } = pending.shift()!;
+    const name = pending.pop()!;
+    const last = lastPending && pending.length === 0;
+    if (last) lastPending = false;
     if (entry.kind !== "dir") return walked;
     if (name === "..") {
       cur = parentOf(cur);
@@ -158,7 +161,8 @@ const follow = (disk: Disk, from: string, path: string, way: Set<string>): Walke
         cur = "/";
         entry = disk.lstat("/")!;
       }
-      pending.unshift(...componentsOf(target).map((part) => ({ name: part, last: false })));
+      const targetParts = componentsOf(target);
+      for (let i = targetParts.length - 1; i >= 0; i -= 1) pending.push(targetParts[i]!);
       continue;
     }
     cur = next;
@@ -205,7 +209,7 @@ const walkTree = (
 interface Reach {
   roots: string[];
   way: Set<string>;
-  needs: Set<string>;
+  treeId?: string;
 }
 
 /** An Item's path on the disk: `~/...` under `home`, an absolute path as it is, else undefined. */
@@ -215,16 +219,49 @@ const onDisk = (path: string, home: string) => {
   return path.startsWith("/") ? path : undefined;
 };
 
-const reachOfPath = (disk: Disk, path: string): Reach | undefined => {
+const treeNeedsOf = (
+  disk: Disk,
+  path: string,
+  entry: Entry,
+  trees: Map<string, Set<string> | undefined>,
+): Set<string> | undefined => {
+  if (trees.has(entry.id)) return trees.get(entry.id);
+  const treeNeeds = new Set<string>();
+  try {
+    walkTree(disk, path, entry, treeNeeds, new Set(), { left: MAX_REACH_ENTRIES });
+  } catch (error) {
+    if (error instanceof Unknown) {
+      trees.set(entry.id, undefined);
+      return undefined;
+    }
+    throw error;
+  }
+  trees.set(entry.id, treeNeeds);
+  return treeNeeds;
+};
+
+const reachOfPath = (
+  disk: Disk,
+  path: string,
+  trees: Map<string, Set<string> | undefined>,
+): Reach | undefined => {
   try {
     const way = new Set<string>();
     const { at, place } = follow(disk, "/", path, way);
-    const roots = [at?.id, place?.entry.id].filter((id): id is string => id !== undefined);
-    const needs = new Set(way);
+    const roots =
+      at && place && at.id !== place.entry.id
+        ? [at.id, place.entry.id]
+        : at
+          ? [at.id]
+          : place
+            ? [place.entry.id]
+            : [];
+    let treeId: string | undefined;
     if (place?.entry.kind === "dir") {
-      walkTree(disk, place.path, place.entry, needs, new Set(), { left: MAX_REACH_ENTRIES });
+      if (treeNeedsOf(disk, place.path, place.entry, trees) === undefined) return undefined;
+      treeId = place.entry.id;
     }
-    return { roots, way, needs };
+    return { roots, way, treeId };
   } catch (error) {
     if (error instanceof Unknown) return undefined;
     throw error;
@@ -240,25 +277,51 @@ export const reachesOf = (
   home: string,
 ): Map<string, string[] | undefined> => {
   const disk = memoDisk();
+  const trees = new Map<string, Set<string> | undefined>();
   const reaches = new Map<string, Reach | undefined>();
   for (const path of paths) {
     if (reaches.has(path)) continue;
     const real = onDisk(path, home);
-    reaches.set(path, real === undefined ? undefined : reachOfPath(disk, real));
+    reaches.set(path, real === undefined ? undefined : reachOfPath(disk, real, trees));
   }
   const unknown: string[] = [];
   const rootedAt = new Map<string, string[]>();
   for (const [path, reach] of reaches) {
-    if (!reach) unknown.push(path);
-    for (const id of reach?.roots ?? []) {
-      const paths = rootedAt.get(id);
-      if (paths) paths.push(path);
+    if (!reach) {
+      unknown.push(path);
+      continue;
+    }
+    for (const id of reach.roots) {
+      const list = rootedAt.get(id);
+      if (list) list.push(path);
       else rootedAt.set(id, [path]);
     }
   }
-  const neededBy = new Map([...rootedAt.keys()].map((id) => [id, [] as string[]]));
+  const neededBy = new Map<string, string[]>();
+  for (const id of rootedAt.keys()) neededBy.set(id, []);
+  const pathsByTree = new Map<string, string[]>();
   for (const [path, reach] of reaches) {
-    for (const id of reach?.needs ?? []) neededBy.get(id)?.push(path);
+    if (!reach) continue;
+    for (const id of reach.way) neededBy.get(id)?.push(path);
+    if (reach.treeId !== undefined) {
+      const list = pathsByTree.get(reach.treeId);
+      if (list) list.push(path);
+      else pathsByTree.set(reach.treeId, [path]);
+    }
+  }
+  for (const [treeId, treePaths] of pathsByTree) {
+    const treeNeeds = trees.get(treeId);
+    if (!treeNeeds) continue;
+    if (treeNeeds.size <= neededBy.size) {
+      for (const id of treeNeeds) {
+        const list = neededBy.get(id);
+        if (list) for (const path of treePaths) list.push(path);
+      }
+    } else {
+      for (const [id, list] of neededBy) {
+        if (treeNeeds.has(id)) for (const path of treePaths) list.push(path);
+      }
+    }
   }
   const result = new Map<string, string[] | undefined>();
   for (const [path, mine] of reaches) {
@@ -266,11 +329,15 @@ export const reachesOf = (
       result.set(path, undefined);
       continue;
     }
-    const reached = new Set([
-      ...unknown,
-      ...mine.roots.flatMap((id) => neededBy.get(id)!),
-      ...[...mine.way].flatMap((id) => rootedAt.get(id) ?? []),
-    ]);
+    const reached = unknown.length > 0 ? new Set<string>(unknown) : new Set<string>();
+    for (const id of mine.roots) {
+      const list = neededBy.get(id);
+      if (list) for (const other of list) reached.add(other);
+    }
+    for (const id of mine.way) {
+      const list = rootedAt.get(id);
+      if (list) for (const other of list) reached.add(other);
+    }
     reached.delete(path);
     result.set(path, [...reached].sort());
   }

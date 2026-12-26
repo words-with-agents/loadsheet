@@ -611,4 +611,111 @@ describe("reaches, by hand", () => {
       ),
     ).toEqual({ "~/s/a": undefined, "~/s/b": ["~/s/a"] });
   });
+
+  it("caches tree walks across many harness symlinks to the same shared skill folders", () => {
+    const skills = Array.from({ length: 20 }, (_, i) => `k${i}`);
+    const harnesses = ["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7"];
+    const ops: Op[] = skills.flatMap((name) => [
+      ...skill(`real/.agents/skills/${name}`),
+      ...harnesses.map((h) => relLink(`real/.${h}/skills/${name}`, `real/.agents/skills/${name}`)),
+    ]);
+    const items = skills.flatMap((name) => [
+      `~/.agents/skills/${name}`,
+      ...harnesses.map((h) => `~/.${h}/skills/${name}`),
+    ]);
+    const result = reachesIn("many-shared", ops, items);
+    for (const name of skills) {
+      const group = [
+        `~/.agents/skills/${name}`,
+        ...harnesses.map((h) => `~/.${h}/skills/${name}`),
+      ].sort();
+      for (const path of group) {
+        expect(result[path]).toEqual(group.filter((other) => other !== path));
+      }
+    }
+  });
+
+  it("propagates unknown cached trees to every symlink pointing at the same folder", () => {
+    expect(
+      reachesIn(
+        "shared-unknown",
+        [
+          ...skill("real/.agents/skills/bad"),
+          { link: "real/.agents/skills/bad/x", to: "y" },
+          { link: "real/.agents/skills/bad/y", to: "x" },
+          relLink("real/.h0/skills/bad", "real/.agents/skills/bad"),
+          relLink("real/.h1/skills/bad", "real/.agents/skills/bad"),
+          ...skill("real/.agents/skills/ok"),
+        ],
+        ["~/.agents/skills/bad", "~/.h0/skills/bad", "~/.h1/skills/bad", "~/.agents/skills/ok"],
+      ),
+    ).toEqual({
+      "~/.agents/skills/bad": undefined,
+      "~/.h0/skills/bad": undefined,
+      "~/.h1/skills/bad": undefined,
+      "~/.agents/skills/ok": ["~/.agents/skills/bad", "~/.h0/skills/bad", "~/.h1/skills/bad"],
+    });
+  });
+
+  it("handles nested skills inside a shared symlinked skill folder and single-file items", () => {
+    expect(
+      reachesIn(
+        "shared-nested-and-files",
+        [
+          ...skill("real/.agents/skills/parent"),
+          ...skill("real/.agents/skills/parent/child"),
+          relLink("real/.h0/skills/parent", "real/.agents/skills/parent"),
+          relLink("real/.h1/skills/parent", "real/.agents/skills/parent"),
+          relLink("real/.h0/skills/child", "real/.agents/skills/parent/child"),
+          { file: "real/rules/a.md", text: "a" },
+          relLink("real/rules/a-link.md", "real/rules/a.md"),
+          { file: "real/rules/b.md", text: "b" },
+        ],
+        [
+          "~/.agents/skills/parent",
+          "~/.h0/skills/parent",
+          "~/.h1/skills/parent",
+          "~/.agents/skills/parent/child",
+          "~/.h0/skills/child",
+          "~/rules/a.md",
+          "~/rules/a-link.md",
+          "~/rules/b.md",
+        ],
+      ),
+    ).toEqual({
+      "~/.agents/skills/parent": [
+        "~/.agents/skills/parent/child",
+        "~/.h0/skills/child",
+        "~/.h0/skills/parent",
+        "~/.h1/skills/parent",
+      ],
+      "~/.h0/skills/parent": [
+        "~/.agents/skills/parent",
+        "~/.agents/skills/parent/child",
+        "~/.h0/skills/child",
+        "~/.h1/skills/parent",
+      ],
+      "~/.h1/skills/parent": [
+        "~/.agents/skills/parent",
+        "~/.agents/skills/parent/child",
+        "~/.h0/skills/child",
+        "~/.h0/skills/parent",
+      ],
+      "~/.agents/skills/parent/child": [
+        "~/.agents/skills/parent",
+        "~/.h0/skills/child",
+        "~/.h0/skills/parent",
+        "~/.h1/skills/parent",
+      ],
+      "~/.h0/skills/child": [
+        "~/.agents/skills/parent",
+        "~/.agents/skills/parent/child",
+        "~/.h0/skills/parent",
+        "~/.h1/skills/parent",
+      ],
+      "~/rules/a.md": ["~/rules/a-link.md"],
+      "~/rules/a-link.md": ["~/rules/a.md"],
+      "~/rules/b.md": [],
+    });
+  });
 });

@@ -1,11 +1,18 @@
+import type { Stats } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { MAX_FILE_BYTES } from "@loadsheet/schema";
 import type { Files } from "../index.ts";
+import { limiter } from "./limit.ts";
 
 export { MAX_FILE_BYTES };
 
 const SKIPPED_DIRS = new Set([".git", "node_modules"]);
+const FS_CONCURRENCY = 64;
+const fsLimit = limiter(FS_CONCURRENCY);
+
+const joinChild = (dir: string, name: string) =>
+  dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
 
 /** Whether anything is at an absolute path. */
 export const onDisk = (path: string) =>
@@ -20,54 +27,109 @@ export const onDisk = (path: string) =>
  */
 export const dirFiles = async (
   dir: string,
-  { maxBytes = MAX_FILE_BYTES }: { maxBytes?: number } = {},
-): Promise<Files & Required<Pick<Files, "size" | "modified">>> => {
+  { maxBytes = MAX_FILE_BYTES, real: knownReal }: { maxBytes?: number; real?: string } = {},
+): Promise<Files & Required<Pick<Files, "size" | "modified" | "isDirect">>> => {
   const root = resolve(dir);
-  const paths: string[] = [];
+  let rootReal = knownReal;
+  if (rootReal === undefined) {
+    if (!(await fsLimit(() => stat(root))).isDirectory())
+      throw new Error(`${dir} is not a directory`);
+    rootReal = await fsLimit(() => realpath(root));
+  }
 
-  const walk = async (absolute: string, relative: string, ancestors: string[]): Promise<void> => {
-    const real = await realpath(absolute);
-    if (ancestors.includes(real)) return;
+  const paths: string[] = [];
+  const indirect = new Set<string>();
+  const stats = new Map<string, Promise<Stats>>();
+
+  const walk = async (
+    absolute: string,
+    relative: string,
+    real: string,
+    ancestors: ReadonlySet<string>,
+    direct: boolean,
+  ): Promise<void> => {
+    if (ancestors.has(real)) return;
     // Entries are looked at and folders walked at once; the paths are sorted after.
-    const entries = await readdir(absolute, { withFileTypes: true });
-    await Promise.all(
-      entries.map(async (entry) => {
-        if (SKIPPED_DIRS.has(entry.name)) return;
-        const child = join(absolute, entry.name);
-        const path = relative ? `${relative}/${entry.name}` : entry.name;
-        let isDir = entry.isDirectory();
-        let isFile = entry.isFile();
-        if (entry.isSymbolicLink()) {
-          const target = await stat(child).catch(() => undefined);
-          isDir = target?.isDirectory() ?? false;
-          isFile = target?.isFile() ?? false;
-        }
-        if (isDir) await walk(child, path, [...ancestors, real]);
-        else if (isFile) paths.push(path);
-      }),
-    );
+    const entries = await fsLimit(() => readdir(absolute, { withFileTypes: true }));
+    let childAncestors: Set<string> | undefined;
+    const nextAncestors = () => {
+      if (!childAncestors) {
+        childAncestors = new Set(ancestors);
+        childAncestors.add(real);
+      }
+      return childAncestors;
+    };
+    let pending: Promise<void>[] | undefined;
+    const prefix = relative ? `${relative}/` : "";
+    for (const entry of entries) {
+      const { name } = entry;
+      if (SKIPPED_DIRS.has(name)) continue;
+      const path = `${prefix}${name}`;
+      if (entry.isFile()) {
+        paths.push(path);
+        if (!direct) indirect.add(path);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        const task = walk(
+          joinChild(absolute, name),
+          path,
+          joinChild(real, name),
+          nextAncestors(),
+          direct,
+        );
+        if (pending) pending.push(task);
+        else pending = [task];
+        continue;
+      }
+      if (entry.isSymbolicLink()) {
+        const child = joinChild(absolute, name);
+        const task = (async () => {
+          const target = await fsLimit(() => stat(child)).catch(() => undefined);
+          if (target?.isDirectory()) {
+            const targetReal = await fsLimit(() => realpath(child));
+            await walk(child, path, targetReal, nextAncestors(), false);
+          } else if (target?.isFile()) {
+            paths.push(path);
+            indirect.add(path);
+            stats.set(path, Promise.resolve(target));
+          }
+        })();
+        if (pending) pending.push(task);
+        else pending = [task];
+      }
+    }
+    if (pending) await Promise.all(pending);
   };
 
-  if (!(await stat(root)).isDirectory()) throw new Error(`${dir} is not a directory`);
-  await walk(root, "", []);
+  await walk(root, "", rootReal, new Set(), true);
   paths.sort();
   const known = new Set(paths);
+
+  const statOf = (path: string) => {
+    let pending = stats.get(path);
+    if (!pending) {
+      pending = fsLimit(() => stat(join(root, path)));
+      stats.set(path, pending);
+    }
+    return pending;
+  };
 
   return {
     name: basename(root),
     paths,
     text: async (path) => {
       if (!known.has(path)) return undefined;
-      const absolute = join(root, path);
-      if ((await stat(absolute)).size > maxBytes) return undefined;
-      return readFile(absolute, "utf8");
+      if ((await statOf(path)).size > maxBytes) return undefined;
+      return fsLimit(() => readFile(join(root, path), "utf8"));
     },
-    modified: async (path) =>
-      known.has(path) ? (await stat(join(root, path))).mtimeMs : undefined,
+    modified: async (path) => (known.has(path) ? (await statOf(path)).mtimeMs : undefined),
     exists: (path) => onDisk(join(root, path)),
     size: async (path) => {
-      const info = known.has(path) ? await stat(join(root, path)) : undefined;
-      return info?.isFile() ? info.size : undefined;
+      if (!known.has(path)) return undefined;
+      const info = await statOf(path);
+      return info.isFile() ? info.size : undefined;
     },
+    isDirect: async (path) => (known.has(path) ? !indirect.has(path) : undefined),
   };
 };
