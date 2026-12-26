@@ -1,4 +1,5 @@
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
@@ -6,6 +7,220 @@ import viteHubNuxt from "vite-hub/nuxt";
 
 const uiStyles = fileURLToPath(import.meta.resolve("@loadsheet/ui/styles.css"));
 const uiFonts = join(dirname(uiStyles), "../fonts");
+const kitScopedCss = fileURLToPath(import.meta.resolve("@vite-hub/kit/styles/default.scoped.css"));
+const docsPkg = fileURLToPath(import.meta.resolve("@vite-hub/docs/package.json"));
+const docsDir = dirname(docsPkg);
+const viteHubUiStyles = createRequire(docsPkg).resolve("@vite-hub/ui/styles.css");
+const stub = (name: string) => join(import.meta.dirname, "stubs", name);
+const prunedKitCssPath = join(
+  import.meta.dirname,
+  "node_modules/.cache/loadsheet-kit/default.pruned.css",
+);
+
+/** Kit `data-slot` families used by `@loadsheet/ui` and `apps/site/app/`. */
+const LOADSHEET_KIT_SLOTS = [
+  "button",
+  "dialog",
+  "segmented-control",
+  "stack",
+  "tabs",
+  "toast",
+  "tree",
+  "vh-empty",
+];
+
+const keepLoadsheetSlot = (slot: string) =>
+  LOADSHEET_KIT_SLOTS.some((family) => slot === family || slot.startsWith(`${family}-`));
+
+/** Splits CSS inside a block into top-level rules and at-rules without breaking strings, comments, or nesting. */
+function splitCssBlocks(src: string): string[] {
+  const blocks: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        blocks.push(src.slice(start, i + 1));
+        start = i + 1;
+      }
+    } else if (ch === ";" && depth === 0) {
+      blocks.push(src.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  if (start < src.length) blocks.push(src.slice(start));
+  return blocks;
+}
+
+/** Splits a CSS selector list by top-level commas (outside brackets, parens, strings, and comments). */
+function splitSelectors(prelude: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let parens = 0;
+  let brackets = 0;
+  let quote = "";
+  for (let i = 0; i < prelude.length; i++) {
+    const ch = prelude[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "/" && prelude[i + 1] === "*") {
+      const end = prelude.indexOf("*/", i + 2);
+      i = end < 0 ? prelude.length : end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") parens++;
+    else if (ch === ")") parens--;
+    else if (ch === "[") brackets++;
+    else if (ch === "]") brackets--;
+    else if (ch === "," && parens === 0 && brackets === 0) {
+      out.push(prelude.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < prelude.length) out.push(prelude.slice(start));
+  return out;
+}
+
+/**
+ * Drops `@layer ui-sdk` rules whose `[data-slot="..."]` never appears in loadsheet's app pages.
+ * Keeps every non-slot rule, keyframes/property/font-face declaration, and every rule matching
+ * `LOADSHEET_KIT_SLOTS`. Leaves docs pages' copy of `default.scoped.css` untouched.
+ */
+function pruneKitUiSdkCss(css: string): string {
+  const pruneBlock = (block: string): string => {
+    const trimmed = block.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+    if (!trimmed) return "";
+    const brace = block.indexOf("{");
+    if (brace < 0) return block;
+    const prelude = block
+      .slice(0, brace)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .trim();
+    const body = block.slice(brace + 1, -1);
+    if (/^@(?:(?:-webkit-)?keyframes|property|font-face)\b/.test(prelude)) return block;
+    if (prelude.startsWith("@")) {
+      const kept = splitCssBlocks(body).map(pruneBlock).filter(Boolean).join("\n");
+      return kept ? `${prelude} {\n${kept}\n}` : "";
+    }
+    const kept = splitSelectors(prelude).filter((selector) => {
+      const slots = [...selector.matchAll(/\[data-slot\^?=["']?([a-z0-9-]+)["']?\]/g)];
+      return !slots.length || slots.some((match) => keepLoadsheetSlot(match[1]!));
+    });
+    return kept.length ? `${kept.join(",")} {${body}}` : "";
+  };
+
+  let out = "";
+  let pos = 0;
+  const re = /@layer\s+ui-sdk\s*\{/g;
+  for (let match = re.exec(css); match; match = re.exec(css)) {
+    if (match.index < pos) continue;
+    let depth = 0;
+    let end = -1;
+    let quote = "";
+    for (let i = match.index; i < css.length; i++) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === "/" && css[i + 1] === "*") {
+        const commentEnd = css.indexOf("*/", i + 2);
+        i = commentEnd < 0 ? css.length : commentEnd + 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end < 0) break;
+    out += css.slice(pos, match.index);
+    const inner = css.slice(match.index + match[0].length, end);
+    const pruned = splitCssBlocks(inner).map(pruneBlock).filter(Boolean).join("\n");
+    out += `@layer ui-sdk {\n${pruned}\n}`;
+    pos = end + 1;
+    re.lastIndex = pos;
+  }
+  return out + css.slice(pos);
+}
+
+let wrotePrunedKitCss = false;
+function ensurePrunedKitCss(): string {
+  if (!wrotePrunedKitCss) {
+    mkdirSync(dirname(prunedKitCssPath), { recursive: true });
+    writeFileSync(prunedKitCssPath, pruneKitUiSdkCss(readFileSync(kitScopedCss, "utf8")));
+    wrotePrunedKitCss = true;
+  }
+  return prunedKitCssPath;
+}
+
+/** Unused heavy docs/editor packages (no charts, Mermaid, math, Tiptap, or interactive workspaces in `content/docs`). */
+const exactStubAliases = new Map<string, string>([
+  ["comark-charts", stub("comark-charts.ts")],
+  ["comark-charts/vue", stub("comark-charts.ts")],
+  ["comark-charts/html", stub("comark-charts.ts")],
+  ["comark-pele", stub("comark-pele.ts")],
+  ["comark-pele/vue", stub("comark-pele.ts")],
+  ["comark-pele/html", stub("comark-pele.ts")],
+  ["pele", stub("comark-pele.ts")],
+  ["temml", stub("temml.ts")],
+  ["@nuxt/ui/components/EditorDragHandle.vue", stub("empty-component.ts")],
+  ["@nuxt/ui/components/EditorSuggestionMenu.vue", stub("empty-component.ts")],
+  ["@nuxt/ui/components/EditorToolbar.vue", stub("empty-component.ts")],
+]);
+
+const emptyComponentSuffixes = [
+  "/@nuxt/ui/dist/runtime/components/EditorDragHandle.vue",
+  "/@nuxt/ui/dist/runtime/components/EditorSuggestionMenu.vue",
+  "/@nuxt/ui/dist/runtime/components/EditorToolbar.vue",
+  "/@vite-hub/docs/dist/runtime/app/components/DocsLearn.vue",
+  "/@vite-hub/docs/dist/runtime/app/components/DocsPlayground.vue",
+];
+
+/** Extracts an imported member's exported key from an ESM named-import clause (`r as startRelativeClock` -> `r`). */
+function exportedKeyOf(clause: string, localName: string): string | undefined {
+  for (const part of clause.split(",")) {
+    const trimmed = part.trim();
+    const aliasMatch = trimmed.match(/^(\w+)\s+as\s+(\w+)$/);
+    if (aliasMatch && aliasMatch[2] === localName) return aliasMatch[1];
+    if (trimmed === localName) return trimmed;
+  }
+  return undefined;
+}
 
 /** Static site routes prerendered into `.output/public` so Cloudflare serves them from edge assets without invoking the Worker. */
 const staticPageRoutes = [
@@ -42,12 +257,29 @@ const schemaFiles = {
 
 export default defineNuxtConfig({
   compatibilityDate: "2026-11-01",
+  alias: {
+    "#docs-base-layout": join(docsDir, "dist/runtime/app/layouts/docs.vue"),
+    "#vitehub-ui-styles": viteHubUiStyles,
+  },
   modules: [
     "@nuxt/ui",
     "@ui-sdk/vue/nuxt",
     "@vite-hub/kit/nuxt",
     viteHubNuxt,
     "vite-hub/docs/nuxt",
+    // Keep `.nuxt/docs/docs.css` (Tailwind, Nuxt UI, docs theme) and `@vite-hub/ui/dist/styles.css`
+    // out of the global entry CSS; `layouts/docs.vue` and `layouts/docs-article.vue` import them instead.
+    function scopeDocsCss(_, nuxt) {
+      nuxt.hook("modules:done", () => {
+        nuxt.options.css = nuxt.options.css.filter(
+          (entry) =>
+            !(
+              typeof entry === "string" &&
+              (entry.endsWith("/docs/docs.css") || entry.endsWith("/@vite-hub/ui/dist/styles.css"))
+            ),
+        );
+      });
+    },
     "vite-doctor/nuxt",
   ],
   vitehub: {
@@ -101,6 +333,17 @@ export default defineNuxtConfig({
     fetchTimeout: 5000,
   },
   nitro: {
+    // Stub unused heavy docs/editor packages (no charts, Mermaid, or math in `content/docs`).
+    // Keep bare `comark-charts` unaliased here so `comark-charts/info` metadata still resolves.
+    alias: {
+      "comark-charts/vue": stub("comark-charts.ts"),
+      "comark-charts/html": stub("comark-charts.ts"),
+      "comark-pele/vue": stub("comark-pele.ts"),
+      "comark-pele/html": stub("comark-pele.ts"),
+      "comark-pele": stub("comark-pele.ts"),
+      pele: stub("comark-pele.ts"),
+      temml: stub("temml.ts"),
+    },
     publicAssets: [{ dir: uiFonts, baseURL: "/fonts", maxAge: 31_536_000 }],
     // The packs /api/resolve keeps for five minutes live in each Worker's memory: a Report is some tens of kilobytes, so
     // this holds hundreds and drops the least recently used. A Report past the limit is not kept.
@@ -114,14 +357,21 @@ export default defineNuxtConfig({
       {
         name: "loadsheet-site-css-dedupe",
         enforce: "pre",
+        resolveId(source) {
+          const stubbed = exactStubAliases.get(source);
+          if (stubbed) return stubbed;
+          const clean = source.split("?")[0];
+          if (clean && emptyComponentSuffixes.some((suffix) => clean.endsWith(suffix)))
+            return stub("empty-component.ts");
+        },
         transform(code, id) {
           const cleanId = id.split("?")[0];
-          // `@vite-hub/docs` already imports `@vite-hub/kit/styles/default.scoped.css` globally in `@layer kit`;
-          // omit the duplicate import from `@loadsheet/ui/styles.css` so non-docs pages do not ship it twice.
+          // Prune `@vite-hub/kit/styles/default.scoped.css` to only the slots loadsheet's own views use,
+          // while leaving the full copy inside `#build/docs/docs.css` intact for `/docs`.
           if (cleanId === uiStyles)
             return code.replace(
               /^@import\s+["']@vite-hub\/kit\/styles\/default\.scoped\.css["'];?\s*$/m,
-              "",
+              `@import ${JSON.stringify(ensurePrunedKitCss())};`,
             );
           // Load `/_docs/comark-*.css` (~215 KB) only on `/docs` routes; app pages do not render Comark blocks.
           if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts")) {
@@ -140,6 +390,63 @@ export default defineNuxtPlugin(() => {
   )
 })
 `;
+          }
+          // Lazy-load `@vite-hub/ui`'s spring motion engine & relative clock only on `/docs` routes
+          // so app pages do not pull ~74 KB into `#entry`.
+          if (cleanId?.endsWith("/@vite-hub/ui/dist/runtime/nuxt-plugin.js")) {
+            const relMatch = code.match(
+              /import\s*\{([^}]+)\}\s*from\s*["'](\.\.\/relative-time-[^"']+)["'];?/,
+            );
+            const cfgMatch = code.match(
+              /import\s*\{([^}]+)\}\s*from\s*["'](\.\.\/config-[^"']+)["'];?/,
+            );
+            const startKey = relMatch && exportedKeyOf(relMatch[1]!, "startRelativeClock");
+            const provideKey = relMatch && exportedKeyOf(relMatch[1]!, "provideRelativeNow");
+            const createKey = cfgMatch && exportedKeyOf(cfgMatch[1]!, "createViteHubUI");
+            if (relMatch && cfgMatch && startKey && provideKey && createKey) {
+              return `import { defineNuxtPlugin, useAppConfig, useRoute, useRouter, useRuntimeConfig, useState } from "#imports";
+const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/");
+function iconsIn(appConfig, key) {
+  const config = Reflect.get(appConfig, key);
+  if (typeof config !== "object" || config === null || !("icons" in config)) return void 0;
+  const icons = config.icons;
+  return typeof icons === "object" && icons !== null ? icons : void 0;
+}
+export default defineNuxtPlugin(async (nuxtApp) => {
+  let pending;
+  const install = () => (pending ??= (async () => {
+    const [relMod, cfgMod] = await Promise.all([
+      import(${JSON.stringify(relMatch[2])}),
+      import(${JSON.stringify(cfgMatch[2])}),
+    ]);
+    nuxtApp.runWithContext(() => {
+      const options = useRuntimeConfig().public.viteHubUI;
+      const appConfig = useAppConfig();
+      const icons = () => ({
+        ...iconsIn(appConfig, "ui"),
+        ...iconsIn(appConfig, "viteHubUI"),
+      });
+      nuxtApp.vueApp.use(cfgMod[${JSON.stringify(createKey)}]({ ...options, icons }));
+      const now = useState("vite-hub-ui:now", () => Date.now());
+      relMod[${JSON.stringify(provideKey)}](now, nuxtApp.vueApp);
+      if (import.meta.client) {
+        if (nuxtApp.isHydrating) {
+          nuxtApp.hooks.hookOnce("app:suspense:resolve", () => void relMod[${JSON.stringify(startKey)}](now));
+        } else {
+          relMod[${JSON.stringify(startKey)}](now);
+        }
+      }
+    });
+  })());
+  if (isDocsPath(useRoute().path)) await install();
+  if (import.meta.client) {
+    useRouter().beforeResolve(async (to) => {
+      if (isDocsPath(to.path)) await install();
+    });
+  }
+});
+`;
+            }
           }
         },
       },

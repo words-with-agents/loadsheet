@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import "@loadsheet/ui/styles.css";
-import { Overlays } from "@loadsheet/ui";
+import Overlays from "@loadsheet/ui/components/Overlays.vue";
 </script>
 
 <template>

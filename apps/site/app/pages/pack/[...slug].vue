@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Pack, type PackError } from "@loadsheet/ui";
+import type { PackError } from "@loadsheet/ui/report";
+import Pack from "@loadsheet/ui/views/Pack.vue";
 import { parseReport } from "@loadsheet/schema";
 
 definePageMeta({ name: "pack" });
