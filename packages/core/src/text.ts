@@ -531,22 +531,16 @@ const encVal = (value: unknown) => {
   return `j${json.length}:${json}`;
 };
 
-const bodyKeyCache = new WeakMap<Omit<Fix, "machine">, string>();
-
 /** What a fix changes, whatever the machine. */
 const bodyKey = (fix: Omit<Fix, "machine">) => {
-  const cached = bodyKeyCache.get(fix);
-  if (cached !== undefined) return cached;
-  const key = `${fix.action.length}:${fix.action}|${fix.path.length}:${fix.path}|${encOptStr(fix.run)}|${encOptStr(fix.set?.key)}|${encVal(fix.set?.value)}|${encOptStr(fix.managedBy)}|${encOptStr(fix.pack)}`;
-  bodyKeyCache.set(fix, key);
-  return key;
+  return `${fix.action.length}:${fix.action}|${fix.path.length}:${fix.path}|${encOptStr(fix.run)}|${encOptStr(fix.set?.key)}|${encVal(fix.set?.value)}|${encOptStr(fix.managedBy)}|${encOptStr(fix.pack)}`;
 };
 
 /** Fixes, those that differ only by machine merged into one. */
-const entriesOf = (fixes: Fix[]): FixEntry[] => {
+const entriesOf = (fixes: Fix[], entriesByFix: ReadonlyMap<Fix, { body: string }>): FixEntry[] => {
   const entries = new Map<string, FixEntry>();
   for (const fix of fixes) {
-    const key = bodyKey(fix);
+    const key = entriesByFix.get(fix)!.body;
     let entry = entries.get(key);
     if (!entry) {
       entry = { machines: [], fix, key };
@@ -880,7 +874,8 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
         else (findingShared ??= new Set()).add(key);
       }
       if (own.length) {
-        for (const entry of entriesOf(own)) out.push(...fixLines(entry, showMachine, "    "));
+        for (const entry of entriesOf(own, entryByFix))
+          out.push(...fixLines(entry, showMachine, "    "));
       }
       if (findingShared) {
         for (const key of findingShared) {

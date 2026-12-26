@@ -3630,6 +3630,21 @@ describe("what a session starts with", () => {
 });
 
 describe("Report threads", () => {
+  it("copies the last title when a scan repeats a thread", () => {
+    const key = { harness: "claude-code", id: "t0" };
+    const last = { ...key, title: "Last" };
+    const usage = sumUsage([
+      {
+        sessions: [],
+        tokens: [],
+        threads: [{ ...key, day: LAST, via: "cli", project: "acme/app", requests: 1, tokens: 1 }],
+        titles: [{ ...key, title: "First" }, last],
+      },
+    ]);
+    expect(usage?.titles).toEqual([last]);
+    expect(usage?.titles?.[0]).not.toBe(last);
+  });
+
   it("keeps the heaviest threads and only their titles", () => {
     const threads = Array.from({ length: REPORT_THREADS + 2 }, (_, i) => ({
       day: LAST,

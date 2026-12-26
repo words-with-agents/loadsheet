@@ -605,7 +605,7 @@ export const sumUsage = (
       cmpTitle,
       titleKey,
       cloneShallow,
-      takeLater,
+      (_into, from) => cloneShallow(from),
       (title) => counted.has(titleKey(title)),
     );
   }
