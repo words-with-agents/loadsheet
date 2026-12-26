@@ -18,6 +18,22 @@ export const count = (value: unknown): number => {
  */
 export const utcDay = (value: unknown): Day | undefined => instantOf(value)?.day;
 
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** The furthest instant a Date holds, either side of the epoch. */
+const MAX_MS = 8.64e15;
+/** The days named so far, by their number since the epoch: a store's rows share a few hundred. */
+const dayNames = new Map<number, Day>();
+
+const dayName = (number: number): Day => {
+  let day = dayNames.get(number);
+  if (day === undefined) {
+    day = new Date(number * DAY_MS).toISOString().slice(0, 10);
+    dayNames.set(number, day);
+  }
+  return day;
+};
+
 /** An instant as utcDay reads it: its epoch milliseconds, UTC day and UTC hour. */
 export const instantOf = (value: unknown): { ms: number; day: Day; hour: number } | undefined => {
   let ms: number | undefined;
@@ -26,10 +42,10 @@ export const instantOf = (value: unknown): { ms: number; day: Day; hour: number 
     // Date.parse takes three fraction digits at most; Grok writes nine.
     ms = Date.parse(value.replace(/(\.\d{3})\d+/u, "$1"));
   }
-  if (ms === undefined || !Number.isFinite(ms)) return undefined;
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return undefined;
-  return { ms, day: date.toISOString().slice(0, 10), hour: date.getUTCHours() };
+  if (ms === undefined || !(Math.abs(ms) <= MAX_MS)) return undefined;
+  const whole = Math.trunc(ms);
+  const day = Math.floor(whole / DAY_MS);
+  return { ms, day: dayName(day), hour: Math.floor((whole - day * DAY_MS) / HOUR_MS) };
 };
 
 /** A model id as a transcript writes one: word characters and `.:/@-`, 128 at most. */

@@ -34,12 +34,22 @@ const dropRepeatedHome = (key: string, home: string): string => {
   }
 };
 
-/** A usage project key, redacted before it can reach a tally or a cache. */
-export const projectOfCwd = (cwd: unknown, place?: { home: string }): string => {
-  if (typeof cwd !== "string" || /\p{C}/u.test(cwd)) return "unknown";
+const projectKey = (cwd: string, home: string | undefined): string => {
+  if (/\p{C}/u.test(cwd)) return "unknown";
   const path = cwd.replaceAll("\\", "/");
   if (!isAbsolute(path) || (path.startsWith("//") && cwd.startsWith("\\"))) return "unknown";
-  const key = place ? dropRepeatedHome(filesKey(path, place.home), place.home) : normalPath(path);
+  const key = home === undefined ? normalPath(path) : dropRepeatedHome(filesKey(path, home), home);
   return isProjectKey(key) ? key : "unknown";
+};
+
+/** The last folder named: a session's records and a thread's turns repeat theirs line after line. */
+let last: { cwd: string; home: string | undefined; key: string } | undefined;
+
+/** A usage project key, redacted before it can reach a tally or a cache. */
+export const projectOfCwd = (cwd: unknown, place?: { home: string }): string => {
+  if (typeof cwd !== "string") return "unknown";
+  const home = place?.home;
+  if (last?.cwd !== cwd || last.home !== home) last = { cwd, home, key: projectKey(cwd, home) };
+  return last.key;
 };
 import { isProjectKey } from "@loadsheet/schema";
