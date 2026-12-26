@@ -90,7 +90,11 @@ const rows = computed<Row[]>(() => {
       continue;
     }
     const by = new Map<string, CItem[]>();
-    for (const i of loaded) by.set(i.group, [...(by.get(i.group) ?? []), i]);
+    for (const i of loaded) {
+      let group = by.get(i.group);
+      if (!group) by.set(i.group, (group = []));
+      group.push(i);
+    }
     const groups = [...by]
       .map(([g, items]) => ({
         g,

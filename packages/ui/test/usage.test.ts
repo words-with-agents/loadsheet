@@ -192,6 +192,15 @@ describe("the usage page", () => {
     expect(html).toContain("42 skill calls");
     expect(html).toContain("By harness, project and skill,");
     expect(html).toContain('class="sb-chart"');
+    const grid = html.split('class="ctable cv-g"')[1]!.split("</table>")[0]!;
+    expect([...grid.matchAll(/class="sr">([^<]+)<\/span>/g)].map((m) => m[1])).toEqual([
+      "acme/web: 30 calls",
+      "acme/app: 0 calls",
+      "acme/web: 0 calls",
+      "acme/app: 12 calls",
+    ]);
+    expect(grid.match(/class="on" style="--m:/g)).toHaveLength(2);
+    expect(grid).toContain("width:40%");
     expect(html).toMatch(/aria-sort="descending"><button[^>]*class="on sh"[^>]*>Calls/);
     expect(html).toContain('class="tcell"');
     // A skill unused in two harnesses reads as two rows: each names its harness, not just a dot.
@@ -354,6 +363,31 @@ describe("the usage table's rows", () => {
       canOpen: false,
       open: false,
     });
+  });
+
+  it("keep interleaved projects in their own org and leave local folders collapsed", () => {
+    const data = usageTotals({
+      sessions: [],
+      tokens: ["a/web", "b/web", "a/api", "~/local", "b/api"].map((project, i) => ({
+        ...exampleReport.usage!.tokens[0]!,
+        project,
+        input: 5 - i,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      })),
+    });
+    const rows = usageRows(data, new Set(["org:a", "org:b", "org:no repository"]), new Set());
+    expect(labels(rows).slice(0, -1)).toEqual([
+      "a",
+      "a/web",
+      "a/api",
+      "b",
+      "b/web",
+      "b/api",
+      "no repository",
+    ]);
+    expect(rows.at(-2)).toMatchObject({ canOpen: false, open: false });
   });
 
   it("fold an org's projects past the top five behind one row", () => {
