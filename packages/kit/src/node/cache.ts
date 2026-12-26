@@ -117,6 +117,7 @@ const MAGIC = "loadsheet-cache";
 const SUM_BYTES = 9;
 const HEADER_SUM_BYTES = 65;
 const CHUNK_BYTES = 1 << 20;
+const CHUNK_LINES = 500;
 const HEX32 = /^[\da-f]{32}$/u;
 
 const parseJson = (text: string): unknown => {
@@ -584,9 +585,11 @@ export const openCache = async (
   const encodeEntry = (entry: CachedFile, target: StringTable, remap?: Int32Array) => {
     const from = held.get(entry);
     if (from) {
+      const state = stateOf(bytes, from, decoder);
+      const tally = tallyOf(bytes, from, decoder);
       return {
-        state: retable(stateOf(bytes, from, decoder), decoder.strings, target, remap),
-        tally: retableTally(tallyOf(bytes, from, decoder), decoder.strings, target, remap),
+        state: retable(state, decoder.strings, target, remap),
+        tally: retableTally(tally, decoder.strings, target, remap),
       };
     }
     const raw = kept.get(entry);
@@ -601,10 +604,6 @@ export const openCache = async (
   };
 
   const fileBody = (key: string, entry: CachedFile, target: StringTable, remap?: Int32Array) => {
-    if (target === table && opened.get(key) === entry) {
-      const [start, end] = ranges.F.get(key)!;
-      return bytes.toString("utf8", start, end - SUM_BYTES);
-    }
     const { state, tally } = encodeEntry(entry, target, remap);
     return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
   };
@@ -722,44 +721,80 @@ export const openCache = async (
       let strings = 0;
       try {
         let pending = header(generation, reuse ? stale : 0);
-        let chunk: string[] = [];
+        const chunk: Buffer[] = [];
+        const tails = Buffer.allocUnsafe(CHUNK_LINES * (SUM_BYTES + 1));
+        let offset = 0;
         let size = 0;
         const flush = async () => {
           const fresh = target.strings.slice(strings);
           if (fresh.length > 0) pending += lineOf(seed, `S\t${strings}\t${JSON.stringify(fresh)}`);
           strings = target.strings.length;
-          await handle.writeFile(Buffer.from(pending + chunk.join("")));
-          pending = "";
-          chunk = [];
-          size = 0;
+          if (pending) {
+            const prefix = Buffer.from(pending);
+            chunk.unshift(prefix);
+            size += prefix.length;
+            pending = "";
+          }
+          if (size && (await handle.writev(chunk)).bytesWritten !== size)
+            throw new Error("Incomplete cache write");
+          chunk.length = 0;
+          size = offset = 0;
         };
-        const add = async (body: string, entry: object) => {
-          added.push(entry);
-          const line = lineOf(seed, body);
-          chunk.push(line);
-          size += line.length;
-          if (size >= CHUNK_BYTES) await flush();
+        // Keep the original buffers alive until writev completes. Only the generation sums change.
+        const add = (body: string | Buffer, entry?: object) => {
+          if (entry) added.push(entry);
+          const data = typeof body === "string" ? Buffer.from(body) : body;
+          const tail = tails.subarray(offset, offset + SUM_BYTES + 1);
+          tail.write(`\t${checksum(seed, data)}\n`, "ascii");
+          chunk.push(data, tail);
+          offset += tail.length;
+          size += data.length + tail.length;
+          return size >= CHUNK_BYTES || offset === tails.length;
         };
-        for (const [key, entry] of next) await add(fileBody(key, entry, target, remap), entry);
-        for (const [key, context] of nextParents) await add(parentBody(key, context), context);
-        for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry), entry);
+        const original = ([start, end]: Range) => bytes.subarray(start, end - SUM_BYTES);
+        for (const [key, entry] of next) {
+          const body =
+            reuse && opened.get(key) === entry
+              ? original(ranges.F.get(key)!)
+              : fileBody(key, entry, target, remap);
+          if (add(body, entry)) await flush();
+        }
+        for (const [key, context] of nextParents)
+          if (add(parentBody(key, context), context)) await flush();
+        for (const [key, entry] of nextSidecars)
+          if (add(sidecarBody(key, entry), entry)) await flush();
         if (!whole || keepF) {
-          for (const key of ranges.F.keys()) {
+          for (const [key, range] of ranges.F) {
             if (next.has(key) || (whole && !keepF?.has(key))) continue;
-            const entry = get(key, reuse ? "lazy" : undefined);
-            if (entry) await add(fileBody(key, entry, target, remap), entry);
+            if (reuse) {
+              const entry = opened.get(key);
+              if (entry !== null && add(original(range), entry)) await flush();
+              continue;
+            }
+            const entry = get(key, "lazy");
+            if (!entry) continue;
+            // Rebuilding the table already validates the state and tally while remapping them.
+            let body: string;
+            try {
+              body = fileBody(key, entry, target, remap);
+            } catch (error) {
+              if (!(error instanceof Malformed)) throw error;
+              opened.set(key, null);
+              continue;
+            }
+            if (add(body, entry)) await flush();
           }
         }
         if (!whole || keepP) {
           for (const [key, context] of parents) {
-            if (!nextParents.has(key) && (!whole || keepP?.has(key)))
-              await add(parentBody(key, context), context);
+            if (nextParents.has(key) || (whole && !keepP?.has(key))) continue;
+            if (add(parentBody(key, context), context)) await flush();
           }
         }
         if (!whole || keepC) {
           for (const [key, entry] of sidecars) {
-            if (!nextSidecars.has(key) && (!whole || keepC?.has(key)))
-              await add(sidecarBody(key, entry), entry);
+            if (nextSidecars.has(key) || (whole && !keepC?.has(key))) continue;
+            if (add(sidecarBody(key, entry), entry)) await flush();
           }
         }
         await flush();

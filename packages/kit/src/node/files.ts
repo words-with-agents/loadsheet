@@ -1,5 +1,5 @@
-import { createReadStream, type Stats } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { createReadStream, type Dirent, type Stats } from "node:fs";
+import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { MAX_FILE_BYTES } from "@loadsheet/schema";
@@ -28,7 +28,15 @@ export const onDisk = (path: string) =>
  */
 export const dirFiles = async (
   dir: string,
-  { maxBytes = MAX_FILE_BYTES, real: knownReal }: { maxBytes?: number; real?: string } = {},
+  {
+    maxBytes = MAX_FILE_BYTES,
+    real: knownReal,
+    dirCache,
+  }: {
+    maxBytes?: number;
+    real?: string;
+    dirCache?: Map<string, Promise<Dirent[]>>;
+  } = {},
 ): Promise<Files & Required<Pick<Files, "size" | "modified" | "isDirect">>> => {
   const root = resolve(dir);
   let rootReal = knownReal;
@@ -50,8 +58,13 @@ export const dirFiles = async (
     direct: boolean,
   ): Promise<void> => {
     if (ancestors.has(real)) return;
-    // Entries are looked at and folders walked at once; the paths are sorted after.
-    const entries = await fsLimit(() => readdir(absolute, { withFileTypes: true }));
+    // Only share directory listings. A subtree's cycles and direct paths depend on its ancestors.
+    let listing = dirCache?.get(real);
+    if (!listing) {
+      listing = fsLimit(() => readdir(absolute, { withFileTypes: true }));
+      dirCache?.set(real, listing);
+    }
+    const entries = await listing;
     let childAncestors: Set<string> | undefined;
     const nextAncestors = () => {
       if (!childAncestors) {
@@ -86,6 +99,17 @@ export const dirFiles = async (
       if (entry.isSymbolicLink()) {
         const child = joinChild(absolute, name);
         const task = (async () => {
+          if (dirCache) {
+            const raw = await fsLimit(() => readlink(child)).catch(() => undefined);
+            // After a symlink component, ".." can lead somewhere other than resolve() predicts.
+            if (raw && !raw.replace(/^(?:\.\.\/)+/u, "").includes("..")) {
+              const resolved = resolve(real, raw);
+              if (dirCache.has(resolved)) {
+                await walk(child, path, resolved, nextAncestors(), false);
+                return;
+              }
+            }
+          }
           const target = await fsLimit(() => stat(child)).catch(() => undefined);
           if (target?.isDirectory()) {
             const targetReal = await fsLimit(() => realpath(child));

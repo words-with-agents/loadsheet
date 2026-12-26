@@ -226,11 +226,16 @@ const readSqlite = async (
   const values = await Promise.all(inputs.map((input) => inputValue(input, place, ids, documents)));
   let unread = values.includes(undefined);
   const params: Record<string, string | number> = {};
-  if (!store.join) {
-    if (store.since !== "none") {
-      params.$since = store.since === "ms" ? sinceMs : new Date(sinceMs).toISOString();
-    }
-    if (store.native !== undefined) params.$native = JSON.stringify(native);
+  if (store.since !== "none" && (!store.join || store.query.includes("$since"))) {
+    params.$since = store.since === "ms" ? sinceMs : new Date(sinceMs).toISOString();
+  }
+  if (store.native !== undefined && (!store.join || store.query.includes("$native")))
+    params.$native = JSON.stringify(native);
+  if (store.join) {
+    // Only a nonempty usage cache needs parent links from before the window.
+    if (store.query.includes("$hasCache"))
+      params.$hasCache = Number(values.some((value) => Array.isArray(value) && value.length > 0));
+  } else {
     if (store.driven !== undefined) params.$driven = JSON.stringify(driven);
     for (const [index, input] of inputs.entries()) {
       try {

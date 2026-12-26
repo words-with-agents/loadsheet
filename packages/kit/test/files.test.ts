@@ -88,7 +88,19 @@ describe("dirFiles", () => {
       await symlink(join(work, "missing.md"), join(work, "root/broken.md"));
       await writeFile(join(work, "root/a/direct.md"), "direct");
 
-      const files = await dirFiles(join(work, "root"));
+      // Resolve ".." after the link, not lexically against root (which also has a cached a).
+      await symlink("d1/../a", join(work, "root/missing"));
+      const dirCache = new Map();
+      const [files, nested] = await Promise.all([
+        dirFiles(join(work, "root"), { dirCache }),
+        dirFiles(join(work, "root/b"), { dirCache }),
+      ]);
+      const standalone = await dirFiles(join(work, "root"));
+      expect(files.paths).toEqual(standalone.paths);
+      for (const path of files.paths)
+        expect(await files.isDirect(path)).toBe(await standalone.isDirect(path));
+      expect(nested.paths).toContain("to-c/to-a/direct.md");
+      expect(files.paths).not.toContain("missing/direct.md");
       expect(files.paths).toContain("a/direct.md");
       expect(files.paths).toContain("d1/sub/note.md");
       expect(files.paths).toContain("d2/sub/note.md");

@@ -26,8 +26,13 @@ import { createHash } from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import type { LineBytes, ParentNames, Place, TranscriptParent } from "../index.ts";
-import { limiter } from "./limit.ts";
+import type {
+  LineBytes,
+  ParentNames,
+  Place,
+  TranscriptFormat,
+  TranscriptParent,
+} from "../index.ts";
 import { decodeZstdFrames } from "./zstd.ts";
 
 export interface TranscriptFile {
@@ -157,79 +162,131 @@ function fnv1a(buffer: Buffer): number {
   return hash >>> 0;
 }
 
-/**
- * Walks `root` for `.jsonl` and `.jsonl.zst` files modified at or after `sinceMs`, in readdir
- * order. Both directory reads and file stats run at most STAT_CONCURRENCY at once.
- */
+type MetadataTask = (done: (error?: unknown) => void) => void;
+
+/** Directory callbacks can queue more work. Only the pool itself needs a promise. */
+const metadataPool = (pending: MetadataTask[]) =>
+  new Promise<void>((resolve, reject) => {
+    let active = 0;
+    let failed = false;
+    const done = (error?: unknown) => {
+      active--;
+      if (failed) return;
+      if (error) {
+        failed = true;
+        reject(error);
+      } else pump();
+    };
+    const pump = () => {
+      while (active < STAT_CONCURRENCY && pending.length) {
+        active++;
+        pending.pop()!(done);
+      }
+      if (!active) resolve();
+    };
+    pump();
+  });
+
+/** Walk in parallel, reserving each subtree's place in readdir order before starting its I/O. */
 export async function listTranscriptFiles(
   root: string,
   sinceMs: number,
   sidecar?: (transcript: string) => string | undefined,
+  shouldDescend?: (name: string, depth: number) => boolean,
 ): Promise<{ files: TranscriptFile[]; failedPaths: number }> {
+  type Listing = (Listing | TranscriptFile | undefined)[];
+  const pending: MetadataTask[] = [];
   let failedPaths = 0;
-  const limited = limiter(STAT_CONCURRENCY);
-  const readDir = (dir: string) =>
-    limited(() => NodeFSP.readdir(dir, { withFileTypes: true })).catch(() => {
-      failedPaths += 1;
-      return [];
-    });
-
-  // Start sibling listings together but visit them in readdir order, even when a
-  // directory and a file share a prefix (e.g. "session/" and "session.jsonl").
-  const paths: string[] = [];
-  const sidecars = new Set<number>();
-  const walk = async (dir: string, listing = readDir(dir)): Promise<void> => {
-    const entries = await listing;
-    const folders = new Map<string, ReturnType<typeof readDir>>();
-    for (const entry of entries) {
-      if (entry.isDirectory()) folders.set(entry.name, readDir(NodePath.join(dir, entry.name)));
-    }
-    let names: Set<string> | undefined;
-    for (const entry of entries) {
-      const { name } = entry;
-      if (entry.isDirectory()) {
-        await walk(NodePath.join(dir, name), folders.get(name));
-      } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
-        const path = NodePath.join(dir, name);
-        const beside = sidecar?.(path);
-        if (beside !== undefined) {
-          names ??= new Set(entries.map((entry) => entry.name));
-          if (names.has(NodePath.basename(beside))) sidecars.add(paths.length);
+  const queueFile = (listing: Listing, path: string, hasSidecar: boolean) => {
+    const index = listing.push(undefined) - 1;
+    pending.push((done) => {
+      NodeFS.stat(path, (error, info) => {
+        if (error) {
+          // A file deleted between readdir and stat is gone, not failed.
+          if (error.code !== "ENOENT") failedPaths++;
+        } else if (info.mtimeMs >= sinceMs) {
+          const { size, mtimeMs, ctimeMs } = info;
+          listing[index] = { path, size, mtimeMs, ctimeMs, ...(hasSidecar ? { hasSidecar } : {}) };
         }
-        paths.push(path);
+        done();
+      });
+    });
+  };
+  const walk = (dir: string, depth: number): Listing => {
+    const listing: Listing = [];
+    const visit = (entries: NodeFS.Dirent[]) => {
+      // Child directories already have normalized paths. Only the root comes from a caller.
+      const prefix = dir.endsWith(NodePath.sep) ? dir : dir + NodePath.sep;
+      const child = (name: string) => (depth ? prefix + name : NodePath.join(dir, name));
+      let names: Set<string> | undefined;
+      for (const entry of entries) {
+        const { name } = entry;
+        if (entry.isDirectory()) {
+          if (!shouldDescend || shouldDescend(name, depth))
+            listing.push(walk(child(name), depth + 1));
+        } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
+          const path = child(name);
+          const beside = sidecar?.(path);
+          if (beside !== undefined) names ??= new Set(entries.map((entry) => entry.name));
+          queueFile(listing, path, beside !== undefined && names!.has(NodePath.basename(beside)));
+        }
       }
+    };
+    pending.push((done) => {
+      NodeFS.readdir(dir, { withFileTypes: true }, (error, entries) => {
+        if (error) failedPaths++;
+        else {
+          try {
+            visit(entries);
+          } catch (error) {
+            done(error);
+            return;
+          }
+        }
+        done();
+      });
+    });
+    return listing;
+  };
+  const tree = walk(root, 0);
+  await metadataPool(pending);
+  const files: TranscriptFile[] = [];
+  const collect = (listing: Listing) => {
+    for (const item of listing) {
+      if (Array.isArray(item)) collect(item);
+      else if (item) files.push(item);
     }
   };
-  await walk(root);
+  collect(tree);
+  return { files, failedPaths };
+}
 
-  // Reuse a callback per worker. A slow stat can't move a file past its siblings.
-  const files: TranscriptFile[] = [];
-  let next = 0;
-  const worker = () =>
-    new Promise<void>((resolve) => {
-      let index = next++;
-      const done = (error: NodeJS.ErrnoException | null, stats: NodeFS.Stats) => {
-        // A file deleted between readdir and stat is gone, not failed.
-        if (error) {
-          if (error.code !== "ENOENT") failedPaths += 1;
-        } else if (stats.mtimeMs >= sinceMs) {
-          const { size, mtimeMs, ctimeMs } = stats;
-          files[index] = {
-            path: paths[index]!,
-            size,
-            mtimeMs,
-            ctimeMs,
-            ...(sidecars.has(index) ? { hasSidecar: true } : {}),
-          };
+/** Stat only sidecars seen beside a listed file. A link is never read as metadata. */
+export async function statSidecars(
+  files: readonly TranscriptFile[],
+  sidecar: TranscriptFormat<unknown>["sidecar"],
+) {
+  const infos = new Map<string, { source: string; size: number; stamp: string }>();
+  if (!sidecar) return infos;
+  const pending: MetadataTask[] = [];
+  for (const { path, hasSidecar } of files) {
+    if (!hasSidecar) continue;
+    const source = sidecar.path(path)!;
+    pending.push((done) => {
+      NodeFS.lstat(source, (error, info) => {
+        if (!error && info.isFile()) {
+          infos.set(path, {
+            source,
+            size: info.size,
+            stamp: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs]),
+          });
         }
-        index = next++;
-        if (index < paths.length) NodeFS.stat(paths[index]!, done);
-        else resolve();
-      };
-      NodeFS.stat(paths[index]!, done);
+        done();
+      });
     });
-  await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, paths.length) }, worker));
-  return { files: files.filter(Boolean), failedPaths };
+  }
+  await metadataPool(pending);
+  return infos;
 }
 
 /**

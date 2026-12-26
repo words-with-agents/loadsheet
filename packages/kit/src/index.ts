@@ -419,6 +419,8 @@ export interface TranscriptParent {
 
 /** How a harness's transcript lines become Facts for `readTranscript` in `@loadsheet/kit/node`. */
 export interface TranscriptFormat<State> {
+  /** Whether to enter a child directory. Its parent is at depth zero for a transcript root. */
+  readonly shouldDescend?: (name: string, depth: number) => boolean;
   /** A line that contains none of these byte strings is skipped before it is decoded. */
   readonly markers: readonly [string, ...string[]];
   /**

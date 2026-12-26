@@ -1,5 +1,5 @@
 // Each harness's transcript files sorted into those the cache holds and those to read, and the reads.
-import { lstat, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { Day } from "@loadsheet/schema";
 import {
   foldFacts,
@@ -33,6 +33,7 @@ import {
   listTranscriptFiles,
   parentFile,
   sameAnswers,
+  statSidecars,
   type ParentContext,
   type ParentFile,
   type TranscriptFile,
@@ -59,8 +60,6 @@ import {
 
 /** Bytes read between checkpoints of the cache: about what an interrupted run reads again. */
 const CHECKPOINT_BYTES = 32 * 1024 * 1024;
-/** Concurrent metadata stats, matching `STAT_CONCURRENCY` in `reader.ts`. */
-const STAT_CONCURRENCY = 64;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_TALLY: Tally = { sessions: [], cells: [], versions: [] };
 
@@ -94,11 +93,11 @@ const eachLimited = async <T>(
 const transcriptFiles = async (
   roots: readonly string[],
   sinceMs: number,
-  sidecar: TranscriptFormat<unknown>["sidecar"],
+  { sidecar, shouldDescend }: TranscriptFormat<unknown>,
 ) => {
   const listed = await Promise.all(
     roots.map((root) =>
-      listTranscriptFiles(root, sinceMs, sidecar && ((file) => sidecar.path(file))),
+      listTranscriptFiles(root, sinceMs, sidecar && ((file) => sidecar.path(file)), shouldDescend),
     ),
   );
   const files = new Map<string, TranscriptFile>();
@@ -345,7 +344,7 @@ export const planTranscripts = async (
     transcriptFiles(
       machine.roots(place),
       format.threadFallback || since.wholeSessions ? 0 : since.listMs,
-      format.sidecar,
+      format,
     ),
     drivenIds,
   ]);
@@ -394,24 +393,7 @@ export const planTranscripts = async (
     return id === undefined ? undefined : drivenVia(driven, id);
   };
 
-  // Stat sidecars that `listTranscriptFiles` saw exist. Zero reads yet; hit tiers skip reading them.
-  const sidecarInfos = new Map<string, { source: string; size: number; stamp: string }>();
-  if (sidecar) {
-    await eachLimited(
-      files.filter((file) => file.hasSidecar),
-      STAT_CONCURRENCY,
-      async ({ path }) => {
-        const source = sidecar.path(path)!;
-        const info = await lstat(source).catch(() => undefined);
-        if (!info?.isFile()) return;
-        sidecarInfos.set(path, {
-          source,
-          size: info.size,
-          stamp: JSON.stringify([info.size, info.mtimeMs, info.ctimeMs]),
-        });
-      },
-    );
-  }
+  const sidecarInfos = await statSidecars(files, sidecar);
 
   const salt = rollup?.salt ?? rollupSalt();
   const manifestOf = (entries: readonly TranscriptFile[]) =>

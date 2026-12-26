@@ -5,6 +5,17 @@ import { claudeCode } from "../src/index.ts";
 import { looksDated } from "../src/claude-code-memory.ts";
 
 const machine = claudeCode.machine!;
+
+it("keeps projects and nested subagent workflows but skips memory and tool results", () => {
+  const { shouldDescend } = machine.transcripts;
+  expect(shouldDescend("memory", 0)).toBe(true);
+  expect(shouldDescend("memory", 1)).toBe(false);
+  expect(shouldDescend("session", 1)).toBe(true);
+  expect(shouldDescend("tool-results", 2)).toBe(false);
+  expect(shouldDescend("subagents", 2)).toBe(true);
+  expect(shouldDescend("workflows", 3)).toBe(true);
+});
+
 const SECRETS = ["sekrit", "jo@example.com", "/home/jo"];
 
 const skill = (name: string, description: string, extra = "") =>

@@ -526,6 +526,9 @@ describe("VS Code chat sessions", () => {
         NodePath.join(user, "workspaceStorage", "0123abcd", "secret.jsonl"),
         `${entry({ kind: 0, message: "secret" })}\n`,
       );
+      const extension = NodePath.join(user, "workspaceStorage", "0123abcd", "otherExtension");
+      await NodeFSP.mkdir(extension);
+      await NodeFSP.copyFile(FIXTURE, NodePath.join(extension, "unrelated.jsonl"));
       const cacheDir = NodePath.join(home, "cache");
       const scan = parseScan(
         await scanMachine({
