@@ -1208,4 +1208,86 @@ describe("the scan cache file", () => {
     expect((await NodeFSP.stat(dir)).mode & 0o777).toBe(0o700);
     expect((await NodeFSP.stat(cacheFile())).mode & 0o777).toBe(0o600);
   });
+
+  it("rejects uppercase, non-hex, wrong-length and mismatched CRC32 checksums and accepts high-bit sums", async () => {
+    // Save enough entries that at least one line has a-f digits and high-bit (>= 0x80000000) CRC32.
+    await fill(20);
+    const original = await NodeFSP.readFile(cacheFile(), "utf8");
+    const rows = original.split("\n").slice(0, -1);
+    // Find an F line whose checksum contains a lowercase hex letter a-f, and verify high-bit sums open cleanly.
+    const fRows = rows
+      .map((row, index) => ({ row, index, sum: row.slice(row.lastIndexOf("\t") + 1) }))
+      .filter(({ row }) => row.startsWith("F\t"));
+    const withHighBit = fRows.find(({ sum }) => /^[89a-f]/u.test(sum));
+    expect(withHighBit).toBeDefined();
+    expect((await open()).get(withHighBit!.row.split("\t")[1]!)).toBeDefined();
+
+    const target = fRows.find(({ sum }) => /[a-f]/u.test(sum))!;
+    const targetKey = target.row.split("\t")[1]!;
+    const tabAt = target.row.lastIndexOf("\t");
+    const prefix = target.row.slice(0, tabAt + 1);
+    const goodSum = target.sum;
+
+    const corruptedSums = [
+      goodSum.toUpperCase(),
+      `g${goodSum.slice(1)}`,
+      `/${goodSum.slice(1)}`,
+      `:${goodSum.slice(1)}`,
+      goodSum.slice(0, 7),
+      `${goodSum}0`,
+      (Number.parseInt(goodSum, 16) ^ 1).toString(16).padStart(8, "0"),
+    ];
+    for (const badSum of corruptedSums) {
+      const damaged = rows.slice();
+      damaged[target.index] = prefix + badSum;
+      await NodeFSP.writeFile(cacheFile(), `${damaged.join("\n")}\n`);
+      const reopened = await open();
+      expect(reopened.get(targetKey), badSum).toBeUndefined();
+    }
+  });
+
+  it("preserves shared file and sidecar paths across append and compaction", async () => {
+    const first = await open();
+    const paths = ["/a/1.jsonl", "/a/2.jsonl", "/a/3.jsonl"];
+    const files = new Map(paths.map((p, i) => [first.key(p), cachedFile(i + 1)]));
+    const sidecars = new Map(
+      paths.slice(0, 2).map((p, i) => [first.key(p), { stamp: `s${i + 1}` }]),
+    );
+    await first.save(files, new Map(), sidecars, true);
+
+    // Whole save keeping only path[2] directly while preserving path[0..1] (and their sidecars).
+    const second = await open();
+    const kept = new Map([[second.key(paths[2]!), cachedFile(4)]]);
+    await second.save(kept, new Map(), new Map(), true, {
+      files: paths.slice(0, 2),
+      sidecars: paths.slice(0, 2),
+    });
+
+    const third = await open();
+    expect(third.get(third.key(paths[0]!))).toEqual(cachedFile(1));
+    expect(third.get(third.key(paths[1]!))).toEqual(cachedFile(2));
+    expect(third.get(third.key(paths[2]!))).toEqual(cachedFile(4));
+    expect(third.getSidecar(third.key(paths[0]!))).toEqual({ stamp: "s1" });
+    expect(third.getSidecar(third.key(paths[1]!))).toEqual({ stamp: "s2" });
+
+    // Force compaction (torn line) and verify preserve still works identically.
+    await NodeFSP.appendFile(cacheFile(), "F\ttorn");
+    const fourth = await open();
+    await fourth.save(
+      new Map([[fourth.key(paths[2]!), cachedFile(5)]]),
+      new Map(),
+      new Map(),
+      true,
+      {
+        files: paths.slice(0, 2),
+        sidecars: paths.slice(0, 2),
+      },
+    );
+    const fifth = await open();
+    expect(fifth.get(fifth.key(paths[0]!))).toEqual(cachedFile(1));
+    expect(fifth.get(fifth.key(paths[1]!))).toEqual(cachedFile(2));
+    expect(fifth.get(fifth.key(paths[2]!))).toEqual(cachedFile(5));
+    expect(fifth.getSidecar(fifth.key(paths[0]!))).toEqual({ stamp: "s1" });
+    expect(fifth.getSidecar(fifth.key(paths[1]!))).toEqual({ stamp: "s2" });
+  });
 });
