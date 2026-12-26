@@ -127,13 +127,13 @@ export interface ScanMachineOptions {
    * Which query-only tally parts to fold during the scan: `"none"` skips all of them, `"rules"`
    * keeps only `spend` and `wakes` inside the report window (for `withRuleUsage`), and `"all"`
    * keeps every query table (bypassing the two-tier scan rollup). Defaults to `"all"` when
-   * `onTallies` is given, else `"none"`.
+   * `onTallies` or `talliesOnly` is given, else `"none"`.
    */
   readonly queries?: QueryMode;
   /**
    * Called once with each harness's Items and its transcripts' Tally, the cached ones decoded and
    * the fresh ones summed, cut to the windows: before the stores add to it, projects resolve or
-   * activity is cut to its last days. `loadsheet usage query` builds its tables from it.
+   * activity is cut to its last days.
    */
   readonly onTallies?: (parts: readonly HarnessScan[], stores: StoresQueried) => void;
 }
@@ -228,16 +228,19 @@ export const machineItems = async (
   harnesses: readonly Harness[],
   place: Place = herePlace(),
 ): Promise<Item[]> => {
+  return (await itemsByHarness(harnesses, place)).flat();
+};
+
+const itemsByHarness = async (harnesses: readonly Harness[], place: Place) => {
   const projectPlace = await withGitRoots(place);
   const reads = scanReads();
-  const lists = await Promise.all(
+  return Promise.all(
     harnesses.map(async ({ machine }) => {
       if (!machine) return [];
       const { files } = await harnessFiles(machine, projectPlace, reads);
       return files ? machine.inventory(files, projectPlace) : [];
     }),
   );
-  return lists.flat();
 };
 
 /** The worker pool a scan starts once its listings show enough to read, and what they showed. */
@@ -371,17 +374,44 @@ const unownedParts = (parts: readonly HarnessScan[], stored: StoresRead): Harnes
       unread,
     }));
 
+interface TallySelection {
+  readonly items: boolean;
+  readonly transcripts: boolean;
+  readonly titles: boolean;
+}
+
+interface MachineTallies {
+  parts: Pick<HarnessScan, "harness" | "items" | "tally">[];
+  stores: StoresQueried;
+}
+
+const queried = (stored: StoresRead): StoresQueried => ({
+  pulls: stored.pulls ?? [],
+  titles: stored.usage?.titles ?? [],
+  threadLinks: stored.threadLinks ?? [],
+});
+
+/** Read just the requested transcript and inventory data, plus any explicit stores, without building a Scan. */
+export function scanMachine(
+  options: ScanMachineOptions & { talliesOnly: TallySelection; onTallies?: never },
+): Promise<MachineTallies>;
 /**
  * Scans this machine: for each harness with a `machine` reader, whether it is installed, what is
  * installed for it, the counters of its sessions that started in the last `days` days, and its
  * usage over the last `usageDays` days, or every day it has a record of. Only the cache directory
  * is written.
  */
-export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> => {
+export function scanMachine(options: ScanMachineOptions & { talliesOnly?: never }): Promise<Scan>;
+export async function scanMachine(
+  options: ScanMachineOptions & { talliesOnly?: TallySelection },
+): Promise<Scan | MachineTallies> {
+  const only = options.talliesOnly;
   const now = options.now ?? new Date();
   const place = options.place ?? herePlace();
-  const projectPlace = withGitRoots(place);
-  const cacheDir = options.cacheDir ?? defaultCacheDir(place);
+  const cacheDir =
+    only && !only.transcripts && !only.titles && !options.stores?.length
+      ? false
+      : (options.cacheDir ?? defaultCacheDir(place));
   const maxWorkers = options.workers ?? availableParallelism() - 1;
   const { window, sinceMs } = scanWindow(now, options.days);
   const usage: { window: [Day, Day]; sinceMs: number } =
@@ -407,7 +437,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   let reaches = new Map<string, string[] | undefined>();
   let resolve: ((key: string) => string) | undefined;
   const cache = { cacheDir, code: cacheDir === false ? "" : cacheCode(options) } as const;
-  const drivers = options.drivers ?? [];
+  const drivers = only && !only.transcripts ? [] : (options.drivers ?? []);
   const worker = options.storeWorker;
   let reader: StoreReader | undefined;
   if (
@@ -421,11 +451,20 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   try {
     // What is installed for every harness is read at once, beside the listing and the reads: it
     // waits on the disk, and once the stores are being read this thread is seldom free.
-    const reads = scanReads();
-    const inventoried = projectPlace.then((project) =>
-      Promise.all(machines.map((machine) => inventoryOf(machine, project, reads))),
-    );
+    const inventoried = only
+      ? Promise.resolve([])
+      : withGitRoots(place).then((project) => {
+          const reads = scanReads();
+          return Promise.all(machines.map((machine) => inventoryOf(machine, project, reads)));
+        });
+    const items = only?.items
+      ? itemsByHarness(
+          machines.map(({ harness }) => harness),
+          place,
+        )
+      : Promise.resolve([]);
     // Awaited below; this only keeps a rejection before then from going unhandled.
+    items.catch(() => {});
     inventoried.catch(() => {});
     // The drivers' records are read on the store reader's thread, while the plans list the files;
     // a plan waits for them only when it sorts its files.
@@ -439,10 +478,10 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
     const concurrency = options.concurrency ?? 16;
-    const queries: QueryMode = options.queries ?? (options.onTallies ? "all" : "none");
+    const queries: QueryMode = options.queries ?? (options.onTallies || only ? "all" : "none");
     const activityFloor = Math.floor(now.getTime() / 1000) - ACTIVITY_SECONDS - 86_400;
     const plans = await planAll(
-      machines,
+      only && !only.transcripts ? [] : machines,
       place,
       since,
       {
@@ -465,18 +504,22 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     });
     const storesRead = reading.then(async () => {
       await state.pool?.close();
+      const extra = options.stores ?? [];
+      if (only && !only.titles && !extra.length) return stored;
+      const owned = only && !only.titles ? [] : machines;
+      const titlesOnly = only?.titles;
       const native = new Map([...plans].map(([harness, plan]) => [harness, plan.ids]));
       const withSessions = new Map(
         [...plans].map(([harness, plan]) => [harness, plan.idsWithSessions]),
       );
-      const extra = options.stores ?? [];
       const read = await driven;
       const inWorker = worker
         ? () => {
             reader ??= openStoreReader(worker);
             return reader.stores({
               cache,
-              machines: machines.map(({ harness }) => harness.id),
+              machines: owned.map(({ harness }) => harness.id),
+              titlesOnly,
               extra: extra.map(({ harness, id, name }) => ({ harness, id: id ?? name })),
               place,
               usage,
@@ -487,7 +530,10 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
           }
         : undefined;
       if (reader && inWorker) return inWorker();
-      return readStores(machines, extra, place, usage, native, withSessions, read, cache, inWorker);
+      return readStores(owned, extra, place, usage, native, withSessions, read, cache, {
+        onMiss: inWorker,
+        titlesOnly,
+      });
     });
     // Awaited below; this only keeps a rejection before then from going unhandled.
     storesRead.catch(() => {});
@@ -496,6 +542,20 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     const saved = reading.then(() => Promise.all([...plans.values()].map((plan) => plan.save())));
     // Awaited below; this only keeps a rejection before then from going unhandled.
     saved.catch(() => {});
+    if (only) {
+      const [lists, data] = await Promise.all([items, storesRead, saved]);
+      return {
+        parts: machines.map(({ harness }, index) => {
+          const plan = plans.get(harness.id);
+          return {
+            harness: harness.id,
+            items: lists[index] ?? [],
+            tally: plan ? planTally(plan) : EMPTY,
+          };
+        }),
+        stores: queried(data),
+      };
+    }
     const inventories = await inventoried;
     for (const { projects } of inventories) hints.push(...(projects ?? []));
     // What removing each Item reaches, across every harness's Items, since one harness's folder
@@ -525,11 +585,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     await Promise.all([reader?.close(), state.pool?.close()]);
   }
 
-  options.onTallies?.(parts, {
-    pulls: stored.pulls ?? [],
-    titles: stored.usage?.titles ?? [],
-    threadLinks: stored.threadLinks ?? [],
-  });
+  options.onTallies?.(parts, queried(stored));
   const built = buildScan({
     tool: options.tool,
     machine: options.machine ?? hostname(),
@@ -555,7 +611,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   return resolved.usage
     ? recentActivity(resolved, now)
     : { ...resolved, usage: { sessions: [], tokens: [] } };
-};
+}
 
 /**
  * `scan` with the activity runs that end in the `ACTIVITY_SECONDS` before `now`, the types and
