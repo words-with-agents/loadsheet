@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { claudeCode } from "@loadsheet/harnesses";
+import { claudeCode, codex } from "@loadsheet/harnesses";
 import { dirFiles, githubFiles } from "@loadsheet/kit/node";
 import { MAX_FILE_BYTES, parseReport } from "@loadsheet/schema";
 import { resolveSource } from "skills";
@@ -167,6 +167,12 @@ describe("resolvePack", () => {
     ]);
   });
 
+  it.each(["node_modules", ".git"])("excludes explicit subfolders under %s", async (segment) => {
+    const folder = `nested/${segment}/pkg`;
+    const { get } = serve(archiveOf({ [`${folder}/SKILL.md`]: skill("pkg") }));
+    expect(await codeOf(resolvePack(`acme/pack/${folder}`, { fetch: get }))).toBe("not-found");
+  });
+
   it("distinguishes an empty archive from a folder with only unrelated files", async () => {
     const { get } = serve(archiveOf({}));
     expect(await codeOf(resolvePack("acme/pack", { fetch: get }))).toBe("no-skills");
@@ -327,6 +333,80 @@ describe("resolvePack", () => {
     expect(await codeOf(resolvePack("acme/pack", { fetch: get, signal: controller.signal }))).toBe(
       "timeout",
     );
+  });
+
+  it("says timeout when the signal aborts mid-stream", async () => {
+    const controller = new AbortController();
+    const get = (async () => {
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (!sent) {
+            sent = true;
+            c.enqueue(archive.subarray(0, 16));
+            return;
+          }
+          return new Promise(() => {});
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as typeof fetch;
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), 20);
+    expect(await codeOf(resolvePack("acme/pack", { fetch: get, signal: controller.signal }))).toBe(
+      "timeout",
+    );
+  });
+
+  it("weighs a codex pack with plugin manifest and openai.yaml policy under streaming filter", async () => {
+    const body = archiveOf({
+      "skills/hidden-skill/SKILL.md": `${skill("hidden-skill")}[Ref](../../docs/ref.md)\n[Gone](../../docs/gone.md)\n`,
+      "skills/hidden-skill/agents/openai.yaml": "policy:\n  allow_implicit_invocation: false\n",
+      "docs/ref.md": "exists",
+      "assets/huge.bin": Buffer.alloc(16 * 1024, 0xaa),
+    });
+    const report = await resolvePack("acme/pack", {
+      fetch: serve(body).get,
+      harness: codex,
+      now,
+    });
+    const line = report.sheet[0]!.lines[0]!;
+    expect(line.ref.name).toBe("hidden-skill");
+    // allow_implicit_invocation: false sets listed chars to 0, so listed tokens are 0.
+    expect(line.tokens.value).toBe(0);
+    expect(
+      report.findings.find((finding) => finding.rule === "missing-reference")?.evidence,
+    ).toMatchObject({ missing: 1 });
+
+    const rootPlugin = archiveOf({
+      ".codex-plugin/plugin.json": JSON.stringify({ name: "myplug" }),
+      "SKILL.md": skill("root-codex"),
+    });
+    const rootReport = await resolvePack("acme/pack", {
+      fetch: serve(rootPlugin).get,
+      harness: codex,
+      now,
+    });
+    expect(skillNames(rootReport)).toEqual(["myplug:root-codex"]);
+  });
+
+  it("produces identical reports when the tarball arrives in 13-byte chunks", async () => {
+    const expected = await resolvePack("acme/pack", { fetch: serve(archive).get, now });
+    const chunked = (async () => {
+      let off = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (off >= archive.byteLength) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(archive.subarray(off, Math.min(off + 13, archive.byteLength)));
+          off += 13;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as typeof fetch;
+    const actual = await resolvePack("acme/pack", { fetch: chunked, now });
+    expect(actual).toEqual(expected);
   });
 });
 
