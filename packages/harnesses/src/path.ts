@@ -42,14 +42,24 @@ const projectKey = (cwd: string, home: string | undefined): string => {
   return isProjectKey(key) ? key : "unknown";
 };
 
-/** The last folder named: a session's records and a thread's turns repeat theirs line after line. */
-let last: { cwd: string; home: string | undefined; key: string } | undefined;
+// A store interleaves turns from many worktrees. Never reuse a redaction under a different home.
+const projects = new Map<string, string>();
+let projectHome: string | undefined;
 
 /** A usage project key, redacted before it can reach a tally or a cache. */
 export const projectOfCwd = (cwd: unknown, place?: { home: string }): string => {
   if (typeof cwd !== "string") return "unknown";
   const home = place?.home;
-  if (last?.cwd !== cwd || last.home !== home) last = { cwd, home, key: projectKey(cwd, home) };
-  return last.key;
+  if (home !== projectHome) {
+    projects.clear();
+    projectHome = home;
+  }
+  let key = projects.get(cwd);
+  if (key === undefined) {
+    key = projectKey(cwd, home);
+    if (projects.size >= 4096) projects.clear();
+    projects.set(cwd, key);
+  }
+  return key;
 };
 import { isProjectKey } from "@loadsheet/schema";
