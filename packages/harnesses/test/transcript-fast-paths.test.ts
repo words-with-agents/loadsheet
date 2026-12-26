@@ -217,6 +217,126 @@ it("validates the whole Codex patch and context before counting a call or changi
   expect(result.quick).toBeGreaterThanOrEqual(2);
 });
 
+it("uses byte-level quick parsing for Codex turn_context, apply_patch and safe tool calls", () => {
+  const row = (type: string, payload: unknown, ts: unknown = timestamp) =>
+    JSON.stringify({ timestamp: ts, type, payload });
+  const pad = "é" + "a".repeat(5500);
+  const skillPath = "/home/u/.agents/skills/review/SKILL.md";
+  const listedWorld = row("world_state", {
+    state: {
+      host_skills: { body: `- review: Reviews PRs. (file: ${skillPath})` },
+      tools: { mcp__srv: "Server" },
+    },
+  });
+  const tcDup = row("turn_context", { model: "gpt-6", instructions: pad }).replace(
+    '"gpt-6"',
+    '"gpt-6","model":"o4-mini"',
+  );
+  const execCmd = row("response_item", {
+    type: "function_call",
+    name: "exec_command",
+    arguments: JSON.stringify({ cmd: `echo ${pad}` }),
+    call_id: "c1",
+  });
+  const spawnCall = row("response_item", {
+    type: "function_call",
+    name: "spawn_agent",
+    arguments: JSON.stringify({ prompt: pad }),
+    call_id: "c2",
+  });
+  const namespacedCall = row("response_item", {
+    type: "function_call",
+    name: "sleep",
+    namespace: "clock",
+    arguments: JSON.stringify({ seconds: 1, note: pad }),
+    call_id: "c3",
+  });
+  const patchWithSkill = row("response_item", {
+    type: "custom_tool_call",
+    name: "apply_patch",
+    input: `*** ${skillPath} \\u0041 ${pad}`,
+    call_id: "c4",
+  });
+  const skillRead = row("response_item", {
+    type: "function_call",
+    name: "exec_command",
+    arguments: JSON.stringify({ cmd: `cat ${skillPath} # ${pad}` }),
+    call_id: "c5",
+  });
+  const escapedSkill = row("response_item", {
+    type: "function_call",
+    name: "exec_command",
+    arguments: `{"cmd":"cat /home/u/.agents/skills/review/\\u0053KILL.md # ${pad}"}`,
+    call_id: "c6",
+  });
+  const codeExec = row("response_item", {
+    type: "custom_tool_call",
+    name: "exec",
+    input: `await tools.mcp__srv__go(); // ${pad}`,
+    call_id: "c7",
+  });
+  const mcpCall = row("response_item", {
+    type: "function_call",
+    name: "mcp__srv__go",
+    arguments: JSON.stringify({ body: pad }),
+    call_id: "c8",
+  });
+  const numericTs = row(
+    "response_item",
+    { type: "function_call", name: "exec_command", arguments: JSON.stringify({ cmd: pad }) },
+    Date.parse(timestamp) / 1000,
+  );
+
+  // Without listed skills, even SKILL.md / \u function_call takes quick path.
+  const unlisted = compare(codexTranscripts, [
+    row("session_meta", { timestamp, id: "s0", source: "cli" }),
+    row("event_msg", { type: "task_started", started_at: Date.parse(timestamp) / 1000 }),
+    skillRead,
+    escapedSkill,
+  ]);
+  expect(unlisted.quick).toBe(2);
+
+  // With listed skills & MCP server: safe calls hit quick; SKILL.md, \u, exec, mcp__, numeric ts, malformed bail cleanly.
+  const listed = compare(codexTranscripts, [
+    row("session_meta", { timestamp, id: "s1", source: "cli" }),
+    listedWorld,
+    row("event_msg", { type: "task_started", started_at: Date.parse(timestamp) / 1000 }),
+    tcDup,
+    execCmd,
+    spawnCall,
+    namespacedCall,
+    patchWithSkill,
+    skillRead,
+    escapedSkill,
+    codeExec,
+    mcpCall,
+    numericTs,
+    ...variants(execCmd),
+    execCmd.replace('"c1"', '"c1","n":01'),
+    execCmd.replace('"payload":{', '"payload":{"type":"function_call"},"payload":{'),
+  ]);
+  // tcDup + execCmd + spawnCall + namespacedCall + patchWithSkill + valid variant of execCmd = 6
+  expect(listed.quick).toBe(6);
+
+  // Verify quick bails with zero state mutation on malformed lines and copying state.
+  const baseState = codexTranscripts.initial();
+  codexTranscripts.parse(row("session_meta", { timestamp, id: "s2", source: "cli" }), baseState);
+  for (const bad of [
+    execCmd.replace('"c1"', '"c1","n":01'),
+    execCmd.replace(pad, `${pad}\t`),
+    execCmd.replace(pad, `${pad}\\q`),
+    execCmd.slice(0, -5),
+    `${execCmd}trailing`,
+  ]) {
+    const copy = structuredClone(baseState);
+    expect(codexTranscripts.quick!(bytesOf(bad), copy)).toBeUndefined();
+    expect(copy).toStrictEqual(baseState);
+  }
+  const copyingState = structuredClone(baseState);
+  copyingState.copying = true;
+  expect(codexTranscripts.quick!(bytesOf(execCmd), copyingState)).toBeUndefined();
+});
+
 it("finds closing quotes after even runs of escapes and skips escaped quotes", () => {
   for (const text of [
     "",

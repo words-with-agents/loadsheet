@@ -490,16 +490,13 @@ describe("readTranscript", () => {
     expect(result?.records.map((entry) => entry.n)).toEqual([2]);
   });
 
-  it("does not share state with format.initial() or a saved position", async () => {
+  it("does not share state with a saved position", async () => {
     const path = NodePath.join(dir, "t.jsonl");
-    const initial = { count: 0 };
-    const format = { ...counting, initial: () => initial };
     await NodeFSP.writeFile(path, line(1));
-    const first = await readTranscript(path, format);
-    expect(initial).toEqual({ count: 0 });
+    const first = await readTranscript(path, counting);
     const saved = first!.position.state;
     await NodeFSP.appendFile(path, line(2));
-    await readTranscript(path, format, first!.position);
+    await readTranscript(path, counting, first!.position);
     expect(saved).toEqual({ count: 1 });
   });
 
@@ -853,5 +850,40 @@ describe("lineGate", () => {
     ]);
     expect(longGate(withLong)).toBe(true);
     expect(longGate(Buffer.alloc(700, 0x61))).toBe(false);
+  });
+});
+
+describe("cold initial state", () => {
+  it("uses format.initial() directly on cold reads while cloning resumed state", async () => {
+    const path = NodePath.join(dir, "cold.jsonl");
+    await NodeFSP.writeFile(path, JSON.stringify({ k: "rec", n: 1, text: "a" }) + "\n");
+    const created: { count: number }[] = [];
+    const seen: { count: number }[] = [];
+    const tracked: LineFormat<{ count: number }, Entry> = {
+      ...counting,
+      initial() {
+        const state = { count: 0 };
+        created.push(state);
+        return state;
+      },
+      parse(line, state) {
+        seen.push(state);
+        return counting.parse(line, state);
+      },
+    };
+
+    const cold = await readTranscript(path, tracked);
+    expect(cold).not.toBeNull();
+    expect(created).toHaveLength(1);
+    expect(seen[0]).toBe(created[0]);
+
+    await NodeFSP.appendFile(path, JSON.stringify({ k: "rec", n: 2, text: "b" }) + "\n");
+    const savedState = cold!.position.state as { count: number };
+    const resumed = await readTranscript(path, tracked, cold!.position);
+    expect(resumed).not.toBeNull();
+    expect(resumed!.resumed).toBe(true);
+    expect(savedState.count).toBe(1);
+    expect((resumed!.position.state as { count: number }).count).toBe(2);
+    expect(seen[1]).not.toBe(savedState);
   });
 });
