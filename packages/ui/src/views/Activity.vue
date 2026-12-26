@@ -31,8 +31,10 @@ import {
   groupsOf,
   hm,
   rowAtY,
+  rowIndexAtY,
   rowsOf,
   type Chat,
+  type Row,
   type Sub,
 } from "../lib/activity";
 import { fmt, harnessName, plural } from "../lib/report";
@@ -85,6 +87,42 @@ const shown = computed(() =>
 const conc = computed(() => concurrency(shown.value, act.value.since, act.value.now));
 const groups = computed(() => groupsOf(shown.value));
 const rows = computed(() => rowsOf(groups.value, view.closed, view.open));
+const OVERSCAN = 240;
+const scrollTop = ref(0);
+const viewHeight = ref(900);
+const focusY = ref<number>();
+// Keep the focused button and both Tab destinations mounted, even across a long list of subagents.
+const tabStops = computed(() => {
+  if (focusY.value === undefined) return [];
+  const { list } = rows.value;
+  const index = rowIndexAtY(list, focusY.value);
+  let prev = index - 1;
+  let next = index + 1;
+  while (list[prev]?.kind === "s") prev--;
+  while (list[next]?.kind === "s") next++;
+  return [prev, index, next];
+});
+const visible = computed(() => {
+  const { list, height } = rows.value;
+  const y = Math.max(0, Math.min(scrollTop.value, height - viewHeight.value));
+  const first = rowIndexAtY(list, y - OVERSCAN);
+  const end = y + viewHeight.value + OVERSCAN;
+  let last = first;
+  while (last < list.length && list[last]!.y < end) last++;
+  const shown = list.slice(first, last);
+  for (const i of tabStops.value) {
+    if (list[i] && (i < first || i >= last)) shown.push(list[i]);
+  }
+  if (shown.length > last - first) shown.sort((a, b) => a.y - b.y);
+  const top = shown[0]?.y ?? 0;
+  let bottom = top;
+  const items = shown.map((r) => {
+    const gap = r.y - bottom;
+    bottom = r.y + r.h;
+    return { r, gap };
+  });
+  return { items, style: { paddingTop: `${top}px`, paddingBottom: `${height - bottom}px` } };
+});
 const ago = (c: Chat) => (c.live ? "running" : dur(act.value.now - c.end));
 
 // ─── canvas
@@ -123,6 +161,8 @@ function size() {
   box.w = c.clientWidth;
   const topH = top.value.offsetHeight;
   box.th = Math.max(80, scroller.value.clientHeight - topH);
+  viewHeight.value = box.th;
+  scrollTop.value = scroller.value.scrollTop;
   c.style.minHeight = `${box.th}px`;
   tl.value.style.top = `${topH}px`;
   tl.value.style.height = `${box.th}px`;
@@ -299,6 +339,18 @@ function hoverAt(e: PointerEvent) {
 }
 
 // ─── the list
+function scroll() {
+  scrollTop.value = scroller.value!.scrollTop;
+  drawTimeline();
+  hideTip();
+}
+function focusRow(row: Row) {
+  focusY.value = row.y;
+  const el = scroller.value!;
+  if (row.y < el.scrollTop) el.scrollTop = row.y;
+  else if (row.y + row.h > el.scrollTop + viewHeight.value)
+    el.scrollTop = row.y + row.h - viewHeight.value;
+}
 function toggleGroup(project: string) {
   if (view.closed.has(project)) view.closed.delete(project);
   else view.closed.add(project);
@@ -415,7 +467,7 @@ watch([t1, span, hover, rows, act], drawTimeline);
       <button type="button" data-slot="button" data-size="sm" @click="toNow">Now</button>
     </div>
     <div class="act-card">
-      <div ref="scroller" class="act-scroll" @scroll.passive="(drawTimeline(), hideTip())">
+      <div ref="scroller" class="act-scroll" @scroll.passive="scroll">
         <div ref="top" class="act-top">
           <div class="act-peak">
             <div>
@@ -441,9 +493,14 @@ watch([t1, span, hover, rows, act], drawTimeline);
           />
         </div>
         <div class="act-body">
-          <div class="act-list" @pointerleave="setHover(undefined)">
+          <div
+            class="act-list"
+            :style="visible.style"
+            @focusout="focusY = undefined"
+            @pointerleave="setHover(undefined)"
+          >
             <template
-              v-for="r in rows.list"
+              v-for="{ r, gap } in visible.items"
               :key="
                 r.kind === 'g'
                   ? `g:${r.project}`
@@ -452,11 +509,15 @@ watch([t1, span, hover, rows, act], drawTimeline);
                     : `${r.c.key}:${r.s.id}`
               "
             >
+              <div v-if="gap" :style="{ height: `${gap}px` }" aria-hidden="true" />
               <div
                 v-if="r.kind === 'g'"
                 class="act-g"
+                :class="{ 'act-g-first': r.y === 0 }"
+                @pointerenter="setHover(undefined)"
                 role="button"
                 tabindex="0"
+                @focus="focusRow(r)"
                 :aria-expanded="!view.closed.has(r.project)"
                 @click="toggleGroup(r.project)"
                 @keydown="onKey($event, () => toggleGroup(r.project))"
@@ -486,6 +547,7 @@ watch([t1, span, hover, rows, act], drawTimeline);
                 :class="{ 'act-hl': hover?.c === r.c && !hover.s }"
                 role="button"
                 tabindex="0"
+                @focus="focusRow(r)"
                 :aria-expanded="r.c.subs.length ? view.open.has(r.c.key) : undefined"
                 @click="pick(r.c)"
                 @keydown="onKey($event, () => pick(r.c))"

@@ -6,8 +6,11 @@ import { describe, expect, it } from "vite-plus/test";
 import SkillCoverage from "../src/components/SkillCoverage.vue";
 import SkillSunburst from "../src/components/SkillSunburst.vue";
 import ContextTable from "../src/components/ContextTable.vue";
+import { agentPrompt, fixesOn } from "../src/lib/report";
+import { copied, tip } from "../src/lib/ui";
 import { VIEW, contextOf, freshView } from "../src/lib/context";
 import {
+  Fixes,
   MySkills,
   ReportShell,
   Usage as UsageView,
@@ -113,6 +116,83 @@ async function toggles(more: HTMLButtonElement | undefined, rows: () => number, 
   expect(rows()).toBe(folded);
   expect(more!.textContent!.trim()).toMatch(/^Show \d+ more/);
 }
+
+it("adds forty skills at a time and shows the right tooltip on a nested cell", async () => {
+  const root = mount(SkillCoverage, {
+    usage: { sessions: [session("o/a")], tokens: [], skills: names(55).map((s) => call("o/a", s)) },
+    sheets: [],
+    harness: null,
+    readings: [],
+    partial: false,
+    span: "today",
+  });
+  const button = foldButton(root)!;
+  const cells = () => root.querySelectorAll(".cv-x");
+  expect(cells()).toHaveLength(12);
+  expect(button.textContent!.trim()).toBe("Show 40 more of 43");
+  button.click();
+  await nextTick();
+  expect(cells()).toHaveLength(52);
+  cells()[51]!
+    .querySelector("i")!
+    .dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  expect(tip.html).toContain("o/a");
+  expect(tip.html).toContain("1 call");
+  root.querySelector(".cv-nm")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  expect(tip.on).toBe(false);
+  button.click();
+  await nextTick();
+  expect(cells()).toHaveLength(55);
+  expect(button.textContent!.trim()).toBe("Show less");
+  button.click();
+  await nextTick();
+  expect(cells()).toHaveLength(12);
+  root.remove();
+});
+
+it("pages fix groups independently and copies the full prompt before expanding", async () => {
+  const source = fixesOn(exampleReport, "claude-code").filter((f) => f.fixes.length);
+  const findings = ["cut", "fix"].flatMap((level) => {
+    const finding = source.find((f) => f.level === level)!;
+    return Array.from({ length: 123 }, (_, i) => ({
+      ...finding,
+      id: `${level}-${i}`,
+      item: `skill:s${i}`,
+    }));
+  });
+  const report = { ...exampleReport, findings };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", name: "report", component: Fixes }],
+  });
+  await router.push("/?h=claude-code");
+  const root = document.createElement("div");
+  const app = createApp(Fixes)
+    .use(router)
+    .use(createLoadsheet({ report, shareBase: () => "https://loadsheet.dev/" }));
+  app.mount(root);
+  try {
+    const counts = () =>
+      [...root.querySelectorAll(".fxg")].map((g) => g.querySelectorAll("li").length);
+    expect(counts()).toEqual([40, 40]);
+    root.querySelector<HTMLButtonElement>(".ph button")!.click();
+    expect(copied.key).toBe(agentPrompt(fixesOn(report, "claude-code"), report));
+    const button = foldButton(root)!;
+    expect(button.textContent!.trim()).toBe("Show 80 more of 83");
+    button.click();
+    await nextTick();
+    expect(counts()).toEqual([120, 40]);
+    button.click();
+    await nextTick();
+    expect(counts()).toEqual([123, 40]);
+    await router.replace("/?h=codex");
+    await router.replace("/?h=claude-code");
+    await nextTick();
+    expect(counts()).toEqual([40, 40]);
+  } finally {
+    app.unmount();
+  }
+});
 
 describe("a list opened past its top five keeps its fold row as Show less", () => {
   it("in the move list", async () => {

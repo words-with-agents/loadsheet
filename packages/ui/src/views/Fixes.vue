@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import Cmd from "../components/Cmd.vue";
 import StateBox from "../components/StateBox.vue";
 import { useHarness } from "../lib/harness";
@@ -20,12 +20,25 @@ import { copy } from "../lib/ui";
 const h = useHarness();
 const { report } = useLoadsheet();
 const exactFixes = computed(() => h.fixes.value.filter((finding) => finding.fixes.length));
+const INITIAL = 40;
+const STEP = 80;
+const limits = ref<Record<string, number>>({});
+watch(h.fixes, () => {
+  limits.value = {};
+});
 const groups = computed(() =>
   [
     { name: "Cut", fixes: exactFixes.value.filter((finding) => finding.level === "cut") },
     { name: "Fix", fixes: exactFixes.value.filter((finding) => finding.level === "fix") },
     { name: "Manual review", fixes: h.fixes.value.filter((finding) => !finding.fixes.length) },
   ].filter((g) => g.fixes.length),
+);
+const pages = computed(() =>
+  groups.value.map(({ name, fixes }) => {
+    const limit = limits.value[name] ?? INITIAL;
+    const shown = fixes.slice(0, limit);
+    return { name, shown, remaining: fixes.length - shown.length, folds: fixes.length > INITIAL };
+  }),
 );
 const KIND: Record<string, string> = {
   skill: "Skill",
@@ -79,10 +92,10 @@ const notes = computed(() => coverage(report.value));
           Copy prompt for your agent
         </button>
       </div>
-      <section v-for="g in groups" :key="g.name" class="fxg">
+      <section v-for="g in pages" :key="g.name" class="fxg">
         <h2>{{ g.name }}</h2>
         <ul>
-          <li v-for="f in g.fixes" :key="f.id" class="fx">
+          <li v-for="f in g.shown" :key="f.id" class="fx">
             <i class="sq" :class="sq(f)" />
             <div class="fx-m">
               <div>
@@ -96,6 +109,20 @@ const notes = computed(() => coverage(report.value));
             <b class="save num">{{ saved(f) ? `−${fmt(saved(f))}` : "" }}</b>
           </li>
         </ul>
+        <button
+          v-if="g.folds"
+          type="button"
+          class="more-b"
+          :aria-expanded="g.shown.length > INITIAL"
+          @click="limits[g.name] = g.remaining ? g.shown.length + STEP : INITIAL"
+        >
+          <template v-if="g.remaining"
+            >Show {{ Math.min(STEP, g.remaining) }} more<template v-if="g.remaining > STEP">
+              of {{ g.remaining }}</template
+            ></template
+          >
+          <template v-else>Show less</template>
+        </button>
       </section>
     </template>
     <StateBox v-else title="Nothing to fix">
