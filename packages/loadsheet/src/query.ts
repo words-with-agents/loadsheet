@@ -123,37 +123,73 @@ const parse = (argv: string[]) => {
 type Values = ReturnType<typeof parse>["values"];
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** Use the recorded repository in queries, and sum cells that only differed by checkout. */
-const queryTally = (
+/** The scan already folded each tally. Only a change of project can make two rows coincide. */
+export const queryTally = (
   tally: Tally,
   splitRecordedProject: typeof import("@loadsheet/kit").splitRecordedProject,
   sumTallies: typeof import("@loadsheet/kit").sumTallies,
+  only: ReadonlySet<keyof QueryTables>,
 ): Tally => {
   const repositories = new Map<string, string>();
-  const recordedNames = <Cell extends { project: string }>(cells: Cell[]) =>
-    cells.map((cell) => {
+  const recordedNames = <Cell extends { project: string }>(
+    table: keyof QueryTables,
+    cells: Cell[] | undefined,
+  ) => {
+    if (!cells || !only.has(table)) return;
+    let renamed: Cell[] | undefined;
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i]!;
       const repo = repositories.get(cell.project) ?? splitRecordedProject(cell.project)?.repo;
-      if (repo === undefined) return cell;
+      if (repo === undefined) continue;
       repositories.set(cell.project, repo);
-      return { ...cell, project: repo };
-    });
-  const { usage, spend, threadTokens, firsts, wakes } = tally;
-  const named = {
+      renamed ??= cells.slice();
+      renamed[i] = { ...cell, project: repo };
+    }
+    return renamed;
+  };
+  const { usage } = tally;
+  const sessions = recordedNames("conversations", usage?.sessions);
+  const tokens = recordedNames("tokens", usage?.tokens);
+  const skills = recordedNames("skillCalls", usage?.skills);
+  const spend = recordedNames("runs", tally.spend);
+  const threadTokens = recordedNames("threadTokens", tally.threadTokens);
+  const firsts = recordedNames("firstTurns", tally.firsts);
+  const wakes = recordedNames("wakes", tally.wakes);
+  if (!repositories.size) return tally;
+
+  // Spend and thread tokens are sorted by thread id before project. Only neighboring
+  // checkouts of the same thread can merge or change order. First turns key on id alone.
+  const multipleProjects = (rows: readonly { id: string; project: string }[]) =>
+    rows.some(
+      (row, i) => i > 0 && row.id === rows[i - 1]!.id && row.project !== rows[i - 1]!.project,
+    );
+  const merged = sumTallies([
+    {
+      sessions: [],
+      cells: [],
+      versions: [],
+      usage: { sessions: sessions ?? [], tokens: tokens ?? [], skills },
+      spend: spend && multipleProjects(tally.spend!) ? spend : undefined,
+      threadTokens:
+        threadTokens && multipleProjects(tally.threadTokens!) ? threadTokens : undefined,
+      wakes,
+    },
+  ]);
+  return {
     ...tally,
     ...(usage && {
       usage: {
         ...usage,
-        sessions: recordedNames(usage.sessions),
-        tokens: recordedNames(usage.tokens),
-        ...(usage.skills && { skills: recordedNames(usage.skills) }),
+        ...(sessions && { sessions: merged.usage!.sessions }),
+        ...(tokens && { tokens: merged.usage!.tokens }),
+        ...(skills && { skills: merged.usage!.skills }),
       },
     }),
-    ...(spend && { spend: recordedNames(spend) }),
-    ...(threadTokens && { threadTokens: recordedNames(threadTokens) }),
-    ...(firsts && { firsts: recordedNames(firsts) }),
-    ...(wakes && { wakes: recordedNames(wakes) }),
+    ...(spend && { spend: merged.spend ?? spend }),
+    ...(threadTokens && { threadTokens: merged.threadTokens ?? threadTokens }),
+    ...(firsts && { firsts }),
+    ...(wakes && { wakes: merged.wakes }),
   };
-  return repositories.size ? sumTallies([named]) : tally;
 };
 
 /**
@@ -237,8 +273,8 @@ async function scanTables(
   progress.stop();
   return queryTables(
     parts.map((part) =>
-      part.harness === "codex"
-        ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies) }
+      part.harness === "codex" && (!values.harness || values.harness.includes(part.harness))
+        ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies, only) }
         : part,
     ),
     { ...range, ...(values.harness ? { harnesses: values.harness } : {}) },
