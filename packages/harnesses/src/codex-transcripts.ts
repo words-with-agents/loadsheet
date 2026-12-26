@@ -8,10 +8,12 @@ import {
   toolCall,
   worldState,
 } from "./codex-transcripts/lines.ts";
-import { MODEL, isCall } from "./codex-transcripts/listing.ts";
+import { CODE_TOOL, MODEL, isCall } from "./codex-transcripts/listing.ts";
 import { HEAD_BYTES, readHead, skip } from "./codex-transcripts/skip.ts";
 import { compaction } from "./codex-transcripts/usage.ts";
 import { jsonRecord, recordOf } from "./json.ts";
+import { members, optionalAscii, skipSpace, unproven, valueEnd } from "./json-bytes.ts";
+import { OPEN, QUOTE, isToken } from "./transcript-usage.ts";
 export {
   CODEX_INSTRUCTIONS,
   SPAWN_AGENT,
@@ -143,35 +145,100 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
   }),
   skip,
   quick(line, state) {
+    const { bytes } = line;
+    const head = readHead(bytes.subarray(0, HEAD_BYTES));
     // A compaction's line holds the whole history it replaced, megabytes of it: avoid decoding it.
-    const { type } = readHead(line.bytes.subarray(0, HEAD_BYTES));
-    if (type === "compacted") return compaction(state);
-    if (line.length < 4096 || state.day === undefined || state.via === undefined) return undefined;
-    const patch =
-      type === "response_item" &&
+    if (head.type === "compacted") return compaction(state);
+    if (line.length < 2048 || state.day === undefined || state.via === undefined) return undefined;
+    const isTurnCtx = head.type === "turn_context";
+    const isCallItem =
+      head.type === "response_item" &&
       !state.copying &&
-      line.slice(0, HEAD_BYTES).includes('"apply_patch"');
-    if (!patch && type !== "turn_context") return undefined;
-    // JSON punctuation and the model alphabet are ASCII. Parse the bytes as latin1
-    // only where non-ASCII text is discarded, including the body of a patch.
-    const value = jsonRecord(line.slice(0));
-    const payload = recordOf(value?.payload);
-    if (!value || !payload) return [];
-    if (value.type === "turn_context") return turnContext(state, payload.model);
+      (head.payloadType === "function_call" || head.payloadType === "custom_tool_call");
+    if (!isTurnCtx && !isCallItem) return undefined;
     if (
-      value.type !== "response_item" ||
-      payload.type !== "custom_tool_call" ||
-      payload.name !== "apply_patch" ||
-      payload.namespace != null ||
-      typeof value.timestamp !== "string" ||
-      /[^\x20-\x7e]/u.test(value.timestamp)
-    )
+      isCallItem &&
+      state.listed.length > 0 &&
+      !line.slice(0, HEAD_BYTES).includes('"apply_patch"') &&
+      (line.includes("SKILL.md") || line.includes("\\u"))
+    ) {
       return undefined;
+    }
+
+    let lineType: string | undefined;
+    let timestamp: string | undefined;
+    let hasPayload: true | undefined;
+    let model: string | undefined;
+    let payloadType: string | undefined;
+    let payloadName: string | undefined;
+    let payloadNamespace: string | undefined;
+
+    try {
+      const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
+        if (isToken(bytes, key, keyEnd, "payload")) {
+          if (hasPayload) unproven();
+          hasPayload = true;
+          if (bytes[value] !== OPEN) return -1;
+          return members(bytes, value, (inner, innerEnd, innerValue) => {
+            const innerEndPos = valueEnd(bytes, innerValue);
+            if (isTurnCtx) {
+              if (isToken(bytes, inner, innerEnd, "model")) {
+                model = optionalAscii(line, innerValue, innerEndPos);
+              }
+            } else if (isToken(bytes, inner, innerEnd, "type")) {
+              payloadType = optionalAscii(line, innerValue, innerEndPos);
+            } else if (isToken(bytes, inner, innerEnd, "name")) {
+              payloadName = optionalAscii(line, innerValue, innerEndPos);
+            } else if (isToken(bytes, inner, innerEnd, "namespace")) {
+              payloadNamespace = optionalAscii(line, innerValue, innerEndPos);
+            }
+            return innerEndPos;
+          });
+        }
+        const valueEndPos = valueEnd(bytes, value);
+        if (isToken(bytes, key, keyEnd, "type")) {
+          lineType = optionalAscii(line, value, valueEndPos);
+          if (isTurnCtx ? lineType !== "turn_context" : lineType !== "response_item") return -1;
+        } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+          if (bytes[value] === QUOTE) timestamp = optionalAscii(line, value, valueEndPos);
+          else if (bytes[value] === 0x6e) timestamp = undefined;
+          else unproven();
+        }
+        return valueEndPos;
+      });
+      if (end === -1 || skipSpace(bytes, end) !== bytes.length || !hasPayload) return undefined;
+    } catch {
+      return undefined;
+    }
+
+    if (isTurnCtx) {
+      if (lineType !== "turn_context") return undefined;
+      return turnContext(state, model);
+    }
+    if (lineType !== "response_item") return undefined;
+    if (payloadType !== "function_call" && payloadType !== "custom_tool_call") return undefined;
+    if (payloadName === CODE_TOOL) return undefined;
+    if (
+      payloadName !== "apply_patch" &&
+      state.listed.length > 0 &&
+      (line.includes("SKILL.md") || line.includes("\\u"))
+    ) {
+      return undefined;
+    }
+    if (
+      (payloadNamespace !== undefined && payloadNamespace.startsWith("mcp__")) ||
+      (payloadName !== undefined && payloadName.includes("mcp__"))
+    ) {
+      return undefined;
+    }
+    const payload: Record<string, unknown> = { type: payloadType };
+    if (payloadName !== undefined) payload.name = payloadName;
+    if (payloadNamespace !== undefined) payload.namespace = payloadNamespace;
     return toolCall(
       { state, facts: [], day: state.day, via: state.via },
-      payload.type,
+      payloadType,
       payload,
-      value.timestamp,
+      timestamp,
     );
   },
   parse(line, state, place) {

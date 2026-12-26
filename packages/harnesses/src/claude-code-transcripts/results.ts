@@ -1,194 +1,42 @@
-// Reading a line of tools' results from its bytes. Such a line is most of what a transcript holds,
-// and while calls wait for their results `skip` cannot drop it, yet all `parse` does with it is
-// retire the calls it answers. The whole line is checked as JSON, so a line `parse` would find
-// broken is never read here.
-import type { Fact, LineBytes } from "@loadsheet/kit";
+// Reading Claude Code's `user` tool-result lines and large `assistant` lines straight from their
+// bytes. Every skipped JSON value is validated strictly against RFC 8259, so a line `parse` would
+// reject or handle specially falls back to `parse` without changing `state`.
+import {
+  lengthsPassed,
+  requestHours,
+  threadHash,
+  toolName,
+  type Fact,
+  type LineBytes,
+} from "@loadsheet/kit";
+import type { Thread } from "@loadsheet/schema";
+import { NAME, SKILL_NAME } from "../claude-code-names.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
-import { BACKSLASH, BRACKET, CLOSE, COLON, COMMA, OPEN, QUOTE } from "../transcript-usage.ts";
-import { answered } from "./agents.ts";
-import { bytesHash } from "./records.ts";
+import {
+  CLOSE_BRACKET,
+  asciiEnd,
+  isTrue,
+  members,
+  optionalAscii,
+  readNonNegInt,
+  skipSpace,
+  unproven,
+  valueEnd,
+} from "../json-bytes.ts";
+import { BRACKET, COMMA, OPEN, QUOTE } from "../transcript-usage.ts";
+import { answered, setPending, usageTokens } from "./agents.ts";
+import {
+  BUILT_IN_AGENTS,
+  BUILT_IN_TOOLS,
+  type Json,
+  SYNTHETIC_MODEL,
+  bytesHash,
+  count,
+  knownServer,
+  mcpToolLabel,
+  momentOf,
+} from "./records.ts";
 import { isEmpty, isToken } from "./skip.ts";
-
-const CLOSE_BRACKET = 0x5d;
-
-/** Thrown where the bytes prove nothing; made once, as an error's stack costs more than the walk. */
-const UNPROVEN = new Error("unproven");
-const unproven = (): never => {
-  throw UNPROVEN;
-};
-
-/**
- * Where the string at `at` closes when it holds no escape and only printable ASCII, so its bytes
- * are the UTF-16 code units `parse` would read; -1 when it does not.
- */
-const asciiEnd = (bytes: Uint8Array, at: number) => {
-  if (bytes[at] !== QUOTE) return -1;
-  for (let close = at + 1; close < bytes.length; close += 1) {
-    const code = bytes[close]!;
-    if (code === QUOTE) return close;
-    if (code === BACKSLASH || code < 0x20 || code > 0x7e) return -1;
-  }
-  return -1;
-};
-
-const SPACE = new Uint8Array(256);
-for (const char of " \t\n\r") SPACE[char.charCodeAt(0)] = 1;
-
-const skipSpace = (bytes: Uint8Array, at: number) => {
-  while (SPACE[bytes[at]!]) at += 1;
-  return at;
-};
-
-const digit = (byte: number | undefined) => byte !== undefined && byte >= 0x30 && byte <= 0x39;
-
-/** Where the number that starts at `at` ends. */
-const numberEnd = (bytes: Uint8Array, at: number): number => {
-  if (bytes[at] === 0x2d) at += 1;
-  if (!digit(bytes[at])) return unproven();
-  if (bytes[at++] !== 0x30) while (digit(bytes[at])) at += 1;
-  if (bytes[at] === 0x2e) {
-    if (!digit(bytes[++at])) return unproven();
-    while (digit(bytes[at])) at += 1;
-  }
-  if (bytes[at] === 0x65 || bytes[at] === 0x45) {
-    at += 1;
-    if (bytes[at] === 0x2b || bytes[at] === 0x2d) at += 1;
-    if (!digit(bytes[at])) return unproven();
-    while (digit(bytes[at])) at += 1;
-  }
-  return at;
-};
-
-/** Where the number, `true`, `false` or `null` that starts at `at` ends. */
-const scalarEnd = (bytes: Uint8Array, at: number): number => {
-  const code = bytes[at]!;
-  if (digit(code) || code === 0x2d) return numberEnd(bytes, at);
-  const literal =
-    code === 0x6e ? "null" : code === 0x74 ? "true" : code === 0x66 ? "false" : undefined;
-  if (!literal) return unproven();
-  for (let offset = 1; offset < literal.length; offset += 1) {
-    if (bytes[at + offset] !== literal.charCodeAt(offset)) return unproven();
-  }
-  return at + literal.length;
-};
-
-/** What a byte means inside a string: 1 a quote, 2 a backslash, 3 a control byte JSON forbids. */
-const IN_STRING = new Uint8Array(256);
-IN_STRING[QUOTE] = 1;
-IN_STRING[BACKSLASH] = 2;
-IN_STRING.fill(3, 0, 0x20);
-/** How long each escape JSON allows is, from its backslash; 0 for any other. */
-const ESCAPE = new Uint8Array(256);
-for (const letter of '"\\/bfnrt') ESCAPE[letter.charCodeAt(0)] = 2;
-ESCAPE[0x75] = 6;
-const HEX = new Uint8Array(256);
-for (const digit of "0123456789abcdefABCDEF") HEX[digit.charCodeAt(0)] = 1;
-
-/** The buffer's bytes four at a time, for the long runs between a string's escapes. */
-let words: Uint32Array = new Uint32Array(0);
-
-/**
- * Where the string that opens at `at` closes; throws at a raw control byte or an escape JSON
- * does not have. A word with no quote, backslash or control byte is passed whole.
- */
-const stringEnd = (bytes: Uint8Array, at: number): number => {
-  if (words.buffer !== bytes.buffer)
-    words = new Uint32Array(bytes.buffer, 0, bytes.buffer.byteLength >>> 2);
-  const base = bytes.byteOffset;
-  const last = (base + bytes.length) >>> 2;
-  let index = at + 1;
-  while (index < bytes.length) {
-    if (((base + index) & 3) === 0) {
-      let word = (base + index) >>> 2;
-      for (; word < last; word += 1) {
-        const bits = words[word]!;
-        const quote = bits ^ 0x22222222;
-        const backslash = bits ^ 0x5c5c5c5c;
-        // Each term has a byte's top bit set where that byte is below 0x20, a quote, a backslash.
-        if (
-          (((bits - 0x20202020) & ~bits) |
-            ((quote - 0x01010101) & ~quote) |
-            ((backslash - 0x01010101) & ~backslash)) &
-          0x80808080
-        )
-          break;
-      }
-      index = word * 4 - base;
-      if (index >= bytes.length) break;
-    }
-    const kind = IN_STRING[bytes[index]!]!;
-    if (kind === 0) index += 1;
-    else if (kind === 1) return index;
-    else if (kind === 3) unproven();
-    else {
-      const length = ESCAPE[bytes[index + 1] ?? 0]!;
-      if (length === 0) unproven();
-      if (length === 6) {
-        for (let digit = index + 2; digit < index + 6; digit += 1)
-          if (!HEX[bytes[digit]!]) unproven();
-      }
-      index += length;
-    }
-  }
-  return unproven();
-};
-
-/** The deepest nesting followed; JSON.parse goes deeper, so a deeper line is left to it. */
-const MAX_DEPTH = 256;
-
-/** Where the value that starts at `at` ends; throws where it is not JSON. */
-const valueEnd = (bytes: Uint8Array, at: number, depth = 0): number => {
-  const open = bytes[at];
-  if (open === QUOTE) return stringEnd(bytes, at) + 1;
-  if (open !== OPEN && open !== BRACKET) return scalarEnd(bytes, at);
-  if (depth === MAX_DEPTH) unproven();
-  const close = open === OPEN ? CLOSE : CLOSE_BRACKET;
-  at = skipSpace(bytes, at + 1);
-  if (bytes[at] === close) return at + 1;
-  for (;;) {
-    if (open === OPEN) {
-      if (bytes[at] !== QUOTE) unproven();
-      at = skipSpace(bytes, stringEnd(bytes, at) + 1);
-      if (bytes[at] !== COLON) unproven();
-      at = skipSpace(bytes, at + 1);
-    }
-    at = skipSpace(bytes, valueEnd(bytes, at, depth + 1));
-    if (bytes[at] === close) return at + 1;
-    if (bytes[at] !== COMMA) unproven();
-    at = skipSpace(bytes, at + 1);
-  }
-};
-
-/**
- * Walks the object at `at`, calling `member` with each key's quotes and where its value starts;
- * `member` returns where the value ends, or -1 to stop there. A key with an escape may spell any
- * name, so it is not read. Returns where the object ends, or -1.
- */
-const members = (
-  bytes: Uint8Array,
-  at: number,
-  member: (key: number, keyEnd: number, value: number) => number,
-): number => {
-  if (bytes[at] !== OPEN) unproven();
-  at = skipSpace(bytes, at + 1);
-  if (bytes[at] === CLOSE) return at + 1;
-  for (;;) {
-    const key = at;
-    const keyEnd = asciiEnd(bytes, key);
-    if (keyEnd === -1) unproven();
-    at = skipSpace(bytes, keyEnd + 1);
-    if (bytes[at] !== COLON) unproven();
-    const end = member(key, keyEnd, skipSpace(bytes, at + 1));
-    if (end === -1) return -1;
-    at = skipSpace(bytes, end);
-    if (bytes[at] === CLOSE) return at + 1;
-    if (bytes[at] !== COMMA) unproven();
-    at = skipSpace(bytes, at + 1);
-  }
-};
-
-/** Whether the value `valueEnd` read at `at` is `true`: no other value starts with `t`. */
-const isTrue = (bytes: Uint8Array, at: number) => bytes[at] === 0x74;
 
 /** One result: where its call's id sits, quotes left out, and whether it says the call failed. */
 type Result = [start: number, end: number, error: boolean];
@@ -235,7 +83,7 @@ const readContent = (bytes: Uint8Array, at: number, results: Result[]) => {
  * such as a prompt, a stop, an Agent call's result, the session's first line or a pending
  * listing, and for any line it cannot read for sure.
  */
-export const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
+const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
   if (
     state.day === undefined ||
     state.command !== undefined ||
@@ -293,3 +141,379 @@ export const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined
     answered(state, bytesHash(bytes, start, end), error, facts);
   return facts;
 };
+
+/** Minimum byte length for the `assistant` byte-scanner; short lines stay on `JSON.parse`. */
+const ASSISTANT_MIN_BYTES = 2048;
+
+interface ToolUseSpan {
+  nameStart: number;
+  nameEnd: number;
+  idStart: number;
+  idEnd: number;
+  inputStart: number;
+  name: string;
+  skill?: string;
+  subagentType?: string;
+}
+
+const readUsageBytes = (line: LineBytes, at: number): { usage: Json; end: number } => {
+  const { bytes } = line;
+  const usage: Json = {};
+  const end = members(bytes, at, (key, keyEnd, value) => {
+    if (isToken(bytes, key, keyEnd, "cache_creation")) {
+      if (bytes[value] !== OPEN) {
+        usage.cache_creation = undefined;
+        return valueEnd(bytes, value);
+      }
+      const split: Json = {};
+      usage.cache_creation = split;
+      return members(bytes, value, (inner, innerEnd, innerValue) => {
+        const innerEndPos = valueEnd(bytes, innerValue);
+        if (isToken(bytes, inner, innerEnd, "ephemeral_5m_input_tokens")) {
+          split.ephemeral_5m_input_tokens = readNonNegInt(line, innerValue, innerEndPos);
+        } else if (isToken(bytes, inner, innerEnd, "ephemeral_1h_input_tokens")) {
+          split.ephemeral_1h_input_tokens = readNonNegInt(line, innerValue, innerEndPos);
+        }
+        return innerEndPos;
+      });
+    }
+    if (isToken(bytes, key, keyEnd, "output_tokens_details")) {
+      if (bytes[value] !== OPEN) {
+        usage.output_tokens_details = undefined;
+        return valueEnd(bytes, value);
+      }
+      const details: Json = {};
+      usage.output_tokens_details = details;
+      return members(bytes, value, (inner, innerEnd, innerValue) => {
+        const innerEndPos = valueEnd(bytes, innerValue);
+        if (isToken(bytes, inner, innerEnd, "thinking_tokens")) {
+          details.thinking_tokens = readNonNegInt(line, innerValue, innerEndPos);
+        }
+        return innerEndPos;
+      });
+    }
+    const end = valueEnd(bytes, value);
+    if (isToken(bytes, key, keyEnd, "input_tokens")) {
+      usage.input_tokens = readNonNegInt(line, value, end);
+    } else if (isToken(bytes, key, keyEnd, "output_tokens")) {
+      usage.output_tokens = readNonNegInt(line, value, end);
+    } else if (isToken(bytes, key, keyEnd, "cache_creation_input_tokens")) {
+      usage.cache_creation_input_tokens = readNonNegInt(line, value, end);
+    } else if (isToken(bytes, key, keyEnd, "cache_read_input_tokens")) {
+      usage.cache_read_input_tokens = readNonNegInt(line, value, end);
+    }
+    return end;
+  });
+  return { usage, end };
+};
+
+const readAssistantContent = (bytes: Uint8Array, at: number, toolUses: ToolUseSpan[]): number => {
+  if (bytes[at] !== BRACKET) return valueEnd(bytes, at);
+  at = skipSpace(bytes, at + 1);
+  if (bytes[at] === CLOSE_BRACKET) return at + 1;
+  for (;;) {
+    if (bytes[at] === OPEN) {
+      let isToolUse: boolean | undefined;
+      let nameStart = -1;
+      let nameEnd = -1;
+      let idStart = -1;
+      let idEnd = -1;
+      let inputStart = -1;
+      at = skipSpace(
+        bytes,
+        members(bytes, at, (key, keyEnd, value) => {
+          const end = valueEnd(bytes, value);
+          if (isToken(bytes, key, keyEnd, "type")) {
+            if (bytes[value] === QUOTE) {
+              if (asciiEnd(bytes, value) !== end - 1) unproven();
+              isToolUse = isToken(bytes, value, end - 1, "tool_use");
+            } else {
+              isToolUse = false;
+            }
+          } else if (isToken(bytes, key, keyEnd, "name")) {
+            if (bytes[value] === QUOTE) {
+              if (asciiEnd(bytes, value) !== end - 1) unproven();
+              nameStart = value + 1;
+              nameEnd = end - 1;
+            } else {
+              nameStart = -1;
+            }
+          } else if (isToken(bytes, key, keyEnd, "id")) {
+            if (bytes[value] === QUOTE) {
+              if (asciiEnd(bytes, value) !== end - 1) unproven();
+              idStart = value + 1;
+              idEnd = end - 1;
+            } else {
+              idStart = -1;
+            }
+          } else if (isToken(bytes, key, keyEnd, "input")) {
+            inputStart = value;
+          }
+          return end;
+        }),
+      );
+      if (isToolUse && nameStart !== -1) {
+        toolUses.push({ nameStart, nameEnd, idStart, idEnd, inputStart, name: "" });
+      }
+    } else {
+      at = skipSpace(bytes, valueEnd(bytes, at));
+    }
+    if (bytes[at] === CLOSE_BRACKET) return at + 1;
+    if (bytes[at] !== COMMA) unproven();
+    at = skipSpace(bytes, at + 1);
+  }
+};
+
+const readInputField = (line: LineBytes, start: number, fieldName: string): string | undefined => {
+  const { bytes } = line;
+  if (start === -1 || bytes[start] !== OPEN) return undefined;
+  let found: string | undefined;
+  members(bytes, start, (key, keyEnd, value) => {
+    const end = valueEnd(bytes, value);
+    if (isToken(bytes, key, keyEnd, fieldName)) found = optionalAscii(line, value, end);
+    return end;
+  });
+  return found;
+};
+
+/**
+ * `parse`'s Facts for a large `assistant` line read straight from its bytes, skipping UTF-8
+ * decoding and allocation of `thinking`, `text`, `signature`, and tool `input` payloads while
+ * strictly validating them as RFC 8259 JSON.
+ */
+const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
+  if (
+    line.length < ASSISTANT_MIN_BYTES ||
+    state.day === undefined ||
+    !isEmpty(state.mcp) ||
+    !isEmpty(state.project)
+  ) {
+    return undefined;
+  }
+  if (
+    !line.slice(Math.max(0, line.length - 1024)).includes('"assistant"') &&
+    !line.slice(0, 512).includes('"assistant"')
+  ) {
+    return undefined;
+  }
+
+  const { bytes } = line;
+  let isAssistant: true | undefined;
+  let hasMessage: true | undefined;
+  let side: boolean | undefined;
+  let sessionId: string | undefined;
+  let agentId: string | undefined;
+  let timestamp: string | undefined;
+  let model: string | undefined;
+  let msgIdStart = -1;
+  let msgIdEnd = -1;
+  let usage: Json | undefined;
+  const toolUses: ToolUseSpan[] = [];
+
+  try {
+    const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
+      if (isToken(bytes, key, keyEnd, "message")) {
+        if (hasMessage) unproven();
+        hasMessage = true;
+        if (bytes[value] !== OPEN) return -1;
+        return members(bytes, value, (inner, innerEnd, memberValue) => {
+          if (isToken(bytes, inner, innerEnd, "content")) {
+            toolUses.length = 0;
+            return readAssistantContent(bytes, memberValue, toolUses);
+          }
+          if (isToken(bytes, inner, innerEnd, "usage")) {
+            if (bytes[memberValue] !== OPEN) {
+              usage = undefined;
+              return valueEnd(bytes, memberValue);
+            }
+            const parsed = readUsageBytes(line, memberValue);
+            usage = parsed.usage;
+            return parsed.end;
+          }
+          const memberEnd = valueEnd(bytes, memberValue);
+          if (isToken(bytes, inner, innerEnd, "model")) {
+            model = optionalAscii(line, memberValue, memberEnd);
+          } else if (isToken(bytes, inner, innerEnd, "id")) {
+            if (bytes[memberValue] === QUOTE) {
+              if (asciiEnd(bytes, memberValue) !== memberEnd - 1) unproven();
+              msgIdStart = memberValue + 1;
+              msgIdEnd = memberEnd - 1;
+            } else {
+              msgIdStart = -1;
+            }
+          }
+          return memberEnd;
+        });
+      }
+      const valueEndPos = valueEnd(bytes, value);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (bytes[value] !== QUOTE || !isToken(bytes, value, valueEndPos - 1, "assistant"))
+          return -1;
+        isAssistant = true;
+      } else if (isToken(bytes, key, keyEnd, "isSidechain")) {
+        side = isTrue(bytes, value);
+      } else if (isToken(bytes, key, keyEnd, "sessionId")) {
+        sessionId = optionalAscii(line, value, valueEndPos);
+      } else if (isToken(bytes, key, keyEnd, "agentId")) {
+        agentId = optionalAscii(line, value, valueEndPos);
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+        timestamp = optionalAscii(line, value, valueEndPos);
+      } else if (isToken(bytes, key, keyEnd, "isApiErrorMessage") && isTrue(bytes, value)) {
+        unproven();
+      }
+      return valueEndPos;
+    });
+    if (end === -1 || skipSpace(bytes, end) !== bytes.length || !isAssistant || !hasMessage) {
+      return undefined;
+    }
+    if (!side && !state.started) return undefined;
+    for (const tu of toolUses) {
+      const name = line.slice(tu.nameStart, tu.nameEnd);
+      tu.name = name;
+      // Sidechain MCP calls may need parentNames; unlisted MCP calls need replay tracking.
+      if (side && name.startsWith("mcp__")) return undefined;
+      if (name.startsWith("mcp__")) {
+        const server = knownServer(name, state.knownMcp);
+        if (server !== undefined) {
+          const label = mcpToolLabel(name, server);
+          if (label !== undefined && !state.listedMcpTools?.[label]) return undefined;
+        }
+      }
+      if (name === "Skill") {
+        tu.skill = readInputField(line, tu.inputStart, "skill");
+      } else if (name === "Agent" || name === "Task") {
+        tu.subagentType = readInputField(line, tu.inputStart, "subagent_type");
+      }
+    }
+  } catch {
+    return undefined;
+  }
+
+  delete state.command;
+  const time = timestamp !== undefined ? Date.parse(timestamp) : NaN;
+  const moment = momentOf(time);
+  const thread: Thread = side ? "subagent" : "main";
+  const threadId = sessionId ? threadHash(sessionId) : undefined;
+  const agent = side && agentId ? threadHash(agentId) : undefined;
+  const day = state.day;
+  const via = state.via ?? "unknown";
+  const project = state.folder ?? "unknown";
+  const facts: Fact[] = [];
+
+  const open = state.open?.[thread];
+  if (open && !Number.isNaN(time) && open.end !== undefined && time > open.end) {
+    const ms = (open.ms ?? 0) + time - open.end;
+    const longer = lengthsPassed(open.timed ? open.ms : undefined, ms);
+    facts.push({
+      type: "usage-turn",
+      day: open.day,
+      via,
+      project,
+      thread,
+      durationMs: time - open.end,
+      ...(open.timed ? {} : { timed: 1 }),
+      ...(longer.length ? { longer } : {}),
+    });
+    open.timed = true;
+    open.ms = ms;
+    open.end = time;
+  }
+
+  if (!side && !state.tokens && usage !== undefined && model !== SYNTHETIC_MODEL) {
+    state.tokens = true;
+    const tokens =
+      count(usage.input_tokens) +
+      count(usage.cache_creation_input_tokens) +
+      count(usage.cache_read_input_tokens);
+    facts.push({
+      type: "tokens",
+      day,
+      via,
+      tokens,
+      ...(threadId === undefined || Number.isNaN(time)
+        ? {}
+        : { threadId, project, at: Math.floor(time / 1000) }),
+    });
+  }
+
+  if (usage !== undefined && model !== SYNTHETIC_MODEL) {
+    const id = msgIdStart !== -1 ? bytesHash(bytes, msgIdStart, msgIdEnd) : undefined;
+    if (id === undefined || id !== state.last) {
+      if (id === undefined) delete state.last;
+      else state.last = id;
+      delete state.limited;
+      const tokens = usageTokens(usage, model, time, state, thread, threadId, agent);
+      facts.push(thread === "main" ? { ...tokens, since: state.since ?? 0 } : tokens);
+      if (moment) facts.push(...requestHours(time, thread, tokens.activeSeconds));
+    }
+  }
+
+  for (const tu of toolUses) {
+    const { name } = tu;
+    const server = knownServer(name, state.knownMcp);
+    const tool = toolName(
+      server !== undefined ? `mcp:${server}` : BUILT_IN_TOOLS.has(name) ? name : undefined,
+    );
+    const label = server === undefined ? undefined : mcpToolLabel(name, server);
+    const threadTool = label !== undefined && state.listedMcpTools?.[label] ? label : undefined;
+    const call = {
+      day: moment?.day ?? day,
+      thread,
+      ...(threadTool === undefined ? {} : { threadTool }),
+      ...(agent === undefined ? {} : { agent }),
+      tool,
+    };
+    facts.push({
+      type: "usage-tool",
+      ...call,
+      ...(threadId === undefined ? {} : { threadId }),
+      ...(server === undefined && name.startsWith("mcp__") ? { unattributedMcp: 1 } : {}),
+    });
+    if (tu.idStart !== -1 && threadId !== undefined) {
+      setPending((state.calls ??= {}), bytesHash(bytes, tu.idStart, tu.idEnd), {
+        ...call,
+        threadId,
+      });
+    }
+    if (open) {
+      const spawns = (name === "Agent" || name === "Task") && !open.subagents;
+      if (spawns) open.subagents = true;
+      facts.push({
+        type: "usage-turn",
+        day: open.day,
+        via,
+        project,
+        thread,
+        toolCalls: 1,
+        ...(spawns ? { withSubagents: 1 } : {}),
+      });
+    }
+    if (name === "Skill") {
+      const skill = tu.skill !== undefined ? tu.skill.trim().replace(/^\//u, "") : "";
+      if (NAME.test(skill) || (SKILL_NAME.test(skill) && state.listed[`skill:${skill}`] === true)) {
+        facts.push(
+          { type: "used", day, via, item: `skill:${skill}`, by: "model" },
+          { type: "usage-skill", day, via, project, thread, item: `skill:${skill}` },
+        );
+      }
+    } else if (name === "Agent" || name === "Task") {
+      const subagent = tu.subagentType !== undefined ? tu.subagentType.trim() : "general-purpose";
+      if (NAME.test(subagent) && !state.builtIn[subagent] && !BUILT_IN_AGENTS.includes(subagent)) {
+        facts.push({ type: "used", day, via, item: `subagent:${subagent}`, by: "model" });
+      }
+      if ((side ? agent !== undefined : NAME.test(subagent)) && tu.idStart !== -1) {
+        setPending(
+          (state.agents ??= {}),
+          bytesHash(bytes, tu.idStart, tu.idEnd),
+          NAME.test(subagent) ? subagent : "",
+        );
+      }
+    } else if (server !== undefined) {
+      facts.push({ type: "used", day, via, item: `mcp:${server}`, by: "model" });
+    }
+  }
+  return facts;
+};
+
+export const quickClaude = (line: LineBytes, state: ClaudeState): Fact[] | undefined =>
+  results(line, state) ?? quickAssistant(line, state);
