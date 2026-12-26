@@ -920,5 +920,7 @@ describe("renderSummary with the web page linked", () => {
     expect(claudeDetail).toContain("hide 2 skills never used in 30 days");
     expect(claudeDetail).toContain("make room for 1 skill listed without a description");
     expect(codexDetail).toContain("hide 2 skills never used in 30 days");
+    expect(claudeDetail).toContain("~/.claude/skills/bundle/<name>");
+    expect(overviewText).not.toContain("~/.claude/skills/bundle/<name>");
   });
 });

@@ -233,6 +233,28 @@ describe("packReport", () => {
       },
     ]);
   });
+
+  it("indexes installs once for large packs with duplicates and expensive descriptions", () => {
+    const many: Item[] = [];
+    for (let i = 0; i < 200; i++) {
+      many.push(item(`s-${i}`, i % 10 === 0 ? 420 : 120, 800));
+    }
+    many.push(item("s-0", 420, 800, { path: "alt/s-0", digest: "1".repeat(64) }));
+    const report = packReport({ ...input, items: many });
+    expect(report.sheet[0]!.lines).toHaveLength(201);
+    expect(report.findings.filter((f) => f.rule === "duplicate")).toEqual([
+      {
+        id: "duplicate:skill:s-0",
+        rule: "duplicate",
+        level: "fix",
+        item: "skill:s-0",
+        where: [],
+        evidence: { copies: 2 },
+        fixes: [],
+      },
+    ]);
+    expect(report.findings.filter((f) => f.rule === "expensive-description")).toHaveLength(20);
+  });
 });
 
 describe("examples/report.pack.example.json", () => {

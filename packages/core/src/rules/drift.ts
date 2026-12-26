@@ -4,7 +4,7 @@ import { byId, defineRule } from "./rule.ts";
 /** Where a skill is installed, and its digests by machine. */
 interface Seen {
   where: Where[];
-  digests: Map<string, Set<string>>;
+  digests: Map<string, string | Set<string>>;
 }
 
 /**
@@ -24,21 +24,46 @@ export const drift = defineRule({
     for (const sheet of sheets) {
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
-        const known: Seen = found.get(line.item) ?? { where: [], digests: new Map() };
+        let known = found.get(line.item);
+        if (!known) {
+          known = { where: [], digests: new Map() };
+          found.set(line.item, known);
+        }
         for (const { machine, item } of sheet.installs(line.item)) {
-          known.digests.set(machine, (known.digests.get(machine) ?? new Set()).add(item.digest));
+          const prev = known.digests.get(machine);
+          if (prev === undefined) {
+            known.digests.set(machine, item.digest);
+          } else if (typeof prev === "string") {
+            if (prev !== item.digest) known.digests.set(machine, new Set([prev, item.digest]));
+          } else {
+            prev.add(item.digest);
+          }
           const last = known.where.at(-1);
           // Installs come by machine, so a machine's second copy follows its first.
           if (last?.machine !== machine || last.harness !== sheet.harness)
             known.where.push({ machine, harness: sheet.harness });
         }
-        found.set(line.item, known);
       }
     }
     const findings: Finding[] = [];
     for (const [item, { where, digests }] of found) {
-      const versions = new Set([...digests.values()].map((set) => [...set].sort().join(",")));
-      if (versions.size < 2) continue;
+      if (digests.size < 2) continue;
+      let firstVersion: string | undefined;
+      let differs = false;
+      for (const entry of digests.values()) {
+        const version = typeof entry === "string" ? entry : [...entry].sort().join(",");
+        if (firstVersion === undefined) firstVersion = version;
+        else if (version !== firstVersion) {
+          differs = true;
+          break;
+        }
+      }
+      if (!differs) continue;
+      const variants = new Set<string>();
+      for (const entry of digests.values()) {
+        if (typeof entry === "string") variants.add(entry);
+        else for (const digest of entry) variants.add(digest);
+      }
       findings.push({
         id: `drift:${item}`,
         rule: "drift",
@@ -46,7 +71,7 @@ export const drift = defineRule({
         item,
         where,
         evidence: {
-          variants: new Set([...digests.values()].flatMap((set) => [...set])).size,
+          variants: variants.size,
           machines: digests.size,
         },
         fixes: [],

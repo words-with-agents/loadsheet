@@ -665,4 +665,208 @@ describe("activity", () => {
       { harness: "claude-code", id: "a", agent: "x" },
     ]);
   });
+
+  it("matches sorted pairwise merge and unsorted Map fallback across all usage arrays", () => {
+    const t0 = Date.parse("2026-11-21T08:00:00Z") / 1000;
+    const t1 = Date.parse("2026-11-22T09:00:00Z") / 1000;
+    const makeMachine = (offset: number) => ({
+      sessions: [
+        { ...sessions("acme/app", 2, 1), day: "2026-11-21", spoke: 1, yelled: 0 },
+        { ...sessions("acme/site", 1, 0), day: "2026-11-22", spoke: 2, yelled: 1 },
+        { ...sessions("acme/app", 3, 0, "subagent"), day: "2026-11-22" },
+      ],
+      tokens: [
+        { ...tokens("acme/app", 100 + offset), day: "2026-11-21", activeSeconds: 30 },
+        { ...tokens("acme/site", 200 + offset, "codex"), day: "2026-11-22", unsplit: 50 },
+      ],
+      turns: [
+        {
+          day: "2026-11-21",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          turns: 2,
+          interrupted: 0,
+          timed: 2,
+          durationMs: 1000,
+          toolCalls: 3,
+          withSubagents: 1,
+          longer: [2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+          spoke: 2,
+          thanked: 1,
+        },
+        {
+          day: "2026-11-22",
+          harness: "codex",
+          via: "cli",
+          project: "acme/site",
+          thread: "main" as const,
+          turns: 1,
+          interrupted: 1,
+          timed: 1,
+          durationMs: 500,
+          toolCalls: 1,
+          withSubagents: 0,
+          longer: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        },
+      ],
+      hours: [
+        {
+          day: "2026-11-21",
+          hour: 8,
+          harness: "claude-code",
+          thread: "main" as const,
+          requests: 4,
+          turns: 2,
+          activeSeconds: 90,
+        },
+        {
+          day: "2026-11-22",
+          hour: 14,
+          harness: "codex",
+          thread: "main" as const,
+          requests: 2,
+          turns: 1,
+        },
+      ],
+      tools: [
+        {
+          day: "2026-11-21",
+          harness: "claude-code",
+          thread: "main" as const,
+          tool: "Bash",
+          calls: 3,
+        },
+        {
+          day: "2026-11-22",
+          harness: "claude-code",
+          thread: "main" as const,
+          tool: "Read",
+          calls: 5,
+          unattributedMcp: 1,
+        },
+      ],
+      skills: [
+        {
+          day: "2026-11-21",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          item: "skill:a",
+          calls: 1,
+        },
+        {
+          day: "2026-11-22",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/site",
+          thread: "main" as const,
+          item: "skill:b",
+          calls: 2,
+        },
+      ],
+      limits: [
+        {
+          day: "2026-11-21",
+          harness: "claude-code",
+          windowMinutes: 300,
+          usedPercent: 40 + offset * 10,
+          at: t0 + offset * 10,
+          reached: 1,
+        },
+      ],
+      pulls: [
+        pulls("claude-x", { pulls: 1, merged: 1, mergedIn1d: 1 }),
+        pulls("gpt-z", { day: "2026-11-21", pulls: 2, open: 2 }, "codex"),
+      ],
+      threads: [thread("t1", 500, "2026-11-21"), thread("t2", 800, "2026-11-22")],
+      titles: [
+        { harness: "claude-code", id: "t1", title: `One ${offset}` },
+        { harness: "claude-code", id: "t2", title: `Two ${offset}` },
+      ],
+      activity: [
+        cell([t0 + offset * 100, t0 + offset * 100 + 60, 2]),
+        cell([t1 + offset * 100, t1 + offset * 100 + 60, 1], "x"),
+      ],
+      agents: [{ harness: "claude-code", id: "a", agent: "x", type: offset ? "Plan" : "Explore" }],
+      agentTree: [
+        { harness: "claude-code", id: "a", agent: "x", parent: "root" },
+        { harness: "claude-code", id: "a", agent: "root" },
+      ],
+      subagents: [
+        {
+          day: "2026-11-21",
+          harness: "claude-code",
+          via: "cli",
+          type: "Explore",
+          model: "m",
+          requests: 2,
+          context: 100_000,
+        },
+      ],
+      wakes: [
+        { day: "2026-11-21", harness: "claude-code", via: "cli", id: "t1", kind: "pull", wakes: 2 },
+      ],
+      pullSpend: [
+        { day: "2026-11-21", harness: "claude-code", via: "cli", pulls: 1, joined: 1, tokens: 500 },
+      ],
+    });
+
+    const sortedScans = [0, 1, 2].map((i) => sumUsage([makeMachine(i)])!);
+    const unsortedScans = sortedScans.map((u) => ({
+      ...u,
+      sessions: [...u.sessions].reverse(),
+      tokens: [...u.tokens].reverse(),
+      turns: [...u.turns!].reverse(),
+      hours: [...u.hours!].reverse(),
+      tools: [...u.tools!].reverse(),
+      skills: [...u.skills!].reverse(),
+      pulls: [...u.pulls!].reverse(),
+      threads: [...u.threads!].reverse(),
+      titles: [...u.titles!].reverse(),
+      activity: [...u.activity!].reverse(),
+      agents: [...u.agents!].reverse(),
+      agentTree: [...u.agentTree!].reverse(),
+    }));
+    expect(sumUsage(sortedScans)).toEqual(sumUsage(unsortedScans));
+  });
+
+  it("hoists prompt cache stopped date across differing machine settings in renderUsage", () => {
+    const day = (date: string, write5m: number, write1h: number): UsageTokenCell => ({
+      ...tokens("acme/app", 1),
+      day: date,
+      cacheWrite: write5m + write1h,
+      cacheWrite5m: write5m,
+      cacheWrite1h: write1h,
+    });
+    const report = withUsage({
+      sessions: [sessions("acme/app", 2)],
+      tokens: [
+        day("2026-11-17", 2e6, 0),
+        day("2026-11-18", 0, 2e6),
+        day("2026-11-19", 0, 2e6),
+        day("2026-11-20", 0, 2e6),
+      ],
+    });
+    report.coverage = [
+      {
+        ...fleet.coverage[0]!,
+        machine: "box-a",
+        harness: "claude-code",
+        settings: { cacheTtl: "5m", retentionDays: 30 },
+      },
+      {
+        ...fleet.coverage[0]!,
+        machine: "box-b",
+        harness: "claude-code",
+        settings: { cacheTtl: "1h", retentionDays: 60 },
+      },
+    ];
+    const text = renderUsage(report);
+    expect(text).toContain("Claude Code on box-a");
+    expect(text).toContain("Claude Code on box-b");
+    expect(text.split("5-minute writes stopped 2026-11-18").length - 1).toBe(2);
+  });
 });

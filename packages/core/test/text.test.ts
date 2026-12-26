@@ -493,4 +493,88 @@ describe("renderText", () => {
     expect(text).toContain("sessions - : not installed");
     for (const row of rows) expect(row.length).toBeLessThanOrEqual(100);
   });
+
+  it("sanitizes ANSI, control and bidi chars across printed fields while keeping fix.set.value raw", () => {
+    const cleanWithRawValue = report(
+      [line("clean", 30, { description: "desc\u202e\u001b[31m" })],
+      [
+        finding("dead-skill", "clean", [
+          {
+            machine: "desk",
+            action: "set",
+            path: "~/.claude/settings.json",
+            set: { key: "env.RAW", value: "line1\nline2\u007f\u202e" },
+          },
+        ]),
+      ],
+      {
+        usage: {
+          sessions: [],
+          tokens: [],
+          titles: [{ harness: "claude-code", id: "t1", title: "title\u001b[2J\u202e" }],
+        },
+      },
+    );
+    const cleanText = renderText(cleanWithRawValue);
+    // fix.set.value stays untouched before JSON.stringify, so \n renders as \n (not \\u000a),
+    // while \u007f and bidi \u202e are escaped by visible(JSON.stringify(value)).
+    expect(cleanText).toContain('env.RAW = "line1\\nline2\\u007f\\u202e"');
+    expect(cleanText).not.toContain("\\u000a");
+
+    const dirty: Report = {
+      ...report(
+        [line("bad\u202e", 30, { path: "~/.claude/skills/bad\u0007", pack: "pk\u2066" })],
+        [
+          finding("dead-skill", "bad\u202e", [
+            {
+              machine: "box\u001b[31m",
+              action: "set",
+              path: "~/.claude/settings\u0008.json",
+              set: { key: "env.K\u202a", value: "v\n\u007f" },
+            },
+          ]),
+          finding("unparsed-frontmatter", "fm", [], {
+            level: "fix",
+            where: [{ machine: "box\u001b[31m", harness: "claude-code" }],
+            evidence: { files: 1, invalid: 1 },
+            frontmatterFiles: [
+              {
+                machine: "box\u001b[31m",
+                harness: "claude-code",
+                path: "~/.claude/skills/fm\u202e/SKILL.md",
+                status: "invalid",
+              },
+            ],
+          }),
+        ],
+        {
+          machines: [
+            { name: "box\u001b[31m", reachable: true },
+            { name: "offline\u2069", reachable: false, error: "err\u001b[2J" },
+          ],
+        },
+      ),
+      coverage: [
+        coverage("box\u001b[31m", "claude-code", {
+          settings: { cacheTtl: "1h", cacheTtlFrom: "env.X\u202e" },
+        }),
+      ],
+      skipped: [
+        {
+          rule: "idle-mcp",
+          harness: "claude-code",
+          reason: "missing-signal",
+          missing: ["mcp\u001b[1m" as Signal],
+        },
+      ],
+    };
+    const dirtyText = renderText(dirty);
+    expect(dirtyText).not.toMatch(/[[\p{Cc}\u202a-\u202e\u2066-\u2069]--\n]/v);
+    expect(dirtyText).toContain("box\\u001b[31m");
+    expect(dirtyText).toContain("offline\\u2069 (err\\u001b[2J)");
+    expect(dirtyText).toContain("skill:bad\\u202e");
+    expect(dirtyText).toContain('env.K\\u202a = "v\\n\\u007f"');
+    expect(dirtyText).toContain("~/.claude/skills/fm\\u202e/SKILL.md");
+    expect(dirtyText).toContain("no mcp\\u001b[1m");
+  });
 });

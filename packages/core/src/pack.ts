@@ -1,7 +1,9 @@
-import type { Item, Line, Report, ResolvedConfig } from "@loadsheet/schema";
+import type { Id, Item, Line, Report, ResolvedConfig } from "@loadsheet/schema";
 import { NO_SIGNALS, runRules } from "./engine.ts";
-import { estimateTokens } from "./rules/rule.ts";
+import { estimateTokens, type Install } from "./rules/rule.ts";
 import { byTokens } from "./common.ts";
+
+const EMPTY_INSTALLS: Install[] = [];
 
 /** Input for packReport. */
 export interface PackReportInput {
@@ -47,6 +49,15 @@ export const packReport = ({
   tool,
 }: PackReportInput): Report => {
   const lines = items.map(packLine).sort(byTokens);
+  const installsById = new Map<Id, Install[]>();
+  for (const item of items) {
+    let list = installsById.get(item.id);
+    if (!list) {
+      list = [];
+      installsById.set(item.id, list);
+    }
+    list.push({ machine: "", item });
+  }
   const today = now.toISOString().slice(0, 10);
   const { findings, skipped } = runRules({
     mode: "pack",
@@ -63,8 +74,7 @@ export const packReport = ({
         lines,
         // The pack's own Items, on no machine: a line holds for none, so only a rule that reads
         // installs by id, such as duplicate, sees them.
-        installs: (id) =>
-          items.filter((item) => item.id === id).map((item) => ({ machine: "", item })),
+        installs: (id) => installsById.get(id) ?? EMPTY_INSTALLS,
         itemsOn: () => [],
         loadsOn: () => 0,
         usageOn: () => undefined,
