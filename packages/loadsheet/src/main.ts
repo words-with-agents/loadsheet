@@ -497,6 +497,15 @@ const execute = async (
     for (const id of config.harnesses ?? []) {
       if (!findHarness(id)) fail(`Unknown harness ${id}`);
     }
+    const fleet = values.fleet
+      ? askFleet({
+          fleetHosts: fleetList.list,
+          config,
+          noCache: values["no-cache"] === true,
+          timeoutMs,
+          warn: options.warn,
+        })
+      : undefined;
     if (values.github) {
       const { githubRefresh, GITHUB_PROGRESS } = await import("./github.ts");
       // `reader.progress` counts files; this is its own gate with the unit named.
@@ -510,15 +519,6 @@ const execute = async (
         () => (shown ? createProgress(GITHUB_PROGRESS, { unit: "pull requests" }) : NO_PROGRESS),
       );
     }
-    const fleet = values.fleet
-      ? askFleet({
-          fleetHosts: fleetList.list,
-          config,
-          noCache: values["no-cache"] === true,
-          timeoutMs,
-          warn: options.warn,
-        })
-      : undefined;
     const [{ buildReport, withRuleUsage }, { scanMachine }] = await Promise.all([
       import("@loadsheet/core"),
       import("@loadsheet/kit/node"),

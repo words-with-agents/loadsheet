@@ -1,10 +1,11 @@
-// `--github`: asks GitHub, through the GitHub CLI, for the state, dates and commits of the pull
+// `--github`: asks GitHub, with the GitHub CLI's credentials, for the state, dates and commits of the pull
 // requests the hosts' agents opened, and keeps the answers in `github-pulls.json` in loadsheet's
 // cache folder, which the hosts' pull-request stores read. Only `owner/repo#number` goes to GitHub, and
 // only for pull requests not asked about yet, or still open when last asked more than an hour ago.
 import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   githubPullsPath,
   hostAdapters,
@@ -15,16 +16,12 @@ import {
 import type { Place } from "@loadsheet/kit";
 import { querySqlite } from "@loadsheet/kit/node";
 import type { Progress } from "readerly";
-import { fieldsOf, messageOf } from "./common.ts";
+import { codeOf, fieldsOf, messageOf } from "./common.ts";
 
-/** Pull requests asked about in one GraphQL query: about 16 of GitHub's 5,000 points an hour. */
-const BATCH = 40;
-/** Queries in flight at once. */
-const PARALLEL = 4;
-/** Commits read from the end of each pull request: those written after it opened come last. */
-const COMMITS = 40;
-/** Commits read per query, further back, from a pull request with more than `COMMITS`. */
-const PAGE = 100;
+/** Pull requests asked about in one GraphQL query, at most 8,000 commit nodes. */
+const BATCH = 80;
+const PARALLEL = 6;
+const COMMITS = 100;
 const HOUR_MS = 3_600_000;
 /** How long a pull request GitHub did not find is not asked about again. */
 const GONE_MS = 7 * 24 * HOUR_MS;
@@ -109,35 +106,30 @@ export const stale = (kept: Kept | undefined, now: number, host?: PullKey["host"
 const COMMIT_FIELDS =
   "totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { authoredDate } }";
 
-/** One GraphQL query asking for `fields` of each of `pulls`, under the alias `p<index>`. */
-const aliased = (pulls: readonly PullKey[], fields: (index: number) => string) => {
-  const each = pulls.map((pull, index) => {
-    const [, owner, name] = REPOSITORY.exec(pull.repo)!;
-    return `p${index}: repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${pull.number}) { ${fields(index)} } }`;
+interface Request extends PullKey {
+  readonly page?: { before: string; node: PullNode; checkedAt: string };
+}
+
+const repositories = (pulls: readonly PullKey[]) =>
+  Array.from(
+    Map.groupBy(pulls.keys(), (index) => pulls[index]!.repo),
+    ([repo, indices], index) => ({ repo, indices, alias: `r${index}` }),
+  );
+
+/** One repository field per repo. Pull aliases keep their index in the original batch. */
+export const batchQuery = (pulls: readonly Request[]): string => {
+  const groups = repositories(pulls).map(({ repo, indices, alias }) => {
+    const [, owner, name] = REPOSITORY.exec(repo)!;
+    const fields = indices.map((index) => {
+      const { number, page } = pulls[index]!;
+      const dates = page ? "" : "state createdAt mergedAt closedAt ";
+      const before = page ? `, before: ${JSON.stringify(page.before)}` : "";
+      return `p${index}: pullRequest(number: ${number}) { ${dates}commits(last: ${COMMITS}${before}) { ${COMMIT_FIELDS} } }`;
+    });
+    return `${alias}: repository(owner: "${owner}", name: "${name}") { ${fields.join("\n")} }`;
   });
-  return `query { ${each.join("\n")} }`;
+  return `query { ${groups.join("\n")} }`;
 };
-
-/**
- * One GraphQL query for `pulls`, each under the alias `p<index>`.
- * @internal
- */
-export const batchQuery = (pulls: readonly PullKey[]): string =>
-  aliased(
-    pulls,
-    () => `state createdAt mergedAt closedAt commits(last: ${COMMITS}) { ${COMMIT_FIELDS} }`,
-  );
-
-/**
- * One GraphQL query for the commits before `before` in each pull request, under the same aliases.
- * @internal
- */
-export const pageQuery = (pages: readonly { pull: PullKey; before: string }[]): string =>
-  aliased(
-    pages.map((page) => page.pull),
-    (index) =>
-      `commits(last: ${PAGE}, before: ${JSON.stringify(pages[index]!.before)}) { ${COMMIT_FIELDS} }`,
-  );
 
 interface Commits {
   totalCount?: number;
@@ -190,12 +182,11 @@ interface GraphqlError {
 }
 
 /**
- * `gh api graphql`'s parsed output: `data` holds what GitHub answered even when `errors` says some
+ * GitHub's parsed reply: `data` holds what GitHub answered even when `errors` says some
  * of it failed; `message` is GitHub's when it refused the request as a whole.
  */
 interface Reply {
-  /** Each alias's repository, holding the pull request asked about or null when not found. */
-  data?: Record<string, { pullRequest?: PullNode | null } | null> | null;
+  data?: Record<string, Record<string, PullNode | null> | null> | null;
   errors?: GraphqlError[];
   message?: string;
 }
@@ -215,9 +206,9 @@ const askGh: Ask = (query) =>
           return;
         }
         try {
-          resolve(JSON.parse(stdout));
-        } catch {
-          reject(new Error(stderr.trim().split("\n")[0] || "gh api graphql failed"));
+          resolve(parseReply(stdout, stderr));
+        } catch (failure) {
+          reject(failure);
         }
       },
     );
@@ -230,38 +221,91 @@ const isRateLimit = (reply: Reply) =>
     (each) => each.type === "RATE_LIMITED" || RATE_LIMIT.test(String(each.message)),
   );
 
-/** The errors `reply` names under `alias`. */
-const errorsOf = (reply: Reply, alias: string) =>
-  (reply.errors ?? []).filter((error) => error.path?.[0] === alias);
+const TRANSIENT =
+  /\b(?:EOF|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EPIPE|HTTP 5\d\d)\b|socket hang up|connection reset|fetch failed|timed out/iu;
 
-/** Whether part of `reply` under `alias` failed other than as not found, so it may be missing. */
-const failed = (reply: Reply, alias: string) =>
-  errorsOf(reply, alias).some((error) => error.type !== "NOT_FOUND");
-
-/**
- * What `reply` says of the pull request under `alias`: its node; "gone" when GitHub did not find
- * it; undefined when it failed some other way, or an error of the whole query may be why it is
- * missing, so it is asked about again.
- */
-const answerOf = (
-  reply: Reply,
-  alias: string,
-  aliases: ReadonlySet<string>,
-): PullNode | "gone" | undefined => {
-  if (failed(reply, alias)) return undefined;
-  const repository = reply.data?.[alias];
-  if (repository?.pullRequest) return repository.pullRequest;
-  const errors = reply.errors ?? [];
-  if (errorsOf(reply, alias).length) return "gone";
-  const unexplained = errors.some((error) => !aliases.has(String(error.path?.[0])));
-  const missing = repository === null || repository?.pullRequest === null;
-  return missing && !unexplained ? "gone" : undefined;
+// gh can return a GraphQL body on stdout and the HTTP failure on stderr.
+// Keep partial answers. Neither the response body nor stderr belongs in a thrown error.
+const parseReply = (body: string, status: string): Reply => {
+  let reply: Reply;
+  try {
+    reply = JSON.parse(body);
+  } catch {
+    reply = {};
+  }
+  if (RATE_LIMIT.test(status) || status.includes("HTTP 429"))
+    return { ...reply, message: "rate limit" };
+  if (
+    !reply.data &&
+    TRANSIENT.test(status) &&
+    !isRateLimit(reply) &&
+    !reply.errors?.some(
+      ({ type }) => type === "NOT_FOUND" || type === "FORBIDDEN" || type === "UNAUTHORIZED",
+    )
+  )
+    throw new Error("GitHub fetch failed");
+  return reply;
 };
 
-interface Found {
-  readonly pull: PullKey;
-  readonly node: PullNode;
-}
+// Read the token once per refresh. Never surface the command's output or a fetch error.
+const githubClient = async (): Promise<Ask> => {
+  const token = await new Promise<string>((resolve) => {
+    execFile("gh", ["auth", "token", "--hostname", "github.com"], (error, stdout) =>
+      resolve(error ? "" : stdout.trim()),
+    );
+  });
+  if (!token) return askGh;
+  return async (query) => {
+    let response: Response;
+    let body: string;
+    try {
+      response = await fetch("https://api.github.com/graphql", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "User-Agent": "loadsheet",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      body = await response.text();
+    } catch {
+      throw new Error("GitHub fetch failed");
+    }
+    return parseReply(body, `HTTP ${response.status}`);
+  };
+};
+
+/** An error on a repository applies to all its pulls. An error on one pull spares its siblings. */
+const answersOf = (reply: Reply, batch: readonly Request[]) => {
+  const groups = repositories(batch);
+  const errors = reply.errors ?? [];
+  const unexplained = errors.some(
+    ({ path }) =>
+      !groups.some(
+        ({ alias, indices }) =>
+          path?.[0] === alias && (path.length === 1 || indices.some((i) => path[1] === `p${i}`)),
+      ),
+  );
+  const answers: (PullNode | "gone" | undefined)[] = [];
+  for (const { alias, indices } of groups) {
+    const repo = reply.data?.[alias];
+    for (const index of indices) {
+      const key = `p${index}`;
+      const relevant = errors.filter(
+        ({ path }) => path?.[0] === alias && (path.length === 1 || path[1] === key),
+      );
+      if (relevant.some((error) => error.type !== "NOT_FOUND")) continue;
+      const node = repo?.[key];
+      if (node) answers[index] = node;
+      else if (relevant.length || (!unexplained && (repo === null || node === null)))
+        answers[index] = "gone";
+    }
+  }
+  return answers;
+};
 
 /**
  * Asks GitHub about the pull requests in `pulls` that need it and keeps the answers in the cache
@@ -275,7 +319,6 @@ export const refreshPulls = async (
   path: string,
   options: { ask?: Ask; now?: () => Date; onProgress?: (done: number, total: number) => void } = {},
 ): Promise<Refreshed> => {
-  const ask = options.ask ?? askGh;
   const now = options.now ?? (() => new Date());
   const cache = await readCache(path);
   const start = now().getTime();
@@ -286,9 +329,8 @@ export const refreshPulls = async (
         .map((pull) => [keyOf(pull), pull]),
     ).values(),
   ].filter((pull) => stale(cache.pulls[keyOf(pull)], start, pull.host));
-  const batches: PullKey[][] = [];
-  for (let index = 0; index < wanted.length; index += BATCH)
-    batches.push(wanted.slice(index, index + BATCH));
+  if (!wanted.length) return { asked: 0, answered: 0 };
+  const ask = options.ask ?? (await githubClient());
   let asked = 0;
   let answered = 0;
   let settled = 0;
@@ -296,10 +338,23 @@ export const refreshPulls = async (
 
   /** GitHub's reply to `query`, or undefined when it holds no data; notes why to stop. */
   const send = async (query: string): Promise<Reply | undefined> => {
-    const reply = await ask(query);
-    if (isRateLimit(reply)) stopped = "GitHub's rate limit was reached";
-    if (reply.data) return reply;
-    stopped ??= "GitHub gave no answer";
+    for (let attempt = 0; !stopped; attempt++) {
+      try {
+        const reply = await ask(query);
+        if (isRateLimit(reply)) stopped = "GitHub's rate limit was reached";
+        if (reply.data) return reply;
+        stopped ??= "GitHub gave no answer";
+      } catch (error) {
+        const message = messageOf(error);
+        if (
+          attempt === 2 ||
+          !TRANSIENT.test(`${String(codeOf(error))} ${message}`) ||
+          RATE_LIMIT.test(message)
+        )
+          stopped ??= message;
+        else if (!stopped) await delay(100 * 2 ** attempt + Math.random() * 50);
+      }
+    }
     return undefined;
   };
   const keep = (pull: PullKey, kept: Kept) => {
@@ -307,62 +362,57 @@ export const refreshPulls = async (
     settled += 1;
     if (!("gone" in kept)) answered += 1;
   };
-  /** Keeps each of `found`, after asking for the commits before those read, while there are more. */
-  const complete = async (found: readonly Found[], checkedAt: string) => {
-    let left: Found[] = [...found];
-    while (left.length) {
-      const more = left.filter((each) => each.node.commits?.pageInfo?.hasPreviousPage);
-      for (const each of left) {
-        const kept = more.includes(each) ? undefined : keptOf(each.node, checkedAt);
-        if (kept) keep(each.pull, kept);
-      }
-      const pages = more.flatMap((each) => {
-        const before = each.node.commits?.pageInfo?.startCursor;
-        return before ? [{ ...each, before }] : [];
-      });
-      left = [];
-      for (let index = 0; index < pages.length && !stopped; index += BATCH) {
-        const chunk = pages.slice(index, index + BATCH);
-        const reply = await send(pageQuery(chunk));
-        if (!reply) continue;
-        chunk.forEach((each, at) => {
-          const commits = reply.data?.[`p${at}`]?.pullRequest?.commits;
-          if (!commits || failed(reply, `p${at}`)) return;
-          const nodes = [...(commits.nodes ?? []), ...(each.node.commits?.nodes ?? [])];
-          const totalCount = each.node.commits?.totalCount;
-          left.push({
-            pull: each.pull,
-            node: { ...each.node, commits: { ...commits, totalCount, nodes } },
-          });
-        });
-      }
+  const accept = (pull: Request, answer: PullNode, checkedAt: string, more: Request[]) => {
+    const { page } = pull;
+    if (!answer.commits) return;
+    const node = page?.node ?? answer;
+    if (page) {
+      node.commits = {
+        ...answer.commits,
+        totalCount: node.commits?.totalCount,
+        nodes: [...(answer.commits.nodes ?? []), ...(node.commits?.nodes ?? [])],
+      };
+    }
+    const info = node.commits?.pageInfo;
+    if (info?.hasPreviousPage && info.startCursor) {
+      more.push({ ...pull, page: { before: info.startCursor, node, checkedAt } });
+    } else {
+      const kept = keptOf(node, checkedAt);
+      if (kept) keep(pull, kept);
     }
   };
-  const next = async (): Promise<void> => {
-    while (!stopped) {
-      const batch = batches.shift();
-      if (!batch) return;
-      try {
+
+  let pending: Request[] = wanted;
+  // Pool the next page across the whole round, keeping each pull's original reading time.
+  while (pending.length && !stopped) {
+    const initial = !pending[0]!.page;
+    const more: Request[] = [];
+    let offset = 0;
+    const next = async () => {
+      while (offset < pending.length && !stopped) {
+        const batch = pending.slice(offset, offset + BATCH);
+        offset += BATCH;
         const reply = await send(batchQuery(batch));
         if (!reply) return;
-        asked += batch.length;
         const checkedAt = now().toISOString();
-        const aliases = new Set(batch.map((_, index) => `p${index}`));
-        const found: Found[] = [];
+        const answers = answersOf(reply, batch);
         batch.forEach((pull, index) => {
-          const answer = answerOf(reply, `p${index}`, aliases);
-          if (answer === "gone") keep(pull, { gone: true, checkedAt });
-          else if (answer) found.push({ pull, node: answer });
+          const answer = answers[index];
+          if (answer === "gone") {
+            if (!pull.page) keep(pull, { gone: true, checkedAt });
+          } else if (answer) accept(pull, answer, pull.page?.checkedAt ?? checkedAt, more);
         });
-        await complete(found, checkedAt);
-      } catch (error) {
-        stopped = messageOf(error);
-        return;
+        if (initial) {
+          asked += batch.length;
+          options.onProgress?.(asked, wanted.length);
+        }
       }
-      options.onProgress?.(asked, wanted.length);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, batches.length) }, next));
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(PARALLEL, Math.ceil(pending.length / BATCH)) }, next),
+    );
+    pending = more;
+  }
   if (settled) await writeCache(path, cache);
   return {
     asked,
