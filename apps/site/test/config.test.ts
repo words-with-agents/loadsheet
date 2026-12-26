@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, test } from "vite-plus/test";
 import nuxtConfig from "../nuxt.config.ts";
 
@@ -198,5 +200,117 @@ import { t as createViteHubUI } from "../config-XYZ.js";`,
     expect(
       plugin?.resolveId!("/nm/@vite-hub/docs/dist/runtime/app/components/DocsPlayground.vue"),
     ).toMatch(/stubs\/empty-component\.ts$/);
+  });
+
+  test("marks non-middleware Nitro route handlers lazy and gates the docs Markdown middleware", async () => {
+    const buildBefore = nuxtConfig.hooks?.["nitro:build:before"] as
+      | ((nitro: {
+          options: {
+            handlers: Array<{
+              route?: string;
+              middleware?: boolean;
+              lazy?: boolean;
+              handler: string;
+            }>;
+          };
+        }) => void)
+      | undefined;
+    expect(buildBefore).toBeTypeOf("function");
+
+    const cacheWrapperPath = fileURLToPath(
+      new URL(
+        "../node_modules/.cache/loadsheet-nitro/docs-markdown-middleware.mjs",
+        import.meta.url,
+      ),
+    );
+    const previousWrapper = existsSync(cacheWrapperPath)
+      ? readFileSync(cacheWrapperPath, "utf8")
+      : null;
+
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-site-md-"));
+    const fakeMarkdownHandler = join(dir, "@vite-hub/docs/dist/runtime/server/markdown.js");
+    mkdirSync(dirname(fakeMarkdownHandler), { recursive: true });
+    const stateKey = `__loadsheetTestMd_${Date.now()}`;
+    writeFileSync(
+      fakeMarkdownHandler,
+      `globalThis[${JSON.stringify(stateKey)}] = (globalThis[${JSON.stringify(stateKey)}] ?? 0) + 1;
+export default (event) => \`md:\${event.req.method}:\${new URL(event.req.url).pathname}\`;
+`,
+    );
+
+    try {
+      const handlers: Array<{
+        route?: string;
+        middleware?: boolean;
+        lazy?: boolean;
+        handler: string;
+      }> = [
+        { route: "/api/_docs/search.json", handler: "/nm/docs/search.js" },
+        { route: "/sitemap.xml", handler: "/nm/docs/sitemap.js" },
+        { route: "/llms.txt", handler: "/nm/docs/llms.js" },
+        { route: "/mcp", handler: "/nm/docs/mcp.js" },
+        { route: "/_vitehub/health", handler: "/.vitehub/nitro/health.mjs" },
+        { route: "/_vitehub/page/tools", handler: "/nm/comments/page-tools.js" },
+        { route: "/raw/**", handler: "/nm/docs/raw.js" },
+        { route: "/api/_docs/page/**", handler: "/nm/docs/page.js" },
+        { middleware: true, handler: "/.vitehub/nitro/blob/middleware.ts" },
+        { middleware: true, handler: fakeMarkdownHandler },
+      ];
+
+      buildBefore!({ options: { handlers } });
+
+      for (const h of handlers.slice(0, 8)) {
+        expect(h.lazy).toBe(true);
+      }
+      expect(handlers[8]!.lazy).toBeUndefined();
+      expect(handlers[8]!.handler).toBe("/.vitehub/nitro/blob/middleware.ts");
+      expect(handlers[9]!.handler).toBe(cacheWrapperPath);
+
+      const { default: wrapped } = (await import(
+        `${pathToFileURL(cacheWrapperPath).href}?t=${Date.now()}`
+      )) as {
+        default: (
+          event: { req: { method: string; url: string }; url: URL },
+          next: () => void,
+        ) => unknown;
+      };
+      const makeEvent = (method: string, path: string) => {
+        const url = new URL(`https://loadsheet.dev${path}`);
+        return { req: { method, url: url.href }, url };
+      };
+
+      // Skipped requests return synchronously without importing the underlying docs Markdown module.
+      for (const [method, path] of [
+        ["POST", "/mcp"],
+        ["POST", "/docs"],
+        ["GET", "/robots.txt"],
+        ["GET", "/_vitehub"],
+        ["GET", "/_vitehub/health"],
+        ["GET", "/api/resolve?source=mattpocock/skills"],
+        ["GET", "/_nuxt/entry.js"],
+        ["GET", "/_og/s/card.png"],
+        ["GET", "/_docs/comark.css"],
+        ["GET", "/fonts/geist.woff2"],
+        ["GET", "/schema/v1.json"],
+        ["GET", "/.well-known/api-catalog"],
+      ] as const) {
+        expect(wrapped(makeEvent(method, path), () => {})).toBeUndefined();
+      }
+      expect((globalThis as Record<string, unknown>)[stateKey]).toBeUndefined();
+
+      // Page and Markdown routes dynamically load the handler once and cache it.
+      expect(await wrapped(makeEvent("GET", "/docs/agent.md"), () => {})).toBe(
+        "md:GET:/docs/agent.md",
+      );
+      expect(wrapped(makeEvent("GET", "/pack/mattpocock/skills"), () => {})).toBe(
+        "md:GET:/pack/mattpocock/skills",
+      );
+      expect(wrapped(makeEvent("HEAD", "/docs"), () => {})).toBe("md:HEAD:/docs");
+      expect((globalThis as Record<string, unknown>)[stateKey]).toBe(1);
+    } finally {
+      delete (globalThis as Record<string, unknown>)[stateKey];
+      rmSync(dir, { recursive: true, force: true });
+      if (previousWrapper !== null) writeFileSync(cacheWrapperPath, previousWrapper);
+    }
   });
 });
