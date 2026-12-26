@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { packReport } from "@loadsheet/core";
-import { claudeCode } from "@loadsheet/harnesses";
+import { claudeCode, harnesses } from "@loadsheet/harnesses";
 import type { Files, Harness } from "@loadsheet/kit";
-import { ArchiveTooLargeError, githubFiles } from "@loadsheet/kit/node";
+import { ArchiveFolderNotFoundError, ArchiveTooLargeError, githubFiles } from "@loadsheet/kit/node";
 import { defaultConfig, type Report, type ResolvedConfig } from "@loadsheet/schema";
 import { isDiagnostic, resolveSource, type SkillInfo, type SkillSource } from "skills";
 import pkg from "../package.json" with { type: "json" };
@@ -195,6 +195,16 @@ const discoveryFiles = new Set([
   "skills-lock.json",
 ]);
 
+const builtinInventories = new Set(harnesses.map((item) => item.inventory));
+
+// The built-in harnesses and `skills` discovery only ever read these files' text.
+const isPackFile = (path: string) =>
+  discoveryFiles.has(path) ||
+  path === ".codex-plugin/plugin.json" ||
+  path.endsWith("/SKILL.md") ||
+  path === "agents/openai.yaml" ||
+  path.endsWith("/agents/openai.yaml");
+
 const inBatches = async (paths: string[], run: (path: string) => Promise<unknown>) => {
   const limit = 32;
   for (let i = 0; i < paths.length; i += limit) {
@@ -272,6 +282,11 @@ const toResolveError = (
       cause: error,
     });
   }
+  if (error instanceof ArchiveFolderNotFoundError) {
+    return new ResolveError("not-found", `${label} has no folder ${error.folder}`, {
+      cause: error,
+    });
+  }
   if (isDiagnostic(error, "SKILLS_NO_VALID_SKILLS")) {
     return new ResolveError("no-skills", `${label} has no skills`, { cause: error });
   }
@@ -310,26 +325,16 @@ export const resolvePack = async (
   let dir: string | undefined;
   try {
     signal?.throwIfAborted();
-    // The whole repository at the ref; the folder is cut here so a missing one is `not-found`.
-    const repoUrl = packSourceUrl({ ...source, subpath: undefined });
-    const repo = await githubFiles(repoUrl, { fetch: guarded, maxArchiveBytes: maxBytes });
-    const prefix = source.subpath ? `${source.subpath}/` : "";
-    const paths = prefix
-      ? repo.paths
-          .filter((path) => path.startsWith(prefix))
-          .map((path) => path.slice(prefix.length))
-      : repo.paths;
-    if (source.subpath && paths.length === 0) {
-      throw new ResolveError("not-found", `${label} has no folder ${source.subpath}`);
+    const keep = builtinInventories.has(harness.inventory) ? isPackFile : undefined;
+    const files = await githubFiles(url, {
+      fetch: guarded,
+      maxArchiveBytes: maxBytes,
+      signal,
+      keep,
+    });
+    if (!files.paths.some((path) => path === "SKILL.md" || path.endsWith("/SKILL.md"))) {
+      throw new ResolveError("no-skills", `${label} has no skills`);
     }
-    const files: Files = {
-      name: repo.name,
-      paths,
-      text: (path) => repo.text(`${prefix}${path}`),
-      // A skill may name a file of the repository outside its folder.
-      exists: (path) =>
-        repo.exists(path === "." && source.subpath ? source.subpath : `${prefix}${path}`),
-    };
 
     dir = await mkdtemp(join(tmpdir(), "loadsheet-resolve-"));
     await writeTree(dir, files);
@@ -348,7 +353,7 @@ export const resolvePack = async (
     };
     const kept: Files = {
       ...files,
-      paths: paths.filter(inSkill),
+      paths: files.paths.filter(inSkill),
       text: async (path) => (inSkill(path) ? files.text(path) : undefined),
     };
     const itemPaths = new Set(skillPaths.map(itemPathOf));

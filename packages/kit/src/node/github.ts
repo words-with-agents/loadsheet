@@ -1,4 +1,4 @@
-import { gunzipSync } from "node:zlib";
+import { createGunzip } from "node:zlib";
 import type { Files } from "../index.ts";
 import { MAX_FILE_BYTES } from "./files.ts";
 
@@ -59,11 +59,22 @@ export const githubUrl = (input: string): string => {
 };
 
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+const INLINE_META_CAP = 65_536;
 
 const field = (block: Uint8Array, start: number, length: number) => {
+  if (length === 0 || block[start] === 0) return "";
   const bytes = block.subarray(start, start + length);
   const end = bytes.indexOf(0);
   return decoder.decode(end === -1 ? bytes : bytes.subarray(0, end));
+};
+
+const isZeroBlock = (block: Uint8Array) => {
+  for (let i = 0; i < 512; i++) {
+    if (block[i] !== 0) return false;
+  }
+  return true;
 };
 
 // Sizes are octal text, or base-256 when the high bit of the first byte is set.
@@ -73,7 +84,13 @@ const sizeOf = (block: Uint8Array) => {
     for (let i = 125; i < 136; i++) size = size * 256 + block[i]!;
     return size;
   }
-  return Number.parseInt(field(block, 124, 12).trim() || "0", 8);
+  let size = 0;
+  for (let i = 124; i < 136; i++) {
+    const byte = block[i]!;
+    if (byte === 0) break;
+    if (byte >= 0x30 && byte <= 0x37) size = size * 8 + (byte - 0x30);
+  }
+  return size;
 };
 
 // A pax record is `<length> <key>=<value>\n`; the length counts the whole record in bytes.
@@ -85,11 +102,92 @@ const paxPath = (data: Uint8Array) => {
     if (space === -1) break;
     const length = Number.parseInt(decoder.decode(data.subarray(offset, space)), 10);
     if (!(length > 0)) break;
-    const record = decoder.decode(data.subarray(space + 1, offset + length - 1));
-    if (record.startsWith("path=")) path = record.slice(5);
+    const end = Math.min(data.length, offset + length) - 1;
+    if (end > space) {
+      const record = decoder.decode(data.subarray(space + 1, end));
+      if (record.startsWith("path=")) path = record.slice(5);
+    }
     offset += length;
   }
   return path;
+};
+
+const hasSkippedSegment = (path: string) => {
+  let start = 0;
+  while (start <= path.length) {
+    const end = path.indexOf("/", start);
+    const len = (end === -1 ? path.length : end) - start;
+    if (
+      (len === 4 && path.startsWith(".git", start)) ||
+      (len === 12 && path.startsWith("node_modules", start))
+    ) {
+      return true;
+    }
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return false;
+};
+
+const containsPath = (buf: Uint8Array, len: number, needle: Uint8Array): boolean => {
+  const m = needle.length;
+  const view = Buffer.from(buf.buffer, buf.byteOffset, len);
+  const limit = len - m;
+  for (let at = 0; at < limit;) {
+    const hit = view.indexOf(needle, at);
+    if (hit === -1 || hit >= limit) return false;
+    const after = buf[hit + m];
+    if (after === 0 || after === 0x2f) return true;
+    at = hit + 1;
+  }
+  return false;
+};
+
+// Stores every seen file path as `\0<utf8>\0` in 64 KB slabs so `exists()` answers both file and
+// ancestor-directory checks without holding a Set of strings for tens of thousands of skipped files.
+class PathIndex {
+  private readonly chunks: Uint8Array[] = [];
+  private current: Uint8Array | undefined;
+  private pos = 0;
+  size = 0;
+
+  add(path: string): void {
+    const worst = path.length * 3 + 2;
+    if (!this.current || this.current.length - this.pos < worst) {
+      if (this.current) this.chunks.push(this.current.subarray(0, this.pos));
+      const cap = Math.max(this.chunks.length === 0 ? 4096 : 65_536, worst);
+      this.current = new Uint8Array(cap);
+      this.current[0] = 0;
+      this.pos = 1;
+    }
+    const { written } = encoder.encodeInto(path, this.current.subarray(this.pos));
+    this.pos += written;
+    this.current[this.pos++] = 0;
+    this.size++;
+  }
+
+  has(path: string): boolean {
+    if (this.size === 0 || path.includes("\0")) return false;
+    const encoded = encoder.encode(path);
+    const needle = new Uint8Array(encoded.byteLength + 1);
+    needle[0] = 0;
+    needle.set(encoded, 1);
+    if (this.current && containsPath(this.current, this.pos, needle)) return true;
+    for (const chunk of this.chunks) {
+      if (containsPath(chunk, chunk.length, needle)) return true;
+    }
+    return false;
+  }
+}
+
+const concatChunks = (chunks: readonly Uint8Array[], total: number): Uint8Array => {
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 };
 
 /**
@@ -102,7 +200,7 @@ export const readTar = (archive: Uint8Array): Map<string, Uint8Array> => {
   let longPath: string | undefined;
   while (offset + 512 <= archive.length) {
     const header = archive.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
+    if (isZeroBlock(header)) break;
     const size = sizeOf(header);
     const type = String.fromCharCode(header[156]!);
     const data = archive.subarray(offset + 512, offset + 512 + size);
@@ -121,6 +219,208 @@ export const readTar = (archive: Uint8Array): Map<string, Uint8Array> => {
   return files;
 };
 
+type TarMode = "header" | "body" | "meta-chunks" | "skip" | "done";
+type BodyKind = "file" | "pax" | "gnu";
+
+interface TarFilterOptions {
+  prefix: string;
+  maxBytes: number;
+  maxArchiveBytes: number;
+  keep?: (path: string) => boolean;
+}
+
+const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOptions) => {
+  const files = new Map<string, Uint8Array | string>();
+  const present = new PathIndex();
+  const headerBuf = new Uint8Array(512);
+  let headerPos = 0;
+  let mode: TarMode = "header";
+  let longPath: string | undefined;
+
+  let bodyKind: BodyKind = "file";
+  let bodyBuf: Uint8Array | undefined;
+  let bodyPos = 0;
+  let metaKind: "pax" | "gnu" = "pax";
+  let metaChunks: Uint8Array[] = [];
+  let metaRemaining = 0;
+  let metaTotal = 0;
+  let currentKey = "";
+  let currentPadding = 0;
+  let skipRemaining = 0;
+
+  const afterBody = (padding: number) => {
+    if (padding > 0) {
+      skipRemaining = padding;
+      mode = "skip";
+    } else {
+      mode = "header";
+    }
+  };
+
+  const applyMeta = (kind: "pax" | "gnu", data: Uint8Array) => {
+    if (kind === "pax") longPath = paxPath(data) ?? longPath;
+    else longPath = field(data, 0, data.length);
+  };
+
+  const handleHeader = (header: Uint8Array, chunk: Uint8Array, pos: number): number => {
+    if (isZeroBlock(header)) {
+      mode = "done";
+      return pos;
+    }
+    const size = sizeOf(header);
+    const type = header[156]!;
+    const padding = (512 - (size % 512)) % 512;
+
+    if (type === 0x78 || type === 0x4c) {
+      const kind: "pax" | "gnu" = type === 0x78 ? "pax" : "gnu";
+      if (size === 0) {
+        applyMeta(kind, EMPTY_BYTES);
+        afterBody(padding);
+        return pos;
+      }
+      if (chunk.byteLength - pos >= size) {
+        applyMeta(kind, chunk.subarray(pos, pos + size));
+        afterBody(padding);
+        return pos + size;
+      }
+      bodyKind = kind;
+      currentPadding = padding;
+      if (size <= INLINE_META_CAP) {
+        bodyBuf = new Uint8Array(size);
+        bodyPos = 0;
+        mode = "body";
+      } else {
+        metaKind = kind;
+        metaChunks = [];
+        metaRemaining = size;
+        metaTotal = size;
+        mode = "meta-chunks";
+      }
+      return pos;
+    }
+
+    if (type === 0x67) {
+      afterBody(size + padding);
+      return pos;
+    }
+
+    let path: string;
+    if (longPath !== undefined) {
+      path = longPath;
+      longPath = undefined;
+    } else {
+      const ustarPrefix = field(header, 345, 155);
+      const name = field(header, 0, 100);
+      path = ustarPrefix ? `${ustarPrefix}/${name}` : name;
+    }
+
+    if (type !== 0x30 && type !== 0x00 && type !== 0x37) {
+      afterBody(size + padding);
+      return pos;
+    }
+
+    // codeload puts everything under one `<repo>-<sha>/` folder.
+    const inRepo = path.slice(path.indexOf("/") + 1);
+    if (!inRepo.startsWith(prefix)) {
+      afterBody(size + padding);
+      return pos;
+    }
+    const relative = prefix ? inRepo.slice(prefix.length) : inRepo;
+    if (hasSkippedSegment(relative)) {
+      afterBody(size + padding);
+      return pos;
+    }
+
+    present.add(relative);
+    const keepFile = size <= maxBytes && size <= maxArchiveBytes && (!keep || keep(relative));
+    if (!keepFile) {
+      if (files.size > 0) files.delete(relative);
+      afterBody(size + padding);
+      return pos;
+    }
+
+    if (size === 0) {
+      files.set(relative, EMPTY_BYTES);
+      afterBody(padding);
+      return pos;
+    }
+
+    const buf = new Uint8Array(size);
+    if (chunk.byteLength - pos >= size) {
+      buf.set(chunk.subarray(pos, pos + size));
+      files.set(relative, buf);
+      afterBody(padding);
+      return pos + size;
+    }
+    bodyKind = "file";
+    bodyBuf = buf;
+    bodyPos = 0;
+    currentKey = relative;
+    currentPadding = padding;
+    mode = "body";
+    return pos;
+  };
+
+  const push = (chunk: Uint8Array) => {
+    let pos = 0;
+    const len = chunk.byteLength;
+    while (pos < len && mode !== "done") {
+      if (mode === "header") {
+        if (headerPos === 0 && len - pos >= 512) {
+          const header = chunk.subarray(pos, pos + 512);
+          pos = handleHeader(header, chunk, pos + 512);
+        } else {
+          const take = Math.min(512 - headerPos, len - pos);
+          headerBuf.set(chunk.subarray(pos, pos + take), headerPos);
+          headerPos += take;
+          pos += take;
+          if (headerPos === 512) {
+            headerPos = 0;
+            pos = handleHeader(headerBuf, chunk, pos);
+          }
+        }
+      } else if (mode === "skip") {
+        const take = Math.min(skipRemaining, len - pos);
+        skipRemaining -= take;
+        pos += take;
+        if (skipRemaining === 0) mode = "header";
+      } else if (mode === "body") {
+        const buf = bodyBuf!;
+        const take = Math.min(buf.byteLength - bodyPos, len - pos);
+        buf.set(chunk.subarray(pos, pos + take), bodyPos);
+        bodyPos += take;
+        pos += take;
+        if (bodyPos === buf.byteLength) {
+          if (bodyKind === "file") files.set(currentKey, buf);
+          else applyMeta(bodyKind, buf);
+          bodyBuf = undefined;
+          currentKey = "";
+          afterBody(currentPadding);
+        }
+      } else {
+        const take = Math.min(metaRemaining, len - pos);
+        metaChunks.push(chunk.slice(pos, pos + take));
+        metaRemaining -= take;
+        pos += take;
+        if (metaRemaining === 0) {
+          applyMeta(metaKind, concatChunks(metaChunks, metaTotal));
+          metaChunks = [];
+          afterBody(currentPadding);
+        }
+      }
+    }
+  };
+
+  const finish = () => {
+    if (mode === "body" && bodyKind === "file" && bodyBuf) {
+      files.set(currentKey, bodyBuf.subarray(0, bodyPos));
+      bodyBuf = undefined;
+    }
+  };
+
+  return { files, present, push, finish };
+};
+
 /** Options for githubFiles; fetch is replaceable so tests need no network. */
 export interface GithubFilesOptions {
   fetch?: typeof fetch;
@@ -128,6 +428,10 @@ export interface GithubFilesOptions {
   maxBytes?: number;
   /** The most bytes the tarball may hold, gzipped or unpacked; no limit when absent. */
   maxArchiveBytes?: number;
+  /** Aborts the download and decompression. */
+  signal?: AbortSignal;
+  /** Whether a file's contents are kept in memory; skipped files stay visible to `exists`. */
+  keep?: (path: string) => boolean;
 }
 
 /** A tarball larger than `maxArchiveBytes`, gzipped or unpacked. */
@@ -143,44 +447,124 @@ export class ArchiveTooLargeError extends Error {
   }
 }
 
-// Stops reading as soon as the body passes the limit, so an oversized archive is never held whole.
-const readCapped = async (response: Response, limit: number, source: string) => {
+/** A requested subfolder that is absent from the tarball. */
+export class ArchiveFolderNotFoundError extends Error {
+  readonly source: string;
+  readonly folder: string;
+
+  constructor(source: string, folder: string) {
+    super(`${source} has no folder ${folder}`);
+    this.name = "ArchiveFolderNotFoundError";
+    this.source = source;
+    this.folder = folder;
+  }
+}
+
+// Streams compressed chunks through gunzip into `onChunk`, stopping as soon as either compressed
+// or uncompressed bytes pass `limit` or `signal` aborts.
+const streamGunzip = async (
+  response: Response,
+  limit: number,
+  source: string,
+  signal: AbortSignal | undefined,
+  onChunk: (chunk: Uint8Array) => void,
+): Promise<void> => {
+  signal?.throwIfAborted();
   if (Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel();
     throw new ArchiveTooLargeError(source, limit);
   }
-  if (!response.body) return new Uint8Array(await response.arrayBuffer());
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > limit) {
-      await reader.cancel();
-      throw new ArchiveTooLargeError(source, limit);
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return bytes;
-};
 
-const gunzip = (bytes: Uint8Array, limit: number, source: string) => {
-  if (!Number.isFinite(limit)) return gunzipSync(bytes);
+  let compressed = 0;
+  let uncompressed = 0;
+  const gunzip = createGunzip({ chunkSize: 65_536 });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let failed: unknown;
+  const hasFailed = () => failed !== undefined;
+
+  const fail = (error: unknown) => {
+    if (failed !== undefined) return;
+    failed = error;
+    gunzip.destroy(error instanceof Error ? error : new Error(String(error)));
+    if (reader) void reader.cancel().catch(() => {});
+  };
+
+  const onAbort = () => fail(signal!.reason ?? new DOMException("Aborted", "AbortError"));
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const done = new Promise<void>((resolve, reject) => {
+    gunzip.on("data", (chunk: Uint8Array) => {
+      if (hasFailed()) return;
+      uncompressed += chunk.byteLength;
+      if (uncompressed > limit) {
+        fail(new ArchiveTooLargeError(source, limit));
+        return;
+      }
+      try {
+        onChunk(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    });
+    gunzip.once("end", () => {
+      if (hasFailed()) reject(failed);
+      else resolve();
+    });
+    gunzip.once("error", (error) => {
+      fail(error);
+      reject(failed);
+    });
+    gunzip.once("close", () => {
+      if (hasFailed()) reject(failed);
+    });
+  });
+
+  // Prevent unhandled rejection if the producer fails before `await done`.
+  done.catch(() => {});
+
   try {
-    return gunzipSync(bytes, { maxOutputLength: limit });
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ERR_BUFFER_TOO_LARGE") {
-      throw new ArchiveTooLargeError(source, limit);
+    if (!response.body) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      signal?.throwIfAborted();
+      if (bytes.byteLength > limit) throw new ArchiveTooLargeError(source, limit);
+      gunzip.end(bytes);
+    } else {
+      reader = response.body.getReader();
+      for (;;) {
+        if (hasFailed()) break;
+        const { done: eof, value } = await reader.read();
+        if (eof || hasFailed()) break;
+        compressed += value.byteLength;
+        if (compressed > limit) {
+          fail(new ArchiveTooLargeError(source, limit));
+          break;
+        }
+        if (!gunzip.write(value) && !hasFailed() && !gunzip.destroyed) {
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              gunzip.off("drain", finish);
+              gunzip.off("close", finish);
+              gunzip.off("error", finish);
+              resolve();
+            };
+            gunzip.once("drain", finish);
+            gunzip.once("close", finish);
+            gunzip.once("error", finish);
+          });
+        }
+      }
+      if (!hasFailed()) gunzip.end();
     }
-    throw error;
+    await done;
+  } catch (error) {
+    fail(error);
+    throw failed;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    if (hasFailed() && reader) {
+      await reader.cancel().catch(() => {});
+    }
+    reader?.releaseLock();
   }
 };
 
@@ -195,59 +579,49 @@ export const githubFiles = async (
     fetch: get = fetch,
     maxBytes = MAX_FILE_BYTES,
     maxArchiveBytes = Number.POSITIVE_INFINITY,
+    signal,
+    keep,
   }: GithubFilesOptions = {},
 ): Promise<Files> => {
+  signal?.throwIfAborted();
   const { owner, repo, ref, subdir } = parseGithubUrl(url);
   const name = `${owner}/${repo}`;
   const at = ref ?? "HEAD";
   const response = await get(
     `https://codeload.github.com/${owner}/${repo}/tar.gz/${encodeURIComponent(at)}`,
+    signal ? { signal } : undefined,
   );
   if (response.status === 404) {
+    await response.body?.cancel();
     throw new Error(
       ref
         ? `GitHub has no ref ${ref} in ${name}, or the repository is private or missing`
         : `GitHub repository ${name} not found, or it is private`,
     );
   }
-  if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${name}@${at}`);
-  const source = `${name}@${at}`;
-  const archive = readTar(
-    gunzip(await readCapped(response, maxArchiveBytes, source), maxArchiveBytes, source),
-  );
-
-  // codeload puts everything under one `<repo>-<sha>/` folder.
-  const prefix = subdir ? `${subdir}/` : "";
-  const files = new Map<string, Uint8Array | string>();
-  const present = new Set<string>();
-  for (const [path, bytes] of archive) {
-    const inRepo = path.slice(path.indexOf("/") + 1);
-    if (!inRepo.startsWith(prefix)) continue;
-    const relative = inRepo.slice(prefix.length);
-    if (relative.split("/").some((segment) => segment === ".git" || segment === "node_modules"))
-      continue;
-    let entry = relative;
-    while (!present.has(entry)) {
-      present.add(entry);
-      const slash = entry.lastIndexOf("/");
-      if (slash < 0) break;
-      entry = entry.slice(0, slash);
-    }
-    if (bytes.length <= maxBytes) files.set(relative, bytes);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`GitHub answered ${response.status} for ${name}@${at}`);
   }
-  if (subdir && present.size === 0) {
-    throw new Error(`${name}@${at} has no folder ${subdir}`);
+  const source = `${name}@${at}`;
+  const prefix = subdir ? `${subdir}/` : "";
+  const tar = createTarSink({ prefix, maxBytes, maxArchiveBytes, keep });
+  await streamGunzip(response, maxArchiveBytes, source, signal, tar.push);
+  tar.finish();
+
+  if (subdir && tar.present.size === 0) {
+    throw new ArchiveFolderNotFoundError(source, subdir);
   }
   return {
     name,
-    paths: [...files.keys()].sort(),
+    paths: [...tar.files.keys()].sort(),
     text: async (path) => {
-      const entry = files.get(path);
+      const entry = tar.files.get(path);
       if (entry === undefined || typeof entry === "string") return entry;
       const text = decoder.decode(entry);
-      files.set(path, text);
+      tar.files.set(path, text);
       return text;
     },
-    exists: async (path) => path === "." || present.has(path),
+    exists: async (path) => path === "." || tar.present.has(path),
   };
 };

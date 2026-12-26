@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  ArchiveFolderNotFoundError,
   ArchiveTooLargeError,
   githubFiles,
   githubUrl,
@@ -56,8 +57,9 @@ const tar = (entries: Entry[]) => {
 
 const paxRecord = (key: string, value: string) => {
   const body = ` ${key}=${value}\n`;
-  let length = body.length + 1;
-  while (`${length}${body}`.length !== length) length++;
+  const bodyBytes = encoder.encode(body).byteLength;
+  let length = bodyBytes + 1;
+  while (String(length).length + bodyBytes !== length) length++;
   return `${length}${body}`;
 };
 
@@ -235,5 +237,153 @@ describe("githubFiles", () => {
     );
     const roomy = { fetch: serve(200, gzipped).get, maxArchiveBytes: archive.length };
     expect((await githubFiles("https://github.com/o/r", roomy)).paths).toContain("README.md");
+  });
+
+  it("handles chunk boundaries, base-256 sizes, regular file types, GNU/PAX names and skip rules", async () => {
+    const base256Header = (name: string, size: number, type = "0") => {
+      const block = header(name, 0, type);
+      block[124] = 0x80;
+      let rest = size;
+      for (let i = 135; i >= 125; i--) {
+        block[i] = rest & 0xff;
+        rest = Math.floor(rest / 256);
+      }
+      return block;
+    };
+
+    const gnuPath = `repo-sha/skills/${"g".repeat(120)}/SKILL.md`;
+    const paxUtf8 = `repo-sha/café/${"p".repeat(110)}/guide.md`;
+    const bodyText = "x".repeat(777);
+    const bodyBytes = encoder.encode(bodyText);
+    const tarBytes = Buffer.concat([
+      header("pax_global_header", paxRecord("comment", "global").length, "g"),
+      padded(encoder.encode(paxRecord("comment", "global"))),
+      header("././@LongLink", gnuPath.length + 1, "L"),
+      padded(encoder.encode(`${gnuPath}\0`)),
+      header("truncated", 5, "\0"),
+      padded(encoder.encode("nul-0")),
+      header("PaxHeader", encoder.encode(paxRecord("path", paxUtf8)).byteLength, "x"),
+      padded(encoder.encode(paxRecord("path", paxUtf8))),
+      base256Header("truncated", bodyBytes.byteLength, "7"),
+      padded(bodyBytes),
+      header("file.md", 4, "0", "repo-sha/ustar/dir"),
+      padded(encoder.encode("data")),
+      header("repo-sha/.git/config", 3, "0"),
+      padded(encoder.encode("bad")),
+      header("repo-sha/.github/workflows/ci.yml", 2, "0"),
+      padded(encoder.encode("ok")),
+      header("repo-sha/pkg/node_modules/a/index.js", 2, "0"),
+      padded(encoder.encode("no")),
+      header("repo-sha/pkg/my_node_modules/a/index.js", 3, "0"),
+      padded(encoder.encode("yes")),
+      new Uint8Array(1024),
+    ]);
+    const gzipped = gzipSync(tarBytes);
+
+    // Feed 7-byte compressed chunks to split headers, pax/gnu metadata, bodies and padding.
+    const chunkedFetch = (async () => {
+      let off = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (off >= gzipped.byteLength) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(gzipped.subarray(off, Math.min(off + 7, gzipped.byteLength)));
+          off += 7;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as typeof fetch;
+
+    const files = await githubFiles("https://github.com/o/r", { fetch: chunkedFetch });
+    expect(files.paths).toEqual([
+      ".github/workflows/ci.yml",
+      paxUtf8.slice("repo-sha/".length),
+      "pkg/my_node_modules/a/index.js",
+      gnuPath.slice("repo-sha/".length),
+      "ustar/dir/file.md",
+    ]);
+    expect(await files.text(gnuPath.slice("repo-sha/".length))).toBe("nul-0");
+    expect(await files.text(paxUtf8.slice("repo-sha/".length))).toBe(bodyText);
+    expect(await files.text("ustar/dir/file.md")).toBe("data");
+    expect(await files.exists(".git")).toBe(false);
+    expect(await files.exists(".git/config")).toBe(false);
+    expect(await files.exists("pkg/node_modules")).toBe(false);
+    expect(await files.exists("pkg/my_node_modules")).toBe(true);
+    expect(await files.exists("café")).toBe(true);
+    expect(await files.exists(paxUtf8.slice("repo-sha/".length))).toBe(true);
+    expect(await files.exists("ustar/di")).toBe(false);
+    expect(await files.exists("ustar/dir/")).toBe(false);
+  });
+
+  it("skips bodies filtered by keep while keeping them visible to exists", async () => {
+    const files = await githubFiles("https://github.com/o/r", {
+      fetch: serve(200, gzipSync(archive)).get,
+      keep: (path) => path.endsWith("SKILL.md"),
+    });
+    expect(files.paths).toEqual(["skills/a/SKILL.md", longName.slice("repo-sha/".length)]);
+    expect(await files.text("README.md")).toBeUndefined();
+    expect(await files.exists("README.md")).toBe(true);
+    expect(await files.exists("skills")).toBe(true);
+    expect(await files.exists("skills/a")).toBe(true);
+    expect(await files.text("skills/a/SKILL.md")).toBe("---\nname: a\n---\nbody é\n");
+  });
+
+  it("throws ArchiveFolderNotFoundError for a missing subfolder", async () => {
+    await expect(
+      githubFiles("https://github.com/o/r/tree/v1/nope", {
+        fetch: serve(200, gzipSync(archive)).get,
+      }),
+    ).rejects.toBeInstanceOf(ArchiveFolderNotFoundError);
+  });
+
+  it("aborts cleanly while reading a stalled response stream", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const stalledFetch = (async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise(() => {});
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }) as typeof fetch;
+
+    const pending = githubFiles("https://github.com/o/r", {
+      fetch: stalledFetch,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), 20);
+    await expect(pending).rejects.toThrow("timed out");
+    expect(cancelled).toBe(true);
+  });
+
+  it("enforces maxArchiveBytes on Content-Length and on an all-zeros gzip bomb", async () => {
+    let cancelled = false;
+    const headerFetch = (async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "content-length": "999999" } });
+    }) as typeof fetch;
+    await expect(
+      githubFiles("https://github.com/o/r", { fetch: headerFetch, maxArchiveBytes: 100 }),
+    ).rejects.toThrow(ArchiveTooLargeError);
+    expect(cancelled).toBe(true);
+
+    const bomb = gzipSync(new Uint8Array(2 * 1024 * 1024));
+    expect(bomb.byteLength).toBeLessThan(100_000);
+    await expect(
+      githubFiles("https://github.com/o/r", {
+        fetch: serve(200, bomb).get,
+        maxArchiveBytes: 256 * 1024,
+      }),
+    ).rejects.toThrow(ArchiveTooLargeError);
   });
 });
