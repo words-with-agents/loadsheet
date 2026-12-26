@@ -782,7 +782,7 @@ describe("the scan cache", () => {
     expect(parsed).toBe(all);
   });
 
-  it("stays warm on a new tool version until the adapters' code or a dependency changes", async () => {
+  it("stays warm on a new tool version until the code of the adapters or a dependency changes", async () => {
     const home = await makeHome("code", SESSIONS);
     const expected = await cold(home);
     const all = parsed;
@@ -791,14 +791,20 @@ describe("the scan cache", () => {
       name: string,
       version = "1.0.0",
       helper = "1",
-      dependency: string | false = "1.0.0",
+      dependency: string | false = "1",
+      dependencyVersion = "1.0.0",
     ) => {
       const modules = NodePath.join(tmp, name, "node_modules");
       const files = {
         "adapters/package.json": { name: "adapters", version, dependencies: { reader: "^1.0.0" } },
         "adapters/dist/index.mjs": 'export * from "./helper.mjs";',
         "adapters/dist/helper.mjs": `export const helper = ${helper};`,
-        ...(dependency ? { "reader/package.json": { name: "reader", version: dependency } } : {}),
+        ...(dependency
+          ? {
+              "reader/package.json": { name: "reader", version: dependencyVersion },
+              "reader/index.mjs": `export const reader = ${dependency};`,
+            }
+          : {}),
       };
       for (const [path, content] of Object.entries(files)) {
         const file = NodePath.join(modules, path);
@@ -821,7 +827,14 @@ describe("the scan cache", () => {
     expect(await read("loadsheet@1.0.1", await adapters("release", "1.0.1"))).toBe(0);
     expect(await read("loadsheet@1.0.2", await adapters("helper", "1.0.2", "2"))).toBe(all);
     expect(await read("loadsheet@1.0.2", await adapters("again", "1.0.2", "2"))).toBe(0);
-    expect(await read("loadsheet@1.0.2", await adapters("dependency", "1.0.2", "2", "1.0.1"))).toBe(
+    // A dependency's version says nothing of its code; its code does.
+    expect(
+      await read(
+        "loadsheet@1.0.2",
+        await adapters("dependency-version", "1.0.2", "2", "1", "1.0.1"),
+      ),
+    ).toBe(0);
+    expect(await read("loadsheet@1.0.2", await adapters("dependency", "1.0.2", "2", "2"))).toBe(
       all,
     );
     // A dependency that cannot be found: nothing says which code it is, so no cache is trusted.
