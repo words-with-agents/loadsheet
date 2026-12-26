@@ -59,8 +59,26 @@ import {
 
 /** Bytes read between checkpoints of the cache: about what an interrupted run reads again. */
 const CHECKPOINT_BYTES = 32 * 1024 * 1024;
+/** Concurrent metadata stats, matching `STAT_CONCURRENCY` in `reader.ts`. */
+const STAT_CONCURRENCY = 64;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_TALLY: Tally = { sessions: [], cells: [], versions: [] };
+
+/** Whether any activity run in `tally` straddles `[startSec, endSec)` boundaries. */
+const hasStraddlingActivity = (tally: EncodedTally, startSec: number, endSec: number): boolean => {
+  for (const part of tally.later) {
+    if (part.section.fields.length !== 9) continue;
+    const { flat } = part;
+    for (let i = 0; i + 8 < flat.length; i += 9) {
+      const first = flat[i + 6]!;
+      const last = flat[i + 7]!;
+      if ((first < startSec && last >= startSec) || (first < endSec && last >= endSec)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
 
 /** Runs `task` on every item, at most `limit` at a time. */
 const eachLimited = async <T>(
@@ -229,22 +247,13 @@ export interface PlanOptions {
   activityFloor?: number;
 }
 
-const viaOf = (
-  machine: MachineReader<unknown>,
-  driven: ReadonlyMap<string, string> | undefined,
-  file: TranscriptFile,
-): string | undefined => {
-  const id = machine.sessionId?.(file.path);
-  return id === undefined ? undefined : drivenVia(driven, id);
-};
-
 /**
  * Resolves external parents of `candidates` (parents not in `candidatePaths`), returning their
  * sorted `[path, stamp]` pairs and paths outside `allPaths`.
  */
 const resolveExternalParents = async (
   candidates: readonly TranscriptFile[],
-  parent: NonNullable<TranscriptFormat<unknown>["parent"]>,
+  parentPathOf: (path: string) => string | undefined,
   byPath: ReadonlyMap<string, TranscriptFile>,
   concurrency: number,
 ): Promise<{
@@ -254,7 +263,7 @@ const resolveExternalParents = async (
   const candidatePaths = new Set(candidates.map((f) => f.path));
   const external = new Set<string>();
   for (const file of candidates) {
-    const source = parent.path(file.path);
+    const source = parentPathOf(file.path);
     if (source !== undefined && !candidatePaths.has(source)) external.add(source);
   }
   if (external.size === 0) return { stamps: [], outsideAllPaths: [] };
@@ -323,11 +332,14 @@ export const planTranscripts = async (
 
   const whole = since.listMs === 0 && !since.wholeSessions;
   const useRollup = options.cacheDir !== false && options.queries !== "all" && whole;
+  const readTier2Only =
+    options.cacheDir !== false && options.queries !== "all" && !whole && !since.wholeSessions;
+  const tryRollup = useRollup || readTier2Only;
   const activityFloor = options.queries === "all" ? undefined : options.activityFloor;
 
   const [rollup, initialCache, allFiles, driven] = await Promise.all([
-    useRollup ? readRollup(options.cacheDir as string, harness, options.code) : undefined,
-    !useRollup && options.cacheDir !== false
+    tryRollup ? readRollup(options.cacheDir as string, harness, options.code) : undefined,
+    !tryRollup && options.cacheDir !== false
       ? openCache(options.cacheDir, harness, options.code)
       : undefined,
     transcriptFiles(
@@ -342,10 +354,21 @@ export const planTranscripts = async (
     ? sessionsSince(allFiles, since.listMs, machine)
     : allFiles.filter((file) => file.mtimeMs >= since.listMs);
 
+  const sessionIds = machine.sessionId ? new Map<string, string | undefined>() : undefined;
+  const sessionIdOf = (path: string): string | undefined => {
+    if (!sessionIds) return undefined;
+    let id = sessionIds.get(path);
+    if (id === undefined && !sessionIds.has(path)) {
+      id = machine.sessionId!(path);
+      sessionIds.set(path, id);
+    }
+    return id;
+  };
+
   const listed = new Set<string>();
   if (format.threadFallback) {
     for (const file of allFiles) {
-      const id = machine.sessionId?.(file.path);
+      const id = sessionIdOf(file.path);
       if (id !== undefined) listed.add(threadHash(id));
     }
   }
@@ -355,13 +378,28 @@ export const planTranscripts = async (
   const byPath = new Map(allFiles.map((file) => [file.path, file]));
   const sidecar = format.sidecar;
   const parent = format.parent;
+  const parentPaths = parent ? new Map<string, string | undefined>() : undefined;
+  const parentPathOf = (path: string): string | undefined => {
+    if (!parentPaths) return undefined;
+    let source = parentPaths.get(path);
+    if (source === undefined && !parentPaths.has(path)) {
+      source = parent!.path(path);
+      parentPaths.set(path, source);
+    }
+    return source;
+  };
+  const viaOf = (path: string): string | undefined => {
+    if (!driven?.size) return undefined;
+    const id = sessionIdOf(path);
+    return id === undefined ? undefined : drivenVia(driven, id);
+  };
 
   // Stat sidecars that `listTranscriptFiles` saw exist. Zero reads yet; hit tiers skip reading them.
   const sidecarInfos = new Map<string, { source: string; size: number; stamp: string }>();
   if (sidecar) {
     await eachLimited(
       files.filter((file) => file.hasSidecar),
-      options.concurrency,
+      STAT_CONCURRENCY,
       async ({ path }) => {
         const source = sidecar.path(path)!;
         const info = await lstat(source).catch(() => undefined);
@@ -384,7 +422,7 @@ export const planTranscripts = async (
         size: file.size,
         mtimeMs: file.mtimeMs,
         ctimeMs: file.ctimeMs,
-        via: viaOf(machine, driven, file),
+        via: viaOf(file.path),
         sidecarStamp: sidecarInfos.get(file.path)?.stamp ?? "",
       })),
     );
@@ -397,7 +435,7 @@ export const planTranscripts = async (
     for (const file of files) if (file.mtimeMs >= since.windowMs) recentPaths.add(file.path);
     for (const file of files) {
       if (file.mtimeMs < since.windowMs) {
-        const p = parent?.path(file.path);
+        const p = parentPathOf(file.path);
         if (p === undefined || !recentPaths.has(p)) {
           baseTier1.push(file);
           continue;
@@ -411,14 +449,23 @@ export const planTranscripts = async (
     tier: RollupTier | undefined,
     isTier1: boolean,
     baseFiles: readonly TranscriptFile[],
+    readOnly = false,
   ): Promise<TierHit | undefined> => {
     if (!tier || !rollup) return undefined;
     if (options.queries === "rules" && tier.queries !== "rules") return undefined;
-    if (
+    if (readOnly) {
+      if (tier.skippedKeys.length > 0) return undefined;
+      if (
+        options.usageWindow[0] < tier.usageWindow[0] ||
+        options.usageWindow[1] > tier.usageWindow[1]
+      )
+        return undefined;
+    } else if (
       tier.usageWindow[0] !== options.usageWindow[0] ||
       tier.usageWindow[1] !== options.usageWindow[1]
-    )
+    ) {
       return undefined;
+    }
     if (
       (!isTier1 || options.queries === "rules") &&
       (tier.window[0] !== options.window[0] || tier.window[1] !== options.window[1])
@@ -426,6 +473,24 @@ export const planTranscripts = async (
       return undefined;
     if (tier.activityFloor !== null) {
       if (activityFloor === undefined || activityFloor < tier.activityFloor) return undefined;
+    }
+    if (readOnly) {
+      const tierStartSec = Math.max(
+        Date.parse(tier.usageWindow[0]) / 1000,
+        tier.activityFloor ?? -Infinity,
+      );
+      const optStartSec = Math.max(
+        Date.parse(options.usageWindow[0]) / 1000,
+        activityFloor ?? -Infinity,
+      );
+      const tierEndSec = Date.parse(tier.usageWindow[1]) / 1000 + 86_400;
+      const optEndSec = Date.parse(options.usageWindow[1]) / 1000 + 86_400;
+      if (
+        (optStartSec > tierStartSec || optEndSec < tierEndSec) &&
+        hasStraddlingActivity(tier.tally, optStartSec, optEndSec)
+      ) {
+        return undefined;
+      }
     }
     if (tier.drivenByThreadHash !== null && tier.drivenByThreadHash !== drivenHash)
       return undefined;
@@ -452,7 +517,7 @@ export const planTranscripts = async (
     if (parent) {
       const { stamps, outsideAllPaths } = await resolveExternalParents(
         candidates,
-        parent,
+        parentPathOf,
         byPath,
         options.concurrency,
       );
@@ -473,6 +538,8 @@ export const planTranscripts = async (
         ? checkTierHit(rollup.tier2, false, baseTier2)
         : undefined,
     ]);
+  } else if (readTier2Only && rollup?.tier2) {
+    tier2Hit = await checkTierHit(rollup.tier2, false, files, true);
   }
 
   const ids = new Set<string>();
@@ -487,7 +554,7 @@ export const planTranscripts = async (
     for (let i = 0; i < candidates.length; i += 1) {
       const file = candidates[i]!;
       cachedBytes += file.size;
-      const id = machine.sessionId?.(file.path);
+      const id = sessionIdOf(file.path);
       if (id !== undefined) {
         ids.add(id);
         if (bitAt(tier.hasSessions, i)) idsWithSessions.add(id);
@@ -507,7 +574,7 @@ export const planTranscripts = async (
   };
 
   // FAST PATH: Both tiers hit (or are absent both on disk and in the rollup) and 0 uncovered
-  // files — `.cache` is NEVER opened at all!
+  // files, OR read-only Tier 2 hit on a bounded `!whole` scan — `.cache` is NEVER opened at all!
   const tier1Covered = !useRollup
     ? false
     : tier1Hit !== undefined || (baseTier1.length === 0 && !rollup?.tier1);
@@ -515,8 +582,9 @@ export const planTranscripts = async (
     ? false
     : tier2Hit !== undefined || (baseTier2.length === 0 && !rollup?.tier2);
   const skippedCount = (tier1Hit?.skipped.length ?? 0) + (tier2Hit?.skipped.length ?? 0);
+  const readTier2Hit = readTier2Only && tier2Hit !== undefined;
 
-  if (useRollup && tier1Covered && tier2Covered && skippedCount === 0) {
+  if ((useRollup && tier1Covered && tier2Covered && skippedCount === 0) || readTier2Hit) {
     const primary = new Accumulator(
       options.window,
       options.usageWindow,
@@ -544,8 +612,8 @@ export const planTranscripts = async (
       return sum.result();
     };
     const save = async () => {
-      // Remove stale rollup if all files were deleted; otherwise nothing changed.
-      if (files.length === 0 && rollup) {
+      // Remove stale rollup if all files were deleted on a whole scan; never write on !whole runs.
+      if (useRollup && files.length === 0 && rollup) {
         await writeRollup(
           options.cacheDir as string,
           harness,
@@ -602,7 +670,7 @@ export const planTranscripts = async (
   ): Promise<TierBuilder | undefined> => {
     if (!useRollup || baseFiles.length === 0) return undefined;
     const ext = parent
-      ? (await resolveExternalParents(baseFiles, parent, byPath, options.concurrency)).stamps
+      ? (await resolveExternalParents(baseFiles, parentPathOf, byPath, options.concurrency)).stamps
       : [];
     return {
       tier,
@@ -690,7 +758,7 @@ export const planTranscripts = async (
     const uncoveredPaths = new Set(uncoveredFiles.map((file) => file.path));
     const alone = new Set<string>();
     for (const file of uncoveredFiles) {
-      const source = parent.path(file.path);
+      const source = parentPathOf(file.path);
       if (source === undefined || contexts.has(source) || alone.has(source)) continue;
       if (!uncoveredPaths.has(source)) {
         alone.add(source);
@@ -784,7 +852,7 @@ export const planTranscripts = async (
   const waiting: Waiting[] = [];
 
   const sort = (file: TranscriptFile, parentContext: ParentContext | undefined) => {
-    const id = machine.sessionId?.(file.path);
+    const id = sessionIdOf(file.path);
     const via = id === undefined ? undefined : drivenVia(driven, id);
     const old = file.mtimeMs < since.windowMs;
     const order = orders.get(file.path)!;
@@ -827,7 +895,7 @@ export const planTranscripts = async (
         }
         if (owned) {
           owned.builder.hasSessions[owned.baseIdx] = hasSessions;
-          recordFallbackDep(owned.builder, cached.position.state);
+          if (format.threadFallback) recordFallbackDep(owned.builder, cached.position.state);
         }
         kept.set(key, cached);
         cachedCount += 1;
@@ -867,7 +935,7 @@ export const planTranscripts = async (
 
   const subagents: [TranscriptFile, string][] = [];
   for (const file of uncoveredFiles) {
-    const source = parent?.path(file.path);
+    const source = parentPathOf(file.path);
     if (source === undefined) sortNow(file);
     else subagents.push([file, source]);
   }
@@ -947,7 +1015,7 @@ export const planTranscripts = async (
       const next: [string, string][] = [];
       const seen = new Set<string>();
       for (const file of candidates) {
-        const source = parent.path(file.path);
+        const source = parentPathOf(file.path);
         if (source === undefined || candidatePaths.has(source) || seen.has(source)) continue;
         seen.add(source);
         const stamp = known.get(source);
