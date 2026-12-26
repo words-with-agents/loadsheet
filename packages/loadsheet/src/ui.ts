@@ -252,7 +252,6 @@ const SKILL_FILES = "skill-files.json";
 const serve = (
   web: string,
   html: string,
-  report: Report,
   local: LocalSkills,
   readSkillMains: typeof import("./skill-files.ts").readSkillMains,
   readSkillFolder: typeof import("./skill-files.ts").readSkillFolder,
@@ -268,7 +267,7 @@ const serve = (
   );
   // The port it listens on, once it does: no request comes before.
   let bound = port;
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const send = (status: number, body: string | Buffer, type = "text/plain; charset=utf-8") => {
       response.writeHead(status, {
         "content-type": type,
@@ -305,8 +304,8 @@ const serve = (
       // lists at that path, and nothing for a path it does not list or this machine has no skill at.
       const at = url.searchParams.get("path");
       if (at === null)
-        return send(200, JSON.stringify(readSkillMains(report, local)), TYPES[".json"]);
-      const folder = readSkillFolder(report, local, at);
+        return send(200, JSON.stringify(await readSkillMains(local)), TYPES[".json"]);
+      const folder = await readSkillFolder(local, at);
       if (!folder) return send(404, "Not found\n");
       return send(200, JSON.stringify(folder), TYPES[".json"]);
     }
@@ -373,12 +372,10 @@ export async function run(argv: string[]): Promise<void> {
     );
   } else {
     const { localSkills, readSkillFolder, readSkillMains } = await import("./skill-files.ts");
-    // The skills of this machine's own scan, not the Report's lines: a fleet's are other machines'.
-    const local = report.mode === "pack" ? new Map() : await localSkills();
+    const local = await localSkills(report);
     serve(
       web,
       html,
-      report,
       local,
       readSkillMains,
       readSkillFolder,

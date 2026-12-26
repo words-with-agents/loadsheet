@@ -1,7 +1,8 @@
 // Each skill's SKILL.md and the files of its folder, for the Skills page that `loadsheet --ui` serves on 127.0.0.1.
 // They are read when the page asks for them and are never written anywhere: not into the Report,
 // the cache, `--json`, a share link or a `build` folder.
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { constants, type Stats } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { harnesses } from "@loadsheet/harnesses";
@@ -48,13 +49,14 @@ export const MAX_FILES = 200;
 const MAX_TOTAL = 32 * 1024 * 1024;
 
 /** The file with its text, when it is small enough, the budget has room and it is not binary. */
-const withText = (file: SkillFile, real: string, budget: { left: number }): SkillFile => {
-  if (file.size > MAX_FILE || file.size > budget.left) return file;
+const withText = async (file: SkillFile, real: string, left: number): Promise<SkillFile> => {
+  if (file.size > MAX_FILE || file.size > left) return file;
   try {
-    const body = readFileSync(real);
+    // Do not follow a link swapped in after the file was checked.
+    const body = await readFile(real, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+    if (body.length !== file.size) return file;
     // A NUL in the first 8 KB is how git tells a binary file.
     if (body.subarray(0, 8192).includes(0)) return { ...file, binary: true };
-    budget.left -= body.length;
     return { ...file, text: body.toString("utf8") };
   } catch {
     return file;
@@ -69,17 +71,18 @@ const inside = (root: string, path: string) => path === root || path.startsWith(
 /**
  * The files of `root`, a real path, with links followed only when they stay inside it. Each real
  * folder is walked once, so a link back to a folder above it ends there and links that fan out
- * cannot multiply the work. `budget` is the text left to read.
+ * cannot multiply the work.
  */
-const readFolder = (root: string, budget: { left: number }): SkillFolder => {
+const readFolder = async (root: string): Promise<SkillFolder> => {
+  let left = MAX_TOTAL;
   const files: SkillFile[] = [];
   const walked = new Set<string>([root]);
   let more = 0;
   // `dir` is the folder as the skill shows it; `real` is where it is on disk.
-  const walk = (dir: string, real: string) => {
+  const walk = async (dir: string, real: string): Promise<void> => {
     let entries;
     try {
-      entries = readdirSync(real, { withFileTypes: true }).sort((a, b) =>
+      entries = (await readdir(real, { withFileTypes: true })).sort((a, b) =>
         a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
       );
     } catch {
@@ -97,17 +100,17 @@ const readFolder = (root: string, budget: { left: number }): SkillFolder => {
       let stats;
       try {
         if (entry.isSymbolicLink()) {
-          target = realpathSync(target);
+          target = await realpath(target);
           if (!inside(root, target)) continue;
         }
-        stats = statSync(target);
+        stats = await lstat(target);
       } catch {
         continue;
       }
       if (stats.isDirectory()) {
         if (walked.has(target)) continue;
         walked.add(target);
-        walk(path, target);
+        await walk(path, target);
         continue;
       }
       if (!stats.isFile()) continue;
@@ -115,16 +118,16 @@ const readFolder = (root: string, budget: { left: number }): SkillFolder => {
         more = 1;
         continue;
       }
-      files.push(
-        withText(
-          { path: relative(root, path).split(sep).join("/"), size: stats.size },
-          target,
-          budget,
-        ),
+      const file = await withText(
+        { path: relative(root, path).split(sep).join("/"), size: stats.size },
+        target,
+        left,
       );
+      if (file.text !== undefined) left -= file.size;
+      files.push(file);
     }
   };
-  walk(root, root);
+  await walk(root, root);
   return { files, more };
 };
 
@@ -139,108 +142,131 @@ const onDisk = (at: string, place: Place) =>
       ? at
       : resolve(place.cwd, at);
 
-/** A skill this machine's own scan found: its path on disk, and whether it is a folder there. */
+interface Main {
+  file: string;
+  stats: Stats;
+  text: string;
+}
+
+/** One installed skill, with its last search text held only by this server. */
 interface LocalSkill {
   path: string;
   folder: boolean;
+  main?: Main;
 }
 
-/** The skills this machine's scan finds, by Item path: the only paths SKILL_FILES reads. */
 export type LocalSkills = ReadonlyMap<string, LocalSkill>;
 
+const CONCURRENCY = 32;
+
 /**
- * The skills on this machine's disk, read as its scan reads them. A Report line is no proof: with
- * `--fleet` a line's path may be another machine's install, and whatever is at that path here was
- * never found as a skill.
+ * Only for a Report just built by createReport. A scoped local line gets its path from the
+ * installed item. A fleet line may name another machine's install, so check the local inventory.
  */
-export const localSkills = async (place: Place = here()): Promise<LocalSkills> => {
-  const items = await machineItems(harnesses, { ...place, env: process.env });
+export const localSkills = async (report: Report, place: Place = here()): Promise<LocalSkills> => {
   const skills = new Map<string, LocalSkill>();
-  for (const item of items) {
-    if (item.ref.kind !== "skill" || skills.has(item.path)) continue;
-    const path = onDisk(item.path, place);
-    const skill = found(path);
-    if (skill) skills.set(item.path, { path, folder: skill.folder });
+  if (report.mode === "pack") return skills;
+  const paths = new Set<string>();
+  for (const sheet of report.sheet)
+    for (const line of sheet.lines)
+      if (line.ref.kind === "skill" && line.scope && line.path) paths.add(line.path);
+  if (report.mode === "fleet") {
+    const items = await machineItems(harnesses, { ...place, env: process.env });
+    const installed = new Set(
+      items.filter((item) => item.ref.kind === "skill").map((item) => item.path),
+    );
+    for (const path of paths) if (!installed.has(path)) paths.delete(path);
+  }
+  const listed = Array.from(paths, (at) => ({ at, path: onDisk(at, place) }));
+  for (let i = 0; i < listed.length; i += CONCURRENCY) {
+    const batch = listed.slice(i, i + CONCURRENCY);
+    const files = await Promise.all(batch.map(({ path }) => stat(path).catch(() => undefined)));
+    for (const [index, { at, path }] of batch.entries()) {
+      const file = files[index];
+      if (file?.isDirectory() || file?.isFile())
+        skills.set(at, { path, folder: file.isDirectory() });
+    }
   }
   return skills;
 };
 
-/**
- * Where each skill the Report lists is on this machine's disk, by its Line path: only the lines whose
- * path this machine's scan found a skill at. A line seen only on a fleet's other machine has none.
- */
-const skillPaths = (report: Report, local: LocalSkills) => {
-  const paths = new Map<string, LocalSkill>();
-  if (report.mode === "pack") return paths;
-  for (const sheet of report.sheet)
-    for (const line of sheet.lines) {
-      const at = line.path;
-      if (line.ref.kind !== "skill" || !line.scope || !at || paths.has(at)) continue;
-      const skill = local.get(at);
-      if (skill) paths.set(at, skill);
-    }
-  return paths;
-};
-
-/** The real path of a skill and whether it is a folder; undefined when it is not on disk. */
-const found = (path: string) => {
+/** A regular SKILL.md is already inside its folder. Resolve links before consulting the cache. */
+const readMain = async (skill: LocalSkill, left: number): Promise<Main | undefined> => {
+  let file = skill.folder ? join(skill.path, "SKILL.md") : skill.path;
+  let stats;
   try {
-    const real = realpathSync(path);
-    const stats = lstatSync(real);
-    return stats.isDirectory() || stats.isFile()
-      ? { real, folder: stats.isDirectory(), size: stats.size }
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-/** The skill on disk now, when it is still what the scan found there: a folder, or one file. */
-const still = (skill: LocalSkill) => {
-  const now = found(skill.path);
-  return now?.folder === skill.folder ? now : undefined;
-};
-
-/** Each listed skill's main file, so the page can search every SKILL.md before any folder opens. */
-export const readSkillMains = (report: Report, local: LocalSkills): SkillMains => {
-  const mains: SkillMains = {};
-  const budget = { left: MAX_TOTAL };
-  for (const [at, listed] of skillPaths(report, local)) {
-    const skill = still(listed);
-    if (!skill) continue;
-    let file = skill.real;
-    let size = skill.size;
-    if (skill.folder) {
-      // Same rule as the folder's own files: a link out of it is not read.
-      const main = found(join(skill.real, "SKILL.md"));
-      if (!main || main.folder || !inside(skill.real, main.real)) continue;
-      file = main.real;
-      size = main.size;
+    stats = await lstat(file);
+    if (stats.isSymbolicLink()) {
+      file = await realpath(file);
+      if (skill.folder && !inside(await realpath(skill.path), file)) return;
+      stats = await lstat(file);
     }
-    const text = withText({ path: "SKILL.md", size }, file, budget).text;
-    if (text !== undefined) mains[at] = text;
+  } catch {
+    return;
+  }
+  if (!stats.isFile() || stats.size > left || stats.size > MAX_FILE) return;
+  const cached = skill.main;
+  if (
+    cached?.file === file &&
+    cached.stats.dev === stats.dev &&
+    cached.stats.ino === stats.ino &&
+    cached.stats.size === stats.size &&
+    cached.stats.mtimeMs === stats.mtimeMs &&
+    cached.stats.ctimeMs === stats.ctimeMs
+  )
+    return cached;
+  const { text } = await withText({ path: "SKILL.md", size: stats.size }, file, left);
+  return text === undefined ? undefined : { file, stats, text };
+};
+
+/** Read in parallel, but charge the answer's budget and emit keys in Report order. */
+export const readSkillMains = async (local: LocalSkills): Promise<SkillMains> => {
+  const mains: SkillMains = {};
+  let left = MAX_TOTAL;
+  const entries = [...local];
+  for (let i = 0; i < entries.length;) {
+    // Reserve room for a full batch. Near the cap a smaller file may still fit.
+    const count = Math.min(CONCURRENCY, Math.max(1, Math.floor(left / MAX_FILE)));
+    const batch = entries.slice(i, i + count);
+    i += count;
+    const files = await Promise.all(batch.map(([, skill]) => readMain(skill, left)));
+    for (const [index, [at, skill]] of batch.entries()) {
+      const main = files[index];
+      if (!main) {
+        delete skill.main;
+        continue;
+      }
+      skill.main = main;
+      left -= main.stats.size;
+      mains[at] = main.text;
+    }
   }
   return mains;
 };
 
-/**
- * One listed skill's folder, read when its row opens; undefined for a path the Report lists as no
- * skill, or one this machine's scan found no skill at. A flat skill, one file, is a folder of that
- * one file.
- */
-export const readSkillFolder = (
-  report: Report,
+/** A listed skill's folder, or a single file for a flat skill. */
+export const readSkillFolder = async (
   local: LocalSkills,
   at: string,
-): SkillFolder | undefined => {
-  const listed = skillPaths(report, local).get(at);
-  const skill = listed && still(listed);
-  if (!skill) return undefined;
-  const budget = { left: MAX_TOTAL };
-  if (skill.folder) return readFolder(skill.real, budget);
+): Promise<SkillFolder | undefined> => {
+  const skill = local.get(at);
+  if (!skill) return;
+  let real, stats;
+  try {
+    real = await realpath(skill.path);
+    stats = await lstat(real);
+  } catch {
+    return;
+  }
+  if (skill.folder) return stats.isDirectory() ? readFolder(real) : undefined;
+  if (!stats.isFile()) return;
   return {
     files: [
-      withText({ path: at.slice(at.lastIndexOf("/") + 1), size: skill.size }, skill.real, budget),
+      await withText(
+        { path: at.slice(at.lastIndexOf("/") + 1), size: stats.size },
+        real,
+        MAX_TOTAL,
+      ),
     ],
     more: 0,
   };

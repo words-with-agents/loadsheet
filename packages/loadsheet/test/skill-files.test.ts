@@ -1,0 +1,85 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { machineItems } from "@loadsheet/kit/node";
+import type { Report } from "@loadsheet/schema";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { localSkills, readSkillFolder, readSkillMains } from "../src/skill-files.ts";
+
+vi.mock("@loadsheet/kit/node", () => ({ machineItems: vi.fn(async () => []) }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "loadsheet-skills-"));
+  vi.clearAllMocks();
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+it("reuses a local scan's installed lines and checks fleet paths against this machine", async () => {
+  const place = { home: root, cwd: root };
+  const skill = { ref: { kind: "skill", name: "kit" }, scope: "user", path: "~/kit" };
+  const report = {
+    mode: "local",
+    sheet: [{ lines: [skill, { ...skill, path: "~/other", scope: undefined }] }],
+  } as unknown as Report;
+  mkdirSync(join(root, "kit"));
+  mkdirSync(join(root, "other"));
+  const local = await localSkills(report, place);
+  expect([...local.keys()]).toEqual(["~/kit"]);
+  expect(machineItems).not.toHaveBeenCalled();
+  const fleet = await localSkills({ ...report, mode: "fleet" }, place);
+  expect(machineItems).toHaveBeenCalledOnce();
+  expect(fleet.size).toBe(0);
+  expect(await readSkillFolder(fleet, "~/kit")).toBeUndefined();
+});
+
+it("reuses unchanged text and sees same-size edits even with the modification time restored", async () => {
+  const file = join(root, "SKILL.md");
+  const skills = new Map([["kit", { path: root, folder: true }]]);
+  writeFileSync(file, "brew");
+  utimesSync(file, 100, 100);
+  expect(await readSkillMains(skills)).toEqual({ kit: "brew" });
+  expect(await readSkillMains(skills)).toEqual({ kit: "brew" });
+  expect(readFile).toHaveBeenCalledOnce();
+  writeFileSync(file, "pour");
+  utimesSync(file, 100, 100);
+  expect(await readSkillMains(skills)).toEqual({ kit: "pour" });
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks the main file and its link target before returning cached text", async () => {
+  const dir = join(root, "kit");
+  mkdirSync(dir);
+  const main = join(dir, "SKILL.md");
+  const skills = new Map([["kit", { path: dir, folder: true }]]);
+  writeFileSync(join(dir, "inside"), "tea");
+  writeFileSync(join(root, "private"), "secret");
+  symlinkSync("inside", main);
+  expect(await readSkillMains(skills)).toEqual({ kit: "tea" });
+  rmSync(main);
+  symlinkSync("../private", main);
+  expect(await readSkillMains(skills)).toEqual({});
+  rmSync(main);
+  for (const replacement of [undefined, "x".repeat(256 * 1024 + 1), "bin\0ary"]) {
+    writeFileSync(main, "fresh");
+    expect(await readSkillMains(skills)).toEqual({ kit: "fresh" });
+    if (replacement === undefined) rmSync(main);
+    else writeFileSync(main, replacement);
+    expect(await readSkillMains(skills)).toEqual({});
+  }
+});
+
+it("charges cached and fresh flat files against the same 32 MiB in report order", async () => {
+  const path = join(root, "flat.md");
+  writeFileSync(path, "x".repeat(256 * 1024));
+  const skills = new Map<string, { path: string; folder: boolean }>();
+  for (let i = 0; i < 129; i++) skills.set(`flat-${i}`, { path, folder: false });
+  const expected = [...skills.keys()].slice(0, 128);
+  expect(Object.keys(await readSkillMains(skills))).toEqual(expected);
+  expect(Object.keys(await readSkillMains(skills))).toEqual(expected);
+});
