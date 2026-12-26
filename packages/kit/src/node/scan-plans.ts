@@ -13,7 +13,7 @@ import {
 } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import { openCache, type CachedFile, type HarnessCache, type SidecarEntry } from "./cache.ts";
-import { StringTable } from "./cache-table.ts";
+import { Malformed, StringTable } from "./cache-table.ts";
 import { addTally, decodeTally, encodeTally, openTally } from "./cache-tally.ts";
 import { limiter } from "./limit.ts";
 import {
@@ -111,14 +111,6 @@ interface ParentRead {
   readonly done: (context: ParentContext) => void;
 }
 
-/** A transcript file the cache holds unchanged and its placement in the scan. */
-interface CachedRead {
-  readonly file: CachedFile;
-  readonly order: number;
-  readonly old: boolean;
-  readonly via: string | undefined;
-}
-
 /** The counters of the files read in this run, summed as each arrived: those of one age and via. */
 interface ReadSum {
   /** The via of the driver that drove their sessions, which their tallies count under. */
@@ -139,7 +131,8 @@ export interface TranscriptPlan {
   readonly kept: Map<string, CachedFile>;
   readonly keptParents: Map<string, ParentContext>;
   readonly keptSidecars: Map<string, SidecarEntry>;
-  readonly fromCache: CachedRead[];
+  readonly cachedCount: number;
+  readonly sumFor: (old: boolean, via: string | undefined) => Accumulator;
   readonly toRead: ToRead[];
   /** Subagents' transcripts whose parent is read in this scan, sorted once it has been. */
   readonly waiting: Waiting[];
@@ -159,8 +152,18 @@ export interface TranscriptPlan {
   readonly cachedBytes: number;
   /** The reads' counters by age and via, so none is held once it is summed. */
   readonly sums: Map<string, ReadSum>;
+  readonly cachedSums: Map<string, ReadSum>;
   /** Titles, subagent types and openers follow listing order across all groups. */
   readonly metadata: Accumulator;
+}
+
+export interface PlanOptions {
+  code: string;
+  cacheDir: string | false;
+  concurrency: number;
+  window: readonly [Day, Day];
+  usageWindow: readonly [Day, Day];
+  queries: boolean;
 }
 
 /**
@@ -173,7 +176,7 @@ export const planTranscripts = async (
   harness: string,
   place: Place,
   since: { listMs: number; windowMs: number; wholeSessions?: boolean },
-  options: { code: string; cacheDir: string | false; concurrency: number },
+  options: PlanOptions,
   drivenIds: Promise<ReadonlyMap<string, string> | undefined>,
 ): Promise<TranscriptPlan | undefined> => {
   const format = machine.transcripts;
@@ -281,7 +284,27 @@ export const planTranscripts = async (
       }
     });
   }
-  const fromCache: CachedRead[] = [];
+  let cachedCount = 0;
+  const metadata = new Accumulator();
+  const sums = new Map<string, ReadSum>();
+  const cachedSums = new Map<string, ReadSum>();
+  const sumFor = (old: boolean, via: string | undefined, groups = sums) => {
+    const group = `${old} ${via ?? ""}`;
+    let read = groups.get(group);
+    if (!read) {
+      read = {
+        via,
+        sum: new Accumulator(
+          old ? false : options.window,
+          options.usageWindow,
+          metadata,
+          options.queries,
+        ),
+      };
+      groups.set(group, read);
+    }
+    return read.sum;
+  };
   const toRead: ToRead[] = [];
   const waiting: Waiting[] = [];
   const ids = new Set<string>();
@@ -296,7 +319,7 @@ export const planTranscripts = async (
     const order = orders.get(file.path)!;
     const key = cache?.key(file.path);
     const asParent = parentDone.get(file.path);
-    const previous = key === undefined ? undefined : cache?.get(key);
+    const previous = key === undefined ? undefined : cache?.get(key, "lazy");
     // A parent's entry holds when it keeps the names its lines gave, and a child's while its parent
     // gives the same answers.
     const cached =
@@ -308,27 +331,43 @@ export const planTranscripts = async (
       cached?.size === file.size &&
       cached.mtimeMs === file.mtimeMs &&
       cached.ctimeMs === file.ctimeMs;
-    if (cached && key !== undefined && unchanged && !cached.hasTail) {
-      if (id !== undefined) {
-        ids.add(id);
-        if (cached.hasSessions) idsWithSessions.add(id);
+    if (
+      cache &&
+      cached &&
+      key !== undefined &&
+      unchanged &&
+      (!cached.hasTail || (!file.path.endsWith(".zst") && cached.position.offset === file.size))
+    ) {
+      // Complete lines can still have provisional facts. Only the end state is needed for those.
+      try {
+        const fallback = format.threadFallback?.(cached.position.state, listed);
+        const facts = cached.hasTail ? format.provisional?.(cached.position.state) : undefined;
+        const tail = facts?.length ? foldFacts(harness, facts) : undefined;
+        const sum = sumFor(old, via, cachedSums);
+        sum.order = order;
+        // The entire payload is checked before any counters change.
+        if (fallback) sum.tally(fallbackThread(cached.tally, fallback));
+        else cache.add(sum, cached);
+        if (tail) sum.tally(fallback ? fallbackThread(tail, fallback) : tail);
+        if (id !== undefined) {
+          ids.add(id);
+          if (cached.hasSessions || tail?.sessions.length) idsWithSessions.add(id);
+        }
+        kept.set(key, cached);
+        cachedCount += 1;
+        asParent?.({ names: new Set(cached.position.names) });
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof Malformed)) throw error;
       }
-      kept.set(key, cached);
-      const fallback = format.threadFallback?.(cached.position.state, listed);
-      const counted = fallback
-        ? { ...cached, tally: fallbackThread(cached.tally, fallback) }
-        : cached;
-      fromCache.push({ file: counted, order, old, via });
-      asParent?.({ names: new Set(cached.position.names) });
-      return undefined;
     }
     // A file that changed without growing may have been rewritten before the cached position.
-    const resume =
-      cached &&
-      (unchanged || file.size > cached.size) &&
-      format.canResume?.(cached.position.state) !== false
-        ? cached
+    const checked =
+      cached && key !== undefined && (unchanged || file.size > cached.size)
+        ? cache?.get(key)
         : undefined;
+    const resume =
+      checked && format.canResume?.(checked.position.state) !== false ? checked : undefined;
     const from = resume ? Math.min(resume.position.offset, file.size) : 0;
     return {
       file,
@@ -360,7 +399,7 @@ export const planTranscripts = async (
     const context = contexts.get(source)!;
     if (!(context instanceof Promise)) sortNow(file, context);
     else {
-      const previous = cache?.get(cache.key(file.path));
+      const previous = cache?.get(cache.key(file.path), "lazy");
       const bytes = previous ? Math.max(0, file.size - previous.position.offset) : file.size;
       waiting.push({ file, context, bytes });
     }
@@ -375,7 +414,8 @@ export const planTranscripts = async (
     kept,
     keptParents,
     keptSidecars,
-    fromCache,
+    cachedCount,
+    sumFor,
     toRead,
     waiting,
     parentReads,
@@ -383,13 +423,12 @@ export const planTranscripts = async (
     ids,
     idsWithSessions,
     cachedBytes,
-    sums: new Map(),
-    metadata: new Accumulator(),
+    sums,
+    cachedSums,
+    metadata,
     sidecar: sidecarFacts.length ? foldFacts(harness, sidecarFacts) : undefined,
   };
 };
-
-const cachedCount = (plan: TranscriptPlan) => plan.fromCache.length;
 
 const fallbackThread = (tally: Tally, { from, to }: { from: string; to: string }): Tally => {
   const rekey = <Cell extends { id: string }>(cell: Cell): Cell =>
@@ -454,8 +493,6 @@ export const readPlans = async (
     concurrency: number;
     pool: TranscriptPool | undefined;
     place: Place;
-    window: readonly [Day, Day];
-    usageWindow: readonly [Day, Day];
     onProgress?: (progress: ScanProgress) => void;
   },
 ): Promise<void> => {
@@ -468,9 +505,9 @@ export const readPlans = async (
     0,
   );
   const progress = {
-    done: plans.reduce((sum, plan) => sum + cachedCount(plan), 0),
+    done: plans.reduce((sum, plan) => sum + plan.cachedCount, 0),
     total: plans.reduce(
-      (sum, plan) => sum + cachedCount(plan) + plan.toRead.length + plan.waiting.length,
+      (sum, plan) => sum + plan.cachedCount + plan.toRead.length + plan.waiting.length,
       0,
     ),
     doneBytes: plans.reduce((sum, plan) => sum + plan.cachedBytes, 0),
@@ -517,7 +554,13 @@ export const readPlans = async (
       if (id !== undefined) plan.ids.add(id);
       const { strings } = result;
       let committed = { tally: openTally(result.fresh, strings), strings };
-      if (result.resumed && resume) {
+      const unchangedTally =
+        result.resumed &&
+        resume &&
+        result.fresh.every((part) => Array.isArray(part) && !part.length)
+          ? resume
+          : undefined;
+      if (result.resumed && resume && !unchangedTally) {
         // The entry keeps the counters from before the read too, summed and encoded again.
         const joined = new Accumulator();
         joined.tally(resume.tally);
@@ -529,44 +572,50 @@ export const readPlans = async (
         };
       }
       const tail = result.tail && openTally(result.tail, strings);
-      const hasSessions = committed.tally.sessions.flat.length > 0;
+      const hasSessions = unchangedTally?.hasSessions ?? committed.tally.sessions.flat.length > 0;
       if (id !== undefined && (hasSessions || tail?.sessions.flat.length)) {
         plan.idsWithSessions.add(id);
       }
       const fallback = plan.format.threadFallback?.(result.position.state, plan.listed);
       // The cache keeps the transcript's own via; a driver's is the Scan's alone.
-      const group = `${old} ${via ?? ""}`;
-      let read = plan.sums.get(group);
-      if (!read) {
-        read = {
-          via,
-          sum: new Accumulator(old ? false : options.window, options.usageWindow, plan.metadata),
-        };
-        plan.sums.set(group, read);
-      }
-      const { sum } = read;
+      const sum = plan.sumFor(old, via);
       sum.order = order;
-      for (const part of [committed, ...(tail ? [{ tally: tail, strings }] : [])]) {
+      const add = (part: typeof committed) => {
         if (fallback) sum.tally(fallbackThread(decodeTally(part.tally, part.strings), fallback));
         else addTally(sum, part.tally, part.strings);
-      }
+      };
+      if (unchangedTally) {
+        if (fallback) sum.tally(fallbackThread(unchangedTally.tally, fallback));
+        else plan.cache!.add(sum, unchangedTally);
+      } else add(committed);
+      if (tail) add({ tally: tail, strings });
       const { cache } = plan;
       if (key !== undefined && cache) {
+        // An unchanged unterminated line only affects this scan's tail.
+        if (unchangedTally && file.size === unchangedTally.size) {
+          plan.kept.set(key, unchangedTally);
+          return;
+        }
+        const updated = {
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          ctimeMs: file.ctimeMs,
+          hasTail:
+            tail !== undefined ||
+            (!file.path.endsWith(".zst") && result.position.offset < file.size),
+          position: result.position,
+        };
         plan.kept.set(
           key,
-          cache.keep(
-            {
-              size: file.size,
-              mtimeMs: file.mtimeMs,
-              ctimeMs: file.ctimeMs,
-              hasTail:
-                tail !== undefined ||
-                (!file.path.endsWith(".zst") && result.position.offset < file.size),
-              position: result.position,
-            },
-            committed.tally,
-            committed.strings,
-          ),
+          unchangedTally
+            ? {
+                ...updated,
+                hasSessions,
+                get tally() {
+                  return unchangedTally.tally;
+                },
+              }
+            : cache.keep(updated, committed.tally, committed.strings),
         );
         checkpointAfter(bytes);
       }
@@ -603,43 +652,17 @@ export const readPlans = async (
 };
 
 /** The tallies of the files a plan read and of those its cache holds unchanged, summed within the windows. */
-export const summedTallies = (
-  plan: TranscriptPlan,
-  window: readonly [Day, Day],
-  usageWindow: readonly [Day, Day],
-): Tally[] => {
+export const summedTallies = (plan: TranscriptPlan): Tally[] => {
   const tallies: Tally[] = [];
   // In a fixed order, whatever order the reads ended in.
   const reads = [...plan.sums].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const [, { via, sum }] of reads) {
+  // Keep the fresh reads first when two first turns have identical times and token counts.
+  for (const { via, sum } of [...reads.map(([, read]) => read), ...plan.cachedSums.values()]) {
     tallies.push(
       via === undefined
         ? inheritActivityVia(sum.result(), plan.drivenByThread)
         : relabelTally(sum.result(), via),
     );
-  }
-  const { cache } = plan;
-  if (cache) {
-    const groups = new Map<string, CachedRead[]>();
-    for (const read of plan.fromCache) {
-      const key = `${read.old} ${read.via ?? ""}`;
-      const group = groups.get(key);
-      if (group) group.push(read);
-      else groups.set(key, [read]);
-    }
-    for (const group of groups.values()) {
-      const { old, via } = group[0]!;
-      const sum = new Accumulator(old ? false : window, usageWindow, plan.metadata);
-      for (const { file, order } of group) {
-        sum.order = order;
-        cache.add(sum, file);
-      }
-      tallies.push(
-        via === undefined
-          ? inheritActivityVia(sum.result(), plan.drivenByThread)
-          : relabelTally(sum.result(), via),
-      );
-    }
   }
   const metadata = plan.metadata.result();
   if (metadata.usage) tallies.push(metadata);

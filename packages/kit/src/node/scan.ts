@@ -31,7 +31,13 @@ import { codeKey } from "./cache-key.ts";
 import { defaultCacheDir } from "./cache.ts";
 import { createProjectResolver } from "./projects.ts";
 import { reachesOf, withReach } from "./reach.ts";
-import { summedTallies, planTranscripts, readPlans, type TranscriptPlan } from "./scan-plans.ts";
+import {
+  summedTallies,
+  planTranscripts,
+  readPlans,
+  type PlanOptions,
+  type TranscriptPlan,
+} from "./scan-plans.ts";
 import { harnessFiles, scanReads, type ScanReads } from "./scan-sources.ts";
 import {
   readDrivers,
@@ -295,7 +301,7 @@ const planAll = async (
   machines: readonly MachineHarness[],
   place: Place,
   since: { listMs: number; windowMs: number; wholeSessions?: boolean },
-  options: { code: string; cacheDir: string | false; concurrency: number },
+  options: PlanOptions,
   driven: Promise<DriversRead>,
   planned: (plan: TranscriptPlan) => void,
 ): Promise<Map<string, TranscriptPlan>> => {
@@ -323,14 +329,17 @@ const transcriptPart = (
   window: readonly [Day, Day],
   usageWindow: readonly [Day, Day],
 ): HarnessScan => {
-  const tallies = plan ? summedTallies(plan, window, usageWindow) : [];
+  const tallies = plan ? summedTallies(plan) : [];
   return {
     harness: harness.id,
     installed,
     signals: harness.signals,
     items,
     ...(rejectedSkills.length ? { rejectedSkills } : {}),
-    tally: sumTallies(plan?.sidecar ? [...tallies, plan.sidecar] : tallies, window, usageWindow),
+    tally:
+      tallies.length === 1 && !plan?.sidecar && !plan?.drivenByThread.size
+        ? tallies[0]!
+        : sumTallies(plan?.sidecar ? [...tallies, plan.sidecar] : tallies, window, usageWindow),
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(settings === undefined ? {} : { settings }),
   };
@@ -424,7 +433,14 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       machines,
       place,
       since,
-      { code: cacheDir === false ? "" : cacheCode(options), cacheDir, concurrency },
+      {
+        code: cacheDir === false ? "" : cacheCode(options),
+        cacheDir,
+        concurrency,
+        window,
+        usageWindow: usage.window,
+        queries: !!options.onTallies,
+      },
       driven,
       (plan) => growPool(state, plan, options, maxWorkers),
     );
@@ -433,8 +449,6 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       concurrency,
       pool: state.pool,
       place,
-      window,
-      usageWindow: usage.window,
       ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     });
     const storesRead = reading.then(async () => {
@@ -517,7 +531,19 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
   });
   const summed = stored.usage && sumUsage(built.usage, stored.usage, usage.window);
   const scan = summed ? { ...built, usage: summed } : built;
-  return recentActivity(resolveProjects(scan, hints, place, resolve), now);
+  // Worktrees of a thread can resolve to one project and join runs across the cutoff.
+  // Drop only whole inactive threads here, then trim the joined runs below.
+  const activity = scan.usage?.activity;
+  if (!activity) return recentActivity(resolveProjects(scan, hints, place, resolve), now);
+  const cutoff = Math.floor(now.getTime() / 1000) - ACTIVITY_SECONDS;
+  const active = new Set<string>();
+  for (const cell of activity) if (cell.runs.at(-2)! >= cutoff) active.add(cell.id);
+  const activeUsage = { ...scan.usage!, activity: activity.filter((cell) => active.has(cell.id)) };
+  const resolved = resolveProjects({ ...scan, usage: activeUsage }, hints, place, resolve);
+  // A Scan with historical activity alone still has an empty usage after trimming.
+  return resolved.usage
+    ? recentActivity(resolved, now)
+    : { ...resolved, usage: { sessions: [], tokens: [] } };
 };
 
 /**

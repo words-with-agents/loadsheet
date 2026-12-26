@@ -4,7 +4,6 @@ import type { Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS } from "../fold.ts";
 import { Accumulator, PULL_COUNTERS } from "../sum.ts";
-import { dayOfSeconds } from "../sum-cells.ts";
 import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed } from "./cache-table.ts";
 
@@ -74,6 +73,7 @@ type Ref = (text: string) => number;
 
 /** One part of an encoded tally: its tuples' fields, how a Tally fills it and how it adds up. */
 export interface Section {
+  readonly queryOnly?: boolean;
   readonly fields: readonly Field[];
   encode(tally: Tally, ref: Ref): number[];
   add(sum: Accumulator, tuple: Tuple): void;
@@ -432,7 +432,26 @@ const runKey = (tuple: Tuple) => {
   };
 };
 
-const runDay = (tuple: Tuple) => dayOfSeconds(tuple.at(RUN_REFS.length + 1));
+/** Adjacent runs usually share all six references. Add that conversation once. */
+const addRuns = (sum: Accumulator, tuple: Tuple, width: number) => {
+  const { flat, start } = tuple;
+  const stride = RUN_REFS.length + width;
+  const runs: number[] = [];
+  for (;;) {
+    if (sum.keepRun(tuple.at(7))) {
+      for (let i = RUN_REFS.length; i < stride; i++) runs.push(tuple.at(i));
+    }
+    const next = tuple.start + stride;
+    if (next === flat.length) break;
+    let ref = 0;
+    while (ref < RUN_REFS.length && flat[start + ref] === flat[next + ref]) ref++;
+    if (ref !== RUN_REFS.length) break;
+    tuple.start = next;
+  }
+  if (!runs.length) return;
+  if (width === SPEND_FIELDS) sum.spend(runKey(tuple), runs);
+  else sum.activity(runKey(tuple), runs);
+};
 
 const runRefs = (cell: ReturnType<typeof runKey>, ref: Ref) =>
   [cell.harness, cell.id, cell.via, cell.agent ?? "", cell.project, cell.model].map(ref);
@@ -450,8 +469,7 @@ const activity: Section = {
   encode: (tally, ref) =>
     (tally.usage?.activity ?? []).flatMap((cell) => runTuples(runRefs(cell, ref), cell.runs, 3)),
   add(sum, tuple) {
-    if (!sum.keepUsage(runDay(tuple))) return;
-    sum.activity(runKey(tuple), [tuple.at(6), tuple.at(7), tuple.at(8)]);
+    addRuns(sum, tuple, 3);
   },
 };
 
@@ -472,17 +490,17 @@ const agents: Section = {
 };
 
 const spend: Section = {
+  queryOnly: true,
   fields: tupleFields(RUN_REFS, SPEND_FIELDS - 1, ["since"]),
   encode: (tally, ref) =>
     (tally.spend ?? []).flatMap((cell) => runTuples(runRefs(cell, ref), cell.runs, SPEND_FIELDS)),
   add(sum, tuple) {
-    if (!sum.keepUsage(runDay(tuple))) return;
-    const runs = tuple.flat.slice(tuple.start + RUN_REFS.length, tuple.start + spend.fields.length);
-    sum.spend(runKey(tuple), runs);
+    addRuns(sum, tuple, SPEND_FIELDS);
   },
 };
 
 const firsts: Section = {
+  queryOnly: true,
   fields: tupleFields([...PROJECT_FIELDS, "text"], 2),
   encode: (tally, ref) =>
     projectRows(tally.firsts, ref, (flat, first) =>
@@ -494,6 +512,7 @@ const firsts: Section = {
 };
 
 const wakes: Section = {
+  queryOnly: true,
   fields: tupleFields([...PROJECT_FIELDS, "text", "text"], 1),
   encode: (tally, ref) =>
     projectRows(tally.wakes, ref, (flat, cell) =>
@@ -534,6 +553,7 @@ const threadRefs = (cell: ReturnType<typeof threadKey>, ref: Ref) =>
   [cell.day, cell.harness, cell.id, cell.agent ?? ""].map(ref);
 
 const threadTokens: Section = {
+  queryOnly: true,
   fields: tupleFields(
     ["day", "text", "text", "text", "text", "text", "text"],
     THREAD_TOKEN_COUNTS.length + 2,
@@ -558,14 +578,22 @@ const threadTokens: Section = {
       model: tuple.text(6),
       first: tuple.at(7 + counts),
       last: tuple.at(8 + counts),
-      ...(Object.fromEntries(THREAD_TOKEN_COUNTS.map((name, at) => [name, tuple.at(7 + at)])) as {
-        [K in (typeof THREAD_TOKEN_COUNTS)[number]]: number;
-      }),
+      requests: tuple.at(7),
+      input: tuple.at(8),
+      output: tuple.at(9),
+      reasoning: tuple.at(10),
+      cacheRead: tuple.at(11),
+      cacheWrite: tuple.at(12),
+      cacheWrite5m: tuple.at(13),
+      cacheWrite1h: tuple.at(14),
+      unsplit: tuple.at(15),
+      activeSeconds: tuple.at(16),
     });
   },
 };
 
 const threadTools: Section = {
+  queryOnly: true,
   fields: tupleFields(["day", "text", "text", "text", "text"], 2),
   encode: (tally, ref) =>
     (tally.threadTools ?? []).flatMap((cell) => [
@@ -581,6 +609,7 @@ const threadTools: Section = {
 };
 
 const threadCompactions: Section = {
+  queryOnly: true,
   fields: tupleFields(["day", "text", "text", "text"], 3),
   encode: (tally, ref) =>
     (tally.threadCompactions ?? []).flatMap((cell) => [

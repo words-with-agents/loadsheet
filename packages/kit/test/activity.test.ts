@@ -1,6 +1,7 @@
 import { joinRuns, type Scan } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import { foldFacts, type Fact } from "../src/index.ts";
+import { Accumulator } from "../src/sum.ts";
 import { joinSpend } from "../src/sum-spend.ts";
 import { recentActivity } from "../src/node/index.ts";
 
@@ -185,6 +186,28 @@ describe("recentActivity's subagents", () => {
 
 describe("joinSpend", () => {
   const midnight = Date.parse("2026-11-23T00:00:00Z") / 1000;
+  it("keeps UTC boundaries, distinct projects and stable order across repeated sums", () => {
+    const sum = new Accumulator(false, ["2026-11-23", "2026-11-23"]);
+    const key = { harness: "h", id: "id", via: "cli", model: "m" };
+    const run = (at: number) => [at, at, 1, 2, 3, 0];
+    const expected = ["a", "b"].map((project) => ({
+      ...key,
+      project,
+      runs: [midnight, midnight + 1, 2, 4, 6, 0],
+    }));
+    for (const project of ["b", "a"]) {
+      const runs = [midnight + 86_400, midnight + 1, midnight - 1, midnight].flatMap(run);
+      sum.tally({ sessions: [], cells: [], versions: [], spend: [{ ...key, project, runs }] });
+    }
+    const first = sum.result().spend!;
+    expect(first).toEqual(expected);
+    first[0]!.runs[0] = 0;
+    expect(sum.result().spend).toEqual(expected);
+    const single = run(midnight);
+    expect(joinSpend(single)).toEqual(single);
+    expect(joinSpend(single)).not.toBe(single);
+  });
+
   it("joins one turn's runs at most 300 seconds apart, never across a prompt or midnight", () => {
     expect(
       joinSpend(
