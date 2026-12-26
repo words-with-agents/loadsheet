@@ -141,9 +141,17 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
     if (!harness) throw new Error(`the store reader has no harness ${id}`);
     return harness.machine ? [{ harness, machine: harness.machine }] : [];
   });
-  const named = extra.map(({ harness, name }) => {
-    const store = lookup.stores.find((each) => each.harness === harness && each.name === name);
-    if (!store) throw new Error(`the store reader has no store ${harness}/${name}`);
+  const stores = new Map<string, MachineStore>();
+  for (const store of lookup.stores) {
+    const id = store.id ?? store.name;
+    const key = JSON.stringify([store.harness, id]);
+    if (stores.has(key))
+      throw new Error(`the store reader has duplicate store ${store.harness}/${id}`);
+    stores.set(key, store);
+  }
+  const named = extra.map(({ harness, id }) => {
+    const store = stores.get(JSON.stringify([harness, id]));
+    if (!store) throw new Error(`the store reader has no store ${harness}/${id}`);
     return store;
   });
   return readStores(owned, named, place, usage, listed, withSessions, driven);

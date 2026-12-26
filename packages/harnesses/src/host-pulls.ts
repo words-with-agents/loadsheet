@@ -152,6 +152,7 @@ export const hostPulls = (stores: HostStores) => {
   const pulls: SqliteStore & { readonly harness: string } = {
     kind: "sqlite",
     harness: host.id,
+    id: `${stores.stateName}-pulls`,
     name: stores.stateName,
     path: stores.statePath,
     inputs: [{ param: "$github", path: githubPullsPath, read: githubRows }],
