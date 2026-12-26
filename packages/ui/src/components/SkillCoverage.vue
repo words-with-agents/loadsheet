@@ -43,11 +43,6 @@ const moreMoves = ref(false);
 const cov = computed(() =>
   coverage(props.usage, props.sheets, props.harness, props.readings, props.partial),
 );
-/** A cell's shade, none for a project that never called the skill. */
-const shade = (s: string, p: string) => {
-  const c = cov.value.cell(s, p);
-  return c ? { "--m": `${cov.value.level(c.n)}%` } : undefined;
-};
 const { sort, by } = useSort<Col>("projects");
 
 watch(
@@ -91,11 +86,24 @@ const rows = computed(() =>
     .sort(compareBy((row) => value(row, sort.key), sort.dir)),
 );
 /** Each number column's bars scale to its largest row. */
-const maxOf = (col: Col) => rows.value.reduce((max, row) => Math.max(max, value(row, col)), 0);
+const maxima = computed(() => {
+  const max = { n: 0, projects: 0, tokens: 0 };
+  for (const row of rows.value) {
+    max.n = Math.max(max.n, value(row, "n"));
+    max.projects = Math.max(max.projects, row.projects.length);
+    max.tokens = Math.max(max.tokens, row.tokens ?? 0);
+  }
+  return max;
+});
 /** Whether the grid folds after ROWS rows, or the move list after TOP; one more row is shown rather than folded. */
 const foldGrid = (n: number) => folds(n, ROWS);
 const foldMoves = (n: number) => folds(n, TOP);
-const rowsShown = computed(() => foldList(rows.value, ROWS, more.value));
+const rowsShown = computed(() =>
+  foldList(rows.value, ROWS, more.value).map((row) => ({
+    row,
+    cells: cov.value.projects.map(({ id }) => ({ id, calls: cov.value.cell(row.s, id)?.n })),
+  })),
+);
 
 const picked = computed(() => rows.value.find((r) => r.s === pick.value));
 const column = computed(() => cov.value.projects.find((p) => p.id === col.value));
@@ -216,7 +224,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rowsShown" :key="row.s">
+          <tr v-for="{ row, cells } in rowsShown" :key="row.s">
             <th scope="row" class="cv-nm">
               <button
                 type="button"
@@ -228,7 +236,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
               </button>
             </th>
             <td
-              v-for="p in cov.projects"
+              v-for="p in cells"
               :key="p.id"
               class="cv-x"
               @mouseenter="onCell($event, row, p.id)"
@@ -237,29 +245,27 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
             >
               <i
                 :class="{
-                  on: !!cov.cell(row.s, p.id),
+                  on: p.calls !== undefined,
                   sel: pick === row.s && col === p.id,
                   dim: dimRow(row.s) || dimCol(p.id),
                 }"
-                :style="shade(row.s, p.id)"
-              /><span class="sr"
-                >{{ p.id }}: {{ plural(cov.cell(row.s, p.id)?.n ?? 0, "call") }}</span
-              >
+                :style="p.calls === undefined ? undefined : { '--m': `${cov.level(p.calls)}%` }"
+              /><span class="sr">{{ p.id }}: {{ plural(p.calls ?? 0, "call") }}</span>
             </td>
             <td class="r cv-v cv-k3" :class="{ dim: dimRow(row.s), go: filter === 'narrow' }">
-              <TableBar :value="value(row, 'n')" :max="maxOf('n')" :label="fmt(value(row, 'n'))" />
+              <TableBar :value="value(row, 'n')" :max="maxima.n" :label="fmt(value(row, 'n'))" />
             </td>
             <td class="r cv-v cv-k2" :class="{ dim: dimRow(row.s) }">
               <TableBar
                 :value="row.projects.length"
-                :max="maxOf('projects')"
+                :max="maxima.projects"
                 :label="fmt(row.projects.length)"
               />
             </td>
             <td class="r cv-v cv-k1" :class="{ dim: dimRow(row.s) }">
               <TableBar
                 :value="row.tokens ?? 0"
-                :max="maxOf('tokens')"
+                :max="maxima.tokens"
                 :label="row.tokens === undefined ? '—' : fmt(row.tokens)"
               />
             </td>

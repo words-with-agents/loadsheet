@@ -100,10 +100,19 @@ function inner(s: Segment, w: number, h: number): Tile[] {
   let side: RestNode[] = [];
   if (s.id === "skill") {
     const by = new Map<string, CItem[]>();
-    for (const { item } of items) by.set(item.group, [...(by.get(item.group) ?? []), item]);
-    nodes = items.filter((n) => n.item.group === "personal").sort((a, b) => b.value - a.value);
+    nodes = [];
+    for (const node of items) {
+      const { item } = node;
+      if (item.group === "personal") {
+        nodes.push(node);
+        continue;
+      }
+      let group = by.get(item.group);
+      if (!group) by.set(item.group, (group = []));
+      group.push(item);
+    }
+    nodes.sort((a, b) => b.value - a.value);
     side = [...by]
-      .filter(([g]) => g !== "personal")
       .map(([g, rest]) => ({
         rest,
         group: g,
@@ -116,15 +125,17 @@ function inner(s: Segment, w: number, h: number): Tile[] {
     const small = items
       .filter((n, j) => !n.item.project && (j >= 30 || n.value * k < MIN_AREA))
       .map((n) => n.item);
-    if (small.length > 1)
+    if (small.length > 1) {
+      const folded = new Set(small);
       nodes = [
-        ...items.filter((n) => !small.includes(n.item)),
+        ...items.filter((n) => !folded.has(n.item)),
         {
           rest: small,
           name: `+${small.length} more`,
           value: small.reduce((n, i) => n + i.tokens, 0),
         },
       ];
+    }
   }
   const sv = side.reduce((n, i) => n + i.value, 0);
   const nv = nodes.reduce((n, i) => n + i.value, 0);
@@ -257,12 +268,15 @@ const harnessTip = computed(() => {
 watch(
   boxes,
   () => {
-    for (const t of el.value?.querySelectorAll<HTMLElement>(".tile:not(.group)") ?? []) {
-      const tt = t.querySelector<HTMLElement>(".tt");
-      if (!tt) continue;
-      tt.hidden = false;
-      if (t.scrollHeight > t.clientHeight + 1) tt.hidden = true;
-    }
+    if (!el.value) return;
+    const labels = el.value.querySelectorAll<HTMLElement>(".tile:not(.group) > .tt");
+    for (const label of labels) label.hidden = false;
+    // Finish all layout reads before hiding any label, so the browser lays out the map once.
+    const overflow = Array.from(labels).filter((label) => {
+      const tile = label.parentElement!;
+      return tile.scrollHeight > tile.clientHeight + 1;
+    });
+    for (const label of overflow) label.hidden = true;
   },
   { flush: "post" },
 );

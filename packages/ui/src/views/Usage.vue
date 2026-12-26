@@ -30,7 +30,6 @@ import TableSplit from "../components/TableSplit.vue";
 import { partialBy } from "../lib/coverage";
 import { fmt, harnessName, plural } from "../lib/report";
 import { useLoadsheet } from "../lib/state";
-import { skillLinks } from "../lib/sunburst";
 import { LOW_SAMPLE, compareBy, spreadOf, useSort } from "../lib/table";
 import { esc, hideTip, onKey, showTip, tipBeside } from "../lib/ui";
 import { SPARK_DAYS, usageDaily, usageRows } from "../lib/usage";
@@ -52,7 +51,9 @@ const counted = computed(
   () => !!(totals.value.all.sessions || totals.value.all.tokens || totals.value.subagentSessions),
 );
 const threads = computed(() => threadTotals(report.value.usage));
-const skillCalls = computed(() => skillLinks(report.value.usage).reduce((n, l) => n + l.n, 0));
+const skillCalls = computed(
+  () => report.value.usage?.skills?.reduce((n, cell) => n + cell.calls, 0) ?? 0,
+);
 const pulls = computed(() => pullTotals(report.value.usage));
 
 const tabs = computed(() =>
