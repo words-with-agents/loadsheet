@@ -123,6 +123,53 @@ it("keeps the first chat object and changes to a whole request, a field or a too
     ),
   ]);
   expect(skipped).toBe(7);
+
+  // Long markdown with ANSI/unicode escapes skips, while short escaped toolInvocationSerialized falls back.
+  const longAnsiStart = `\u001b[32mok\u001b[0m ${"markdown line\n".repeat(40)}`;
+  const longAnsiEnd = `${"markdown line\n".repeat(40)} \u001b[0m`;
+  const longQuotedUnicode = `${"code line\n".repeat(40)} const a = "\\u2192"; ${"code line\n".repeat(40)}`;
+  const fullyEscapedTool = "toolInvocationSerialized"
+    .split("")
+    .map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    .join("");
+  const unicodeResult = compare(copilotChatTranscripts, [
+    start,
+    JSON.stringify({
+      kind: 2,
+      k: ["requests", 0, "response"],
+      v: [{ kind: "markdownContent", value: longAnsiStart }],
+    }),
+    JSON.stringify({
+      kind: 2,
+      k: ["requests", 0, "response"],
+      v: [{ kind: "markdownContent", value: longAnsiEnd }],
+    }),
+    JSON.stringify({
+      kind: 2,
+      k: ["requests", 0, "response"],
+      v: [{ kind: "markdownContent", value: longQuotedUnicode }],
+    }),
+    '{"kind":2,"k":["requests",0,"response"],"v":[{"kind":"tool\\u0049nvocationSerialized","toolCallId":"u1"}]}',
+    `{"kind":2,"k":["requests",0,"response"],"v":[{"kind":"${fullyEscapedTool}","toolCallId":"u2"}]}`,
+    // Repeated full request-list rewrites exercise requestId hash memoization without altering state.
+    JSON.stringify({
+      kind: 1,
+      k: ["requests"],
+      v: [
+        { requestId: "r", timestamp, completionTokens: 10 },
+        { requestId: "r2", timestamp, completionTokens: 20 },
+      ],
+    }),
+    JSON.stringify({
+      kind: 1,
+      k: ["requests"],
+      v: [
+        { requestId: "r", timestamp, completionTokens: 15 },
+        { requestId: "r2", timestamp, completionTokens: 25 },
+      ],
+    }),
+  ]);
+  expect(unicodeResult.skipped).toBe(3);
 });
 
 it("checks Copilot arguments and the event tail before counting a tool", () => {
@@ -150,6 +197,46 @@ it("checks Copilot arguments and the event tail before counting a tool", () => {
   ]);
   expect(result.skipped).toBe(3);
   expect(result.quick).toBeGreaterThan(0);
+
+  // Reordered keys skip only on top-level non-kept type, never on nested or escaped type.
+  const reordered = compare(copilotTranscripts, [
+    JSON.stringify({ id: "e0", timestamp, type: "session.start", data: { sessionId: "s2" } }),
+    JSON.stringify({
+      id: "e1",
+      parentId: null,
+      timestamp,
+      type: "tool.execution_complete",
+      data: { result: large },
+    }),
+    JSON.stringify({
+      id: 'x"type":"user.message"',
+      checkpoint: false,
+      type: "assistant.message",
+      data: { content: large },
+    }),
+    JSON.stringify({
+      id: "e2",
+      timestamp,
+      type: "system.message",
+      data: { role: "system", content: "<available_skills>\n</available_skills>" },
+    }),
+    JSON.stringify({ id: "e3", timestamp, type: "system.message", data: { content: large } }),
+    JSON.stringify({
+      data: { type: "tool.execution_complete" },
+      type: "user.message",
+      timestamp,
+    }),
+    JSON.stringify({
+      items: [{ type: "tool.execution_complete" }],
+      type: "user.message",
+      timestamp,
+    }),
+    '{"id":"e4","t\\u0079pe":"tool.execution_complete","data":{}}',
+    '{"id":"e5","type":"user.\\u006dessage","data":{},"timestamp":"2026-12-01T10:00:00Z"}',
+    '{"id":"e6","type":"tool.execution_complete","data":',
+  ]);
+  // e1, assistant.message, e3 (listed system.message), and malformed e6 skip.
+  expect(reordered.skipped).toBe(4);
 });
 
 it("uses only the Pi message's own role", () => {
@@ -197,6 +284,110 @@ it("uses only the Pi message's own role", () => {
   ]);
   expect(result.skipped).toBe(3);
   expect(result.quick).toBeGreaterThan(0);
+
+  // Byte-level SWAR quick path covers large assistant, user, compaction, and branch_summary lines
+  // while bailing cleanly on escaped fields, duplicates, or malformed JSON.
+  const bigUser = JSON.stringify({
+    type: "message",
+    id: "u1",
+    parentId: null,
+    timestamp,
+    message: {
+      role: "user",
+      content: [
+        { type: "image", mimeType: "image/png", data: "A".repeat(6000) },
+        { type: "text", text: "What is this?" },
+      ],
+    },
+  });
+  const bigAssistant = JSON.stringify({
+    type: "message",
+    id: "a1",
+    parentId: "u1",
+    timestamp,
+    message: {
+      role: "assistant",
+      model: "claude-opus-4-6",
+      stopReason: "aborted",
+      timestamp: Date.parse(timestamp) + 500,
+      content: [
+        { type: "thinking", thinking: large, thinkingSignature: "sig_" + "B".repeat(2000) },
+        { type: "toolCall", id: "tc1", name: "write", arguments: { path: "a.ts", content: large } },
+        { type: "toolCall", id: "tc2", name: "custom_ext", arguments: {} },
+        { type: "toolCall", id: "tc3" },
+      ],
+      usage: {
+        input: 100,
+        output: 50,
+        reasoning: 20,
+        cacheRead: 300,
+        cacheWrite: 40,
+        cacheWrite1h: 10,
+      },
+    },
+  });
+  const bigCompaction = JSON.stringify({
+    type: "compaction",
+    id: "c1",
+    timestamp,
+    summary: large,
+    model: "claude-sonnet-4-6",
+    usage: { input: 200, output: 80, cacheRead: 500, cacheWrite: 0 },
+  });
+  const bigBranch = JSON.stringify({
+    type: "branch_summary",
+    id: "b1",
+    timestamp,
+    summary: large,
+    model: "claude-sonnet-4-6",
+    usage: { input: 50, output: 20 },
+  });
+  const reorderedAssistant = JSON.stringify({
+    message: {
+      content: [
+        { name: "read", type: "toolCall", arguments: { path: "x.ts", pad: "C".repeat(5000) } },
+      ],
+      usage: { input: 10, output: 5 },
+      role: "assistant",
+    },
+    timestamp,
+    type: "message",
+  });
+  const swarResult = compare(piTranscripts, [
+    JSON.stringify({ type: "session", version: 3, id: "s2", timestamp }),
+    bigUser,
+    bigAssistant,
+    bigCompaction,
+    bigBranch,
+    reorderedAssistant,
+    // Escaped fields must bail cleanly to parse with exact parity.
+    bigAssistant.replace('"toolCall"', '"tool\\u0043all"'),
+    bigAssistant.replace('"write"', '"w\\u0072ite"'),
+    bigAssistant.replace('"aborted"', '"\\u0061borted"'),
+    // Malformed variants must bail cleanly with zero state mutation.
+    ...variants(bigCompaction),
+    bigUser.replace('"u1"', '"u1","n":01'),
+    bigAssistant.replace('"message":{', '"message":{"role":"user"},"message":{'),
+  ]);
+  // bigUser + bigAssistant + bigCompaction + bigBranch + reorderedAssistant + valid variant of bigCompaction = 6
+  expect(swarResult.quick).toBe(6);
+
+  const basePiState = piTranscripts.initial();
+  piTranscripts.parse(
+    JSON.stringify({ type: "session", version: 3, id: "s3", timestamp }),
+    basePiState,
+  );
+  for (const bad of [
+    bigAssistant.slice(0, -5),
+    `${bigAssistant}trailing`,
+    bigAssistant.replace('"a1"', '"a1","n":01'),
+    bigAssistant.replace("sig_", "sig_\\q"),
+    bigAssistant.replace("sig_", "sig_\t"),
+  ]) {
+    const copy = structuredClone(basePiState);
+    expect(piTranscripts.quick!(bytesOf(bad), copy)).toBeUndefined();
+    expect(copy).toStrictEqual(basePiState);
+  }
 });
 
 it("validates the whole Codex patch and context before counting a call or changing models", () => {

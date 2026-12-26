@@ -24,6 +24,7 @@ import {
   threadTitle,
   toolName,
   type Fact,
+  type LineBytes,
   type Place,
   type TranscriptFormat,
   isRecord,
@@ -31,6 +32,16 @@ import {
 import type { Day } from "@loadsheet/schema";
 import { envDir } from "whohosts/paths";
 import { jsonRecord, stringOf } from "./json.ts";
+import {
+  CLOSE_BRACKET,
+  asciiEnd,
+  members,
+  optionalAscii,
+  readNonNegInt,
+  skipSpace,
+  unproven,
+  valueEnd,
+} from "./json-bytes.ts";
 import { agentLocations } from "whohosts/paths";
 import {
   count,
@@ -42,6 +53,7 @@ import {
   turnFact,
   turnStart,
 } from "./store-facts.ts";
+import { BRACKET, COMMA, OPEN, QUOTE, isToken } from "./transcript-usage.ts";
 
 /** What the reader remembers within one session file: numbers, days, names and hashes only. */
 export interface PiState {
@@ -220,6 +232,119 @@ const assistant = (
   return facts;
 };
 
+const userTurn = (
+  state: PiState,
+  day: Day,
+  project: string,
+  moment: NonNullable<ReturnType<typeof instantOf>>,
+): Fact[] => {
+  const facts = closed(state, project);
+  state.turn = { day: moment.day, start: moment.ms, aborted: false };
+  state.prompt = Math.floor(moment.ms / 1000);
+  facts.push(...turnStart(moment, VIA, project));
+  if (!state.spoke) {
+    state.spoke = true;
+    facts.push({ type: "usage-spoke", day, via: VIA, project, thread: "main" });
+  }
+  return facts;
+};
+
+const summaryFacts = (
+  type: "compaction" | "branch_summary",
+  usage: unknown,
+  model: unknown,
+  state: PiState,
+  day: Day,
+  project: string,
+  moment: NonNullable<ReturnType<typeof instantOf>>,
+): Fact[] => {
+  const facts = isRecord(usage) ? usageFacts(usage, modelOf(model), moment, state) : [];
+  if (type === "compaction") {
+    facts.push({
+      type: "compaction",
+      day,
+      via: VIA,
+      project,
+      thread: "main",
+      ...(state.threadId ? { threadId: state.threadId } : {}),
+      manual: false,
+      first: !state.compacted,
+    });
+    state.compacted = true;
+  }
+  return facts;
+};
+
+const readTimestamp = (line: LineBytes, at: number, end: number): string | number | undefined => {
+  const first = line.bytes[at];
+  if (first === QUOTE) return optionalAscii(line, at, end);
+  if (first !== undefined && ((first >= 0x30 && first <= 0x39) || first === 0x2d)) {
+    return Number(line.slice(at, end));
+  }
+  return undefined;
+};
+
+const readUsage = (line: LineBytes, at: number, out: Record<string, number>): number =>
+  members(line.bytes, at, (key, keyEnd, value) => {
+    const end = valueEnd(line.bytes, value);
+    if (isToken(line.bytes, key, keyEnd, "input")) out.input = readNonNegInt(line, value, end);
+    else if (isToken(line.bytes, key, keyEnd, "output"))
+      out.output = readNonNegInt(line, value, end);
+    else if (isToken(line.bytes, key, keyEnd, "reasoning"))
+      out.reasoning = readNonNegInt(line, value, end);
+    else if (isToken(line.bytes, key, keyEnd, "cacheRead"))
+      out.cacheRead = readNonNegInt(line, value, end);
+    else if (isToken(line.bytes, key, keyEnd, "cacheWrite"))
+      out.cacheWrite = readNonNegInt(line, value, end);
+    else if (isToken(line.bytes, key, keyEnd, "cacheWrite1h"))
+      out.cacheWrite1h = readNonNegInt(line, value, end);
+    return end;
+  });
+
+const readContent = (
+  line: LineBytes,
+  at: number,
+  toolCalls: { type: "toolCall"; name?: string }[],
+): number => {
+  const { bytes } = line;
+  at = skipSpace(bytes, at + 1);
+  if (bytes[at] === CLOSE_BRACKET) return at + 1;
+  for (;;) {
+    if (bytes[at] === OPEN) {
+      let isToolCall: boolean | undefined;
+      let nameAt = -1;
+      let nameEnd = -1;
+      at = skipSpace(
+        bytes,
+        members(bytes, at, (key, keyEnd, value) => {
+          const end = valueEnd(bytes, value);
+          if (isToken(bytes, key, keyEnd, "type")) {
+            if (bytes[value] === QUOTE) {
+              if (asciiEnd(bytes, value) !== end - 1) unproven();
+              isToolCall = isToken(bytes, value, end - 1, "toolCall");
+            } else {
+              isToolCall = false;
+            }
+          } else if (isToken(bytes, key, keyEnd, "name")) {
+            nameAt = value;
+            nameEnd = end;
+          }
+          return end;
+        }),
+      );
+      if (isToolCall === true) {
+        const name = nameAt === -1 ? undefined : optionalAscii(line, nameAt, nameEnd);
+        toolCalls.push(name === undefined ? { type: "toolCall" } : { type: "toolCall", name });
+      }
+    } else {
+      at = skipSpace(bytes, valueEnd(bytes, at));
+    }
+    if (bytes[at] === CLOSE_BRACKET) return at + 1;
+    if (bytes[at] !== COMMA) unproven();
+    at = skipSpace(bytes, at + 1);
+  }
+};
+
 const ENTRIES = new Set([
   "session",
   "message",
@@ -250,19 +375,124 @@ export const piTranscripts: TranscriptFormat<PiState> = {
     return role !== undefined && role !== "user" && role !== "assistant";
   },
   quick(line, state) {
-    if (line.length < 4096 || ROLE.exec(line.slice(0, 256))?.[1] !== "assistant") return undefined;
-    // JSON.parse checks the entire line. Only timestamps and the trimmed model can
-    // use characters outside ASCII. Tool and block names match fixed ASCII strings.
-    const entry = jsonRecord(line.slice(0));
-    if (!entry || !isRecord(entry.message)) return [];
-    const message = entry.message;
-    if (entry.type !== "message" || message.role !== "assistant") return undefined;
-    for (const field of [entry.timestamp, message.timestamp, message.model]) {
-      if (typeof field === "string" && /[^\x20-\x7e]/u.test(field)) return undefined;
+    if (line.length < 4096 || state.day === undefined) return undefined;
+    const { bytes } = line;
+    let type: "message" | "compaction" | "branch_summary" | undefined;
+    let entryTs: string | number | undefined;
+    let topModel: string | undefined;
+    let topUsage: Record<string, number> | undefined;
+    let hasMessage: true | undefined;
+    let role: "assistant" | "user" | undefined;
+    let msgModel: string | undefined;
+    let msgTs: string | number | undefined;
+    let stopReason: string | undefined;
+    let msgUsage: Record<string, number> | undefined;
+    const toolCalls: { type: "toolCall"; name?: string }[] = [];
+
+    try {
+      const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
+        if (isToken(bytes, key, keyEnd, "type")) {
+          const valueEndPos = valueEnd(bytes, value);
+          if (bytes[value] !== QUOTE) return -1;
+          if (asciiEnd(bytes, value) !== valueEndPos - 1) unproven();
+          if (isToken(bytes, value, valueEndPos - 1, "message")) type = "message";
+          else if (isToken(bytes, value, valueEndPos - 1, "compaction")) type = "compaction";
+          else if (isToken(bytes, value, valueEndPos - 1, "branch_summary"))
+            type = "branch_summary";
+          else return -1;
+          return valueEndPos;
+        }
+        if (isToken(bytes, key, keyEnd, "timestamp")) {
+          const valueEndPos = valueEnd(bytes, value);
+          entryTs = readTimestamp(line, value, valueEndPos);
+          return valueEndPos;
+        }
+        if (isToken(bytes, key, keyEnd, "model")) {
+          const valueEndPos = valueEnd(bytes, value);
+          topModel = optionalAscii(line, value, valueEndPos);
+          return valueEndPos;
+        }
+        if (isToken(bytes, key, keyEnd, "usage")) {
+          if (bytes[value] !== OPEN) {
+            topUsage = undefined;
+            return valueEnd(bytes, value);
+          }
+          topUsage = {};
+          return readUsage(line, value, topUsage);
+        }
+        if (isToken(bytes, key, keyEnd, "message")) {
+          if (type === "compaction" || type === "branch_summary") return valueEnd(bytes, value);
+          if (hasMessage || bytes[value] !== OPEN) unproven();
+          hasMessage = true;
+          return members(bytes, value, (inner, innerEnd, innerValue) => {
+            if (isToken(bytes, inner, innerEnd, "role")) {
+              const innerEndPos = valueEnd(bytes, innerValue);
+              if (bytes[innerValue] !== QUOTE) return -1;
+              if (asciiEnd(bytes, innerValue) !== innerEndPos - 1) unproven();
+              if (isToken(bytes, innerValue, innerEndPos - 1, "assistant")) role = "assistant";
+              else if (isToken(bytes, innerValue, innerEndPos - 1, "user")) role = "user";
+              else return -1;
+              return innerEndPos;
+            }
+            if (isToken(bytes, inner, innerEnd, "model")) {
+              const innerEndPos = valueEnd(bytes, innerValue);
+              msgModel = optionalAscii(line, innerValue, innerEndPos);
+              return innerEndPos;
+            }
+            if (isToken(bytes, inner, innerEnd, "timestamp")) {
+              const innerEndPos = valueEnd(bytes, innerValue);
+              msgTs = readTimestamp(line, innerValue, innerEndPos);
+              return innerEndPos;
+            }
+            if (isToken(bytes, inner, innerEnd, "stopReason")) {
+              const innerEndPos = valueEnd(bytes, innerValue);
+              stopReason = optionalAscii(line, innerValue, innerEndPos);
+              return innerEndPos;
+            }
+            if (isToken(bytes, inner, innerEnd, "usage")) {
+              if (bytes[innerValue] !== OPEN) {
+                msgUsage = undefined;
+                return valueEnd(bytes, innerValue);
+              }
+              msgUsage = {};
+              return readUsage(line, innerValue, msgUsage);
+            }
+            if (isToken(bytes, inner, innerEnd, "content")) {
+              toolCalls.length = 0;
+              if (role === "user" || bytes[innerValue] !== BRACKET)
+                return valueEnd(bytes, innerValue);
+              return readContent(line, innerValue, toolCalls);
+            }
+            return valueEnd(bytes, innerValue);
+          });
+        }
+        return valueEnd(bytes, value);
+      });
+      if (end === -1 || skipSpace(bytes, end) !== bytes.length || type === undefined)
+        return undefined;
+      if (type === "message" && (!hasMessage || role === undefined)) return undefined;
+    } catch {
+      return undefined;
     }
-    const moment = instantOf(entry.timestamp);
-    if (!state.day || !moment || piCopied(moment.ms, state.since)) return [];
-    return assistant(state, message, moment);
+
+    const moment = instantOf(entryTs);
+    if (moment === undefined || piCopied(moment.ms, state.since)) return [];
+    const project = state.project ?? "unknown";
+    if (type === "message") {
+      if (role === "user") return userTurn(state, state.day, project, moment);
+      return assistant(
+        state,
+        {
+          model: msgModel,
+          timestamp: msgTs,
+          stopReason,
+          usage: msgUsage,
+          content: toolCalls,
+        },
+        moment,
+      );
+    }
+    return summaryFacts(type, topUsage, topModel, state, state.day, project, moment);
   },
   freshInitialState: true,
   initial: () => ({ prompt: 0, tokens: false, spoke: false, compacted: false }),
@@ -289,17 +519,7 @@ export const piTranscripts: TranscriptFormat<PiState> = {
       const message = isRecord(entry.message) ? entry.message : undefined;
       if (message === undefined) return [];
 
-      if (message.role === "user") {
-        const facts = closed(state, project);
-        state.turn = { day: moment.day, start: moment.ms, aborted: false };
-        state.prompt = Math.floor(moment.ms / 1000);
-        facts.push(...turnStart(moment, VIA, project));
-        if (!state.spoke) {
-          state.spoke = true;
-          facts.push({ type: "usage-spoke", day, via: VIA, project, thread: "main" });
-        }
-        return facts;
-      }
+      if (message.role === "user") return userTurn(state, day, project, moment);
 
       if (message.role !== "assistant") return [];
       return assistant(state, message, moment);
@@ -317,23 +537,7 @@ export const piTranscripts: TranscriptFormat<PiState> = {
     }
 
     if (entry.type === "compaction" || entry.type === "branch_summary") {
-      const facts = isRecord(entry.usage)
-        ? usageFacts(entry.usage, modelOf(entry.model), moment, state)
-        : [];
-      if (entry.type === "compaction") {
-        facts.push({
-          type: "compaction",
-          day,
-          via: VIA,
-          project,
-          thread: "main",
-          ...(state.threadId ? { threadId: state.threadId } : {}),
-          manual: false,
-          first: !state.compacted,
-        });
-        state.compacted = true;
-      }
-      return facts;
+      return summaryFacts(entry.type, entry.usage, entry.model, state, day, project, moment);
     }
 
     if (entry.type === "session_info") {

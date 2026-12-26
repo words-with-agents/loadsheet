@@ -648,6 +648,159 @@ describe("message format skip invariants", () => {
         WIN,
       ),
     ).toBe(false);
+
+    // In-window tool-only assistant with non-empty id and array content skips.
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          JSON.stringify({
+            type: "message",
+            id: "a1",
+            timestamp: INSIDE,
+            message: {
+              role: "assistant",
+              content: [
+                { type: "thinking", thinking: big },
+                { type: "toolCall", name: "write", arguments: { path: "a.ts", content: big } },
+              ],
+            },
+          }),
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(true);
+    // Must NOT skip when assistant has text block, spaced text block, escaped text type, string content, or missing/empty id (tail.retry).
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          JSON.stringify({
+            type: "message",
+            id: "a2",
+            timestamp: INSIDE,
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "done" }],
+            },
+          }),
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          `{"type":"message","id":"a3","timestamp":"${INSIDE}","message":{"role":"assistant","content":[{"type": "text", "text": "done"}]}}`,
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          `{"type":"message","id":"a4","timestamp":"${INSIDE}","message":{"role":"assistant","content":[{"type":"t\\u0065xt","text":"done"}]}}`,
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          JSON.stringify({
+            type: "message",
+            id: "a5",
+            timestamp: INSIDE,
+            message: { role: "assistant", content: "plain string reply" },
+          }),
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          JSON.stringify({
+            type: "message",
+            timestamp: INSIDE,
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", name: "bash", arguments: { command: "ls" } }],
+            },
+          }),
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+    expect(
+      piMessages.skip!(
+        bytesOf(
+          JSON.stringify({
+            type: "message",
+            id: "",
+            timestamp: INSIDE,
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", name: "bash", arguments: { command: "ls" } }],
+            },
+          }),
+        ),
+        started,
+        WIN,
+      ),
+    ).toBe(false);
+  });
+
+  it("piMessages.skip preserves tail.retry when an in-window tool-only assistant lacks an id", async () => {
+    const dir = tempDir("loadsheet-pi-skip-");
+    const sessionsDir = NodePath.join(dir, "sessions", "--home-user-app--");
+    NodeFS.mkdirSync(sessionsDir, { recursive: true });
+    const file = NodePath.join(sessionsDir, "2026-01-10T10-00-00-000Z_s1.jsonl");
+    const pad = "x".repeat(4000);
+    const lines = [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "s1",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        cwd: "/home/user/app",
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "u1",
+        timestamp: "2026-01-10T10:01:00.000Z",
+        message: { role: "user", content: [{ type: "text", text: "hi" }] },
+      }),
+      // Large enough to trigger seek, then an in-window tool-only assistant WITHOUT id.
+      ...Array.from({ length: 10 }, (_, i) =>
+        JSON.stringify({
+          type: "message",
+          id: `t${i}`,
+          timestamp: `2026-01-10T10:02:0${i}.000Z`,
+          message: { role: "assistant", content: [{ type: "thinking", thinking: pad }] },
+        }),
+      ),
+      JSON.stringify({
+        type: "message",
+        timestamp: INSIDE,
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", name: "bash", arguments: { command: "ls" } }],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-01-10T10:11:00.000Z",
+        message: { role: "user", content: [{ type: "text", text: "legacy prompt" }] },
+      }),
+    ];
+    NodeFS.writeFileSync(file, `${lines.join("\n")}\n`);
+    const place: Place = { home: "/home/user", env: { PI_CODING_AGENT_DIR: dir } };
+    await expectParity(place, [piMessages], SINCE, UNTIL);
   });
 });
 

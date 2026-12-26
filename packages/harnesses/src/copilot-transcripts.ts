@@ -34,6 +34,20 @@ import {
   turnFact,
   turnStart,
 } from "./store-facts.ts";
+import {
+  BRACKET,
+  COLON,
+  COMMA,
+  isToken,
+  OPEN,
+  OTHER,
+  plainEnd,
+  QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
+} from "./transcript-usage.ts";
 
 /** What the reader remembers within one events file: numbers, days and hashes only. */
 export interface CopilotState {
@@ -269,7 +283,7 @@ const compactionCompleted = (
   ];
 };
 
-const EVENTS = new Set([
+const EVENTS = [
   "session.start",
   "session.usage_record",
   "system.message",
@@ -283,7 +297,41 @@ const EVENTS = new Set([
   "session.compaction_start",
   "session.compaction_complete",
   "session.shutdown",
-]);
+] as const;
+
+const HEAD_BYTES = 512;
+
+/** Top-level `type` when it is a plain string before the first nested object or array. */
+const readEventType = (bytes: Uint8Array): string | undefined => {
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return undefined;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return undefined;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return undefined;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET || at >= bytes.length) return undefined;
+    if (first === QUOTE) {
+      if (isToken(bytes, key, keyEnd, "type")) {
+        const close = plainEnd(bytes, at);
+        return close === -1 ? undefined : tokenIn(bytes, at, close, EVENTS);
+      }
+      const close = stringEnd(bytes, at);
+      if (close === -1) return undefined;
+      at = close + 1;
+    } else {
+      if (isToken(bytes, key, keyEnd, "type")) return undefined;
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return undefined;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return undefined;
+  }
+};
 
 /**
  * Copilot CLI's `events.jsonl`. `session.start` opens a session; `system.message` holds its
@@ -296,8 +344,8 @@ const EVENTS = new Set([
 export const copilotTranscripts: TranscriptFormat<CopilotState> = {
   markers: ["}"],
   skip(line, state) {
-    const type = /^\{"type":"([^"\\]+)"/u.exec(line.slice(0, 64))?.[1];
-    return type !== undefined && (!EVENTS.has(type) || (state.listed && type === "system.message"));
+    const type = readEventType(line.bytes.subarray(0, HEAD_BYTES));
+    return type !== undefined && (type === OTHER || (state.listed && type === "system.message"));
   },
   quick(line, state) {
     if (line.length < 4096 || !line.slice(0, 64).startsWith('{"type":"tool.execution_start"'))

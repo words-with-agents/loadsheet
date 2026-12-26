@@ -404,4 +404,69 @@ describe("evidence from structured results", () => {
       { server: "github", tool: "read", status: "failure", durationMs: 4 },
     ]);
   });
+
+  it("ignores non-object strings and JSON arrays containing error keys in hostSteps and sessionSteps", () => {
+    const plainWithKey =
+      'Docs say tools return {"isError": true} or {"is_error": true} on failure.';
+    const arrayWithKey = JSON.stringify([{ isError: true, is_error: true }]);
+    const paddedObject = ' \n\t{"isError": true}\r\n ';
+    const malformedObject = '{"isError": true';
+
+    expect(hostSteps({ toolName: "mcp__github__get", output: plainWithKey }, "completed")).toEqual([
+      { server: "github", tool: "get", status: "success" },
+    ]);
+    expect(hostSteps({ toolName: "mcp__github__get", output: arrayWithKey }, "completed")).toEqual([
+      { server: "github", tool: "get", status: "success" },
+    ]);
+    expect(hostSteps({ toolName: "mcp__github__get", output: paddedObject }, "completed")).toEqual([
+      { server: "github", tool: "get", status: "failure" },
+    ]);
+    expect(
+      hostSteps({ toolName: "mcp__github__get", output: malformedObject }, "completed"),
+    ).toEqual([{ server: "github", tool: "get", status: "success" }]);
+
+    const steps = sessionSteps([
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "plain", name: "mcp__github__a" },
+            { type: "tool_use", id: "arr", name: "mcp__github__b" },
+            { type: "tool_use", id: "arr-fallback", name: "mcp__github__c" },
+            { type: "tool_use", id: "padded", name: "mcp__github__d" },
+          ],
+        },
+      },
+      {
+        type: "user",
+        toolUseResult: plainWithKey,
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "plain", content: plainWithKey }],
+        },
+      },
+      {
+        type: "user",
+        toolUseResult: arrayWithKey,
+        message: { content: [{ type: "tool_result", tool_use_id: "arr", content: arrayWithKey }] },
+      },
+      {
+        type: "user",
+        toolUseResult: arrayWithKey,
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "arr-fallback", content: paddedObject }],
+        },
+      },
+      {
+        type: "user",
+        toolUseResult: paddedObject,
+        message: { content: [{ type: "tool_result", tool_use_id: "padded", content: "ok" }] },
+      },
+    ]);
+    expect(steps).toEqual([
+      { server: "github", tool: "a", status: "success" },
+      { server: "github", tool: "b", status: "success" },
+      { server: "github", tool: "c", status: "failure" },
+      { server: "github", tool: "d", status: "failure" },
+    ]);
+  });
 });
