@@ -182,13 +182,17 @@ export const addThreads = (
   }
 };
 
+/** The ids an Item or a listing names: only a call of one of them is known to be a skill's. */
+export const namedItems = ({ items, tally }: TallyPart): Set<string> => {
+  const named = new Set<string>();
+  for (const item of items) named.add(item.id);
+  for (const cell of tally.cells) if (cell.sessions > 0) named.add(cell.item);
+  for (const listed of tally.listedSkills ?? []) named.add(listed.item);
+  return named;
+};
+
 /** The token, conversation and skill-call rows of one harness's usage, added to `tables`. */
-export const addUsage = (
-  tables: QueryTables,
-  { items, tally }: TallyPart,
-  usage: Usage,
-  keep: Keep,
-) => {
+export const addUsage = (tables: QueryTables, part: TallyPart, usage: Usage, keep: Keep) => {
   for (const cell of usage.tokens) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     tables.tokens.push({
@@ -226,10 +230,7 @@ export const addUsage = (
     });
   }
   if (usage.skills?.length) {
-    const named = new Set<string>();
-    for (const item of items) named.add(item.id);
-    for (const cell of tally.cells) if (cell.sessions > 0) named.add(cell.item);
-    for (const listed of tally.listedSkills ?? []) named.add(listed.item);
+    const named = namedItems(part);
     for (const cell of usage.skills) {
       if (!keep.inRange(cell.day) || !keep.wanted(cell.harness) || !named.has(cell.item)) continue;
       const { day, via, project, thread, item, calls } = cell;
