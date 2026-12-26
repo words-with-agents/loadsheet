@@ -115,6 +115,10 @@ type WalkOptions = {
   until?: number;
   format?: MessageFormat<{ lines: number }>;
   maxLineBytes?: number;
+  filter?: (
+    source: { child: boolean; thread?: string; agent?: string } | undefined,
+    path: string,
+  ) => boolean;
 };
 /** Every session of a walk, and what the walk returned once it had yielded them. */
 const drain = async (options: WalkOptions) => {
@@ -124,6 +128,7 @@ const drain = async (options: WalkOptions) => {
     since: options.since,
     ...(options.until === undefined ? {} : { until: options.until }),
     ...(options.maxLineBytes === undefined ? {} : { maxLineBytes: options.maxLineBytes }),
+    ...(options.filter === undefined ? {} : { filter: options.filter }),
   });
   const found: SessionMessages[] = [];
   for (;;) {
@@ -420,6 +425,48 @@ describe("readMessages", () => {
 
   it("refuses a window that is not a time", async () => {
     await expect(walk({ since: Number.NaN })).rejects.toThrow(TypeError);
+  });
+
+  it("calls format.skip with the window and source, preserving physical line indices", async () => {
+    await NodeFSP.writeFile(
+      file(),
+      `${row({ n: 1 })}\n${row({ n: 2 })}\n${row({ n: 3 })}\n${row({ n: 4 })}`,
+    );
+    const seenWindows: { since: number; until: number; child?: boolean }[] = [];
+    const parsedIndices: number[] = [];
+    const skipping: MessageFormat<{ lines: number }> = {
+      ...format(),
+      skip(line, _state, window) {
+        seenWindows.push({
+          since: window.since,
+          until: window.until,
+          child: window.source?.child,
+        });
+        return line.includes(`"text":"text 2"`) || line.includes(`"text":"text 4"`);
+      },
+      parse(line, state, context) {
+        parsedIndices.push(context.lineIndex);
+        return format().parse(line, state, context);
+      },
+    };
+    const found = await walk({ since: t0, until: t0 + 10, format: skipping });
+    expect(texts(found)).toEqual(["text 1", "text 3"]);
+    expect(parsedIndices).toEqual([0, 2]);
+    expect(seenWindows).toHaveLength(4);
+    expect(seenWindows[0]).toEqual({ since: t0, until: t0 + 10, child: false });
+  });
+
+  it("skips files excluded by filter before opening them and omits them from summary", async () => {
+    await NodeFSP.writeFile(file(), `${row({ n: 1 })}\n`);
+    await NodeFSP.writeFile(file("subagents/agent-1.jsonl"), `${row({ n: 2, thread: "two" })}\n`);
+    if (permissions) await NodeFSP.chmod(file("subagents/agent-1.jsonl"), 0o000);
+    const { found, summary } = await drain({
+      since: t0,
+      until: t0 + 10,
+      filter: (source) => source?.child !== true,
+    });
+    expect(texts(found)).toEqual(["text 1"]);
+    expect(summary).toEqual({ files: 1, skippedLines: 0, skipped: [] });
   });
 });
 

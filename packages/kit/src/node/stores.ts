@@ -4,8 +4,9 @@
 // store's JSON inputs are read once per scan however many stores read one; an input with `open`,
 // such as the host's 100 MB usage cache, is held as its bytes rather than parsed whole. A session
 // driver's records, small JSON files too, are read the same way, uncached.
+import { close as closeFile, open, read, type Stats } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   DrivenSession,
@@ -44,7 +45,7 @@ const MAX_FOLDER_FILE_BYTES = 8 * 1024 * 1024;
 /** How long a query waits for a writer's lock before the database counts as unread. */
 const BUSY_MS = 1000;
 /** Session folders read at once. */
-const FOLDER_CONCURRENCY = 16;
+const FOLDER_CONCURRENCY = 32;
 
 type Sqlite = typeof import("node:sqlite");
 let sqlite: Promise<Sqlite | undefined> | undefined;
@@ -122,23 +123,21 @@ const inputValue = async (
   }
 };
 
-/**
- * One SELECT on the SQLite database at `path`, bound to `params`: its rows, `missing` when there is
- * no such file, or `unread` when it cannot be opened or queried. The database is opened so that no
- * file appears beside it. One in WAL mode whose `-wal` and `-shm` are there holds rows its main
- * file does not yet: it is opened read-only and reads them through those files. With no WAL, an
- * immutable read avoids creating sidecars. With a WAL but no shared-memory index, neither approach
- * is safe: one omits data and the other can create files. With `selectOnly`, SQLite must parse
- * the whole query as a subquery: a read-only connection alone does not disallow commands such as
- * VACUUM INTO, and `prepare` can ignore SQL after the first statement.
- */
-export const querySqlite = async (
-  path: string | undefined,
-  query: string,
-  params: Record<string, string | number>,
-  { selectOnly = false }: { selectOnly?: boolean } = {},
-): Promise<StoreRow[] | "missing" | "unread"> => {
-  if (!path) return "missing";
+type Database = InstanceType<Sqlite["DatabaseSync"]>;
+type Connection = { db: Database; live: boolean; path: string; unsafe: boolean };
+type Opened = Connection | "missing" | "unread";
+
+const close = (db: Database) => {
+  try {
+    db.close();
+  } catch {
+    // The rows are already read; a close that fails leaves nothing to undo.
+  }
+};
+
+/** Without a WAL, immutable mode avoids creating sidecars. A WAL needs its existing shared
+ * memory index too: otherwise SQLite could create it, or an immutable read could miss rows. */
+const openDatabase = async (path: string): Promise<Opened> => {
   try {
     if (!(await stat(path)).isFile()) return "unread";
   } catch (error) {
@@ -149,81 +148,174 @@ export const querySqlite = async (
   const live = await isFile(`${path}-wal`);
   if (live && !(await isFile(`${path}-shm`))) return "unread";
   const uri = `${pathToFileURL(path).href}?${live ? "mode=ro" : "immutable=1"}`;
-  let rows: StoreRow[];
-  let db: InstanceType<Sqlite["DatabaseSync"]> | undefined;
+  let db: Database | undefined;
   try {
     db = new module.DatabaseSync(uri, { readOnly: true });
     db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);
+    return { db, live, path, unsafe: false };
+  } catch {
+    if (db) close(db);
+    return "unread";
+  }
+};
+
+const database = (path: string, databases: Map<string, Promise<Opened>>) => {
+  const key = resolve(path);
+  let opening = databases.get(key);
+  if (!opening) {
+    opening = openDatabase(key);
+    databases.set(key, opening);
+  }
+  return opening;
+};
+
+const closeDatabase = async (connection: Connection) => {
+  close(connection.db);
+  if (!connection.live && (await isFile(`${connection.path}-wal`))) connection.unsafe = true;
+};
+
+const select = (
+  db: Database,
+  query: string,
+  params: Record<string, string | number>,
+  selectOnly = false,
+): StoreRow[] | "unread" => {
+  try {
+    // Read-only alone permits commands such as VACUUM INTO. Require SQLite to parse the whole subquery.
     const sql = selectOnly ? `SELECT * FROM (${query.trimEnd().replace(/;$/, "")}\n)` : query;
     const statement = db.prepare(sql);
     if (selectOnly && statement.sourceSQL !== sql) return "unread";
-    rows = statement.all(params);
+    return statement.all(params);
   } catch {
     // Locked, corrupt, not a database, or a schema the query does not fit.
     return "unread";
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      // The rows are already read; a close that fails leaves nothing to undo.
-    }
   }
-  if (!live && (await isFile(`${path}-wal`))) return "unread";
-  return rows;
 };
 
+/** Read a single query with its own handle. An immutable read also checks for a WAL after close. */
+export const querySqlite = async (
+  path: string | undefined,
+  query: string,
+  params: Record<string, string | number>,
+  { selectOnly = false }: { selectOnly?: boolean } = {},
+): Promise<StoreRow[] | "missing" | "unread"> => {
+  if (!path) return "missing";
+  const connection = await openDatabase(path);
+  if (typeof connection === "string") return connection;
+  let rows;
+  try {
+    rows = select(connection.db, query, params, selectOnly);
+  } finally {
+    await closeDatabase(connection);
+  }
+  return connection.unsafe ? "unread" : rows;
+};
+
+// A store can join its reduced inputs in memory instead of binding them as JSON to SQLite.
+interface JoinedStore extends SqliteStore {
+  join?(
+    rows: readonly StoreRow[],
+    sinceMs: number,
+    native: ReadonlySet<string>,
+    driven: ReadonlyMap<string, string>,
+    values: readonly unknown[],
+  ): readonly StoreRow[];
+}
+
 const readSqlite = async (
-  store: SqliteStore,
+  store: JoinedStore,
   place: Place,
   sinceMs: number,
   native: readonly string[],
   documents: InputDocuments,
   driven: readonly DrivenId[],
-): Promise<StoreRead> => {
-  const params: Record<string, string | number> = {};
-  if (store.since !== "none") {
-    params.$since = store.since === "ms" ? sinceMs : new Date(sinceMs).toISOString();
-  }
-  if (store.native !== undefined) params.$native = JSON.stringify(native);
-  if (store.driven !== undefined) params.$driven = JSON.stringify(driven);
+  databases: Map<string, Promise<Opened>>,
+): Promise<() => StoreRead> => {
   const inputs = store.inputs ?? [];
   const ids = new Set(native);
   const values = await Promise.all(inputs.map((input) => inputValue(input, place, ids, documents)));
-  let unread = false;
-  for (const [index, input] of inputs.entries()) {
-    try {
-      // JSON.stringify gives undefined for a value with no JSON form, which its signature leaves out.
-      const value = stringify(values[index]);
-      if (value === undefined) unread = true;
-      params[input.param] = value ?? "[]";
-    } catch {
-      unread = true;
-      params[input.param] = "[]";
+  let unread = values.includes(undefined);
+  const params: Record<string, string | number> = {};
+  if (!store.join) {
+    if (store.since !== "none") {
+      params.$since = store.since === "ms" ? sinceMs : new Date(sinceMs).toISOString();
+    }
+    if (store.native !== undefined) params.$native = JSON.stringify(native);
+    if (store.driven !== undefined) params.$driven = JSON.stringify(driven);
+    for (const [index, input] of inputs.entries()) {
+      try {
+        // JSON.stringify gives undefined for a value with no JSON form, which its signature leaves out.
+        const value = stringify(values[index]);
+        if (value === undefined) unread = true;
+        params[input.param] = value ?? "[]";
+      } catch {
+        unread = true;
+        params[input.param] = "[]";
+      }
     }
   }
-  const rows = await pathOf(store.path(place)).then(
-    (path) => querySqlite(path, store.query, params),
+  const connection = await pathOf(store.path(place)).then(
+    (path) => (path ? database(path, databases) : ("missing" as const)),
     () => "unread" as const,
   );
-  if (typeof rows !== "string") {
-    const facts = store.facts(rows, place);
-    return unread ? { facts, unread } : { facts };
+  const fallback = (failed: boolean): StoreRead => {
+    const drivenById = new Map(
+      store.driven === undefined ? [] : driven.map(({ id, via }) => [id, via]),
+    );
+    const facts = inputs.flatMap(
+      (input, index) => input.fallback?.(values[index], place, sinceMs, drivenById) ?? [],
+    );
+    if (!facts.length) return failed ? { unread: true } : undefined;
+    return failed ? { facts, unread: true } : { facts };
+  };
+  if (typeof connection === "string") return () => fallback(unread || connection === "unread");
+  const rows = select(connection.db, store.query, params);
+  if (rows === "unread") return () => fallback(true);
+  let joined: readonly StoreRow[] = rows;
+  if (store.join) {
+    const viaById = new Map<string, string>();
+    for (const { id, via } of driven) {
+      const known = viaById.get(id);
+      if (known === undefined || via < known) viaById.set(id, via);
+    }
+    joined = store.join(rows, sinceMs, ids, viaById, values);
   }
-  unread ||= rows === "unread";
-  const drivenById = new Map(
-    store.driven === undefined ? [] : driven.map(({ id, via }) => [id, via]),
-  );
-  const facts = inputs.flatMap(
-    (input, index) => input.fallback?.(values[index], place, sinceMs, drivenById) ?? [],
-  );
-  if (!facts.length) return unread ? { unread } : undefined;
-  return unread ? { facts, unread } : { facts };
+  const facts = store.facts(joined, place);
+  return () => {
+    if (connection.unsafe) return fallback(true);
+    return unread ? { facts, unread } : { facts };
+  };
 };
 
-const readSmall = async (path: string): Promise<string | undefined> => {
-  const info = await stat(path).catch(() => undefined);
+const readSmall = async (path: string, known?: Stats): Promise<string | undefined> => {
+  const info = known ?? (await stat(path).catch(() => undefined));
   if (!info?.isFile() || info.size > MAX_FOLDER_FILE_BYTES) return undefined;
-  return readFile(path, "utf8").catch(() => undefined);
+  // readFile would stat the file again. Bound the read to the size we checked, even if it grows.
+  return new Promise((finish) => {
+    open(path, "r", (openError, fd) => {
+      if (openError) return finish(undefined);
+      const data = Buffer.allocUnsafe(info.size);
+      const next = (offset: number): void => {
+        read(fd, data, offset, data.length - offset, null, (error, count) => {
+          const end = offset + count;
+          if (!error && count && end < data.length) return next(end);
+          closeFile(fd, () => finish(error ? undefined : data.toString("utf8", 0, end)));
+        });
+      };
+      next(0);
+    });
+  });
+};
+
+/** Limit outstanding filesystem operations while keeping results in input order. */
+const parallel = async <T>(paths: string[], read: (path: string) => Promise<T>): Promise<T[]> => {
+  const results: T[] = [];
+  const queue = paths.entries();
+  const worker = async () => {
+    for (const [index, path] of queue) results[index] = await read(path);
+  };
+  await Promise.all(Array.from({ length: Math.min(FOLDER_CONCURRENCY, paths.length) }, worker));
+  return results;
 };
 
 /** The folders `depth` levels below `root`, as paths below it; undefined when the root cannot be listed. */
@@ -232,12 +324,13 @@ const foldersBelow = async (root: string, depth: number): Promise<string[] | und
   if (!top) return undefined;
   let folders = top.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   for (let level = 1; level < depth; level += 1) {
-    const next: string[] = [];
-    for (const folder of folders) {
+    const next = await parallel(folders, async (folder) => {
       const entries = await readdir(join(root, folder), { withFileTypes: true }).catch(() => []);
-      for (const entry of entries) if (entry.isDirectory()) next.push(`${folder}/${entry.name}`);
-    }
-    folders = next;
+      return entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `${folder}/${entry.name}`);
+    });
+    folders = next.flat();
   }
   return folders.sort();
 };
@@ -252,21 +345,17 @@ const readFolder = async (
   if (!info?.isDirectory()) return undefined;
   const folders = await foldersBelow(root, store.depth);
   if (!folders) return { unread: true };
-  const read = new Map<string, StoreFact[]>();
-  const queue = folders.values();
-  const worker = async () => {
-    for (const folder of queue) {
-      const dir = join(root, folder);
-      const first = await stat(join(dir, store.files[0])).catch(() => undefined);
-      if (!first?.isFile() || first.mtimeMs < sinceMs) continue;
-      const files: Record<string, string | undefined> = {};
-      for (const name of store.files) files[name] = await readSmall(join(dir, name));
-      read.set(folder, store.facts({ folder, files }, place));
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(FOLDER_CONCURRENCY, folders.length) }, worker));
-  // In folder order, so a scan's Facts do not depend on which read finished first.
-  return { facts: folders.flatMap((folder) => read.get(folder) ?? []) };
+  const read = await parallel(folders, async (folder) => {
+    const dir = join(root, folder);
+    const first = await stat(join(dir, store.files[0])).catch(() => undefined);
+    if (!first?.isFile() || first.mtimeMs < sinceMs) return [];
+    const contents = await Promise.all(
+      store.files.map((name, index) => readSmall(join(dir, name), index === 0 ? first : undefined)),
+    );
+    const files = Object.fromEntries(store.files.map((name, index) => [name, contents[index]]));
+    return store.facts({ folder, files }, place);
+  });
+  return { facts: read.flat() };
 };
 
 /** A session a driver drove, by one of its ids, as a SQLite store's `$driven` binds it. */
@@ -275,23 +364,57 @@ export interface DrivenId {
   readonly via: string;
 }
 
-/**
- * Reads one store: its usage Facts since `sinceMs`, or that it could not be read. A store that is
- * not on the disk gives undefined. `native` is the ids a SQLite store with a `native` harness gets
- * as `$native`, and `driven` the sessions one with a `driven` harness gets as `$driven`;
- * `documents` holds the JSON inputs parsed so far, for the stores of one scan to share.
- */
-export const readStore = (
+/** One scan shares in-flight opens as well as handles. Consume results only after close:
+ * a WAL that appeared during an immutable read invalidates all its queries. */
+export class StoreBatch {
+  private readonly databases = new Map<string, Promise<Opened>>();
+  private readonly documents: InputDocuments;
+
+  constructor(documents: InputDocuments = new Map()) {
+    this.documents = documents;
+  }
+
+  async read(
+    store: SessionStore,
+    place: Place,
+    sinceMs: number,
+    native: readonly string[],
+    driven: readonly DrivenId[],
+  ): Promise<() => StoreRead> {
+    if (store.kind === "sqlite")
+      return readSqlite(store, place, sinceMs, native, this.documents, driven, this.databases);
+    const read = await readFolder(store, place, sinceMs);
+    return () => read;
+  }
+
+  async close() {
+    await Promise.all(
+      [...this.databases.values()].map(async (opening) => {
+        const connection = await opening;
+        if (typeof connection !== "string") await closeDatabase(connection);
+      }),
+    );
+  }
+}
+
+/** Read one store outside a scan. */
+export const readStore = async (
   store: SessionStore,
   place: Place,
   sinceMs: number,
   native: readonly string[] = [],
   documents: InputDocuments = new Map(),
   driven: readonly DrivenId[] = [],
-): Promise<StoreRead> =>
-  store.kind === "sqlite"
-    ? readSqlite(store, place, sinceMs, native, documents, driven)
-    : readFolder(store, place, sinceMs);
+): Promise<StoreRead> => {
+  const batch = new StoreBatch(documents);
+  let result;
+  try {
+    result = await batch.read(store, place, sinceMs, native, driven);
+  } finally {
+    await batch.close();
+  }
+  return result();
+};
 
 /**
  * What reading a driver gave: the sessions its records describe, that its folder exists and could
@@ -325,35 +448,31 @@ export const readDriver = async (
   if (!info?.isDirectory()) return undefined;
   const folders = driver.depth > 0 ? await foldersBelow(root, driver.depth) : [""];
   if (!folders) return { unread: true };
-  const records: string[] = [];
-  for (const folder of driver.includeRoot && driver.depth > 0 ? [...folders, ""] : folders) {
+  if (driver.includeRoot && driver.depth > 0) folders.push("");
+  const lists = await parallel(folders, async (folder) => {
     const dir = folder ? join(root, folder) : root;
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     const names = entries
       .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
       .map((entry) => entry.name)
       .sort();
-    for (const name of names) records.push(join(dir, name));
-  }
+    return names.map((name) => join(dir, name));
+  });
+  const records = lists.flat();
   const input = driver.input && (await inputValue(driver.input, place, new Set(), new Map()));
-  const read = new Map<string, DrivenSession>();
-  const queue = records.values();
-  const worker = async () => {
-    for (const path of queue) {
-      const text = await readSmall(path);
-      if (text === undefined) continue;
-      try {
-        const session = driver.read(text, place, input);
-        if (session) read.set(path, session);
-      } catch {
-        // A record the driver cannot read names no session; the others still count.
-      }
+  const read = await parallel(records, async (path) => {
+    const text = await readSmall(path);
+    if (text === undefined) return undefined;
+    try {
+      return driver.read(text, place, input);
+    } catch {
+      // A record the driver cannot read names no session; the others still count.
+      return undefined;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(FOLDER_CONCURRENCY, records.length) }, worker));
+  });
   const seen = new Set<string>();
-  const sessions = records.flatMap((path) => {
-    const session = read.get(path);
+  const sessions = records.flatMap((path, index) => {
+    const session = read[index];
     if (!session) return [];
     if (driver.includeRoot) {
       const name = basename(path);

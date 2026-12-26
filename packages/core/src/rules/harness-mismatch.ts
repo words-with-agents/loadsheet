@@ -58,7 +58,12 @@ export const harnessMismatch = defineRule({
           0,
         );
         const hit = { sheet, line: { ...line, machines }, installs, sessions };
-        hits.set(line.item, [...(hits.get(line.item) ?? []), hit]);
+        let group = hits.get(line.item);
+        if (!group) {
+          group = [];
+          hits.set(line.item, group);
+        }
+        group.push(hit);
       }
     }
     const findings: Finding[] = [];

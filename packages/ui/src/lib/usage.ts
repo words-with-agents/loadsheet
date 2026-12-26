@@ -69,9 +69,10 @@ export function usageRows(
       out.push({ t: "it", key: `${key}:${row.name}`, row, label }),
     );
 
+  const byOrg = Map.groupBy(totals.projects, (p) => orgOfProject(p.name));
   fold("orgs", 0, sorted(totals.orgs.map((row) => ({ row }))), ({ row: org }) => {
     const key = `org:${org.name}`;
-    const projects = totals.projects.filter((p) => orgOfProject(p.name) === org.name);
+    const projects = byOrg.get(org.name) ?? [];
     // A single project under the org's own name, "no repository", opens onto nothing new.
     const canOpen = !(projects.length === 1 && projects[0]?.name === org.name);
     const isOpen = canOpen && open.has(key);

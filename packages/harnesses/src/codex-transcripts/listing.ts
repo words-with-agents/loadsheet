@@ -54,48 +54,67 @@ const rootHash = (root: string): string => {
 const trimSlash = (path: string) => path.replace(/\/+$/u, "");
 const baseOf = (name: string) => name.slice(name.lastIndexOf(":") + 1);
 
-const SHELL = /^(?:bash|sh|zsh|dash)$/u;
+const SHELLS = "bash|sh|zsh|dash";
+const SHELL = new RegExp(`^(?:${SHELLS})$`, "u");
 const WRAPPER = /^(?:-\w+|\w+=\S*|sudo|env|command|exec|nice|time|timeout|\d+[smh]?)$/u;
 // Commands that print a file for the model to read. A search, listing, count, diff or copy names a
 // SKILL.md without opening the skill.
-const READER = /^(?:cat|bat|batcat|head|tail|sed|nl|less|more|awk|Get-Content)$/u;
+const READERS = "cat|bat|batcat|head|tail|sed|nl|less|more|awk|Get-Content";
+const READER = new RegExp(`^(?:${READERS})$`, "u");
 const SHELL_TOKEN =
   /(?<redirect>\d*(?:&>>?|>>?&?|<>|<<<|<<-?|<&?))|(?<boundary>[\n;&|()])|(?<comment>#[^\n]*)|(?<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\;&|()<>])+)/gu;
 const SHELL_QUOTE = /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/gu;
 const CODE_SHELL = /\btools\.(?:exec_command|shell_command|shell)\s*\(/u;
-const CODE_TOKEN =
-  /(?<call>\btools\.(?:exec_command|shell_command|shell)\s*\(\s*\{)|(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<literal>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|[$\w]+|\S/gu;
+// Outside a call only literals and comments can hide the next call site. The full
+// tokenizer also consumes '$' as part of an identifier, as in '$tools.shell'.
+const CODE_SITE =
+  /(?<call>(?<!\$)\btools\.(?:exec_command|shell_command|shell)\s*\(\s*\{)|(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<literal>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)/gu;
+const CODE_TOKEN = new RegExp(CODE_SITE.source + String.raw`|[$\w]+|\S`, "gu");
 const COMMAND_KEY = /^(?:cmd|command|"cmd"|"command"|'cmd'|'command')$/u;
 
+const addScript = (scripts: string[], literal: string) => {
+  const body = literal.slice(1, -1);
+  if (literal.startsWith("`") && body.match(/\\[\s\S]|\$\{/gu)?.includes("${")) return;
+  const script = literal.startsWith('"') ? parseJson(literal) : body.replace(/\\(['`$\\])/gu, "$1");
+  if (typeof script === "string") scripts.push(script);
+};
+
 const codeScripts = (text: string): string[] => {
-  const tokens = [...text.matchAll(CODE_TOKEN)].filter((token) => !token.groups!.comment);
   const scripts: string[] = [];
   const calls = new Set<number>();
+  // At a comma or closing brace, the previous four tokens must be { or , then key : literal.
+  const recent: RegExpExecArray[] = [];
   let depth = 0;
-  for (const [index, token] of tokens.entries()) {
+  let at = 0;
+  while (at < text.length) {
+    const pattern = depth ? CODE_TOKEN : CODE_SITE;
+    pattern.lastIndex = at;
+    const token = pattern.exec(text);
+    if (!token) break;
+    at = pattern.lastIndex;
+    if (token.groups!.comment) continue;
     const word = token[0];
-    const previous = tokens[index - 1];
     if (token.groups!.call) {
       depth += 2;
       calls.add(depth);
-    } else if (word === "{" || word === "[" || word === "(") depth += 1;
-    else if (word === "}" || word === "]" || word === ")") calls.delete(depth--);
-    else if (
-      calls.has(depth) &&
-      (previous?.groups!.call || previous?.[0] === ",") &&
-      COMMAND_KEY.test(word) &&
-      tokens[index + 1]?.[0] === ":"
-    ) {
-      const literal = tokens[index + 2]?.groups!.literal;
-      const after = tokens[index + 3]?.[0];
-      if (!literal || (after !== "," && after !== "}")) continue;
-      const body = literal.slice(1, -1);
-      if (literal.startsWith("`") && body.match(/\\[\s\S]|\$\{/gu)?.includes("${")) continue;
-      const script = literal.startsWith('"')
-        ? parseJson(literal)
-        : body.replace(/\\(['`$\\])/gu, "$1");
-      if (typeof script === "string") scripts.push(script);
+    } else if (!depth) continue;
+    else if (word === "{" || word === "[" || word === "(") depth += 1;
+    else {
+      if (calls.has(depth) && (word === "," || word === "}")) {
+        const [previous, key, colon, value] = recent;
+        const literal = value?.groups!.literal;
+        if (
+          literal &&
+          (previous?.groups!.call || previous?.[0] === ",") &&
+          COMMAND_KEY.test(key![0]) &&
+          colon![0] === ":"
+        )
+          addScript(scripts, literal);
+      }
+      if (word === "}" || word === "]" || word === ")") calls.delete(depth--);
     }
+    if (recent.length === 4) recent.shift();
+    recent.push(token);
   }
   return scripts;
 };
@@ -117,7 +136,24 @@ const argvReads = (words: string[], inputs: string[], scripts: string[]): string
   return READER.test(program) ? fileArguments([...words.slice(index + 1), ...inputs]) : [];
 };
 
+// Quotes and escapes can assemble a command name, and a here-document can span commands.
+const READER_OR_SHELL = new RegExp(String.raw`\b(?:${READERS}|${SHELLS})\b|['"\\]`, "u");
 const shellReads = (script: string, scripts: string[]): string[] => {
+  const comment = script.indexOf(" #");
+  if (comment >= 0 && !script.includes("\n", comment) && !/['"\\]/u.test(script.slice(0, comment)))
+    script = script.slice(0, comment);
+  if (!READER_OR_SHELL.test(script)) return [];
+  if (!/['"\\#]|<<|[<>]&|&>/u.test(script)) {
+    return script
+      .split(/[\n;&|()]/u)
+      .flatMap((part) =>
+        part.includes("SKILL.md") && READER_OR_SHELL.test(part) ? commandReads(part, scripts) : [],
+      );
+  }
+  return commandReads(script, scripts);
+};
+
+const commandReads = (script: string, scripts: string[]): string[] => {
   const paths: string[] = [];
   let words: string[] = [];
   let inputs: string[] = [];
@@ -181,13 +217,24 @@ export const skillReadPaths = (text: string): string[] => {
   return paths;
 };
 
-/** Expands the first `{a,b}` group of a path, recursively; a path without one is itself. */
+/** Keep the path literal if its brace product would produce more than 256 paths. */
 export const expandBraces = (path: string): string[] => {
-  const match = /\{([^{}]*)\}/u.exec(path);
-  if (!match) return [path];
-  const head = path.slice(0, match.index);
-  const tail = path.slice(match.index + match[0].length);
-  return match[1]!.split(",").flatMap((part) => expandBraces(head + part + tail));
+  const pending = [path];
+  const paths: string[] = [];
+  while (pending.length) {
+    const next = pending.pop()!;
+    const match = /\{([^{}]*)\}/u.exec(next);
+    if (!match) {
+      paths.push(next);
+      continue;
+    }
+    const parts = match[1]!.split(",", 257);
+    if (paths.length + pending.length + parts.length > 256) return [path];
+    const head = next.slice(0, match.index);
+    const tail = next.slice(match.index + match[0].length);
+    for (const part of parts.reverse()) pending.push(head + part + tail);
+  }
+  return paths;
 };
 
 export const isoDay = (value: unknown): string | undefined => {

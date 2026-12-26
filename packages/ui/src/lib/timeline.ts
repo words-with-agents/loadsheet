@@ -201,8 +201,18 @@ export function drawRows(
     c.fillStyle = C.sunk;
     c.fillRect(0, 0, xOf(f, since), h);
   }
-  for (const r of rows) {
-    if (r.y + r.h <= scroll || r.y >= scroll + h) continue;
+  // Jump to the first row visible below `scroll`, then stop once past the viewport.
+  let loIdx = 0;
+  let hiIdx = rows.length;
+  while (loIdx < hiIdx) {
+    const mid = (loIdx + hiIdx) >>> 1;
+    const r = rows[mid]!;
+    if (r.y + r.h <= scroll) loIdx = mid + 1;
+    else hiIdx = mid;
+  }
+  for (let i = loIdx; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (r.y >= scroll + h) break;
     const y = r.y - scroll;
     if (r.kind === "g") {
       c.fillStyle = C.group;
@@ -212,10 +222,11 @@ export function drawRows(
         c.fillRect(0, y, w, 1);
       }
       c.fillStyle = C.fgSoft;
-      for (const ch of r.chats)
-        for (const b of ch.bursts)
-          if (b.b > lo && b.a < hi)
-            c.fillRect(xOf(f, b.a), y + r.h / 2 - 1, Math.max(1, xOf(f, b.b) - xOf(f, b.a)), 2);
+      for (const b of r.bursts) {
+        if (b.a >= hi) break;
+        if (b.b <= lo) continue;
+        c.fillRect(xOf(f, b.a), y + r.h / 2 - 1, Math.max(1, xOf(f, b.b) - xOf(f, b.a)), 2);
+      }
       continue;
     }
     if (hover && hover.c === r.c && (r.kind === "r" ? !hover.s : hover.s === r.s)) {

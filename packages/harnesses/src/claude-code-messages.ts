@@ -2,15 +2,33 @@
 // `@loadsheet/kit/messages` that hands them to the local program that called it. It classifies a
 // user line with the usage reader's own `notPrompt` and `writtenBy`, so both agree on who wrote it.
 // Nothing here makes a Fact, and nothing the scan, the CLI or the web imports reaches this file.
-import { threadHash, viaHost, writtenBy, isRecord } from "@loadsheet/kit";
-import type { MessageContext, MessageLine, TurnMark } from "@loadsheet/kit/messages";
+import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
+import type { MessageContext, MessageLine, MessageWindow, TurnMark } from "@loadsheet/kit/messages";
 import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
 import { textOf } from "./claude-code-transcripts/messages.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 import {
+  BRACKET,
+  COLON,
+  COMMA,
+  holdsAt,
+  isToken,
+  OPEN,
+  OTHER,
+  plainEnd,
+  QUOTE,
+  scalarEnd,
+  skipSpace,
+  stringEnd,
+  tokenIn,
+} from "./transcript-usage.ts";
+import {
   isAuthored,
   messageLine,
+  parseUtcIsoBytes,
+  scanTopLevelTimestamp,
+  tailMember,
   type Authored,
   type RecordMessageFormat,
   type Written,
@@ -350,6 +368,195 @@ const parseClaudeRecord = (
   return lines;
 };
 
+const CLAUDE_TYPES = [...READ, QUEUE] as const;
+const QUEUED_ATTACHMENT = ["queued_command"] as const;
+const QUEUE_REMOVE = ["remove"] as const;
+const HEAD_BYTES = 512;
+const TAIL_BYTES = 1024;
+const TYPE_KEY = '"type"';
+const TIMESTAMP_KEY = '"timestamp"';
+
+interface ClaudeHead {
+  type?: string;
+  side?: boolean;
+  attachment?: string;
+  operation?: string;
+  delivered?: boolean;
+  at?: number;
+  resumeAt?: number;
+}
+
+/** Reads the first plain string `"type"` member of an `attachment` object. */
+const readAttachmentType = (bytes: Uint8Array, open: number): string | undefined => {
+  let at = open;
+  for (let member = 0; member < 4; member += 1) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return undefined;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return undefined;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        return close === -1 ? undefined : tokenIn(bytes, at, close, QUEUED_ATTACHMENT);
+      }
+      const end = close === -1 ? stringEnd(bytes, at) : close;
+      if (end === -1) return undefined;
+      at = end + 1;
+    } else if (first === OPEN || first === BRACKET || at >= bytes.length) {
+      return undefined;
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return undefined;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return undefined;
+  }
+  return undefined;
+};
+
+/** Reads top-level scalar members up to the first `{` or `[`, plus `attachment.type`. */
+const readClaudeHead = (bytes: Uint8Array): ClaudeHead => {
+  const head: ClaudeHead = {};
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return head;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainEnd(bytes, at);
+    if (keyEnd === -1) return head;
+    const key = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return head;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET) {
+      head.resumeAt = at;
+      if (first === OPEN && isToken(bytes, key, keyEnd, "attachment")) {
+        const attachment = readAttachmentType(bytes, at);
+        if (attachment !== undefined) head.attachment = attachment;
+      }
+      return head;
+    }
+    if (at >= bytes.length) return head;
+    if (first === QUOTE) {
+      const close = plainEnd(bytes, at);
+      if (isToken(bytes, key, keyEnd, "type")) {
+        if (close === -1) return head;
+        head.type = tokenIn(bytes, at, close, CLAUDE_TYPES);
+        at = close + 1;
+      } else if (isToken(bytes, key, keyEnd, "timestamp")) {
+        if (close !== -1) {
+          const parsed = parseUtcIsoBytes(bytes, at + 1, close);
+          if (parsed !== undefined) head.at = parsed;
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "operation")) {
+        if (close !== -1) {
+          head.operation = tokenIn(bytes, at, close, QUEUE_REMOVE);
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else if (isToken(bytes, key, keyEnd, "reason")) {
+        if (close !== -1) {
+          head.delivered = tokenIn(bytes, at, close, DELIVERED) !== OTHER;
+          at = close + 1;
+        } else {
+          const end = stringEnd(bytes, at);
+          if (end === -1) return head;
+          at = end + 1;
+        }
+      } else {
+        const end = close === -1 ? stringEnd(bytes, at) : close;
+        if (end === -1) return head;
+        at = end + 1;
+      }
+    } else {
+      const start = at;
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return head;
+      if (isToken(bytes, key, keyEnd, "isSidechain")) {
+        head.side = at - start === 4 && holdsAt(bytes, start, "true");
+      }
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return head;
+  }
+};
+
+/**
+ * True only when `parse` would return no records inside `[window.since, window.until)` and leave
+ * all state needed by later in-window lines unchanged. Assumes, as Claude Code's writer
+ * (`JSON.stringify`) guarantees, no duplicate keys and no escaped printable ASCII.
+ */
+const skipClaudeLine = (
+  line: LineBytes,
+  state: ClaudeMessagesState,
+  window: MessageWindow,
+): boolean => {
+  const { bytes } = line;
+  const head = readClaudeHead(bytes.subarray(0, HEAD_BYTES));
+  let type = head.type;
+  let at = head.at;
+  if (type === undefined) {
+    const tail = bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES));
+    const found = tailMember(tail, TYPE_KEY);
+    if (found !== undefined) type = tokenIn(tail, found[0] - 1, found[1], CLAUDE_TYPES);
+  }
+  if (type === OTHER) return true;
+  if (type === QUEUE) {
+    if (state.via === undefined) return true;
+    if (window.source?.child === true || head.side === true) return true;
+    if (head.operation === OTHER || (head.operation === undefined && !line.includes('"remove"'))) {
+      return true;
+    }
+    if (head.delivered === true) return true;
+    if (at === undefined) {
+      const tail = bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES));
+      const found = tailMember(tail, TIMESTAMP_KEY);
+      if (found !== undefined) at = parseUtcIsoBytes(tail, found[0], found[1]);
+    }
+    return at !== undefined && (at < window.since || at >= window.until);
+  }
+  // Until the first dated line sets `via` and `folder`, any READ type (or unknown) must parse.
+  if (state.via === undefined) return false;
+  if (type === "system") return true;
+  if (type === undefined) return false;
+  if (type === "attachment") {
+    if (head.attachment === OTHER) return true;
+    if (head.attachment === undefined && !line.includes('"queued_command"')) return true;
+  }
+  if (at === undefined) {
+    const tail = bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES));
+    const found = tailMember(tail, TIMESTAMP_KEY);
+    if (found !== undefined) at = parseUtcIsoBytes(tail, found[0], found[1]);
+    else if (head.resumeAt !== undefined) at = scanTopLevelTimestamp(bytes, head.resumeAt);
+  }
+  if (at === undefined || (at >= window.since && at < window.until)) return false;
+  if (type === "attachment") return true;
+  if (type === "assistant") {
+    return !(
+      line.includes('_use"') &&
+      line.includes('"tool_use"') &&
+      (line.includes('"Agent"') || line.includes('"Task"'))
+    );
+  }
+  // `user` line outside the window: only keep if it may retire an open subagent call or set
+  // `state.command` for an immediately following meta slash-command copy.
+  if (state.calls !== undefined && line.includes('"agentId"')) return false;
+  if (window.source?.child === true || head.side === true) return true;
+  return !line.includes("<command-");
+};
+
 /**
  * Claude Code's messages. Each user line is one message: a prompt the user wrote (an image alone
  * has no text), a slash command (`/name args`) or shell line (`!cmd`) they typed, an agent's, a
@@ -419,6 +626,7 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   // The usage reader's own gate, so both read the same lines, and the queue's records beside.
   markers: ['"entrypoint"', `"${QUEUE}"`],
   initial: () => ({}),
+  skip: skipClaudeLine,
   parseRecord: parseClaudeRecord,
   parse(line, state, context) {
     return parseClaudeRecord(jsonRecord(line), state, context);

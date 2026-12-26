@@ -123,7 +123,8 @@ const checkPart = (section: Section, raw: unknown, decoder: Decoder): Part => {
   const { fields } = section;
   const flat = decoder.tuples(raw, fields.length);
   for (let start = 0; start < flat.length; start += fields.length)
-    fields.forEach((field, at) => checkField(field, flat[start + at], decoder));
+    for (let at = 0; at < fields.length; at += 1)
+      checkField(fields[at]!, flat[start + at], decoder);
   // Every entry was just checked: a string's index or a number.
   return { section, flat: flat as number[] };
 };
@@ -131,11 +132,10 @@ const checkPart = (section: Section, raw: unknown, decoder: Decoder): Part => {
 /** Throws Malformed unless `raw` is an encoded tally. */
 export const checkTally = (raw: unknown, decoder: Decoder): EncodedTally => {
   if (!Array.isArray(raw) || raw.length !== 2 + LATER.length) throw new Malformed();
-  const [first, cells, ...rest] = raw;
   return {
-    sessions: checkPart(sessions, first, decoder),
-    cells: checkCells(cells, decoder),
-    later: LATER.map((section, index) => checkPart(section, rest[index], decoder)),
+    sessions: checkPart(sessions, raw[0], decoder),
+    cells: checkCells(raw[1], decoder),
+    later: LATER.map((section, index) => checkPart(section, raw[index + 2], decoder)),
   };
 };
 
@@ -176,6 +176,7 @@ export const addTally = (sum: Accumulator, raw: EncodedTally, strings: readonly 
     }
   }
   for (const { section, flat } of [raw.sessions, ...raw.later]) {
+    if (!flat.length || (!sum.queries && section.queryOnly)) continue;
     const tuple = new Tuple(flat, strings);
     for (; tuple.start < flat.length; tuple.start += section.fields.length) section.add(sum, tuple);
   }

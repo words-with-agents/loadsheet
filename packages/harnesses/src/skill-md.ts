@@ -81,7 +81,8 @@ const parseRecord = (yaml: string): Record<string, unknown> | undefined => {
 export const splitFrontmatter = (
   source: string,
 ): { data: Record<string, unknown>; body: string; status?: "lenient" | "invalid" } => {
-  const normalized = source.replace(/^﻿/u, "").replace(/\r\n?/gu, "\n");
+  let normalized = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+  if (normalized.includes("\r")) normalized = normalized.replace(/\r\n?/gu, "\n");
   const match = FRONTMATTER.exec(normalized);
   const body = match ? normalized.slice(match[0].length) : normalized;
   const yaml = match?.[1];

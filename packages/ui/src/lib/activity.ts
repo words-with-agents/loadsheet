@@ -195,10 +195,35 @@ export function activityOf(report: Report): Activity {
   };
 }
 
+/** Merged, sorted, disjoint active intervals `[a, b]` across all chats in a project. */
+function mergeBursts(chats: readonly Chat[]): { a: number; b: number }[] {
+  const all: { a: number; b: number }[] = [];
+  for (const c of chats) for (const b of c.bursts) all.push(b);
+  if (all.length <= 1) return all.map((b) => ({ a: b.a, b: b.b }));
+  all.sort((x, y) => x.a - y.a);
+  const out: { a: number; b: number }[] = [];
+  let a = all[0]!.a;
+  let b = all[0]!.b;
+  for (let i = 1; i < all.length; i++) {
+    const next = all[i]!;
+    if (next.a <= b) {
+      if (next.b > b) b = next.b;
+    } else {
+      out.push({ a, b });
+      a = next.a;
+      b = next.b;
+    }
+  }
+  out.push({ a, b });
+  return out;
+}
+
 /** A project's chats, running first, then by last activity. */
 export interface Group {
   project: string;
   chats: Chat[];
+  /** Merged active intervals `[a, b]` across all chats in this project, sorted and disjoint. */
+  bursts: { a: number; b: number }[];
   end: number;
   live: number;
   subs: number;
@@ -207,16 +232,28 @@ export interface Group {
 /** The chats by project: projects with a running chat first, then the most recent. */
 export function groupsOf(chats: readonly Chat[]): Group[] {
   const by = new Map<string, Chat[]>();
-  for (const c of chats) by.set(c.project, [...(by.get(c.project) ?? []), c]);
-  return [...by]
-    .map(([project, list]) => ({
-      project,
-      chats: list.sort((x, y) => Number(y.live) - Number(x.live) || y.end - x.end),
-      end: Math.max(...list.map((c) => c.end)),
-      live: list.filter((c) => c.live).length,
-      subs: list.reduce((n, c) => n + c.subs.length, 0),
-    }))
-    .sort((x, y) => Number(y.live > 0) - Number(x.live > 0) || y.end - x.end);
+  for (const c of chats) {
+    let list = by.get(c.project);
+    if (!list) {
+      list = [];
+      by.set(c.project, list);
+    }
+    list.push(c);
+  }
+  const groups: Group[] = [];
+  for (const [project, list] of by) {
+    list.sort((x, y) => Number(y.live) - Number(x.live) || y.end - x.end);
+    let end = -Infinity;
+    let live = 0;
+    let subs = 0;
+    for (const c of list) {
+      if (c.end > end) end = c.end;
+      if (c.live) live++;
+      subs += c.subs.length;
+    }
+    groups.push({ project, chats: list, bursts: mergeBursts(list), end, live, subs });
+  }
+  return groups.sort((x, y) => Number(y.live > 0) - Number(x.live > 0) || y.end - x.end);
 }
 
 /** How many chats and subagents were making requests in each minute from `since` to `now`, and the peak. */
@@ -264,7 +301,16 @@ export type Concurrency = ReturnType<typeof concurrency>;
 const ROW = { g: 32, r: 44, s: 26 } as const;
 /** A row of the list and the timeline beside it: a project's heading, a chat, or one of its subagents. */
 export type Row =
-  | { kind: "g"; y: number; h: number; project: string; chats: Chat[] }
+  | {
+      kind: "g";
+      y: number;
+      h: number;
+      project: string;
+      chats: Chat[];
+      bursts: { a: number; b: number }[];
+      live: number;
+      subs: number;
+    }
   | { kind: "r"; y: number; h: number; c: Chat }
   | { kind: "s"; y: number; h: number; c: Chat; s: Sub };
 
@@ -273,7 +319,16 @@ export function rowsOf(groups: readonly Group[], closed: Set<string>, open: Set<
   const list: Row[] = [];
   let y = 0;
   for (const g of groups) {
-    list.push({ kind: "g", y, h: ROW.g, project: g.project, chats: g.chats });
+    list.push({
+      kind: "g",
+      y,
+      h: ROW.g,
+      project: g.project,
+      chats: g.chats,
+      bursts: g.bursts,
+      live: g.live,
+      subs: g.subs,
+    });
     y += ROW.g;
     if (closed.has(g.project)) continue;
     for (const c of g.chats) {
@@ -287,6 +342,21 @@ export function rowsOf(groups: readonly Group[], closed: Set<string>, open: Set<
     }
   }
   return { list, height: y };
+}
+
+/** The row at vertical offset `y`, by binary search on the sorted, contiguous `rows`. */
+export function rowAtY(rows: readonly Row[], y: number): Row | undefined {
+  if (!(y >= 0)) return undefined;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const r = rows[mid]!;
+    if (y < r.y) hi = mid - 1;
+    else if (y >= r.y + r.h) lo = mid + 1;
+    else return r;
+  }
+  return undefined;
 }
 
 // ─── formatting

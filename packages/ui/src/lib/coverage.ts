@@ -1,7 +1,7 @@
 import { NO_REPOSITORY } from "@loadsheet/core";
 import type { Coverage as Reading, ResolvedConfig, Sheet, Usage } from "@loadsheet/schema";
 import { costOn, itemName, projectOf } from "./report";
-import { skillLinks } from "./sunburst";
+import { type SkillLink, skillLinks } from "./sunburst";
 
 /** A project column of the grid: its sessions in the harnesses on view, and the skill calls made in it. */
 interface CoverageProject {
@@ -84,13 +84,26 @@ function telemetry(readings: readonly Reading[]) {
   const blind = new Map<string, [string, string][]>();
   for (const r of readings) {
     observed.set(r.harness, (observed.get(r.harness) ?? true) && r.signals.modelUse !== "none");
-    for (const b of r.backfill ?? [])
-      blind.set(r.harness, [...(blind.get(r.harness) ?? []), [b.firstDay, b.lastDay]]);
+    if (r.backfill?.length) {
+      const days = blind.get(r.harness) ?? [];
+      for (const b of r.backfill) days.push([b.firstDay, b.lastDay]);
+      blind.set(r.harness, days);
+    }
   }
   return {
     observed: (h: string) => observed.get(h) === true,
     seen: (h: string, day: string) => !blind.get(h)?.some(([a, b]) => day >= a && day <= b),
   };
+}
+
+// Changing the harness keeps the same report, including calls from other harnesses sharing a folder.
+const indexes = new WeakMap<Usage, Map<string, SkillLink[]>>();
+function linksBySkill(usage: Usage | undefined) {
+  const cached = usage && indexes.get(usage);
+  if (cached) return cached;
+  const bySkill = Map.groupBy(skillLinks(usage), (l) => l.s);
+  if (usage) indexes.set(usage, bySkill);
+  return bySkill;
 }
 
 /**
@@ -106,53 +119,57 @@ export function coverage(
   readings: readonly Reading[] = [],
   partial = false,
 ): Coverage {
-  const links = skillLinks(usage);
+  const links = linksBySkill(usage);
   const { observed, seen } = telemetry(readings);
-  const shown = links.filter((l) => !harness || l.h === harness);
   const onView = (h: string) => !harness || h === harness;
 
   const projectSessions = new Map<string, number>();
   const everySession = new Map<string, number>();
   /** Main sessions by harness, then project, that could have recorded a skill call: what a move's savings count. */
   const sessions = new Map<string, Map<string, number>>();
+  const totalSessions = new Map<string, number>();
   /** Projects by harness with sessions of any thread a store filled in, whose skill calls are unknown. */
   const unknown = new Map<string, Set<string>>();
   for (const c of usage?.sessions ?? []) {
     if (!c.sessions) continue;
     const p = projectOf(c.project);
-    if (!seen(c.harness, c.day))
-      unknown.set(c.harness, (unknown.get(c.harness) ?? new Set()).add(p));
+    const recorded = seen(c.harness, c.day);
+    if (!recorded) unknown.set(c.harness, (unknown.get(c.harness) ?? new Set()).add(p));
     if (c.thread !== "main") continue;
     add(everySession, p, c.sessions);
     if (onView(c.harness)) add(projectSessions, p, c.sessions);
-    if (!seen(c.harness, c.day)) continue;
+    if (!recorded) continue;
+    add(totalSessions, c.harness, c.sessions);
     let byProject = sessions.get(c.harness);
     if (!byProject) sessions.set(c.harness, (byProject = new Map()));
     add(byProject, p, c.sessions);
   }
   const everyCall = new Map<string, number>();
-  for (const l of links) add(everyCall, l.p, l.n);
 
   const cells = new Map<string, CoverageCell>();
   const bySkill = new Map<string, Map<string, number>>();
   const projectCalls = new Map<string, number>();
   /** How many skills were called in each project: one per cell. */
   const projectSkills = new Map<string, number>();
-  for (const l of shown) {
-    const k = key(l.s, l.p);
-    let c = cells.get(k);
-    if (!c) {
-      cells.set(k, (c = { n: 0, by: new Map() }));
-      add(projectSkills, l.p, 1);
+  for (const [skill, group] of links) {
+    const calls = new Map<string, number>();
+    for (const l of group) {
+      add(everyCall, l.p, l.n);
+      if (!onView(l.h)) continue;
+      const k = key(skill, l.p);
+      let c = cells.get(k);
+      if (!c) {
+        cells.set(k, (c = { n: 0, by: new Map() }));
+        add(projectSkills, l.p, 1);
+      }
+      c.n += l.n;
+      add(c.by, l.h, l.n);
+      add(projectCalls, l.p, l.n);
+      add(calls, l.p, l.n);
     }
-    c.n += l.n;
-    add(c.by, l.h, l.n);
-    add(projectCalls, l.p, l.n);
-    const m = bySkill.get(l.s) ?? new Map<string, number>();
-    add(m, l.p, l.n);
-    bySkill.set(l.s, m);
+    if (calls.size) bySkill.set(skill, calls);
   }
-  const projects = [...new Set(links.map((l) => l.p))]
+  const projects = [...everyCall.keys()]
     .map((id) => ({
       id,
       sessions: projectSessions.get(id) ?? 0,
@@ -188,17 +205,29 @@ export function coverage(
     const at = every.filter((i) => onView(i.h));
     const copies = at.filter((i) => i.global);
     const folders = new Set(copies.map((i) => i.path).filter(Boolean));
-    const global = [
-      ...new Set(
-        every.filter((i) => i.global && (onView(i.h) || folders.has(i.path))).map((i) => i.h),
-      ),
-    ].sort();
+    const shared = new Set(
+      every.filter((i) => i.global && (onView(i.h) || folders.has(i.path))).map((i) => i.h),
+    );
+    const global = [...shared].sort();
     const reach = new Map<string, number>();
-    for (const l of links) if (l.s === s && global.includes(l.h)) add(reach, l.p, l.n);
+    for (const l of links.get(s)!) if (shared.has(l.h)) add(reach, l.p, l.n);
+    const costs = new Map<string, number>();
+    for (const i of every) if (i.global) costs.set(i.h, Math.max(costs.get(i.h) ?? 0, i.tokens));
     let saves = 0;
     for (const h of global) {
-      const tok = Math.max(...every.filter((i) => i.global && i.h === h).map((i) => i.tokens));
-      for (const [p, n] of sessions.get(h) ?? []) if (!reach.has(p)) saves += n * tok;
+      const byProject = sessions.get(h);
+      let outside = totalSessions.get(h) ?? 0;
+      for (const p of reach.keys()) outside -= byProject?.get(p) ?? 0;
+      saves += outside * costs.get(h)!;
+    }
+    // Fractional exposure can put the sum on a rounding boundary. Keep project order for those ties.
+    if (
+      Math.abs((saves % 1) - 0.5) <=
+      Number.EPSILON * saves * (everySession.size + 1) * global.length
+    ) {
+      saves = 0;
+      for (const h of global)
+        for (const [p, n] of sessions.get(h) ?? []) if (!reach.has(p)) saves += n * costs.get(h)!;
     }
     saves = Math.round(saves);
     return {
@@ -212,11 +241,11 @@ export function coverage(
       narrow:
         !partial &&
         copies.length > 0 &&
+        reach.size > 0 &&
+        reach.size <= NARROW &&
         global.every(
           (h) => observed(h) && [...(unknown.get(h) ?? [])].every((p) => reach.has(p)),
         ) &&
-        reach.size > 0 &&
-        reach.size <= NARROW &&
         !reach.has(NO_REPOSITORY) &&
         saves > 0,
     };

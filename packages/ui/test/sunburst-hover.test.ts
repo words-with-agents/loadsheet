@@ -108,3 +108,86 @@ it("keeps a clicked skill lit, and its arc focusable", async () => {
   expect(lit()).toBe(3);
   expect(arcs().every((p) => p.getAttribute("tabindex") === "0")).toBe(true);
 });
+
+it("renders only visible arcs when zoomed in, keeps hover mask working, and preserves harness rim", async () => {
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes("reduce"),
+    media: q,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    onchange: null,
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const sheets = [
+    {
+      harness: "codex",
+      sessions: 10,
+      lines: [
+        {
+          item: "skill:unused",
+          ref: { kind: "skill" as const, name: "unused" },
+          scope: "user" as const,
+          machines: ["m"],
+          chars: { listed: 100, body: 0 },
+          tokens: { value: 50, basis: "estimated" as const },
+          exposure: { sessions: 10, share: 1, bare: 0 },
+          use: { byModel: 0, byUser: 0 },
+        },
+      ],
+    },
+  ];
+  const app = createApp({ render: () => h(SkillSunburst, { usage, sheets }) });
+  app.mount(host);
+  try {
+    const qArcs = () => [...host.querySelectorAll<SVGPathElement>(".sb-arcs path")];
+    const qArc = (label: string) =>
+      qArcs().find((p) => p.getAttribute("aria-label")!.startsWith(label))!;
+    const qRim = () => host.querySelectorAll(".sb-rim path").length;
+
+    expect(qArcs()).toHaveLength(25);
+    expect(qRim()).toBe(1);
+
+    // Zoom into Codex harness: only its 4 projects + 20 skills render (24 arcs), and the rim stays.
+    qArc("Codex,").dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(qArcs()).toHaveLength(24);
+    expect(qRim()).toBe(1);
+
+    // Zoom into org/repo0: only its 5 skills render (5 arcs), and the rim hides.
+    qArc("org/repo0,").dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(qArcs()).toHaveLength(5);
+    expect(qRim()).toBe(0);
+
+    // Hover mask works without mutating arcs while zoomed in.
+    const seen = new MutationObserver(() => {});
+    seen.observe(host.querySelector(".sb-arcs")!, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+    qArc("s0,").dispatchEvent(new MouseEvent("mouseenter"));
+    await nextTick();
+    expect(seen.takeRecords()).toHaveLength(0);
+    seen.disconnect();
+    expect(host.querySelector(".sb-lit rect")!.classList.contains("on")).toBe(false);
+    expect(host.querySelectorAll(".sb-lit path.on")).toHaveLength(1);
+
+    // Zoom back out via the hub to Codex, then root: all 25 arcs return.
+    host.querySelector(".sb-hub")!.dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(qArcs()).toHaveLength(24);
+    host.querySelector(".sb-hub")!.dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(qArcs()).toHaveLength(25);
+  } finally {
+    app.unmount();
+    host.remove();
+    window.matchMedia = origMatchMedia;
+  }
+});

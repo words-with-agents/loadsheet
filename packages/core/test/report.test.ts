@@ -4094,4 +4094,181 @@ describe("rules over the usage queries", () => {
     for (const key of ["subagents", "wakes", "pullSpend"])
       expect(built.usage).not.toHaveProperty(key);
   });
+
+  it("evaluates invisible skills, dead packs and all usage rules identically on sorted and unsorted scans", () => {
+    const days = ["2026-11-22", "2026-11-23", "2026-11-24"];
+    const fullSignals: Record<Signal, Grade> = {
+      ...EXACT,
+      cacheTtl: "exact",
+      turns: "exact",
+      hours: "exact",
+      tools: "exact",
+      limits: "exact",
+    };
+    const makeScan = (machine: string, reverseUsage: boolean): Scan => {
+      const items: Item[] = [];
+      const cells: Cell[] = [];
+      for (let i = 0; i < 12; i++) {
+        const name = `invis-${i}`;
+        items.push(skill(name, { chars: { listed: 300, body: 800 } }));
+        cells.push(
+          cell(name, 30, { bare: 25, chars: 5 * 300 + 25 * `- ${name}\n`.length, byModel: 2 }),
+        );
+      }
+      for (let p = 0; p < 3; p++) {
+        for (let s = 0; s < 5; s++) {
+          const name = `pack${p}-s${s}`;
+          items.push(skill(name, { pack: `pack-${p}`, chars: { listed: 400, body: 900 } }));
+          cells.push(cell(name, 30, { chars: 30 * 400 }));
+        }
+      }
+      items.push({
+        id: "mcp:quiet",
+        ref: { kind: "mcp", name: "quiet" },
+        harnesses: ["claude-code"],
+        scope: "user",
+        managedBy: "hand",
+        path: "~/.claude/settings.json",
+        digest: digestOf(`${machine}:mcp:quiet`),
+        chars: { listed: 800, body: 0 },
+        modelInvocable: true,
+        reaches: [],
+      });
+      cells.push({
+        day: LAST,
+        harness: "claude-code",
+        via: "cli",
+        item: "mcp:quiet",
+        sessions: 30,
+        bare: 0,
+        chars: 30 * 800,
+        byModel: 0,
+        byUser: 0,
+      });
+
+      const usageSessions = days.map((day) => ({
+        day,
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/app",
+        thread: "main" as const,
+        sessions: 5,
+        compacted: 0,
+        compactions: 0,
+        manualCompactions: 0,
+      }));
+      const usageTokens = days.map((day) => ({
+        day,
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/app",
+        thread: "main" as const,
+        model: "claude-opus-5-5",
+        requests: 10,
+        input: 500_000,
+        output: 50_000,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 1_200_000,
+        cacheWrite5m: 1_200_000,
+        cacheWrite1h: 0,
+        cacheRewrite: 200_000,
+      }));
+      const usageSubagents: UsageSubagentCell[] = days.map((day) => ({
+        day,
+        harness: "claude-code",
+        via: "cli",
+        type: "Explore",
+        model: "claude-opus-5-5",
+        requests: 200,
+        context: 30_000_000,
+      }));
+      const usageWakes: UsageWakeCell[] = Array.from({ length: 12 }, (_, idx) => ({
+        day: LAST,
+        harness: "claude-code",
+        via: "cli",
+        id: `thr-${machine}-${idx}`,
+        kind: "pull" as const,
+        wakes: 10,
+      }));
+      const usagePullSpend: UsagePullSpendCell[] = [
+        { day: LAST, harness: "claude-code", via: "cli", pulls: 3, joined: 2, tokens: 40_000 },
+      ];
+      const baseEpoch = Math.floor(Date.parse(`${LAST}T00:00:00Z`) / 1000);
+      const usageActivity = [
+        {
+          harness: "claude-code",
+          id: `t-${machine}-1`,
+          via: "cli",
+          project: "acme/app",
+          model: "claude-opus-5-5",
+          runs: [baseEpoch + 60, baseEpoch + 120, 2],
+        },
+        {
+          harness: "claude-code",
+          id: `t-${machine}-2`,
+          via: "cli",
+          project: "acme/app",
+          model: "claude-opus-5-5",
+          runs: [baseEpoch + 300, baseEpoch + 360, 1],
+        },
+      ];
+      const usageTitles = [
+        { harness: "claude-code", id: `t-${machine}-1`, title: "First" },
+        { harness: "claude-code", id: `t-${machine}-2`, title: "Second" },
+      ];
+
+      return scan(machine, {
+        coverage: [
+          coverage(machine, "claude-code", {
+            signals: fullSignals,
+            settings: {
+              settingsPath: "~/.claude/settings.json",
+              cacheTtl: "5m",
+              caching: "off",
+              cachingFrom: "env.DISABLE_PROMPT_CACHING",
+            },
+          }),
+        ],
+        items,
+        cells,
+        usage: {
+          sessions: reverseUsage ? [...usageSessions].reverse() : usageSessions,
+          tokens: reverseUsage ? [...usageTokens].reverse() : usageTokens,
+          tools: [{ day: LAST, harness: "claude-code", thread: "main", tool: "Read", calls: 5 }],
+          activity: reverseUsage ? [...usageActivity].reverse() : usageActivity,
+          titles: reverseUsage ? [...usageTitles].reverse() : usageTitles,
+          subagents: reverseUsage ? [...usageSubagents].reverse() : usageSubagents,
+          wakes: reverseUsage ? [...usageWakes].reverse() : usageWakes,
+          pullSpend: usagePullSpend,
+        },
+      });
+    };
+
+    const sortedReport = report([makeScan("desk", false), makeScan("laptop", false)]);
+    const unsortedReport = report([makeScan("desk", true), makeScan("laptop", true)]);
+    expect(sortedReport).toEqual(unsortedReport);
+
+    const rulesFired = new Set(sortedReport.findings.map((finding) => finding.rule));
+    expect(rulesFired).toEqual(
+      new Set([
+        "dead-pack",
+        "invisible-skill",
+        "idle-mcp",
+        "oversized-subagent",
+        "pull-waiting",
+        "cache-off",
+        "cache-ttl",
+      ]),
+    );
+    // Dead-pack findings must suppress individual dead-skill findings for pack skills.
+    expect(sortedReport.findings.filter((f) => f.rule === "dead-pack")).toHaveLength(3);
+    expect(sortedReport.findings.filter((f) => f.rule === "dead-skill")).toHaveLength(0);
+    // All 12 invisible skills share the same per-machine listing budget fix value.
+    const invisFindings = sortedReport.findings.filter((f) => f.rule === "invisible-skill");
+    expect(invisFindings).toHaveLength(12);
+    const expectedFixes = invisFindings[0]!.fixes;
+    expect(expectedFixes).toHaveLength(2);
+    for (const finding of invisFindings) expect(finding.fixes).toEqual(expectedFixes);
+  });
 });

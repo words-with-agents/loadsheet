@@ -2,7 +2,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { findCanary, findCanaryInDir } from "@loadsheet/fixtures";
-import { parseScan, type Scan } from "@loadsheet/schema";
+import { ACTIVITY_SECONDS, parseScan, type Scan } from "@loadsheet/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { defineHarness, type Fact, type Harness } from "../src/index.ts";
 import { resolveProjects, scanMachine } from "../src/node/index.ts";
@@ -71,6 +71,7 @@ const proj: Harness<ProjState> = defineHarness({
               project: state.project,
               thread: "main",
               model: "m",
+              ...(value.at ? { at: Number(value.at), threadId: String(value.id) } : {}),
               input: Number(value.input),
               output: 10,
               reasoning: 0,
@@ -158,6 +159,51 @@ const projects = (result: Scan) =>
   );
 
 describe("scanMachine's projects", () => {
+  it("joins activity across worktrees at the cutoff and keeps query data in the cache", async () => {
+    await makeHome();
+    const cutoff = NOW.valueOf() / 1000 - ACTIVITY_SECONDS;
+    for (const [file, at, id] of [
+      ["s1", cutoff - 10, "same"],
+      ["s2", cutoff, "same"],
+      ["s3", cutoff - 1, "old"],
+    ] as const) {
+      await NodeFSP.appendFile(
+        `${home}/.proj/sessions/${file}.jsonl`,
+        JSON.stringify({ t: "tokens", input: 5, at, id }) + "\n",
+      );
+    }
+    const cold = await scan();
+    expect(cold.usage?.activity).toEqual([
+      {
+        harness: "proj",
+        id: "same",
+        via: "cli",
+        project: "acme/app",
+        model: "m",
+        runs: [cutoff - 10, cutoff, 2],
+      },
+    ]);
+    let calls = 0;
+    const warm = await scanMachine({
+      harnesses: [proj as Harness],
+      days: 7,
+      tool: "loadsheet@0.0.0-test",
+      machine: "test-machine",
+      now: NOW,
+      place: { home, env: {} },
+      cacheDir: cacheDir(),
+      onTallies: (parts) => {
+        calls++;
+        const { spend, threadTokens, usage } = parts[0]!.tally;
+        expect(spend).toHaveLength(3);
+        expect(threadTokens).toHaveLength(3);
+        expect(usage?.activity).toHaveLength(3);
+      },
+    });
+    expect(calls).toBe(1);
+    expect(warm).toEqual(cold);
+  });
+
   it("names each project by its repository and sums the worktrees of one", async () => {
     await makeHome();
     const result = await scan();

@@ -1,10 +1,10 @@
 // Codex's state database, `$CODEX_HOME/state_N.sqlite`: one `threads` row per thread, kept after
 // its rollout file is deleted. It fills in the threads whose rollouts are gone; a thread whose
-// rollout this scan read is skipped through `$native`, the thread ids in rollout names. `N` is
+// rollout this scan read is skipped through `native`, the thread ids in rollout names. `N` is
 // the schema version Codex names the file by, so kit reads the highest one there.
 //
 // A gone thread's tokens come from the host's usage cache when it has the rollout
-// (`adapter.sessions.usageCache`, bound as `$scanCache`): the host's reading of each request, split as the rollout
+// (`adapter.sessions.usageCache`, read as `$scanCache`): the host's reading of each request, split as the rollout
 // reader splits it, on the day it was made. On the machine this was written on, the cache and the
 // rollout reader agreed within 0.25% per day and token kind on the 1,768 rollouts both still had.
 // The state database gives a thread its session, via, project and subagent flag, and a spawned
@@ -16,7 +16,6 @@ import {
   activeGap,
   recordedProject,
   repoOfRemote,
-  threadHash,
   threadTitle,
   type Place,
   type SqliteStore,
@@ -25,26 +24,20 @@ import {
 } from "@loadsheet/kit";
 import { codexSessionId, codexVia } from "./codex-transcripts.ts";
 import { trimSlash } from "./inventory.ts";
-import { count, modelName, noTokens, projectOfCwd, utcDay } from "./store-facts.ts";
+import { count, modelName, noTokens, projectOfCwd, threadHashes, utcDay } from "./store-facts.ts";
 import { hostAdapters } from "./host-code.ts";
 
 // `source` is a client name such as `vscode`, or JSON such as `{"subagent":...}` for a spawned
-// subagent; only the name or the flag leaves SQLite. `json_type` throws on text that is not JSON,
+// subagent; only the name, flag and parent id leave SQLite. `json_type` throws on text that is not JSON,
 // so it runs only under `json_valid`. A thread is a subagent's as its rollout says:
 // spawned, or started with `thread_source` `subagent`, as a host's subagent threads are.
-const THREAD = `originator,
+const QUERY = `SELECT id, COALESCE(created_at_ms, created_at * 1000) AS at, originator,
+  CASE WHEN json_valid(source) THEN json_extract(source, '$.subagent.thread_spawn.parent_thread_id') END AS parent,
   CASE WHEN json_valid(source) THEN NULL ELSE source END AS source,
   CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NOT NULL ELSE 0 END AS spawned,
   thread_source = 'subagent' AS subagentSource,
-  git_origin_url AS remote, cwd`;
+  git_origin_url AS remote, cwd FROM threads`;
 
-// The cache's rows for the threads no listed rollout counts: a `start` row per thread, which
-// counts as a session only for a thread the state database lacks, and token rows per day and
-// model, which take the state database's fields for their thread.
-//
-// `roots` climbs from each spawned thread to the thread that opened it, and on to that one's, so
-// a subagent a subagent opened counts in the thread the user started, as its rollout would have
-// it. It stops after `MAX_DEPTH` threads, which also ends a chain that loops.
 const MAX_DEPTH = 16;
 // The first host that keeps such a cache; whohosts lists one.
 const cacheHost = hostAdapters.find((adapter) => adapter.sessions.usageCache)!;
@@ -56,40 +49,53 @@ const codexCacheFile = (path: string) => {
   return id ? { id, session: id, subagent: false, dir: "" } : undefined;
 };
 
-const QUERY = `WITH RECURSIVE cached AS MATERIALIZED (SELECT ${cache.columns(["s", "day", "start", "model", "u", "c", "w", "o", "r", "n", "a"])}
-FROM json_each($scanCache)),
-driven AS MATERIALIZED (
-  SELECT json_extract(value, '$.id') AS id, min(json_extract(value, '$.via')) AS via
-  FROM json_each($driven) GROUP BY json_extract(value, '$.id')
-),
-since AS (SELECT strftime('%Y-%m-%d', $since / 1000, 'unixepoch') AS day),
-opened AS MATERIALIZED (
-  SELECT id, CASE WHEN json_valid(source) THEN json_extract(source, '$.subagent.thread_spawn.parent_thread_id') END AS parent
-  FROM threads
-),
-roots(id, root, hops) AS (
-  SELECT id, parent, 1 FROM opened WHERE parent IS NOT NULL
-  UNION ALL
-  SELECT roots.id, opened.parent, roots.hops + 1 FROM roots JOIN opened ON opened.id = roots.root
-  WHERE opened.parent IS NOT NULL AND roots.hops < ${MAX_DEPTH}
-),
-rooted AS MATERIALIZED (SELECT id, root, max(hops) FROM roots GROUP BY id),
-unlisted AS MATERIALIZED (SELECT id, COALESCE(created_at_ms, created_at * 1000) AS at, ${THREAD}
-FROM threads
-WHERE id NOT IN (SELECT value FROM json_each($native)))
-SELECT 'thread' AS kind, at, originator, source, spawned, subagentSource, remote, cwd, NULL AS model,
-  NULL AS input, NULL AS cacheRead, NULL AS cacheWrite, NULL AS output, NULL AS reasoning,
-  NULL AS requests, NULL AS active, NULL AS threadId, driven.via
-FROM unlisted LEFT JOIN driven USING (id) WHERE at >= $since
-UNION ALL
-SELECT CASE WHEN x.start THEN 'thread' ELSE 'cached' END, x.day, t.originator, t.source, t.spawned,
-  t.subagentSource, t.remote, t.cwd, x.model, x.u, x.c, x.w, x.o, x.r, x.n, x.a,
-  coalesce(rooted.root, x.s), driven.via
-FROM cached x LEFT JOIN unlisted t ON t.id = x.s LEFT JOIN rooted ON rooted.id = x.s
-  LEFT JOIN driven ON driven.id = x.s
-WHERE x.day >= (SELECT day FROM since) AND (x.start IS NULL OR t.id IS NULL)`;
+// Keep every parent link, even when a rollout already counts that thread or it predates the
+// window. A cycle, like a deeper tree, stops at exactly the sixteenth parent.
+const joinState = (
+  rows: readonly StoreRow[],
+  sinceMs: number,
+  native: ReadonlySet<string>,
+  driven: ReadonlyMap<string, string>,
+  [value]: readonly unknown[],
+): StoreRow[] => {
+  const threads = new Map<string, StoreRow>();
+  const joined: StoreRow[] = [];
+  for (const row of rows) {
+    if (typeof row.id !== "string") continue;
+    threads.set(row.id, row);
+    if (!native.has(row.id) && Number(row.at) >= sinceMs) {
+      const via = driven.get(row.id);
+      joined.push(via === undefined ? row : { ...row, via });
+    }
+  }
+  for (const cached of cache.standalone(value, sinceMs, "codex")) {
+    const id = cached.threadId;
+    if (typeof id !== "string" || native.has(id)) continue;
+    const thread = threads.get(id);
+    // A cached start counts only if state has no session, even before the window.
+    if (cached.kind === "thread" && thread) continue;
+    let root: StoreRow[string] = id;
+    for (let hop = 0; hop < MAX_DEPTH; hop++) {
+      const parent: StoreRow[string] | undefined = threads.get(String(root))?.parent;
+      if (parent == null) break;
+      root = parent;
+    }
+    // standalone projects fresh rows. Enrich those, leaving the shared cache input untouched.
+    const row: Record<string, StoreRow[string]> = cached;
+    row.threadId = root;
+    row.via = driven.get(id) ?? null;
+    row.originator = thread?.originator ?? null;
+    row.source = thread?.source ?? null;
+    row.spawned = thread?.spawned ?? null;
+    row.subagentSource = thread?.subagentSource ?? null;
+    row.remote = thread?.remote ?? null;
+    row.cwd = thread?.cwd ?? null;
+    joined.push(row);
+  }
+  return joined;
+};
 
-const rowFacts = (row: StoreRow, place: Place): StoreFact[] => {
+const rowFacts = (row: StoreRow, place: Place, hash: (id: string) => string): StoreFact[] => {
   // Epoch milliseconds from the state database, a UTC day from the cache.
   const day = utcDay(row.at);
   if (!day) return [];
@@ -129,12 +135,17 @@ const rowFacts = (row: StoreRow, place: Place): StoreFact[] => {
         ...tokens,
         ...(activeSeconds ? { activeSeconds } : {}),
         ...(typeof row.threadId === "string" && row.threadId
-          ? { threadId: threadHash(row.threadId) }
+          ? { threadId: hash(row.threadId) }
           : {}),
       },
     ];
   }
   return [{ type: "usage-session", ...base }];
+};
+
+const stateFacts = (rows: readonly StoreRow[], place: Place) => {
+  const hash = threadHashes();
+  return rows.flatMap((row) => rowFacts(row, place, hash));
 };
 
 /** The threads' titles, as Codex names them in its list of threads. */
@@ -152,21 +163,26 @@ export const codexNames = (home: (place: Place) => string): SqliteStore => ({
   path: (place) => ({ dir: home(place), pattern: /^state_(\d+)\.sqlite$/ }),
   query: NAMES,
   since: "none",
-  facts: (rows) =>
-    rows.flatMap((row): StoreFact[] => {
+  facts: (rows) => {
+    const hash = threadHashes();
+    return rows.flatMap((row): StoreFact[] => {
       const title = threadTitle(row.name);
       return typeof row.id === "string" && row.id && title
-        ? [{ type: "usage-title", threadId: threadHash(row.id), title }]
+        ? [{ type: "usage-title", threadId: hash(row.id), title }]
         : [];
-    }),
+    });
+  },
 });
 
 /** Codex's state database under its home, read for the threads whose rollouts are gone. */
-export const codexStateDb = (home: (place: Place) => string): SqliteStore => ({
+export const codexStateDb = (
+  home: (place: Place) => string,
+): SqliteStore & { join: typeof joinState } => ({
   kind: "sqlite",
   name: "codex-state",
   path: (place) => ({ dir: home(place), pattern: /^state_(\d+)\.sqlite$/ }),
   query: QUERY,
+  join: joinState,
   since: "ms",
   native: "codex",
   driven: "codex",
@@ -184,11 +200,8 @@ export const codexStateDb = (home: (place: Place) => string): SqliteStore => ({
           gap: activeGap,
         }),
       fallback: (value, place, sinceMs, driven) =>
-        cache.standalone(value, sinceMs, "codex").flatMap((row) => {
-          const via = typeof row.threadId === "string" ? driven.get(row.threadId) : undefined;
-          return rowFacts(via === undefined ? row : { ...row, via }, place);
-        }),
+        stateFacts(joinState([], sinceMs, new Set(), driven, [value]), place),
     },
   ],
-  facts: (rows, place) => rows.flatMap((row) => rowFacts(row, place)),
+  facts: stateFacts,
 });

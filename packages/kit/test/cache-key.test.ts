@@ -3,6 +3,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -11,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { codeKey } from "../src/node/cache-key.ts";
+import { codeKey, codePackages } from "../src/node/cache-key.ts";
 
 let root: string;
 let count = 0;
@@ -179,6 +180,153 @@ describe("codeKey", () => {
     const module = pathToFileURL(join(loose, "adapter.mjs")).href;
     // The root of the temporary folder has no package.json above it.
     expect(codeKey([module])).not.toBe(codeKey([module]));
+  });
+
+  it("ignores optional peerDependencies while keeping required peerDependencies", () => {
+    const withPeers = (options: {
+      installOptional?: boolean;
+      reqCode?: string;
+      reqMeta?: { optional: boolean };
+    }) => {
+      const base = install();
+      writePackage(
+        join(base.dir, "node_modules", "dep"),
+        {
+          name: "dep",
+          version: "1.0.0",
+          main: "index.mjs",
+          peerDependencies: { "opt-peer": ">=1", "req-peer": ">=1" },
+          peerDependenciesMeta: {
+            "opt-peer": { optional: true },
+            ...(options.reqMeta ? { "req-peer": options.reqMeta } : {}),
+          },
+        },
+        { "index.mjs": "export const parse = 1;\n" },
+      );
+      writePackage(
+        join(base.dir, "node_modules", "req-peer"),
+        { name: "req-peer", version: "1.0.0", main: "index.mjs" },
+        { "index.mjs": options.reqCode ?? "export const req = 1;\n" },
+      );
+      if (options.installOptional) {
+        // Installed optional peer with an unresolvable transitive dependency must not pollute the
+        // package graph or trigger a randomUUID fallback.
+        writePackage(
+          join(base.dir, "node_modules", "opt-peer"),
+          {
+            name: "opt-peer",
+            version: "1.0.0",
+            main: "index.mjs",
+            dependencies: { "missing-transitive": "^1.0.0" },
+          },
+          { "index.mjs": "export const opt = 1;\n" },
+        );
+      }
+      return base;
+    };
+
+    const withoutOpt = withPeers({ installOptional: false });
+    const withOptA = withPeers({ installOptional: true });
+    const withOptB = withPeers({ installOptional: true });
+    const withExplicitRequired = withPeers({
+      installOptional: true,
+      reqMeta: { optional: false },
+    });
+    const withChangedReq = withPeers({ installOptional: true, reqCode: "export const req = 2;\n" });
+
+    const keyWithoutOpt = codeKey([withoutOpt.module]);
+    const keyWithOptA = codeKey([withOptA.module]);
+    const keyWithOptB = codeKey([withOptB.module]);
+
+    expect(keyWithOptA).toBe(keyWithoutOpt);
+    expect(keyWithOptB).toBe(keyWithOptA);
+    expect(codeKey([withExplicitRequired.module])).toBe(keyWithOptA);
+    expect(codeKey([withChangedReq.module])).not.toBe(keyWithOptA);
+
+    const dirs = codePackages([withOptA.module]);
+    expect(dirs).toBeDefined();
+    expect(dirs).toContain(realpathSync(join(withOptA.dir, "node_modules", "req-peer")));
+    expect(dirs).not.toContain(realpathSync(join(withOptA.dir, "node_modules", "opt-peer")));
+  });
+
+  it("still includes a dependency when it is also listed as an optional peerDependency", () => {
+    const make = (sharedCode: string) => {
+      const base = install();
+      writePackage(
+        join(base.dir, "node_modules", "dep"),
+        {
+          name: "dep",
+          version: "1.0.0",
+          main: "index.mjs",
+          dependencies: { shared: "^1" },
+          peerDependencies: { shared: "^1" },
+          peerDependenciesMeta: { shared: { optional: true } },
+        },
+        { "index.mjs": "export const parse = 1;\n" },
+      );
+      writePackage(
+        join(base.dir, "node_modules", "shared"),
+        { name: "shared", version: "1.0.0", main: "index.mjs" },
+        { "index.mjs": sharedCode },
+      );
+      return base;
+    };
+    expect(codeKey([make("export const x = 2;\n").module])).not.toBe(
+      codeKey([make("export const x = 1;\n").module]),
+    );
+  });
+
+  it("skips non-runtime files and top-level test or docs folders, while hashing runtime sources", () => {
+    const base = install();
+    const withNoise = install();
+    writePackage(
+      join(withNoise.dir, "node_modules", "adapters"),
+      { name: "adapters", version: "1.0.0", main: "index.mjs", dependencies: { dep: "^1" } },
+      {
+        "index.mjs": "export const read = 1;\n",
+        "lib/helper.mjs": "export const help = 1;\n",
+        "index.d.ts": "export declare const read: number;\n",
+        "index.d.mts": "export declare const read: number;\n",
+        "index.d.cts": "export declare const read: number;\n",
+        "index.mjs.map": '{"version":3,"mappings":""}\n',
+        "README.md": "# adapters\n",
+        "CHANGELOG.MD": "# changelog\n",
+        "test/adapters.test.ts": "export const t = 1;\n",
+        "tests/fixture.json": '{"a":1}\n',
+        "__tests__/unit.mjs": "export const u = 1;\n",
+        "docs/usage.md": "# usage\n",
+      },
+    );
+    const baseKey = codeKey([base.module]);
+    expect(codeKey([withNoise.module])).toBe(baseKey);
+
+    // Runtime files in src/, schema JSON, and nested folders stay hashed.
+    const withSrc = install();
+    writeFileSync(join(withSrc.dir, "node_modules", "adapters", "src.ts"), "export const s = 1;\n");
+    expect(codeKey([withSrc.module])).not.toBe(baseKey);
+
+    const withSrcDir = install();
+    mkdirSync(join(withSrcDir.dir, "node_modules", "adapters", "src"), { recursive: true });
+    writeFileSync(
+      join(withSrcDir.dir, "node_modules", "adapters", "src", "reader.ts"),
+      "export const r = 1;\n",
+    );
+    expect(codeKey([withSrcDir.module])).not.toBe(baseKey);
+
+    const withJson = install();
+    mkdirSync(join(withJson.dir, "node_modules", "adapters", "schema"), { recursive: true });
+    writeFileSync(join(withJson.dir, "node_modules", "adapters", "schema", "v1.json"), '{"v":1}\n');
+    expect(codeKey([withJson.module])).not.toBe(baseKey);
+
+    const withNestedTest = install();
+    mkdirSync(join(withNestedTest.dir, "node_modules", "adapters", "lib", "test"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(withNestedTest.dir, "node_modules", "adapters", "lib", "test", "runtime.mjs"),
+      "export const ok = true;\n",
+    );
+    expect(codeKey([withNestedTest.module])).not.toBe(baseKey);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

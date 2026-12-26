@@ -27,8 +27,7 @@ const ofType = <T extends Fact["type"]>(facts: readonly Fact[], type: T) =>
   facts.filter((fact): fact is Extract<Fact, { type: T }> => fact.type === type);
 
 /**
- * Runs lines through the format the way readTranscript does, markers and place included. `skip`
- * only saves decoding lines of a file `parse` already gave up on, so it is left out here.
+ * Runs the full parser with the marker gate and place.
  */
 const parseAll = (lines: readonly string[], on = place) => {
   const state = copilotChatTranscripts.initial();

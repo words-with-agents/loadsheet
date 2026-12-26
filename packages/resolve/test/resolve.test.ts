@@ -6,7 +6,7 @@ import { claudeCode } from "@loadsheet/harnesses";
 import { dirFiles, githubFiles } from "@loadsheet/kit/node";
 import { MAX_FILE_BYTES, parseReport } from "@loadsheet/schema";
 import { resolveSource } from "skills";
-import { create } from "tar";
+import { create, Header } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { parsePackSource, ResolveError, resolvePack } from "../src/index.ts";
 
@@ -30,6 +30,20 @@ const tarball = (dir: string): Uint8Array => {
     rmSync(out, { recursive: true, force: true });
   }
 };
+
+// Build large fixtures in memory so the test itself need not write thousands of files.
+const archiveOf = (files: Record<string, string | Buffer>) => {
+  const blocks: Buffer[] = [];
+  for (const [path, content] of Object.entries(files)) {
+    const data = typeof content === "string" ? Buffer.from(content) : content;
+    const header = new Header({ path: `pack-sha/${path}`, size: data.length, type: "File" });
+    header.encode();
+    blocks.push(header.block!, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+};
+
+const skill = (name: string) => `---\nname: ${name}\ndescription: Use for testing.\n---\n`;
 
 /** A fetch that serves one body for every request and records what was asked for. */
 const serve = (body: Uint8Array | undefined, status = 200) => {
@@ -74,6 +88,92 @@ afterEach(() => {
 describe("resolvePack", () => {
   const archive = tarball(fixtureDir);
   const now = new Date("2026-11-25T12:00:00Z");
+
+  it("weighs a nested marketplace identically with 5,000 binary assets around it", async () => {
+    const deep = "packages/one/two/three/four/five/six";
+    const pack = {
+      "SKILL.md": skill("outside"),
+      "pack/.claude-plugin/marketplace.json": JSON.stringify({
+        metadata: { pluginRoot: "./plugins" },
+        plugins: [{ name: "tools", source: "./tools" }],
+      }),
+      "pack/plugins/tools/skills/build/SKILL.md": skill("build"),
+      "pack/.claude-plugin/plugin.json": JSON.stringify({ skills: ["./extra/tool/check"] }),
+      "pack/extra/tool/check/SKILL.md": skill("check"),
+      "pack/skills.sh.json": JSON.stringify({ paths: [`./${deep}`] }),
+      [`pack/${deep}/test/SKILL.md`]: skill("test"),
+      "pack/.agents/skills/installed/SKILL.md": skill("installed"),
+      "pack/skills-lock.json": JSON.stringify({
+        version: 1,
+        skills: { installed: { computedHash: "old" } },
+      }),
+      "pack/.agents/skills/installed/data": "asset",
+      "pack/skills/first/SKILL.md": skill("first"),
+      "pack/skills/first/docs/guide.md": "Read me",
+      "pack/skills/first-a/docs/guide.md": "Outside",
+    };
+    const source = "acme/pack/pack";
+    const expected = await resolvePack(source, { fetch: serve(archiveOf(pack)).get, now });
+    expect(skillNames(expected)).toEqual(["build", "check", "first", "test"]);
+
+    const binary = Buffer.alloc(4608, 0xff);
+    const assets = Object.fromEntries(
+      Array.from({ length: 5000 }, (_, i) => [`pack/packages/p${i}/assets/image.png`, binary]),
+    );
+    const large = archiveOf({ ...pack, ...assets });
+    const report = await resolvePack(source, {
+      fetch: serve(large).get,
+      now,
+      harness: {
+        ...claudeCode,
+        inventory: async (files) => {
+          expect(await files.text("skills/first/docs/guide.md")).toBe("Read me");
+          expect(await files.text("skills/first-a/docs/guide.md")).toBeUndefined();
+          expect(await files.exists("skills/first-a/docs/guide.md")).toBe(true);
+          return claudeCode.inventory(files);
+        },
+      },
+    });
+    expect(JSON.stringify(report)).toBe(JSON.stringify(expected));
+  });
+
+  it("keeps a root plugin's other files available to inventory", async () => {
+    const body = archiveOf({
+      "SKILL.md": skill("root") + "[Guide](docs/guide.md)",
+      "nested/SKILL.md": skill("nested"),
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "tools" }),
+      "agents/helper.md": "Help",
+      "commands/build.md": "Build",
+      "docs/guide.md": "Read me",
+    });
+    const report = await resolvePack("acme/pack", { fetch: serve(body).get });
+    expect(skillNames(report)).toEqual(["tools:root"]);
+  });
+
+  it("ignores malformed manifests and includes deep matches only on request", async () => {
+    const body = archiveOf({
+      ".claude-plugin/plugin.json": "{",
+      ".claude-plugin/marketplace.json": "{",
+      "skills.sh.json": "{",
+      "skills-lock.json": "{",
+      "skills/first/SKILL.md": skill("first"),
+      "other/level/deep/SKILL.md": skill("deep"),
+    });
+    const { get } = serve(body);
+    expect(skillNames(await resolvePack("acme/pack", { fetch: get }))).toEqual(["first"]);
+    expect(skillNames(await resolvePack("acme/pack@deep", { fetch: get }))).toEqual([
+      "deep",
+      "first",
+    ]);
+  });
+
+  it("distinguishes an empty archive from a folder with only unrelated files", async () => {
+    const { get } = serve(archiveOf({}));
+    expect(await codeOf(resolvePack("acme/pack", { fetch: get }))).toBe("no-skills");
+    expect(await codeOf(resolvePack("acme/pack/docs", { fetch: get }))).toBe("not-found");
+    const docs = serve(archiveOf({ "docs/README.md": "Read me" }));
+    expect(await codeOf(resolvePack("acme/pack/docs", { fetch: docs.get }))).toBe("no-skills");
+  });
 
   it("matches local existence checks for an unread asset outside the skill folder", async () => {
     const dir = mkdtempSync(join(tmpdir(), "loadsheet-resolve-assets-"));

@@ -254,6 +254,22 @@ const compactionCompleted = (
   ];
 };
 
+const EVENTS = new Set([
+  "session.start",
+  "session.usage_record",
+  "system.message",
+  "session.tool_baseline",
+  "user.message",
+  "assistant.turn_end",
+  "abort",
+  "tool.execution_start",
+  "skill.invoked",
+  "subagent.started",
+  "session.compaction_start",
+  "session.compaction_complete",
+  "session.shutdown",
+]);
+
 /**
  * Copilot CLI's `events.jsonl`. `session.start` opens a session; `system.message` holds its
  * skill listing; `skill.invoked` says who invoked a skill; `session.usage_record` holds each model
@@ -263,21 +279,25 @@ const compactionCompleted = (
  * `session.tool_baseline` offered, an MCP server's as `mcp:<server>`.
  */
 export const copilotTranscripts: TranscriptFormat<CopilotState> = {
-  markers: [
-    '"session.start"',
-    '"session.usage_record"',
-    '"system.message"',
-    '"session.tool_baseline"',
-    '"user.message"',
-    '"assistant.turn_end"',
-    '"abort"',
-    '"tool.execution_start"',
-    '"skill.invoked"',
-    '"subagent.started"',
-    '"session.compaction_start"',
-    '"session.compaction_complete"',
-    '"session.shutdown"',
-  ],
+  markers: ["}"],
+  skip(line, state) {
+    const type = /^\{"type":"([^"\\]+)"/u.exec(line.slice(0, 64))?.[1];
+    return type !== undefined && (!EVENTS.has(type) || (state.listed && type === "system.message"));
+  },
+  quick(line, state) {
+    if (line.length < 4096 || !line.slice(0, 64).startsWith('{"type":"tool.execution_start"'))
+      return undefined;
+    // Validate the entire event without UTF-8 decoding its arguments. Only the
+    // timestamp and tool names need their actual characters for this event.
+    const event = jsonRecord(line.slice(0));
+    if (!event || !isRecord(event.data)) return [];
+    if (event.type !== "tool.execution_start") return undefined;
+    const { toolName, mcpConfigServerName, mcpServerName } = event.data;
+    for (const field of [event.timestamp, toolName, mcpConfigServerName, mcpServerName]) {
+      if (typeof field === "string" && /[^\x20-\x7e]/u.test(field)) return undefined;
+    }
+    return eventFacts(event, state);
+  },
   initial: () => ({
     at: {},
     tokens: false,
@@ -287,78 +307,85 @@ export const copilotTranscripts: TranscriptFormat<CopilotState> = {
     tools: [],
   }),
   parse(line, state, place) {
-    const event = jsonRecord(line);
-    if (!event || !isRecord(event.data) || event.ephemeral === true) return [];
-    const { type, data } = event;
-    const moment = instantOf(event.timestamp);
-
-    if (type === "session.start") return sessionStarted(event, data, moment, state, place);
-    const { day, via } = state;
-    if (day === undefined || via === undefined || event.checkpoint === true) return [];
-    // A fork's copy of its source's history, all of it older than the fork's start.
-    if (moment === undefined || (state.since !== undefined && moment.ms < state.since)) return [];
-    const project = state.project ?? "unknown";
-    const on = thread(event);
-    const inSession: InSession = { event, data, moment, day, via, project, on };
-
-    if (type === "session.usage_record") return usageRecorded(state, inSession);
-    if (type === "system.message") return skillsListed(state, inSession);
-    if (type === "skill.invoked") return skillInvoked(inSession);
-    if (type === "session.compaction_complete") return compactionCompleted(state, inSession);
-
-    if (type === "session.tool_baseline") {
-      const tools = Array.isArray(data.tools) ? data.tools : [];
-      for (const tool of tools) {
-        const name = isRecord(tool) ? stringOf(tool.name) : undefined;
-        if (name && state.tools.length < MAX_TOOLS && !state.tools.includes(name)) {
-          state.tools.push(name);
-        }
-      }
-      return [];
-    }
-
-    if (type === "user.message") {
-      if (on !== "main" || data.source !== undefined || data.isAutopilotContinuation === true) {
-        return [];
-      }
-      const facts = closeTurn(state, false);
-      state.turn = { day: moment.day, start: moment.ms, subagents: false };
-      facts.push(...turnStart(moment, via, project));
-      return facts;
-    }
-
-    if (type === "assistant.turn_end") {
-      if (on === "main" && state.turn !== undefined) state.turn.end = moment.ms;
-      return [];
-    }
-
-    if (type === "abort") return on === "main" ? closeTurn(state, true) : [];
-    if (type === "session.shutdown") return closeTurn(state, false);
-
-    if (type === "tool.execution_start") {
-      const facts: Fact[] = [
-        { type: "usage-tool", day: moment.day, thread: on, tool: callTool(data, state) },
-      ];
-      if (on === "main" && state.turn !== undefined) {
-        facts.push(turnFact(state.turn.day, via, project, { toolCalls: 1 }));
-      }
-      return facts;
-    }
-
-    if (type === "subagent.started") {
-      const facts: Fact[] = [{ type: "usage-session", day, via, project, thread: "subagent" }];
-      if (on === "main" && state.turn !== undefined && !state.turn.subagents) {
-        state.turn.subagents = true;
-        facts.push(turnFact(state.turn.day, via, project, { withSubagents: 1 }));
-      }
-      return facts;
-    }
-
-    if (type === "session.compaction_start") {
-      state.manualCompaction = data.trigger === "manual";
-      return [];
-    }
-
-    return [];
+    return eventFacts(jsonRecord(line), state, place);
   },
+};
+
+const eventFacts = (
+  event: Record<string, unknown> | undefined,
+  state: CopilotState,
+  place?: Place,
+): Fact[] => {
+  if (!event || !isRecord(event.data) || event.ephemeral === true) return [];
+  const { type, data } = event;
+  const moment = instantOf(event.timestamp);
+
+  if (type === "session.start") return sessionStarted(event, data, moment, state, place);
+  const { day, via } = state;
+  if (day === undefined || via === undefined || event.checkpoint === true) return [];
+  // A fork's copy of its source's history, all of it older than the fork's start.
+  if (moment === undefined || (state.since !== undefined && moment.ms < state.since)) return [];
+  const project = state.project ?? "unknown";
+  const on = thread(event);
+  const inSession: InSession = { event, data, moment, day, via, project, on };
+
+  if (type === "session.usage_record") return usageRecorded(state, inSession);
+  if (type === "system.message") return skillsListed(state, inSession);
+  if (type === "skill.invoked") return skillInvoked(inSession);
+  if (type === "session.compaction_complete") return compactionCompleted(state, inSession);
+
+  if (type === "session.tool_baseline") {
+    const tools = Array.isArray(data.tools) ? data.tools : [];
+    for (const tool of tools) {
+      const name = isRecord(tool) ? stringOf(tool.name) : undefined;
+      if (name && state.tools.length < MAX_TOOLS && !state.tools.includes(name)) {
+        state.tools.push(name);
+      }
+    }
+    return [];
+  }
+
+  if (type === "user.message") {
+    if (on !== "main" || data.source !== undefined || data.isAutopilotContinuation === true) {
+      return [];
+    }
+    const facts = closeTurn(state, false);
+    state.turn = { day: moment.day, start: moment.ms, subagents: false };
+    facts.push(...turnStart(moment, via, project));
+    return facts;
+  }
+
+  if (type === "assistant.turn_end") {
+    if (on === "main" && state.turn !== undefined) state.turn.end = moment.ms;
+    return [];
+  }
+
+  if (type === "abort") return on === "main" ? closeTurn(state, true) : [];
+  if (type === "session.shutdown") return closeTurn(state, false);
+
+  if (type === "tool.execution_start") {
+    const facts: Fact[] = [
+      { type: "usage-tool", day: moment.day, thread: on, tool: callTool(data, state) },
+    ];
+    if (on === "main" && state.turn !== undefined) {
+      facts.push(turnFact(state.turn.day, via, project, { toolCalls: 1 }));
+    }
+    return facts;
+  }
+
+  if (type === "subagent.started") {
+    const facts: Fact[] = [{ type: "usage-session", day, via, project, thread: "subagent" }];
+    if (on === "main" && state.turn !== undefined && !state.turn.subagents) {
+      state.turn.subagents = true;
+      facts.push(turnFact(state.turn.day, via, project, { withSubagents: 1 }));
+    }
+    return facts;
+  }
+
+  if (type === "session.compaction_start") {
+    state.manualCompaction = data.trigger === "manual";
+    return [];
+  }
+
+  return [];
 };

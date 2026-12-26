@@ -380,11 +380,20 @@ export const buildScan = (input: {
   window: [Day, Day];
   harnesses: readonly HarnessScan[];
 }): Scan => {
-  const windowed = input.harnesses.map((part) => ({
-    part,
-    tally: sumTallies([part.tally], input.window),
-  }));
-  const total = sumTallies(windowed.map(({ tally }) => tally));
+  // Coverage needs each harness's window. Usage spans all days and only needs summing once.
+  const windowed = input.harnesses.map((part) => {
+    const { sessions, cells, versions, windows } = part.tally;
+    const tally = sumTallies(
+      [{ sessions, cells, versions, ...(windows ? { windows } : {}) }],
+      input.window,
+    );
+    return { part, tally };
+  });
+  const total = sumTallies(
+    windowed.map(({ part, tally }) =>
+      part.tally.usage ? { ...tally, usage: part.tally.usage } : tally,
+    ),
+  );
   const rejectedSkills = input.harnesses.flatMap(({ harness, rejectedSkills }) =>
     (rejectedSkills ?? []).map((skill) => ({ harness, ...skill })),
   );

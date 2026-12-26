@@ -33,3 +33,61 @@ it("counts the remaining tab columns as indentation after each block quote marke
   expect([...destinations]).toEqual(["real.md"]);
   expect(scanMarkdown(source, false).prose).toBe(prose);
 });
+
+it("handles pathological unmatched brackets and images with trailing links linearly", () => {
+  const links = Array.from({ length: 500 }, (_, i) => `[a${i}](u${i}.md)`).join(" ");
+  const brackets = scanMarkdown("[".repeat(5000) + links);
+  expect(brackets.destinations.size).toBe(500);
+  expect(brackets.destinations.has("u0.md")).toBe(true);
+  expect(brackets.destinations.has("u499.md")).toBe(true);
+
+  const images = scanMarkdown("![".repeat(5000) + links);
+  expect(images.destinations.size).toBe(500);
+
+  // An inner link deactivates an outer link opener, while an image inside a link keeps both.
+  const nested = scanMarkdown("[outer [inner](inner.md)](outer.md) [![img](img.png)](wrap.md)");
+  expect([...nested.destinations]).toEqual(["inner.md", "img.png", "wrap.md"]);
+});
+
+it("matches LF, CRLF and bare CR line endings identically", () => {
+  const lf = [
+    "# Heading",
+    "",
+    "Plain paragraph with `inline code` and [link](a.md) plus [ref][r].",
+    "",
+    "```ts",
+    "const x = [fake](fake.md);",
+    "```",
+    "",
+    "Setext",
+    "------",
+    "",
+    "[r]: ref.md",
+    "",
+  ].join("\n");
+  const expected = scanMarkdown(lf);
+  for (const eol of ["\r\n", "\r"]) {
+    const variant = scanMarkdown(lf.replaceAll("\n", eol));
+    expect([...variant.destinations]).toEqual([...expected.destinations]);
+    expect(variant.prose.replaceAll("\r\n", "\n").replaceAll("\r", "\n")).toBe(expected.prose);
+  }
+});
+
+it("handles reference and shortcut links with and without definitions", () => {
+  const withoutDefs = scanMarkdown("No defs: [foo][bar] [baz] [] [ok](real.md) `code`");
+  expect([...withoutDefs.destinations]).toEqual(["real.md"]);
+  expect(withoutDefs.prose).not.toContain("code");
+
+  const withDefs = scanMarkdown(
+    "[a]: a.md\n[b]: b.md\n[c]: c.md\n\n[x][a] [b][] [c] [missing][nope] [also-missing]",
+  );
+  expect([...withDefs.destinations]).toEqual(["a.md", "b.md", "c.md"]);
+
+  // Plain prose without ticks or brackets and inline-code-only prose without HTML/escapes.
+  expect(scanMarkdown("Just plain prose.\nSecond line.").prose).toBe(
+    "Just plain prose.\nSecond line.",
+  );
+  expect(scanMarkdown("Only `code` and ``more `code` `` here.", false).prose).toBe(
+    "Only   and   here.",
+  );
+});

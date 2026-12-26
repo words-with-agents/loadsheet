@@ -21,44 +21,59 @@ export function squarify<T extends { value: number }>(
   const out: Rect<T>[] = [];
   const list = items.filter((i) => i.value > 0);
   if (!ordered) list.sort((a, b) => b.value - a.value);
-  const total = list.reduce((n, i) => n + i.value, 0);
+  let total = 0;
+  for (const item of list) total += item.value;
   if (!total) return out;
   const scale = (w * h) / total;
-  let rest = list.map((item) => ({ item, a: item.value * scale }));
-  while (rest.length) {
+  const n = list.length;
+  const areas = new Float64Array(n);
+  for (let i = 0; i < n; i++) areas[i] = list[i]!.value * scale;
+  let start = 0;
+  while (start < n) {
     const short = Math.min(w, h);
-    const worst = (r: typeof rest) => {
-      const s = r.reduce((n, z) => n + z.a, 0);
-      const mx = Math.max(...r.map((z) => z.a)),
-        mn = Math.min(...r.map((z) => z.a));
-      return Math.max((short * short * mx) / (s * s), (s * s) / (short * short * mn));
-    };
-    const row = [rest[0]!];
-    let i = 1;
-    while (i < rest.length && worst([...row, rest[i]!]) <= worst(row)) row.push(rest[i++]!);
-    const s = row.reduce((n, z) => n + z.a, 0);
+    const short2 = short * short;
+    let rowSum = areas[start]!;
+    let rowMin = rowSum;
+    let rowMax = rowSum;
+    const s2 = rowSum * rowSum;
+    let curWorst = Math.max((short2 * rowMax) / s2, s2 / (short2 * rowMin));
+    let end = start + 1;
+    while (end < n) {
+      const a = areas[end]!;
+      const nextSum = rowSum + a;
+      const nextMin = a < rowMin ? a : rowMin;
+      const nextMax = a > rowMax ? a : rowMax;
+      const nextS2 = nextSum * nextSum;
+      const nextWorst = Math.max((short2 * nextMax) / nextS2, nextS2 / (short2 * nextMin));
+      if (!(nextWorst <= curWorst)) break;
+      rowSum = nextSum;
+      rowMin = nextMin;
+      rowMax = nextMax;
+      curWorst = nextWorst;
+      end++;
+    }
     if (w >= h) {
-      const cw = s / h;
+      const cw = rowSum / h;
       let cy = y;
-      for (const r of row) {
-        const ch = r.a / cw;
-        out.push({ item: r.item, x, y: cy, w: cw, h: ch });
+      for (let k = start; k < end; k++) {
+        const ch = areas[k]! / cw;
+        out.push({ item: list[k]!, x, y: cy, w: cw, h: ch });
         cy += ch;
       }
       x += cw;
       w -= cw;
     } else {
-      const ch = s / w;
+      const ch = rowSum / w;
       let cx = x;
-      for (const r of row) {
-        const cw = r.a / ch;
-        out.push({ item: r.item, x: cx, y, w: cw, h: ch });
+      for (let k = start; k < end; k++) {
+        const cw = areas[k]! / ch;
+        out.push({ item: list[k]!, x: cx, y, w: cw, h: ch });
         cx += cw;
       }
       y += ch;
       h -= ch;
     }
-    rest = rest.slice(i);
+    start = end;
   }
   return out;
 }

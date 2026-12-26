@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { packReport } from "@loadsheet/core";
 import { claudeCode } from "@loadsheet/harnesses";
-import { memoryFiles, type Files, type Harness } from "@loadsheet/kit";
+import type { Files, Harness } from "@loadsheet/kit";
 import { ArchiveTooLargeError, githubFiles } from "@loadsheet/kit/node";
 import { defaultConfig, type Report, type ResolvedConfig } from "@loadsheet/schema";
 import { isDiagnostic, resolveSource, type SkillInfo, type SkillSource } from "skills";
@@ -186,15 +186,36 @@ const safePath = (path: string) =>
   !path.includes("\0") &&
   path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 
-const writeTree = async (dir: string, files: Files) => {
-  for (const path of files.paths) {
-    if (!safePath(path)) continue;
-    const text = await files.text(path);
-    if (text === undefined) continue;
-    const target = join(dir, path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, text);
+// Local discovery in skills reads these at the selected root, plus SKILL.md at any depth.
+const discoveryFiles = new Set([
+  "SKILL.md",
+  ".claude-plugin/marketplace.json",
+  ".claude-plugin/plugin.json",
+  "skills.sh.json",
+  "skills-lock.json",
+]);
+
+const inBatches = async (paths: string[], run: (path: string) => Promise<unknown>) => {
+  const limit = 32;
+  for (let i = 0; i < paths.length; i += limit) {
+    // Let pending writes finish before the caller removes the tree on failure.
+    const results = await Promise.allSettled(paths.slice(i, i + limit).map(run));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
+};
+
+const writeTree = async (dir: string, files: Files) => {
+  const paths = files.paths.filter(
+    (path) => (discoveryFiles.has(path) || path.endsWith("/SKILL.md")) && safePath(path),
+  );
+  const folders = new Set(paths.map((path) => dirname(join(dir, path))));
+  folders.delete(dir);
+  await inBatches([...folders], (folder) => mkdir(folder, { recursive: true }));
+  await inBatches(paths, async (path) => {
+    const text = await files.text(path);
+    if (text !== undefined) await writeFile(join(dir, path), text);
+  });
 };
 
 // `skills` matches a requested name exactly, ignoring case, else with spaces and `_` read as `-`.
@@ -293,16 +314,22 @@ export const resolvePack = async (
     const repoUrl = packSourceUrl({ ...source, subpath: undefined });
     const repo = await githubFiles(repoUrl, { fetch: guarded, maxArchiveBytes: maxBytes });
     const prefix = source.subpath ? `${source.subpath}/` : "";
-    const record: Record<string, string> = {};
-    for (const path of repo.paths) {
-      if (!path.startsWith(prefix)) continue;
-      const text = await repo.text(path);
-      if (text !== undefined) record[path.slice(prefix.length)] = text;
-    }
-    if (source.subpath && Object.keys(record).length === 0) {
+    const paths = prefix
+      ? repo.paths
+          .filter((path) => path.startsWith(prefix))
+          .map((path) => path.slice(prefix.length))
+      : repo.paths;
+    if (source.subpath && paths.length === 0) {
       throw new ResolveError("not-found", `${label} has no folder ${source.subpath}`);
     }
-    const files = memoryFiles(record, `${source.owner}/${source.repo}`);
+    const files: Files = {
+      name: repo.name,
+      paths,
+      text: (path) => repo.text(`${prefix}${path}`),
+      // A skill may name a file of the repository outside its folder.
+      exists: (path) =>
+        repo.exists(path === "." && source.subpath ? source.subpath : `${prefix}${path}`),
+    };
 
     dir = await mkdtemp(join(tmpdir(), "loadsheet-resolve-"));
     await writeTree(dir, files);
@@ -311,16 +338,18 @@ export const resolvePack = async (
 
     // Only the folders `skills` found: a SKILL.md it skips, or one nested in a skill, is not installed.
     const skillPaths = skills.map((skill) => skill.path ?? ".");
-    const inSkill = (path: string) =>
-      skillPaths.some((skillPath) => skillPath === "." || path.startsWith(`${skillPath}/`));
-    // A skill may name a file of the repository outside its folder.
-    const kept = {
-      ...memoryFiles(
-        Object.fromEntries(Object.entries(record).filter(([path]) => inSkill(path))),
-        files.name,
-      ),
-      exists: (path: string) =>
-        repo.exists(path === "." && source.subpath ? source.subpath : `${prefix}${path}`),
+    const folders = new Set(skillPaths);
+    const inSkill = (path: string) => {
+      if (folders.has(".")) return true;
+      for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) {
+        if (folders.has(path.slice(0, end))) return true;
+      }
+      return false;
+    };
+    const kept: Files = {
+      ...files,
+      paths: paths.filter(inSkill),
+      text: async (path) => (inSkill(path) ? files.text(path) : undefined),
     };
     const itemPaths = new Set(skillPaths.map(itemPathOf));
     const items = (await harness.inventory(kept)).filter((item) => itemPaths.has(item.path));

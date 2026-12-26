@@ -61,6 +61,18 @@ describe("skillLinks", () => {
     expect(skillLinks({ sessions: [], tokens: [] })).toEqual([]);
     expect(skillLinks(undefined)).toEqual([]);
   });
+
+  it("caches and returns the same array reference per Usage object", () => {
+    const u = usage([
+      cell("codex", "onmax/loadsheet", "skill:vue", 2),
+      cell("codex", "onmax/loadsheet", "skill:nuxt", 3),
+    ]);
+    const first = skillLinks(u);
+    const second = skillLinks(u);
+    expect(second).toBe(first);
+    expect(skillLinks({ ...u })).not.toBe(first);
+    expect(skillLinks({ ...u })).toEqual(first);
+  });
 });
 
 describe("sunTree", () => {
@@ -117,6 +129,44 @@ describe("sunTree", () => {
   it("names a project by its repo, or in full by owner and repo", () => {
     expect(ringLabel("p", "alpha/web", String)).toBe("web");
     expect(ringLabel("p", "alpha/web", String, true)).toBe("alpha/web");
+  });
+
+  it("breaks harness ties alphabetically above the harness ring and preserves exact node attributes", () => {
+    const tied = [
+      { h: "codex", p: "a/x", s: "skill:vue", n: 5 },
+      { h: "claude-code", p: "a/x", s: "skill:vue", n: 5 },
+      { h: "gemini", p: "a/x", s: "skill:vue", n: 2 },
+    ];
+    for (const order of [
+      ["h", "p", "s"],
+      ["s", "p", "h"],
+      ["p", "s", "h"],
+      ["p", "s"],
+    ] as const) {
+      const root = sunTree(tied, order);
+      expect(root.value).toBe(12);
+      if (order[0] !== "h") {
+        expect(root.children[0]!.harness).toBe("claude-code");
+      }
+      for (const n of descendants(root)) {
+        expect(findNode(root, n.key)).toBe(n);
+      }
+    }
+  });
+
+  it("finds nodes by path key and falls back to root on missing or empty keys", () => {
+    const root = sunTree(links, ["h", "p", "s"]);
+    expect(findNode(root, null)).toBe(root);
+    expect(findNode(root, "")).toBe(root);
+    expect(findNode(root, "missing")).toBe(root);
+    expect(findNode(root, keyOf(["claude-code", "a/x", "skill:missing"]))).toBe(root);
+    expect(findNode(root, keyOf(["claude-code", "a/x", "skill:vue", "extra"]))).toBe(root);
+    const leaf = findNode(root, keyOf(["claude-code", "a/x", "skill:vue"]));
+    expect(leaf.id).toBe("skill:vue");
+    expect(leaf.harness).toBe("claude-code");
+    // Works on manually constructed nodes not indexed by sunTree.
+    const manual = { ...root, children: [{ ...leaf, parent: undefined, children: [] }] };
+    expect(findNode(manual, leaf.id)).toBe(manual.children[0]);
   });
 });
 

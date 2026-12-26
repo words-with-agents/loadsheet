@@ -119,4 +119,38 @@ describe("dated prompt patterns", () => {
     for (const text of ["IMPORTANT", "MUST", "step by step", "scratchpad", "bullets", "Hold"])
       expect(json).not.toContain(text);
   });
+
+  it("handles mixed case, curly apostrophes, Unicode surroundings and overlapping phrases", () => {
+    // Curly apostrophe + mixed case across all 3 groups.
+    expect(
+      datedPrompt(
+        [
+          "DON’T BE TOO CRITICAL!! You OFTEN rush.",
+          "DON’T OVERTHINK; THINK — 🚀 — STEP-BY-STEP.",
+          "Coordinator DOESN’T write code. ALWAYS fan out to sub-agents. Don’t narrate.",
+          "- No bullets points; no headers in replies.",
+          "You only have 1.5k tokens and a $50 budget; internal XML tags only.",
+        ].join("\n"),
+      ),
+    ).toEqual({
+      dated: {
+        // CRITICAL (1), !! (1), You OFTEN (1), DON’T BE TOO CRITICAL (1), ALWAYS (1)
+        pressure: 5,
+        // DON’T OVERTHINK (1), THINK — 🚀 — STEP-BY-STEP (1)
+        scaffolds: 2,
+        // Coordinator DOESN’T write (1), ALWAYS ... sub-agents (1), fan out (1), Don’t narrate (1),
+        // No bullets points (1), no headers in (1), You only have 1.5k tokens (1), $50 budget (1), internal XML tags (1)
+        fossils: 9,
+      },
+    });
+
+    // Overlapping phrases keep exact parity with independent group regexes.
+    expect(datedPrompt("Think less step by step.")).toEqual({
+      dated: { pressure: 0, scaffolds: 2, fossils: 0 },
+    });
+    expect(datedPrompt("Write out your reasoning step by step.")).toEqual({
+      dated: { pressure: 0, scaffolds: 1, fossils: 0 },
+    });
+    expect(datedPrompt("")).toEqual({});
+  });
 });

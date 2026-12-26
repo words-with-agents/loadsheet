@@ -77,34 +77,69 @@ export const runRules = ({ mode, sheets, config, unfiltered = NOTHING_UNFILTERED
     return ready.length ? rule.run({ mode, sheets: ready, options, config, unfiltered }) : [];
   };
   for (const id of RULES) if (config.rules[id].enabled) findings.push(...judge(id));
-  const place = (item: Id, { machine, harness }: Where) => JSON.stringify([item, machine, harness]);
+  const place = (item: Id, { machine, harness }: Where) =>
+    `${item.length}:${item}${machine.length}:${machine}${harness}`;
   // A cut on a project's memory archives some of its memories and leaves the index that loads, so
   // it covers nothing a heavy-memory finding asks.
-  const cut = new Set(
-    findings
-      .filter(
-        (finding) =>
-          finding.level === "cut" &&
-          finding.item !== undefined &&
-          !finding.item.startsWith("memory:"),
-      )
-      .flatMap((finding) => finding.where.map((where) => place(finding.item!, where))),
-  );
+  const cut = new Set<string>();
+  const packCuts = new Map<string, { harness: string; machine: string; packs: Set<string> }>();
+  for (const finding of findings) {
+    if (finding.level !== "cut") continue;
+    if (finding.item !== undefined) {
+      if (!finding.item.startsWith("memory:")) {
+        for (const where of finding.where) cut.add(place(finding.item, where));
+      }
+    } else if (finding.pack !== undefined) {
+      for (const where of finding.where) {
+        const key = `${where.harness.length}:${where.harness}${where.machine}`;
+        let entry = packCuts.get(key);
+        if (!entry) {
+          entry = { harness: where.harness, machine: where.machine, packs: new Set() };
+          packCuts.set(key, entry);
+        }
+        entry.packs.add(finding.pack);
+      }
+    }
+  }
   // A cut for a pack holds for each of its skills where it holds and that machine's install of
   // the skill is the pack's.
   const packed = new Set<string>();
-  for (const finding of findings) {
-    if (finding.level !== "cut" || finding.pack === undefined || finding.item !== undefined)
-      continue;
-    for (const where of finding.where) {
-      const sheet = visible.find((one) => one.harness === where.harness);
+  if (packCuts.size > 0) {
+    const sheetByHarness = new Map(visible.map((sheet) => [sheet.harness, sheet]));
+    const lineIdsByHarness = new Map<string, Set<Id>>();
+    for (const { harness, machine, packs } of packCuts.values()) {
+      const sheet = sheetByHarness.get(harness);
       if (!sheet) continue;
-      for (const line of sheet.lines) {
-        const installs = sheet
-          .installs(line.item)
-          .filter(({ machine }) => machine === where.machine);
-        if (installs.length && installs.every(({ item }) => item.pack === finding.pack))
-          packed.add(place(line.item, where));
+      let lineIds = lineIdsByHarness.get(harness);
+      if (!lineIds) {
+        lineIds = new Set(sheet.lines.map((line) => line.item));
+        lineIdsByHarness.set(harness, lineIds);
+      }
+      const where: Where = { machine, harness };
+      const items = sheet.itemsOn(machine);
+      if (items.length > 0) {
+        const packByItem = new Map<Id, string | null>();
+        for (const item of items) {
+          const pack = item.pack ?? null;
+          const prev = packByItem.get(item.id);
+          if (prev === undefined) packByItem.set(item.id, pack);
+          else if (prev !== pack) packByItem.set(item.id, null);
+        }
+        for (const [id, pack] of packByItem) {
+          if (pack !== null && packs.has(pack) && lineIds.has(id)) packed.add(place(id, where));
+        }
+      } else {
+        for (const line of sheet.lines) {
+          const installs = sheet.installs(line.item).filter((one) => one.machine === machine);
+          if (
+            installs.length &&
+            installs[0]!.item.pack !== undefined &&
+            packs.has(installs[0]!.item.pack) &&
+            installs.every(({ item }) => item.pack === installs[0]!.item.pack)
+          ) {
+            packed.add(place(line.item, where));
+          }
+        }
       }
     }
   }

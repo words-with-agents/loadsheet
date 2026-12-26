@@ -358,6 +358,19 @@ const provisionalUsage = (state: CopilotChatState): Fact[] =>
     return facts;
   });
 
+// Only the compact keys VS Code writes. An escaped key, another order or a short head
+// needs the JSON reader. A comma after the third key means a nested update.
+const OPERATION = /^\{"kind":(\d+),"k":\["([^"\\]+)"([,\]])/u;
+const REQUEST_FIELD = /^\{"kind":\d+,"k":\["requests",\d+,"([^"\\]+)"([,\]])/u;
+const FIELDS = new Set([
+  "modelId",
+  "result",
+  "completionTokens",
+  "modelTotals",
+  "modelState",
+  "isSystemInitiated",
+]);
+
 /**
  * VS Code's chat session log, one file per session. The session counts once, from its first request;
  * a request is a turn unless VS Code started it, timed to when its response settled and
@@ -365,9 +378,24 @@ const provisionalUsage = (state: CopilotChatState): Fact[] =>
  * `mcp:<server>`, and a subagent's on the subagent thread.
  */
 export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
-  markers: ['"kind":0', '"k":["requests"', '"k":["workingDirectory"]'],
+  // After skip, keep every object, including ones with escaped or spaced keys.
+  markers: ["}"],
   initial: () => ({ ids: [], requests: {} }),
-  skip: (_line, state) => state.valid === false,
+  skip(line, state) {
+    // Even an unrelated first object can invalidate the session.
+    if (state.valid !== true) return state.valid === false;
+    const head = line.slice(0, 128);
+    const op = OPERATION.exec(head);
+    if (!op || op[1] === "0") return false;
+    if (op[1] !== "1" && op[1] !== "2") return true;
+    if (op[2] !== "requests") return op[2] !== "workingDirectory";
+    const field = REQUEST_FIELD.exec(head);
+    if (!field) return false;
+    if (field[2] === ",") return true;
+    if (field[1] === "response")
+      return !line.includes('"toolInvocationSerialized"') && !line.includes("\\u");
+    return op[1] !== "1" || !FIELDS.has(field[1]!);
+  },
   provisional: provisionalUsage,
   parse(line, state, place) {
     const entry = jsonRecord(line);
