@@ -49,7 +49,6 @@ const dayName = (number: number): Day => {
 };
 
 const dayEpoch = new Map<string, number>();
-const UTC_TIME = /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}Z$/u;
 
 /** Only remember calendar days that round-trip. Date.parse rolls some dates into the next month. */
 const midnight = (day: string) => {
@@ -63,26 +62,76 @@ const midnight = (day: string) => {
   return ms;
 };
 
-const pair = (text: string, at: number) =>
-  (text.charCodeAt(at) - 48) * 10 + text.charCodeAt(at + 1) - 48;
+/** Fast path for `YYYY-MM-DDTHH:MM:SS(.f{1,9})?Z` (lengths 20..30), truncating sub-ms digits. */
+const parseUtcIso = (value: string): { ms: number; day: Day; hour: number } | undefined => {
+  const len = value.length;
+  if (
+    len === 21 ||
+    value.charCodeAt(10) !== 84 ||
+    value.charCodeAt(13) !== 58 ||
+    value.charCodeAt(16) !== 58 ||
+    value.charCodeAt(len - 1) !== 90
+  ) {
+    return undefined;
+  }
+  const h1 = value.charCodeAt(11) - 48;
+  const h2 = value.charCodeAt(12) - 48;
+  const m1 = value.charCodeAt(14) - 48;
+  const m2 = value.charCodeAt(15) - 48;
+  const s1 = value.charCodeAt(17) - 48;
+  const s2 = value.charCodeAt(18) - 48;
+  if (
+    h1 >>> 0 > 2 ||
+    h2 >>> 0 > 9 ||
+    m1 >>> 0 > 5 ||
+    m2 >>> 0 > 9 ||
+    s1 >>> 0 > 5 ||
+    s2 >>> 0 > 9
+  ) {
+    return undefined;
+  }
+  const hour = h1 * 10 + h2;
+  if (hour > 23) return undefined;
+  let fraction = 0;
+  if (len > 20) {
+    if (value.charCodeAt(19) !== 46) return undefined;
+    const end = len - 1;
+    const d0 = value.charCodeAt(20) - 48;
+    if (d0 >>> 0 > 9) return undefined;
+    fraction = d0 * 100;
+    if (end > 21) {
+      const d1 = value.charCodeAt(21) - 48;
+      if (d1 >>> 0 > 9) return undefined;
+      fraction += d1 * 10;
+      if (end > 22) {
+        const d2 = value.charCodeAt(22) - 48;
+        if (d2 >>> 0 > 9) return undefined;
+        fraction += d2;
+        for (let i = 23; i < end; i++) {
+          if ((value.charCodeAt(i) - 48) >>> 0 > 9) return undefined;
+        }
+      }
+    }
+  }
+  const day = value.slice(0, 10);
+  const start = midnight(day);
+  if (start === undefined) return undefined;
+  const seconds = hour * 3600 + (m1 * 10 + m2) * 60 + (s1 * 10 + s2);
+  return { ms: start + seconds * 1000 + fraction, day, hour };
+};
 
 /** An instant as utcDay reads it: its epoch milliseconds, UTC day and UTC hour. */
 export const instantOf = (value: unknown): { ms: number; day: Day; hour: number } | undefined => {
   let ms: number | undefined;
   if (typeof value === "number" || typeof value === "bigint") ms = Number(value);
   else if (typeof value === "string") {
-    if (value.length === 10) {
+    const len = value.length;
+    if (len === 10) {
       const ms = midnight(value);
       if (ms !== undefined) return { ms, day: value, hour: 0 };
-    } else if (value.length === 24 && UTC_TIME.test(value)) {
-      const day = value.slice(0, 10);
-      const start = midnight(day);
-      if (start !== undefined) {
-        const hour = pair(value, 11);
-        const seconds = hour * 3600 + pair(value, 14) * 60 + pair(value, 17);
-        const fraction = pair(value, 20) * 10 + value.charCodeAt(22) - 48;
-        return { ms: start + seconds * 1000 + fraction, day, hour };
-      }
+    } else if (len >= 20 && len <= 30) {
+      const parsed = parseUtcIso(value);
+      if (parsed !== undefined) return parsed;
     }
     // Date.parse takes three fraction digits at most; Grok writes nine.
     ms = Date.parse(value.replace(/(\.\d{3})\d+/u, "$1"));

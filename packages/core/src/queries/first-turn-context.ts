@@ -1,5 +1,6 @@
 import { harnessName } from "../summary.ts";
 import { defineQuery, periods, titled, type QueryRow, type QuerySection } from "./query.ts";
+import type { FirstTurnRow } from "./tables.ts";
 
 /** The value at fraction `at` of sorted `values`, by nearest rank. */
 const rank = (values: readonly number[], at: number) =>
@@ -37,39 +38,57 @@ export const firstTurnContext = defineQuery({
           measured: each.measured,
           mean: each.measured ? Math.round(each.tokens / each.measured) : null,
         }));
-      const threads = new Map<string, number[]>();
+      const byHarness = new Map<string, Map<string, number[]>>();
+      const top: FirstTurnRow[] = [];
       for (const row of tables.firstTurns) {
         if (!has(row.day)) continue;
-        const key = `${harnessName(row.harness)}\u0000${row.via}`;
-        const list = threads.get(key);
-        if (list) list.push(row.tokens);
-        else threads.set(key, [row.tokens]);
+        const harness = harnessName(row.harness);
+        let byVia = byHarness.get(harness);
+        if (!byVia) {
+          byVia = new Map();
+          byHarness.set(harness, byVia);
+        }
+        let list = byVia.get(row.via);
+        if (!list) {
+          list = [];
+          byVia.set(row.via, list);
+        }
+        list.push(row.tokens);
+        if (top.length < LATEST || row.at > top[LATEST - 1]!.at) {
+          let i = top.length < LATEST ? top.length : LATEST - 1;
+          while (i > 0 && row.at > top[i - 1]!.at) {
+            top[i] = top[i - 1]!;
+            i -= 1;
+          }
+          top[i] = row;
+        }
       }
-      const spread: QueryRow[] = [...threads]
-        .sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : +(a > b)))
-        .map(([key, tokens]) => {
+      const threads: [string, string, string, number[]][] = [];
+      for (const [harness, byVia] of byHarness) {
+        for (const [via, tokens] of byVia) {
+          threads.push([`${harness}\u0000${via}`, harness, via, tokens]);
+        }
+      }
+      const spread: QueryRow[] = threads
+        .sort(([a, , , x], [b, , , y]) => y.length - x.length || (a < b ? -1 : +(a > b)))
+        .map(([, harness, via, tokens]) => {
           const sorted = tokens.sort((a, b) => a - b);
-          const [harness, via] = key.split("\u0000");
           return {
-            harness: harness!,
-            via: via!,
+            harness,
+            via,
             threads: sorted.length,
             median: rank(sorted, 0.5),
             p90: rank(sorted, 0.9),
             max: sorted.at(-1)!,
           };
         });
-      const latest: QueryRow[] = tables.firstTurns
-        .filter((row) => has(row.day))
-        .sort((a, b) => b.at - a.at)
-        .slice(0, LATEST)
-        .map((row) => ({
-          time: row.time,
-          harness: harnessName(row.harness),
-          via: row.via,
-          project: row.project,
-          tokens: row.tokens,
-        }));
+      const latest: QueryRow[] = top.map((row) => ({
+        time: row.time,
+        harness: harnessName(row.harness),
+        via: row.via,
+        project: row.project,
+        tokens: row.tokens,
+      }));
       const main = {
         title: titled("Recorded sessions", name),
         columns: [

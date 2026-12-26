@@ -34,15 +34,47 @@ export const wakes = defineQuery({
         rows,
       };
     });
-    const woken = new Set(tables.wakes.map((row) => `${row.harness} ${row.id}`));
-    const spent = new Set(tables.runs.map((row) => `${row.harness} ${row.id}`));
+    const woken = new Map<string, Set<string>>();
+    let total = 0;
+    for (const row of tables.wakes) {
+      let ids = woken.get(row.harness);
+      if (!ids) {
+        ids = new Set();
+        woken.set(row.harness, ids);
+      }
+      if (!ids.has(row.id)) {
+        ids.add(row.id);
+        total += 1;
+      }
+    }
+    let matched = 0;
+    if (total > 0) {
+      let remaining = total;
+      let lastHarness = "";
+      let lastIds: Set<string> | undefined;
+      for (const row of tables.runs) {
+        if (row.harness !== lastHarness) {
+          lastHarness = row.harness;
+          lastIds = woken.get(lastHarness);
+        }
+        if (lastIds !== undefined && lastIds.has(row.id)) {
+          lastIds.delete(row.id);
+          matched += 1;
+          if (lastIds.size === 0) {
+            woken.delete(lastHarness);
+            lastIds = undefined;
+          }
+          if (--remaining === 0) break;
+        }
+      }
+    }
     return {
       sections,
       coverage: [
         {
           join: "woken threads with requests in runs",
-          matched: [...woken].filter((thread) => spent.has(thread)).length,
-          total: woken.size,
+          matched,
+          total,
           unit: "threads",
         },
       ],

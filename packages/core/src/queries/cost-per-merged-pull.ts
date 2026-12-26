@@ -7,16 +7,34 @@ export const costPerMergedPull = defineQuery({
   when: "After changing models or workflows, with --split-at the day of the change.",
   related: ["spend-after-pull", "spend-share"],
   run: (tables, options) => {
-    const threadTokens = new Map<string, number>();
-    for (const row of tables.runs) {
-      const key = `${row.harness} ${row.id}`;
-      threadTokens.set(key, (threadTokens.get(key) ?? 0) + row.tokens);
-    }
-    const pullsOf = new Map<string, number>();
+    const pullsByHarness = new Map<string, Map<string, number>>();
     for (const pull of tables.pulls) {
       if (pull.thread === null) continue;
-      const key = `${pull.harness} ${pull.thread}`;
-      pullsOf.set(key, (pullsOf.get(key) ?? 0) + 1);
+      let byId = pullsByHarness.get(pull.harness);
+      if (!byId) {
+        byId = new Map();
+        pullsByHarness.set(pull.harness, byId);
+      }
+      byId.set(pull.thread, (byId.get(pull.thread) ?? 0) + 1);
+    }
+    const tokensByHarness = new Map<string, Map<string, number>>();
+    if (pullsByHarness.size > 0) {
+      let lastHarness = "";
+      let lastPulls: Map<string, number> | undefined;
+      let lastTokens: Map<string, number> | undefined;
+      for (const row of tables.runs) {
+        if (row.harness !== lastHarness) {
+          lastHarness = row.harness;
+          lastPulls = pullsByHarness.get(lastHarness);
+          lastTokens = tokensByHarness.get(lastHarness);
+        }
+        if (lastPulls === undefined || !lastPulls.has(row.id)) continue;
+        if (lastTokens === undefined) {
+          lastTokens = new Map();
+          tokensByHarness.set(lastHarness, lastTokens);
+        }
+        lastTokens.set(row.id, (lastTokens.get(row.id) ?? 0) + row.tokens);
+      }
     }
     let joined = 0;
     const sections = periods(options.splitAt).map(({ name, has }) => {
@@ -47,14 +65,15 @@ export const costPerMergedPull = defineQuery({
         };
         group.pulls += 1;
         if (pull.state === "merged") group.merged += 1;
-        const thread = pull.thread === null ? undefined : `${pull.harness} ${pull.thread}`;
-        const tokens = thread === undefined ? undefined : threadTokens.get(thread);
-        if (thread !== undefined && tokens !== undefined) {
-          group.joined += 1;
-          if (pull.state === "merged") group.mergedJoined += 1;
-          joined += 1;
-          // A thread's tokens are split evenly among the pull requests it linked.
-          group.tokens += tokens / pullsOf.get(thread)!;
+        if (pull.thread !== null) {
+          const tokens = tokensByHarness.get(pull.harness)?.get(pull.thread);
+          if (tokens !== undefined) {
+            group.joined += 1;
+            if (pull.state === "merged") group.mergedJoined += 1;
+            joined += 1;
+            // A thread's tokens are split evenly among the pull requests it linked.
+            group.tokens += tokens / pullsByHarness.get(pull.harness)!.get(pull.thread)!;
+          }
         }
         groups.set(key, group);
       }
