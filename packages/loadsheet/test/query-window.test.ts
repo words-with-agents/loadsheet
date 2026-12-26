@@ -184,20 +184,24 @@ sql("names a Codex subagent whose parents last changed before the range", () => 
   expect(filesRead("codex")).toBe(1);
 });
 
-sql("reads older sessions for a skill only they list, and for every title", () => {
-  const old = claude("old");
-  write(join(projects, "old.jsonl"), [
-    old.title(50, "Bake the bread"),
-    old.lists(50, { type: "skill_listing", names: ["brew"], content: "- brew: Brews tea" }),
-    old.request(50),
-  ]);
-  write(join(projects, "now.jsonl"), [
-    claude("now").request(1, tool("call-1", "Skill", { skill: "brew" })),
-  ]);
-  usage(["query", "spend-after-pull"]);
-  usage(["query", "skill-weight", "--harness", "codex"]);
-  expect(filesRead("claude-code")).toBe(1);
-  expect(select("SELECT item, calls FROM Skill_Calls")).toEqual([["skill:brew", 1]]);
-  expect(JSON.stringify(usage(["query", "skill-weight"]))).toContain("brew");
-  expect(select("SELECT title FROM titles")).toEqual([["Bake the bread"]]);
-}, 20_000);
+sql(
+  "reads older sessions for a skill only they list, and for every title",
+  () => {
+    const old = claude("old");
+    write(join(projects, "old.jsonl"), [
+      old.title(50, "Bake the bread"),
+      old.lists(50, { type: "skill_listing", names: ["brew"], content: "- brew: Brews tea" }),
+      old.request(50),
+    ]);
+    write(join(projects, "now.jsonl"), [
+      claude("now").request(1, tool("call-1", "Skill", { skill: "brew" })),
+    ]);
+    usage(["query", "spend-after-pull"]);
+    usage(["query", "skill-weight", "--harness", "codex"]);
+    expect(filesRead("claude-code")).toBe(1);
+    expect(select("SELECT item, calls FROM Skill_Calls")).toEqual([["skill:brew", 1]]);
+    expect(JSON.stringify(usage(["query", "skill-weight"]))).toContain("brew");
+    expect(select("SELECT title FROM titles")).toEqual([["Bake the bread"]]);
+  },
+  20_000,
+);
