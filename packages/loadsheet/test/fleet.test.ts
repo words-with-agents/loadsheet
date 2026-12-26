@@ -580,4 +580,69 @@ describe("a host's Scan", () => {
     expect(scan).toEqual(expected);
     expect(JSON.stringify(scan)).not.toContain("dropped");
   });
+
+  it("handles mixed 20-host fleets with bad hosts and rejects malformed scans cleanly", () => {
+    const okJson = JSON.stringify(example);
+    const okGzip = `${gzipSync(okJson).toString("base64")}\n`;
+    const malformed = structuredClone(example) as Record<string, unknown>;
+    (malformed.usage as Record<string, Record<string, unknown>[]>).tokens![0]!.day = "2026-02-30";
+    const malformedGzip = `${gzipSync(JSON.stringify(malformed)).toString("base64")}\n`;
+
+    expect(
+      scanOf({
+        host: "bad-day",
+        reachable: true,
+        exitCode: 0,
+        stdout: malformedGzip,
+        stderr: "",
+      }),
+    ).toBe("sent no Scan");
+    expect(
+      scanOf({
+        host: "bad-json",
+        reachable: true,
+        exitCode: 0,
+        stdout: '{"schema":1,broken',
+        stderr: "",
+      }),
+    ).toBe("sent no Scan");
+
+    const results = [
+      ...Array.from({ length: 17 }, (_, i) => ({
+        host: `peer-${i}`,
+        reachable: true,
+        exitCode: 0,
+        stdout: i % 2 === 0 ? okGzip : okJson,
+        stderr: "",
+      })),
+      {
+        host: "bad-trunc",
+        reachable: true,
+        exitCode: 0,
+        stdout: okGzip.slice(0, okGzip.length >> 1),
+        stderr: "",
+      },
+      {
+        host: "bad-schema",
+        reachable: true,
+        exitCode: 0,
+        stdout: malformedGzip,
+        stderr: "",
+      },
+      {
+        host: "bad-offline",
+        reachable: false,
+        stdout: "",
+        stderr: "",
+        error: "connection refused",
+      },
+    ];
+    const { scans, machines } = fleetScans(parseScan(example), results);
+    expect(scans).toHaveLength(18);
+    expect(machines).toEqual([
+      { name: "bad-trunc", reachable: false, error: "sent no Scan" },
+      { name: "bad-schema", reachable: false, error: "sent no Scan" },
+      { name: "bad-offline", reachable: false, error: "offline" },
+    ]);
+  });
 });

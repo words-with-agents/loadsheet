@@ -17,6 +17,7 @@ import {
   type Report,
   type Scan,
 } from "../src/index.ts";
+import { isCalendarDay } from "../src/schemas.ts";
 import { jsonSchemas } from "./json-schema.ts";
 
 const read = (path: string): unknown =>
@@ -684,5 +685,445 @@ describe("examples/scan.example.json is coherent", () => {
     expect(new Set(scan.items.flatMap((item) => item.harnesses))).toEqual(
       new Set(["claude-code", "codex"]),
     );
+  });
+});
+
+describe("isCalendarDay", () => {
+  it.each([
+    "2000-02-29",
+    "2024-02-29",
+    "2400-02-29",
+    "0000-02-29",
+    "2026-01-31",
+    "2026-02-28",
+    "2026-04-30",
+    "2026-12-31",
+  ])("accepts valid calendar day %s", (day) => {
+    expect(isCalendarDay(day)).toBe(true);
+  });
+
+  it.each([
+    "1900-02-29",
+    "2100-02-29",
+    "2025-02-29",
+    "2026-02-29",
+    "2026-04-31",
+    "2026-06-31",
+    "2026-09-31",
+    "2026-11-31",
+    "2026-00-01",
+    "2026-13-01",
+    "2026-01-00",
+    "2026-01-32",
+    "",
+    "2026-1-1",
+    "2026/01/01",
+    "2026-01-01T00:00:00Z",
+    "2026-01-01 ",
+    " 2026-01-01",
+    "-001-01-01",
+    "abcd-ef-gh",
+    "٢٠٢٦-01-01",
+  ])("rejects invalid calendar day %s", (day) => {
+    expect(isCalendarDay(day)).toBe(false);
+  });
+
+  it("matches Date round-trip across >4,096 distinct days (past cache bound)", () => {
+    for (let year = 2000; year <= 2015; year++) {
+      const y = String(year).padStart(4, "0");
+      for (let month = 1; month <= 12; month++) {
+        const m = String(month).padStart(2, "0");
+        for (let day = 1; day <= 31; day++) {
+          const d = `${y}-${m}-${String(day).padStart(2, "0")}`;
+          const parsed = new Date(`${d}T00:00:00Z`);
+          const expected =
+            !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d;
+          expect(isCalendarDay(d), d).toBe(expected);
+        }
+      }
+    }
+  });
+});
+
+describe("parseScan keep vs strip", () => {
+  const fullScan = () => {
+    const scan = clone(example("scan.example.json")) as Record<string, unknown>;
+    const usage = scan.usage as Record<string, unknown>;
+    scan.rejectedSkills = [
+      { harness: "claude-code", item: "skill:broken", path: "~/.claude/skills/broken" },
+    ];
+    (scan.coverage as Record<string, unknown>[])[0]!.backfill = [
+      { store: "codex-state", firstDay: "2026-11-20", lastDay: "2026-11-21", sessions: 2 },
+    ];
+    (scan.items as Record<string, unknown>[]).push({
+      id: "memory:~/work/app",
+      ref: { kind: "memory", name: "~/work/app" },
+      harnesses: ["claude-code"],
+      scope: "project",
+      managedBy: "hand",
+      path: "~/.claude/projects/app/memory",
+      digest: "0".repeat(64),
+      chars: { listed: 100, body: 0 },
+      modelInvocable: true,
+      memory: {
+        folderDigest: "a".repeat(64),
+        lines: null,
+        bytes: 100,
+        files: 2,
+        modified: "2026-11-21",
+        stale: 0,
+      },
+      dated: { pressure: 1, scaffolds: 0, fossils: 0 },
+    });
+    usage.turns = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/web",
+        thread: "main",
+        turns: 4,
+        interrupted: 0,
+        timed: 3,
+        durationMs: 60000,
+        toolCalls: 9,
+        withSubagents: 1,
+        longer: [3, 2, 1, 1, 0, 0, 0, 0, 0, 0],
+        spoke: 3,
+        yelled: 1,
+        shouted: 1,
+        swore: 0,
+        thanked: 1,
+      },
+    ];
+    usage.hours = [
+      {
+        day: "2026-11-21",
+        hour: 9,
+        harness: "claude-code",
+        thread: "main",
+        requests: 5,
+        turns: 2,
+        activeSeconds: 120,
+      },
+    ];
+    usage.tools = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        thread: "main",
+        tool: "mcp:github",
+        calls: 7,
+        unattributedMcp: 1,
+      },
+    ];
+    usage.skills = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/web",
+        thread: "main",
+        item: "skill:commit-style",
+        calls: 2,
+      },
+    ];
+    usage.limits = [
+      {
+        day: "2026-11-21",
+        harness: "codex",
+        windowMinutes: 300,
+        usedPercent: 45.5,
+        at: 1763712000.25,
+        resetsAt: 1763730000,
+        peakUsedPercent: 72.5,
+        reached: 1,
+      },
+    ];
+    usage.threads = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/web",
+        id: "thread-1",
+        requests: 5,
+        tokens: 12000,
+      },
+    ];
+    usage.titles = [{ harness: "claude-code", id: "thread-1", title: "Ship release" }];
+    usage.pulls = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "t3code",
+        project: "acme/web",
+        model: "claude-opus-4-6",
+        pulls: 2,
+        merged: 1,
+        closed: 0,
+        open: 1,
+        stale: 0,
+        mergeSeconds: 1800,
+        mergedIn1h: 1,
+        mergedIn1d: 1,
+        checked: 1,
+        checkedMerged: 1,
+        commits: 2,
+        commitsAfterOpen: 0,
+        oneShot: 1,
+      },
+    ];
+    usage.activity = [
+      {
+        harness: "claude-code",
+        id: "thread-1",
+        via: "cli",
+        agent: "agent-1",
+        project: "acme/web",
+        model: "claude-opus-4-6",
+        runs: [1763712000, 1763712100, 3],
+      },
+    ];
+    usage.agents = [{ harness: "claude-code", id: "thread-1", agent: "agent-1", type: "Explore" }];
+    usage.agentTree = [
+      { harness: "claude-code", id: "thread-1", agent: "agent-1", parent: "agent-0" },
+      { harness: "claude-code", id: "thread-1", agent: "agent-0" },
+    ];
+    usage.subagents = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "cli",
+        type: "Explore",
+        model: "claude-sonnet-4-6",
+        requests: 8,
+        context: 240000,
+      },
+    ];
+    usage.wakes = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "t3code",
+        id: "thread-1",
+        kind: "pull",
+        wakes: 2,
+      },
+    ];
+    usage.pullSpend = [
+      {
+        day: "2026-11-21",
+        harness: "claude-code",
+        via: "t3code",
+        pulls: 1,
+        joined: 1,
+        tokens: 15000,
+      },
+    ];
+    return scan;
+  };
+
+  it("strips unknown keys at every nesting level when strip is true, and retains them by default", () => {
+    const clean = fullScan();
+    delete clean.$schema;
+    const dirty = clone(clean) as Record<string, unknown>;
+    dirty.extraTop = "DROP";
+    const cov0 = (dirty.coverage as Record<string, unknown>[])[0]!;
+    cov0.extraCov = "DROP";
+    (cov0.signals as Record<string, unknown>).extraSig = "DROP";
+    (cov0.settings as Record<string, unknown>).extraSet = "DROP";
+    (cov0.backfill as Record<string, unknown>[])[0]!.extraBackfill = "DROP";
+    (dirty.rejectedSkills as Record<string, unknown>[])[0]!.extraRej = "DROP";
+    const items = dirty.items as Record<string, unknown>[];
+    const memItem = items.at(-1)!;
+    memItem.extraItem = "DROP";
+    (memItem.ref as Record<string, unknown>).extraRef = "DROP";
+    (memItem.chars as Record<string, unknown>).extraChars = "DROP";
+    (memItem.memory as Record<string, unknown>).extraMem = "DROP";
+    (memItem.dated as Record<string, unknown>).extraDated = "DROP";
+    (dirty.sessions as Record<string, unknown>[])[0]!.extraSess = "DROP";
+    (dirty.cells as Record<string, unknown>[])[0]!.extraCell = "DROP";
+    const usage = dirty.usage as Record<string, unknown>;
+    usage.extraUsage = "DROP";
+    for (const key of [
+      "sessions",
+      "tokens",
+      "turns",
+      "hours",
+      "tools",
+      "skills",
+      "limits",
+      "threads",
+      "titles",
+      "pulls",
+      "activity",
+      "agents",
+      "agentTree",
+      "subagents",
+      "wakes",
+      "pullSpend",
+    ]) {
+      (usage[key] as Record<string, unknown>[])[0]!.extraNested = "DROP";
+    }
+
+    const kept = parseScan(dirty);
+    expect(JSON.stringify(kept)).toContain("DROP");
+    expect((kept as unknown as Record<string, unknown>).extraTop).toBe("DROP");
+
+    const stripped = parseScan(dirty, { strip: true });
+    expect(JSON.stringify(stripped)).not.toContain("DROP");
+    expect(stripped).toEqual(parseScan(clean, { strip: true }));
+    expect(JSON.stringify(stripped)).toBe(JSON.stringify(parseScan(clean, { strip: true })));
+  });
+
+  it("produces exact SchemaError paths and messages for malformed inputs in both keep and strip modes", () => {
+    const cases: Array<[string, (scan: Record<string, unknown>) => void, string, RegExp]> = [
+      [
+        "future schema version",
+        (s) => {
+          s.schema = 2;
+        },
+        "$.schema",
+        /newer loadsheet/,
+      ],
+      [
+        "invalid window day",
+        (s) => {
+          (s.window as string[])[1] = "2025-02-29";
+        },
+        "$.window[1]",
+        /real calendar day/,
+      ],
+      [
+        "sessions measured > sessions",
+        (s) => {
+          const row = (s.sessions as Record<string, number>[])[0]!;
+          row.measured = row.sessions! + 1;
+        },
+        "$.sessions[0]",
+        /measured must not exceed sessions/,
+      ],
+      [
+        "cell bare > sessions",
+        (s) => {
+          const row = (s.cells as Record<string, number>[])[0]!;
+          row.bare = row.sessions! + 1;
+        },
+        "$.cells[0]",
+        /bare must not exceed sessions/,
+      ],
+      [
+        "usage.sessions negative count",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.sessions![0]!.sessions = -1;
+        },
+        "$.usage.sessions[0].sessions",
+        />=0|minimum/i,
+      ],
+      [
+        "usage.tokens cacheRewrite > cacheWrite",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, number>[]>;
+          u.tokens![0]!.cacheRewrite = u.tokens![0]!.cacheWrite! + 1;
+        },
+        "$.usage.tokens[0]",
+        /cacheRewrite must not exceed cacheWrite/,
+      ],
+      [
+        "usage.turns rising longer histogram",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.turns![0]!.longer = [2, 3, 1, 0, 0, 0, 0, 0, 0, 0];
+        },
+        "$.usage.turns[0].longer",
+        /must never rise/,
+      ],
+      [
+        "usage.turns longer[0] > timed",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.turns![0]!.longer = [99, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        },
+        "$.usage.turns[0]",
+        /longer\[0\] must not exceed timed/,
+      ],
+      [
+        "usage.hours hour out of range",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.hours![0]!.hour = 24;
+        },
+        "$.usage.hours[0].hour",
+        /<=23|23/,
+      ],
+      [
+        "usage.tools invalid tool name",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.tools![0]!.tool = "bad tool/name";
+        },
+        "$.usage.tools[0].tool",
+        /must be 1 to 64/,
+      ],
+      [
+        "usage.threads float tokens",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.threads![0]!.tokens = 12.5;
+        },
+        "$.usage.threads[0].tokens",
+        /integer/,
+      ],
+      [
+        "usage.activity runs not multiple of 3",
+        (s) => {
+          const u = s.usage as Record<string, Record<string, unknown>[]>;
+          u.activity![0]!.runs = [1763712000, 1763712100];
+        },
+        "$.usage.activity[0].runs",
+        /runs of three numbers/,
+      ],
+    ];
+
+    for (const [label, mutate, expectedPath, expectedMessage] of cases) {
+      const bad = fullScan();
+      mutate(bad);
+      const keepIssues = issuesOf(() => parseScan(bad));
+      const stripIssues = issuesOf(() => parseScan(bad, { strip: true }));
+      expect(stripIssues, label).toEqual(keepIssues);
+      expect(keepIssues, label).toContainEqual({
+        path: expectedPath,
+        message: expect.stringMatching(expectedMessage),
+      });
+    }
+  });
+
+  it("handles undefined optional fields and __proto__ keys identically to valibot", () => {
+    const scan = fullScan();
+    delete scan.$schema;
+    const tok0 = ((scan.usage as Record<string, unknown>).tokens as Record<string, unknown>[])[0]!;
+    tok0.activeSeconds = undefined;
+
+    const stripped = parseScan(scan, { strip: true });
+    expect("activeSeconds" in stripped.usage!.tokens[0]!).toBe(false);
+
+    const kept = parseScan(scan);
+    expect("activeSeconds" in kept.usage!.tokens[0]!).toBe(true);
+    expect(kept.usage!.tokens[0]!.activeSeconds).toBeUndefined();
+
+    const withProto = JSON.parse(
+      JSON.stringify(scan).replace(/^\{/u, '{"__proto__":{"polluted":1},'),
+    ) as Record<string, unknown>;
+    const strippedProto = parseScan(withProto, { strip: true }) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(Object.hasOwn(strippedProto, "__proto__")).toBe(false);
+    expect(strippedProto.polluted).toBeUndefined();
+    const keptProto = parseScan(withProto) as unknown as Record<string, unknown>;
+    expect(Object.hasOwn(keptProto, "__proto__")).toBe(false);
+    expect(keptProto.polluted).toBeUndefined();
   });
 });

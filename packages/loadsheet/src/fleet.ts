@@ -1,40 +1,12 @@
 import { gunzipSync } from "node:zlib";
 import type { RunResult } from "fleethosts";
-import { parseScan, ScanSchema, type Machine, type Scan } from "@loadsheet/schema";
-import { fieldsOf } from "./common.ts";
+import { parseScan, type Machine, type Scan } from "@loadsheet/schema";
 
 /**
  * Why a host gave no Scan. Only these phrases reach the Report: what a host prints, other than a
  * Scan that validates, can carry text or paths.
  */
 type Unread = "offline" | "timed out" | "loadsheet failed there" | "sent no Scan";
-
-/**
- * `value`, which validated against the valibot `schema`, with only the keys the schema names.
- * parseScan keeps keys it does not know, and the Report copies some objects whole, so a key another
- * build added would reach it.
- */
-const known = (schema: unknown, value: unknown): unknown => {
-  const shape = fieldsOf(schema);
-  if (value === null || typeof value !== "object" || !shape) return value;
-  const { type, item, items, wrapped } = shape;
-  const entries = fieldsOf(shape.entries);
-  if (entries)
-    return Object.fromEntries(
-      Object.entries(entries)
-        .filter(([key]) => Reflect.get(value, key) !== undefined)
-        .map(([key, entry]) => [key, known(entry, Reflect.get(value, key))]),
-    );
-  if (type === "record" && shape.value)
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, known(shape.value, entry)]),
-    );
-  if (Array.isArray(value) && item) return value.map((entry) => known(item, entry));
-  if (Array.isArray(value) && Array.isArray(items))
-    return value.map((entry, index) => known(items[index], entry));
-  if (wrapped) return known(wrapped, value);
-  throw new Error(`known: no rule for a ${String(type)} schema`);
-};
 
 /**
  * A host's Scan, or why there is none; nothing else of what it printed.
@@ -54,8 +26,9 @@ export const scanOf = (result: RunResult): Scan | Unread => {
     const json = text.startsWith("{")
       ? text
       : gunzipSync(Buffer.from(text, "base64"), { maxOutputLength: 64 * 1024 * 1024 }).toString();
-    // known only drops keys from what parseScan already returned as a Scan.
-    return known(ScanSchema, parseScan(JSON.parse(json))) as Scan;
+    // Strip keys the schema does not name: the Report copies some objects whole, so a key another
+    // build added would otherwise reach it.
+    return parseScan(JSON.parse(json), { strip: true });
   } catch {
     return "sent no Scan";
   }
