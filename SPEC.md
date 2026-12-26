@@ -49,7 +49,7 @@ Local usage queries and `usage thread` use the recorded repository rather than t
 
 `unsplit` counts tokens a source keeps as one total, with no input, output or cache split. It is in no other counter and counts no request; totals add it, and the prompt-cache rules and figures leave it out.
 
-The cache is valid for the code that fills it (`codeKey` in `cache-key.ts`: the installed files of kit, schema and the adapters' packages, and the version of every package they depend on), so a change to any of it starts every cache cold and a release that changes none keeps it warm. It is the append-only file `cache.ts` describes below: it keeps the sidecar stamps and Facts, unsplit token totals and pull request counters, and a parent transcript's names in its own entry (`P` lines hold only the parents no scan reads for their own counters).
+The cache is valid for the code that fills it (`codeKey` in `cache-key.ts`: every file of kit's package, the adapters' packages and every package they depend on at any depth, the bytes of the worker modules that run the readers, and the Node version; no version string and no path), so a change to any of it starts every cache cold and a release that changes none keeps it warm. A package it cannot read in full, or a dependency it cannot find, gives a key no cache matches, so that run reads everything. Code the CLI runs outside the key (the command, the Report and its output) shapes no entry, which a test of the modules a run loads checks. It is the append-only file `cache.ts` describes below: it keeps the sidecar stamps and Facts, unsplit token totals and pull request counters, and a parent transcript's names in its own entry (`P` lines hold only the parents no scan reads for their own counters).
 
 #### Backfill
 
