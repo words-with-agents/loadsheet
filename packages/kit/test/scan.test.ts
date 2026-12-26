@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -1216,6 +1217,48 @@ describe("a parent transcript's names", () => {
     parsed = 0;
     expect(await scanNested(home, cacheDir())).toEqual(first);
     expect([collected, parsed]).toEqual([0, 0]);
+  });
+
+  it("resumes from any moment of an interrupted run, a parent not read yet included", async () => {
+    const home = await makeNested();
+    const use = { t: "use", item: "skill:alpha", by: "model" };
+    const list = { t: "list", items: [{ id: "skill:alpha", chars: 30, bare: false }] };
+    // Read first, being the largest; the first one alone passes the bytes a checkpoint waits for.
+    for (const megabytes of [36, 34, 33]) {
+      const padding = `${"x".repeat(1024 * 1024)}\n`.repeat(megabytes);
+      await write(transcriptPath(home, `sid-${megabytes}`), json([start, list, use]) + padding);
+    }
+    const file = NodePath.join(cacheDir(), "fake.cache");
+    // The cache folder as a kill at each moment of the run would leave it.
+    const snapshots: string[] = [];
+    const whole = await scanMachine({
+      harnesses: [nested],
+      days: DAYS,
+      tool: "loadsheet@0.0.0-test",
+      machine: "test-machine",
+      now: NOW,
+      place: { home, env: {} },
+      cacheDir: cacheDir(),
+      concurrency: 1,
+      onProgress: ({ done, total }) => {
+        if (done === total || !NodeFS.existsSync(file)) return;
+        const snapshot = NodePath.join(tmp, `killed-${done}`);
+        NodeFS.mkdirSync(snapshot);
+        NodeFS.copyFileSync(file, NodePath.join(snapshot, "fake.cache"));
+        snapshots.push(snapshot);
+      },
+    });
+    expect(whole).toEqual(await scanNested(home, false));
+    parsed = 0;
+    await scanNested(home, false);
+    const inFull = parsed;
+    expect(snapshots.length).toBeGreaterThan(0);
+    for (const snapshot of snapshots) {
+      parsed = 0;
+      expect(await scanNested(home, snapshot)).toEqual(whole);
+      // At least the largest transcript's three lines are not read again.
+      expect(parsed).toBeLessThanOrEqual(inFull - 3);
+    }
   });
 
   it("resumes a grown parent and keeps its subagents when its names did not change", async () => {

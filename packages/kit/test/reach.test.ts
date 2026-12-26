@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { MAX_REACH_ENTRIES, reachesOf } from "../src/node/reach.ts";
 
 // A layout is a list of folders, files and links under a base folder; `abs` link targets are
@@ -444,6 +444,36 @@ describe("reaches, by hand", () => {
         ["~/s/a", "~//s/a", "~/s//b/"],
       ),
     ).toEqual({ "~/s/a": ["~//s/a"], "~//s/a": ["~/s/a"], "~/s//b/": [] });
+  });
+
+  it("twice the shared skills take about twice the lookups, not four times", () => {
+    const lookups = (count: number) => {
+      const names = Array.from({ length: count }, (_, index) => index);
+      const base = join(tmp, `shared-${count}`);
+      build(
+        base,
+        names.flatMap((name) => [
+          ...skill(`real/shared/${name}`),
+          relLink(`real/a/${name}`, `real/shared/${name}`),
+          relLink(`real/b/${name}`, `real/shared/${name}`),
+        ]),
+      );
+      const has = vi.spyOn(Set.prototype, "has");
+      const get = vi.spyOn(Map.prototype, "get");
+      try {
+        const paths = ["shared", "a", "b"].flatMap((dir) =>
+          names.map((name) => `~/${dir}/${name}`),
+        );
+        const reaches = reachesOf(paths, join(base, "real"));
+        const calls = has.mock.calls.length + get.mock.calls.length;
+        expect(reaches.get("~/a/0")).toEqual(["~/b/0", "~/shared/0"]);
+        return calls;
+      } finally {
+        has.mockRestore();
+        get.mockRestore();
+      }
+    };
+    expect(lookups(80) / lookups(40)).toBeLessThan(2.5);
   });
 
   it("a path that is neither under the home nor absolute is unknown and every other Item lists it", () => {

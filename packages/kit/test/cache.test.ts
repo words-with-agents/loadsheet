@@ -805,6 +805,89 @@ describe("the scan cache file", () => {
     });
   });
 
+  describe("a checkpoint", () => {
+    const none = new Map<string, never>();
+    const entries = (...seeds: number[]) =>
+      new Map(seeds.map((seed) => [`f${seed}`, cachedFile(seed)]));
+
+    it("is appended to by the next one and by the save, each entry written once", async () => {
+      const files = new Map<string, CachedFile>();
+      const cache = await open();
+      const inodes = new Set<number>();
+      for (const seed of [1, 2, 3]) {
+        files.set(`f${seed}`, cachedFile(seed));
+        await cache.checkpoint(files, none, none);
+        inodes.add((await NodeFSP.stat(cacheFile())).ino);
+        const { size } = await NodeFSP.stat(cacheFile());
+        await cache.checkpoint(files, none, none);
+        expect((await NodeFSP.stat(cacheFile())).size).toBe(size);
+      }
+      files.set("f4", cachedFile(4));
+      await cache.save(files);
+      inodes.add((await NodeFSP.stat(cacheFile())).ino);
+      expect(inodes.size).toBe(1);
+      expect(fileKeys(await lines())).toEqual(["f1", "f2", "f3", "f4"]);
+      const back = await open();
+      for (const [key, entry] of files) expect(back.get(key)).toEqual(entry);
+    });
+
+    it("cut short at any byte, gives back entries as they were or not at all", async () => {
+      const cache = await open();
+      const files = entries(1);
+      await cache.checkpoint(files, none, none);
+      const first = (await NodeFSP.stat(cacheFile())).size;
+      files.set("f2", cachedFile(2));
+      await cache.checkpoint(files, none, none);
+      const bytes = await NodeFSP.readFile(cacheFile());
+      for (let end = 0; end < bytes.length; end += 97) {
+        await NodeFSP.writeFile(cacheFile(), bytes.subarray(0, end));
+        const cut = await open();
+        const one = cut.get("f1");
+        if (end >= first || one) expect(one).toEqual(cachedFile(1));
+        expect(cut.get("f2")).toBeUndefined();
+      }
+    });
+
+    it("keeps the entries not read yet, also when it compacts before more is appended", async () => {
+      await fill(4);
+      const before = (await NodeFSP.stat(cacheFile())).ino;
+      const changed = (by: number) =>
+        new Map([1, 2, 3].map((seed) => [`f${seed}`, cachedFile(seed + by)]));
+      // The lines an earlier run superseded and those this one does pass half the file together.
+      await (await open()).save(changed(10), none, none, false);
+      expect((await NodeFSP.stat(cacheFile())).ino).toBe(before);
+      const cache = await open();
+      const files = changed(20);
+      await cache.checkpoint(files, none, none);
+      const compacted = (await NodeFSP.stat(cacheFile())).ino;
+      expect(compacted).not.toBe(before);
+      expect((await open()).get("f4")).toEqual(cachedFile(4));
+
+      // Read again to the same entry, whose old line holds indices the new file does not have.
+      files.set("f4", cachedFile(4));
+      await cache.save(files);
+      expect((await NodeFSP.stat(cacheFile())).ino).toBe(compacted);
+      const back = await open();
+      for (const [key, entry] of files) expect(back.get(key)).toEqual(entry);
+    });
+
+    it("leaves alone a file another run wrote, which the save then replaces whole", async () => {
+      const [one, two] = [await open(), await open()];
+      await one.checkpoint(entries(1), none, none);
+      const { ino, size } = await NodeFSP.stat(cacheFile());
+      await two.checkpoint(entries(1, 2), none, none);
+      expect(await NodeFSP.stat(cacheFile())).toMatchObject({ ino, size });
+
+      await two.save(entries(1, 2, 3));
+      const saved = await NodeFSP.stat(cacheFile());
+      await one.checkpoint(entries(1, 2), none, none);
+      expect(await NodeFSP.stat(cacheFile())).toMatchObject({ ino: saved.ino, size: saved.size });
+      await one.save(entries(1, 2, 3));
+      const back = await open();
+      for (const [key, entry] of entries(1, 2, 3)) expect(back.get(key)).toEqual(entry);
+    });
+  });
+
   it("round-trips parents and sidecars, with deletes, and writes nothing when they are unchanged", async () => {
     const parent = (stamp: string, ...names: string[]) => ({
       stamp,
