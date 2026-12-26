@@ -488,6 +488,7 @@ describe("loadsheet --ui", () => {
     expect(page.status).toBe(200);
     expect(page.type).toContain("text/html");
     expect(reportIn(page.body).report.source).toBe("pack");
+    expect(await get(port, "/skill-files.json")).toMatchObject({ status: 200, body: "{}" });
     const asset = await get(port, "/assets/app.js");
     expect(asset).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
 
@@ -527,6 +528,14 @@ describe("loadsheet --ui", () => {
     child.kill("SIGINT");
     expect(await exited).toBe(0);
     expect(readdirSync(cwd)).toEqual([]);
+  });
+
+  it("does not take a saved JSON report as a local inventory", () => {
+    const saved = join(root, "saved.json");
+    writeFileSync(saved, run(["--json"]).stdout);
+    const result = run(["--ui", saved], { timeout: 20_000 });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("is not a directory");
   });
 
   it("sends a skill's files from disk to its own page only, and no other output carries them", async () => {
@@ -590,8 +599,19 @@ describe("loadsheet --ui", () => {
         await get(port, "/skill-files.json", undefined, { "sec-fetch-site": site }),
         site,
       ).toMatchObject({ status: 403, body: "Forbidden\n" });
+    const main = join(skill, "SKILL.md");
+    writeFileSync(main, "Edited.\n");
+    expect(JSON.parse((await get(port, "/skill-files.json")).body)).toEqual({ [at]: "Edited.\n" });
+    rmSync(main);
+    symlinkSync(join(home, "outside.md"), main);
+    expect((await get(port, "/skill-files.json")).body).toBe("{}");
+    expect(
+      (await get(port, `/skill-files.json?path=${encodeURIComponent(at)}`)).body,
+    ).not.toContain("outside");
     child.kill("SIGINT");
     expect(await exited).toBe(0);
+    rmSync(main);
+    writeFileSync(main, mains[at]!);
 
     const printed = run(["--json"], { cwd, home });
     expect(printed.status).toBe(0);
@@ -717,16 +737,9 @@ process.stdout.write(JSON.stringify(scan));
 });
 
 describe("a skill's folder", () => {
-  /** A Report that lists one skill at `~/kit`, and this machine's scan that found a folder there. */
-  const kit = (dir: string) => ({
-    report: {
-      mode: "local",
-      sheet: [{ lines: [{ ref: { kind: "skill", name: "kit" }, scope: "user", path: "~/kit" }] }],
-    } as unknown as Report,
-    local: new Map([["~/kit", { path: dir, folder: true }]]),
-  });
+  const kit = (dir: string) => new Map([["~/kit", { path: dir, folder: true }]]);
 
-  it("walks each real folder once, so a link back to a real ancestor ends", () => {
+  it("walks each real folder once, so a link back to a real ancestor ends", async () => {
     const dir = mkdtempSync(join(root, "loop-"));
     mkdirSync(join(dir, "b"));
     writeFileSync(join(dir, "SKILL.md"), "kit\n");
@@ -736,8 +749,7 @@ describe("a skill's folder", () => {
     symlinkSync(join(dir, "b"), join(dir, "c"));
     for (const name of ["self", "self2"]) symlinkSync(join(dir, "b"), join(dir, "b", name));
     symlinkSync(dir, join(dir, "b", "up"));
-    const { report, local } = kit(dir);
-    expect(readSkillFolder(report, local, "~/kit")).toEqual({
+    expect(await readSkillFolder(kit(dir), "~/kit")).toEqual({
       files: [
         { path: "SKILL.md", size: 4, text: "kit\n" },
         { path: "b/x.md", size: 2, text: "x\n" },
@@ -746,15 +758,14 @@ describe("a skill's folder", () => {
     });
   });
 
-  it("stops at MAX_FILES and walks no folder past it", () => {
+  it("stops at MAX_FILES and walks no folder past it", async () => {
     const dir = mkdtempSync(join(root, "many-"));
     const name = (n: number) => `f${String(n).padStart(4, "0")}.md`;
     for (let n = 0; n < MAX_FILES + 10; n += 1) writeFileSync(join(dir, name(n)), "");
     // After the cap in path order: a folder whose files are never counted.
     mkdirSync(join(dir, "zz"));
     for (let n = 0; n < 50; n += 1) writeFileSync(join(dir, "zz", name(n)), "");
-    const { report, local } = kit(dir);
-    const folder = readSkillFolder(report, local, "~/kit")!;
+    const folder = (await readSkillFolder(kit(dir), "~/kit"))!;
     expect(folder.files).toHaveLength(MAX_FILES);
     expect(folder.files.at(-1)!.path).toBe(name(MAX_FILES - 1));
     expect(folder.more).toBe(10);
