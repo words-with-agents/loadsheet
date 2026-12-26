@@ -326,6 +326,58 @@ describe("reading modes", () => {
 describe("readTranscript", () => {
   const line = (n: number, text = "x") => JSON.stringify({ k: "rec", n, text }) + "\n";
 
+  it.each(["compact", "grow"])(
+    "wipes every written byte when the window must %s before EOF",
+    async (mode) => {
+      const path = NodePath.join(dir, "t.jsonl");
+      // Fill the largest reusable window. The final read moves the tail, then returns zero bytes.
+      const chunkBytes = 1 << 20;
+      const input = Buffer.alloc(4 * chunkBytes, 120);
+      input[mode === "compact" ? input.length - 5 : 1] = 10;
+      await NodeFSP.writeFile(path, input);
+      const lines: Uint8Array[] = [];
+      const result = await readTranscript(
+        path,
+        {
+          ...counting,
+          skip({ bytes }) {
+            lines.push(bytes);
+            return true;
+          },
+        },
+        undefined,
+        { chunkBytes, wipe: true },
+      );
+      expect(result).not.toBeNull();
+      expect(lines).toHaveLength(2);
+      const [first, tail] = lines;
+      expect(first!.buffer === tail!.buffer).toBe(mode === "compact");
+      expect(new Uint8Array(first!.buffer).every((byte) => byte === 0)).toBe(true);
+      expect(tail!.every((byte) => byte === 0)).toBe(true);
+    },
+  );
+
+  it("wipes the whole read even if parsing the first line fails", async () => {
+    const path = NodePath.join(dir, "t.jsonl");
+    const input = line(1) + line(2);
+    await NodeFSP.writeFile(path, input);
+    let written: Uint8Array | undefined;
+    const result = await readTranscript(
+      path,
+      {
+        ...counting,
+        skip({ bytes }) {
+          written = new Uint8Array(bytes.buffer, bytes.byteOffset, input.length);
+          throw new Error("failed parse");
+        },
+      },
+      undefined,
+      { sync: true, wipe: true },
+    );
+    expect(result).toBeNull();
+    expect(written?.every((byte) => byte === 0)).toBe(true);
+  });
+
   it("passes physical line indexes along with the place, including the tail", async () => {
     const path = NodePath.join(dir, "t.jsonl");
     const place = { home: dir, env: {} };

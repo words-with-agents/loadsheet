@@ -244,6 +244,26 @@ describe("claudeMessages", () => {
     expect(first).toEqual(expect.arrayContaining(late));
   });
 
+  it("matches a fresh read when a session repeats, changes or falls back to the file", () => {
+    const state = claudeMessages.initial();
+    const source = claudeMessages.fromPath!(FILES[0]!);
+    const sessions = [DRIVEN, DRIVEN, QUEUED, QUEUED, undefined, DRIVEN];
+    for (const [lineIndex, sessionId] of sessions.entries()) {
+      const line = {
+        type: "user",
+        uuid: `prompt-${lineIndex}`,
+        sessionId,
+        entrypoint: "cli",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        message: { role: "user", content: "a prompt" },
+      };
+      const lines = claudeMessages.parseRecord(line, state, { place: PLACE, source, lineIndex });
+      expect(lines).toEqual(parse(line));
+      expect(lines[0]?.thread).toBe(threadHash(sessionId ?? SESSION));
+      expect(JSON.stringify(state)).not.toContain(sessionId ?? SESSION);
+    }
+  });
+
   it("hashes a line's own id, and the block's index where a line holds several briefs", () => {
     const line = {
       type: "assistant",

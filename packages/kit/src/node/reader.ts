@@ -368,6 +368,8 @@ class LineSplitter<State, Entry> {
   /** The unfinished line's bytes in the window. */
   #start = 0;
   #end = 0;
+  /** Compaction moves bytes toward zero but leaves the old bytes behind. */
+  #highWater = 0;
   /** The unfinished line is past `maxLineBytes`: its bytes are dropped and it counts at its newline. */
   #oversized = false;
   #lineIndex = 0;
@@ -397,8 +399,12 @@ class LineSplitter<State, Entry> {
 
   /** Gives the window back for the next read on this thread. */
   close(): void {
-    if (this.#wipe) this.#window.fill(0);
+    this.#wipeWindow();
     giveBack(this.#window);
+  }
+
+  #wipeWindow(): void {
+    if (this.#wipe) this.#window.fill(0, 0, this.#highWater);
   }
 
   /**
@@ -412,8 +418,9 @@ class LineSplitter<State, Entry> {
       if (held + bytes > window.length) {
         const grown = Buffer.allocUnsafe(Math.max(held + bytes, 2 * window.length));
         window.copy(grown, 0, this.#start, this.#end);
-        if (this.#wipe) window.fill(0);
+        this.#wipeWindow();
         this.#window = window = grown;
+        this.#highWater = held;
       } else if (held > 0) {
         window.copyWithin(0, this.#start, this.#end);
       }
@@ -428,6 +435,7 @@ class LineSplitter<State, Entry> {
   added(bytes: number): void {
     const from = this.#end;
     const end = (this.#end += bytes);
+    this.#highWater = Math.max(this.#highWater, end);
     const window = this.#window.subarray(0, end);
     let start = this.#start;
     // The unfinished line's bytes before `from` were searched when they were read.
