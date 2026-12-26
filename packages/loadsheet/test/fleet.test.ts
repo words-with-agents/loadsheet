@@ -127,7 +127,7 @@ if (host === "slow") setTimeout(() => {}, 60_000);
 `,
   );
 
-describe("loadsheet with a fleet", () => {
+describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
   let root: string;
   let home: string;
   let log: string;

@@ -27,6 +27,7 @@ import {
   type Tally,
 } from "../index.ts";
 import { Accumulator } from "../sum.ts";
+import { codeKey } from "./cache-key.ts";
 import { defaultCacheDir } from "./cache.ts";
 import { createProjectResolver } from "./projects.ts";
 import { reachesOf, withReach } from "./reach.ts";
@@ -63,8 +64,15 @@ export interface ScanMachineOptions {
    * Unlike `usageDays`, it cuts neither older days of what is read nor stores and drivers.
    */
   readonly transcriptDays?: number;
-  /** The tool and version writing the Scan, such as `loadsheet@0.0.1`; a new one starts the cache cold. */
+  /** The tool and version writing the Scan, such as `loadsheet@0.0.1`. */
   readonly tool: string;
+  /**
+   * A module of each package the harnesses' adapters come from, as `import.meta.resolve` gives it.
+   * The cache then lasts until the code that fills it changes (`codeKey`: kit, those packages,
+   * everything they depend on, and the `worker` modules), whatever the `tool`.
+   * Without it nothing tells when the adapters changed, so a new `tool` starts the cache cold.
+   */
+  readonly adapterModules?: readonly string[];
   /** The machine's name; default the hostname. */
   readonly machine?: string;
   /** The scan time, which sets the window's last day; default now. */
@@ -271,6 +279,14 @@ const inventoryOf = async (
 
 type Inventory = Awaited<ReturnType<typeof inventoryOf>>;
 
+const cacheCode = ({ adapterModules, tool, worker, storeWorker }: ScanMachineOptions) =>
+  adapterModules
+    ? codeKey(
+        adapterModules,
+        [worker, storeWorker].filter((module) => module !== undefined).map(String),
+      )
+    : `${codeKey([])} ${tool}`;
+
 /**
  * Lists every harness's transcripts at once and calls `planned` with each plan. All settle before
  * any failure is thrown, so no listing opens the pool after the scan has closed it.
@@ -279,7 +295,7 @@ const planAll = async (
   machines: readonly MachineHarness[],
   place: Place,
   since: { listMs: number; windowMs: number; wholeSessions?: boolean },
-  options: { tool: string; cacheDir: string | false; concurrency: number },
+  options: { code: string; cacheDir: string | false; concurrency: number },
   driven: Promise<DriversRead>,
   planned: (plan: TranscriptPlan) => void,
 ): Promise<Map<string, TranscriptPlan>> => {
@@ -408,7 +424,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       machines,
       place,
       since,
-      { tool: options.tool, cacheDir, concurrency },
+      { code: cacheDir === false ? "" : cacheCode(options), cacheDir, concurrency },
       driven,
       (plan) => growPool(state, plan, options, maxWorkers),
     );

@@ -7,6 +7,7 @@ import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@
 import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
 import pkg from "../package.json" with { type: "json" };
 import {
+  ADAPTER_MODULES,
   answer as print,
   exit,
   messageOf,
@@ -184,6 +185,7 @@ async function scanTables(
   const options = {
     days,
     tool: TOOL,
+    adapterModules: ADAPTER_MODULES,
     onProgress: (read: ScanProgress) => progress.update(read),
     worker: SCAN_WORKER,
     storeWorker: SCAN_WORKER,

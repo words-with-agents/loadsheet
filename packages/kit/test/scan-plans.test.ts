@@ -87,7 +87,7 @@ const plan = async (
     "fake",
     { home, env: {} },
     since,
-    { tool: "loadsheet@0.0.0-test", cacheDir: cache, concurrency: 4 },
+    { code: "test", cacheDir: cache, concurrency: 4 },
     Promise.resolve(driven),
   );
   return planned!;
@@ -194,7 +194,7 @@ describe("reads summed as they arrive", () => {
     expect(first.kept.size).toBe(FILES);
     const cache = first.cache!;
     await cache.save(first.kept);
-    const again = await openCache(cacheDir, "fake", "loadsheet@0.0.0-test", format);
+    const again = await openCache(cacheDir, "fake", "test");
     for (const [key, entry] of first.kept) {
       expect(again.get(key)).toEqual(entry);
     }

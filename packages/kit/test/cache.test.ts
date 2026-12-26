@@ -3,17 +3,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
-import { sumTallies, type Fact, type TranscriptFormat } from "../src/index.ts";
+import { sumTallies } from "../src/index.ts";
 import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
 import { Accumulator } from "../src/sum.ts";
 
-const format: TranscriptFormat<unknown> = {
-  markers: ['"t":"'],
-  initial: () => ({ listed: {} }),
-  parse: (): Fact[] => [],
-};
-
-const TOOL = "loadsheet@0.0.0-test";
+const CODE = "test-code";
 
 let dir: string;
 
@@ -25,7 +19,7 @@ afterEach(async () => {
   await NodeFSP.rm(dir, { recursive: true, force: true });
 });
 
-const open = () => openCache(dir, "fake", TOOL, format);
+const open = () => openCache(dir, "fake", CODE);
 
 const sumCached = (
   cache: HarnessCache,
@@ -329,7 +323,7 @@ const lines = async (): Promise<Line[]> =>
     .map((line) => line.split("\t").slice(0, -1));
 
 const generationOf = (all: Line[]) =>
-  (JSON.parse(all[0]![2]!) as { generation: string }).generation;
+  (JSON.parse(all[0]![1]!) as { generation: string }).generation;
 
 /** A line as loadsheet writes it: the header hashes its text, the others the generation and theirs. */
 const sealed = (fields: Line, generation: string, header = false) => {
@@ -1054,29 +1048,18 @@ describe("the scan cache file", () => {
   it("opens empty a file whose header text was edited", async () => {
     await fill(1);
     const text = await NodeFSP.readFile(cacheFile(), "utf8");
-    await NodeFSP.writeFile(cacheFile(), text.replace('"tool"', ' "tool"'));
+    await NodeFSP.writeFile(cacheFile(), text.replace('"code"', ' "code"'));
     expect((await open()).get("f1")).toBeUndefined();
   });
 
-  it("opens empty a file saved in another layout", async () => {
-    await fill(1);
-    const all = await lines();
-    expect(all[0]![1]).toBe("26");
-    await writeLines(all);
-    expect((await open()).get("f1")).toEqual(cachedFile(1));
-    for (const layout of ["24", "25", "27", "2"]) {
-      await writeLines([[all[0]![0]!, layout, all[0]![2]!], ...all.slice(1)]);
-      expect((await open()).get("f1")).toBeUndefined();
-    }
-  });
-
-  it("opens empty a file another tool version saved, renamed to this one", async () => {
-    await openCache(dir, "fake", "loadsheet@0.0.0-older", format).then((cache) =>
+  it("opens empty a file other code saved, renamed to this one", async () => {
+    await openCache(dir, "fake", "older-code").then((cache) =>
       cache.save(new Map([["one", cachedFile(1)]])),
     );
-    // The header text is the tool's, so the file only opens when its sum is recomputed.
+    expect((await open()).get("one")).toBeUndefined();
+    // The header text is the code's, so the file only opens when its sum is recomputed.
     const text = await NodeFSP.readFile(cacheFile(), "utf8");
-    await NodeFSP.writeFile(cacheFile(), text.replace("loadsheet@0.0.0-older", TOOL));
+    await NodeFSP.writeFile(cacheFile(), text.replace("older-code", CODE));
     expect((await open()).get("one")).toBeUndefined();
   });
 
@@ -1136,16 +1119,6 @@ describe("the scan cache file", () => {
     setEntry(all, "one", entry);
     await writeLines(all);
     expect((await open()).get("one")).toBeUndefined();
-  });
-
-  it("opens empty a file saved for a format with another skip", async () => {
-    const skipping = { ...format, skip: () => false } as TranscriptFormat<unknown>;
-    await (await open()).save(new Map([["one", cachedFile(1)]]));
-    expect((await openCache(dir, "fake", TOOL, skipping)).get("one")).toBeUndefined();
-    await (await openCache(dir, "fake", TOOL, skipping)).save(new Map([["one", cachedFile(1)]]));
-    expect((await openCache(dir, "fake", TOOL, skipping)).get("one")).toEqual(cachedFile(1));
-    const other = { ...format, skip: () => true } as TranscriptFormat<unknown>;
-    expect((await openCache(dir, "fake", TOOL, other)).get("one")).toBeUndefined();
   });
 
   it("makes a cache directory that was already there private", async () => {
