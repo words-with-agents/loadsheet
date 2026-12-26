@@ -4,6 +4,7 @@
 // or a local session store already holds.
 import type { Cell, Day, Item, SessionCell, Usage } from "@loadsheet/schema";
 import { addRuns, addThreads, addUsage, indexAgents, type Keep } from "./table-rows.ts";
+export { namedItems } from "./table-rows.ts";
 
 /** One harness's transcripts summed: the parts of kit's Tally a query reads. */
 export interface TallyPart {

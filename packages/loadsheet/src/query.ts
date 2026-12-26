@@ -201,9 +201,14 @@ async function scanTables(
   /** Whether a skill called in `range` has no name yet, which an older session's listing may give. */
   const unnamedSkill = () =>
     parts.some((part) => {
+      if (values.harness && !values.harness.includes(part.harness)) return false;
       const named = namedItems(part);
       return part.tally.usage?.skills?.some(
-        ({ day, item }) => day >= range.since && day <= range.until && !named.has(item),
+        ({ day, harness, item }) =>
+          day >= range.since &&
+          day <= range.until &&
+          (!values.harness || values.harness.includes(harness)) &&
+          !named.has(item),
       );
     });
   try {

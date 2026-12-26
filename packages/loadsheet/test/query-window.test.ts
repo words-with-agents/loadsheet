@@ -195,6 +195,7 @@ sql("reads older sessions for a skill only they list, and for every title", () =
     claude("now").request(1, tool("call-1", "Skill", { skill: "brew" })),
   ]);
   usage(["query", "spend-after-pull"]);
+  usage(["query", "skill-weight", "--harness", "codex"]);
   expect(filesRead("claude-code")).toBe(1);
   expect(select("SELECT item, calls FROM Skill_Calls")).toEqual([["skill:brew", 1]]);
   expect(JSON.stringify(usage(["query", "skill-weight"]))).toContain("brew");
