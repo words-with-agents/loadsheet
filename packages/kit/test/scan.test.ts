@@ -176,6 +176,56 @@ const makeHome = async (name: string, sessions: SessionSpec[]): Promise<string> 
   return home;
 };
 
+it("reads only the requested parts of the same transcript and inventory", async () => {
+  const home = await makeHome("tables", [{ sid: "one", day: "2026-11-23", tokens: 42 }]);
+  const options = {
+    days: DAYS,
+    now: NOW,
+    place: { home, env: {} },
+    tool: "test",
+    cacheDir: false,
+  } as const;
+  const unexpected = (): never => {
+    throw new Error("unrequested source");
+  };
+  const machine = {
+    ...fake.machine!,
+    stores: unexpected,
+    settings: unexpected,
+    projects: unexpected,
+  };
+  const inventory = await scanMachine({
+    ...options,
+    harnesses: [{ ...fake, machine: { ...machine, roots: unexpected } }],
+    talliesOnly: { items: true, transcripts: false, titles: false },
+  });
+  expect(parsed).toBe(0);
+  expect(inventory.parts[0]!.items).toHaveLength(2);
+  const transcripts = await scanMachine({
+    ...options,
+    harnesses: [{ ...fake, machine: { ...machine, sources: unexpected, inventory: unexpected } }],
+    talliesOnly: { items: false, transcripts: true, titles: false },
+  });
+  expect(parsed).toBeGreaterThan(0);
+  expect(transcripts.parts[0]!.items).toEqual([]);
+  const both = await scanMachine({
+    ...options,
+    harnesses: [{ ...fake, machine }],
+    talliesOnly: { items: true, transcripts: true, titles: false },
+  });
+  expect(both.parts).toStrictEqual([{ ...transcripts.parts[0], items: inventory.parts[0]!.items }]);
+  await scanMachine({
+    ...options,
+    harnesses: [fake],
+    onTallies: (parts, stores) => {
+      expect(both.parts).toStrictEqual(
+        parts.map(({ harness, items, tally }) => ({ harness, items, tally })),
+      );
+      expect(both.stores).toStrictEqual(stores);
+    },
+  });
+});
+
 const transcriptPath = (home: string, sid: string) =>
   `${home}/.fake/sessions/project-private/${sid}.jsonl`;
 

@@ -1,13 +1,22 @@
 // `usage query` and `usage thread` read only the transcripts their days can come from, and answer
 // as a read of every transcript does.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { threadHash } from "@loadsheet/kit";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { T3_SCHEMA } from "../../harnesses/test/t3-schema.ts";
 
 const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const DAY_MS = 86_400_000;
@@ -96,6 +105,64 @@ const tool = (id: string, name: string, input: Record<string, unknown> = {}) => 
 const launched = (agent: string) =>
   `Async agent launched successfully.\nagentId: ${agent} (internal ID - do not mention to user.)`;
 const projects = join(".claude", "projects", "app");
+
+sql(
+  "skips transcripts for inventory and store tables and for excluded harnesses",
+  () => {
+    write(join(projects, "now.jsonl"), [claude("now").request(1)]);
+    const skill = join(home, ".claude", "skills", "brew", "SKILL.md");
+    mkdirSync(dirname(skill), { recursive: true });
+    writeFileSync(skill, "---\nname: brew\ndescription: Brew tea\n---\n");
+    usage(["query", "memory-weight"]);
+    expect(
+      select("SELECT name FROM items WHERE kind = 'skill'", "--harness", "claude-code"),
+    ).toEqual([["brew"]]);
+    expect(select("SELECT * FROM pulls")).toEqual([]);
+    expect(select("SELECT * FROM thread_links")).toEqual([]);
+    expect(select("SELECT * FROM tokens", "--harness", "codex")).toEqual([]);
+    expect(existsSync(join(home, ".cache", "loadsheet", "claude-code.cache"))).toBe(false);
+    expect(select("SELECT harness FROM tokens")).toEqual([["claude-code"]]);
+    expect(filesRead("claude-code")).toBe(1);
+  },
+  20_000,
+);
+
+sql("keeps the driver of a selected harness, including a custom Pi session folder", () => {
+  const timestamp = new Date(ago(1)).toISOString();
+  const path = join("elsewhere", "--app--", `${timestamp.replace(/[:.]/gu, "-")}_one.jsonl`);
+  const header = { type: "session", version: 3, id: "one", timestamp, cwd: home };
+  write(path, [header]);
+  mkdirSync(join(home, ".t3", "userdata"), { recursive: true });
+  const db = new DatabaseSync(join(home, ".t3", "userdata", "statev2.sqlite"));
+  db.exec(T3_SCHEMA);
+  const nativeThreadRef = { driver: "pi", nativeId: join(home, path) };
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES ('a', NULL, 'pi', ?, '{}', 'Work', ?)",
+  ).run(timestamp, timestamp);
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('a', 'a', 'pi', ?)",
+  ).run(JSON.stringify({ nativeThreadRef, createdAt: timestamp }));
+  db.close();
+  const query = "SELECT harness, via FROM conversations";
+  expect(
+    usage(["query", "--sql", query, "--harness", "pi"], {
+      PI_CODING_AGENT_SESSION_DIR: "elsewhere",
+    }).rows,
+  ).toEqual([["pi", "t3-code"]]);
+
+  write(join(projects, "now.jsonl"), [claude("now").request(1)]);
+  const agents = join(home, ".paseo", "agents");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(
+    join(agents, "a.json"),
+    JSON.stringify({
+      provider: "claude",
+      createdAt: timestamp,
+      persistence: { sessionId: "now" },
+    }),
+  );
+  expect(select(query, "--harness", "claude-code")).toEqual([["claude-code", "paseo"]]);
+});
 
 it("reads the sessions changed in the range, a day more, and none older", () => {
   const now = claude("now");

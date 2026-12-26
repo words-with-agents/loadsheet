@@ -335,7 +335,7 @@ const runScan = async (
     cacheDir: opts.cache === undefined ? cacheDir : opts.cache,
     ...(opts.queries ? { queries: opts.queries } : {}),
     ...(opts.drivers ? { drivers: opts.drivers } : {}),
-    ...(opts.onTallies ? { onTallies: (parts) => opts.onTallies!(parts) } : {}),
+    ...(opts.onTallies ? { onTallies: opts.onTallies } : {}),
   });
 };
 
