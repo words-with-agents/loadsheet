@@ -296,6 +296,16 @@ const withFlags = (
 };
 
 /**
+ * The Report for `--json`, for an agent whose tool cuts long output or reads it back by line: findings come
+ * first and usage last, and each object of a list starts a line. The pattern matches no string's text,
+ * where a quote is either escaped or the string's end, so no word follows it.
+ */
+const reportJson = (report: Report): string => {
+  const { schema, skipped, findings, ...rest } = report;
+  return JSON.stringify({ schema, skipped, findings, ...rest }).replace(/\},\{(?="\w)/gu, "},\n{");
+};
+
+/**
  * Prints the Report. The text a person reads also writes the web page to loadsheet's cache and ends
  * with a box that links to it, opened at the view the text showed; --json and --full stay as they
  * are for agents and scripts. A person at a terminal gets the page opened in their browser.
@@ -311,7 +321,7 @@ const print = async (
 ) => {
   const { values, usageView, breakdown, fleetFlag } = context;
   if (reader.profile.format === "json") {
-    process.exitCode = answer(`${JSON.stringify(report, null, 2)}\n`);
+    process.exitCode = answer(`${reportJson(report)}\n`);
     return;
   }
   const { renderSummary, renderText, renderUsage } = await import("@loadsheet/core");
