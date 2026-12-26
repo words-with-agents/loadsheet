@@ -462,7 +462,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
       if (reader) {
         return reader.stores({
           machines: machines.map(({ harness }) => harness.id),
-          extra: extra.map(({ harness, name }) => ({ harness, name })),
+          extra: extra.map(({ harness, id, name }) => ({ harness, id: id ?? name })),
           place,
           usage,
           listed: native,

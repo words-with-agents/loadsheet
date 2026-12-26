@@ -167,6 +167,22 @@ describe("scanMachine on worker threads", () => {
 });
 
 describe("scanMachine's stores on a worker thread", () => {
+  it("rejects missing and duplicate store ids instead of reading another store", async () => {
+    const read = (storeWorker: URL) =>
+      scanMachine({
+        harnesses: [],
+        stores: [{ ...driverStore, id: "missing" }],
+        storeWorker,
+        tool: "test",
+        days: 7,
+        place: { home, env: {} },
+        cacheDir: false,
+      });
+    await expect(read(worker)).rejects.toThrow("no store driver/missing");
+    const duplicate = new URL("./workers/duplicate-stores.ts", import.meta.url);
+    await expect(read(duplicate)).rejects.toThrow("duplicate store driver/driver-sessions");
+  });
+
   it("gives the usage this thread gives, from a harness's store, an unowned one and a driver", async () => {
     for (const [root, id, day] of [
       [".fold", "a", "2026-11-20"],

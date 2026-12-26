@@ -551,15 +551,20 @@ export interface StoreInput {
 /** One row of a store's SELECT, by column name. */
 export type StoreRow = Readonly<Record<string, number | bigint | string | null | Uint8Array>>;
 
+interface StoreIdentity {
+  /** Its name in `Coverage.unread`, such as `opencode.db`: never a path. */
+  readonly name: string;
+  /** Unique within a harness in the worker's store lookup. Defaults to `name`. */
+  readonly id?: string;
+}
+
 /**
  * A SQLite database a harness keeps its sessions in. kit opens it read-only, creating no file
  * beside it, runs `query` once and passes the rows to `facts`. A database it cannot open or
  * query is listed in the Coverage's `unread`; one that does not exist is not.
  */
-export interface SqliteStore {
+export interface SqliteStore extends StoreIdentity {
   readonly kind: "sqlite";
-  /** Its name in `Coverage.unread`, such as `opencode.db`: never a path. */
-  readonly name: string;
   /** The database file, absolute, or the newest of the files a folder holds by version. */
   path(place: Place): string | VersionedFile;
   /**
@@ -612,10 +617,8 @@ export interface StoreFolder {
  * A folder holding one folder per session, of small JSON files. kit reads the `files` of each
  * session folder whose first file changed in the window and passes them to `facts`.
  */
-export interface FolderStore {
+export interface FolderStore extends StoreIdentity {
   readonly kind: "folder";
-  /** Its name in `Coverage.unread`, such as `grok-sessions`: never a path. */
-  readonly name: string;
   /** The folder the session folders are under, absolute. */
   root(place: Place): string;
   /** How many folders below the root a session's folder is: 1 for `<root>/<id>`. */

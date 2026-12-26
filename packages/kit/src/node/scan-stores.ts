@@ -70,12 +70,12 @@ export const readDrivers = async (
 };
 
 /**
- * What `readStores` is given, with the harnesses and stores by name, so it can be posted to a
+ * What `readStores` is given, with the harnesses and stores by id, so it can be posted to a
  * worker thread that finds them itself.
  */
 export interface StoresRequest {
   readonly machines: readonly string[];
-  readonly extra: readonly { readonly harness: string; readonly name: string }[];
+  readonly extra: readonly { readonly harness: string; readonly id: string }[];
   readonly place: Place;
   readonly usage: { window: readonly [Day, Day]; sinceMs: number };
   readonly listed: ReadonlyMap<string, ReadonlySet<string>>;
