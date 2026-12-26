@@ -3,7 +3,8 @@ import { createSSRApp, h } from "vue";
 import { RouterView, createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it } from "vite-plus/test";
-import { activityOf, concurrency, groupsOf, packLanes } from "../src/lib/activity";
+import { activityOf, concurrency, groupsOf, packLanes, rowAtY, rowsOf } from "../src/lib/activity";
+import { drawRows, type Frame, type Palette } from "../src/lib/timeline";
 import { shareLink, sharePath } from "../src/lib/report";
 import { Activity, Report, ReportShell, createLoadsheet, exampleReport } from "../src/index";
 
@@ -106,6 +107,105 @@ describe("activityOf", () => {
 
   it("is empty for a shared report", () => {
     expect(activityOf(shareableReport(withActivity)).chats).toEqual([]);
+  });
+
+  it("merges overlapping project bursts and resolves rowAtY by binary search", () => {
+    const multi: ReportData = {
+      ...withActivity,
+      usage: {
+        ...withActivity.usage!,
+        activity: [
+          ...withActivity.usage!.activity!,
+          {
+            harness: "claude-code",
+            id: "a2",
+            via: "cli",
+            project: "acme/app",
+            model: "claude-opus-5-5",
+            runs: [
+              s("2026-11-22T09:15:00Z"),
+              s("2026-11-22T09:45:00Z"),
+              12,
+              s("2026-11-22T10:30:00Z"),
+              s("2026-11-22T10:40:00Z"),
+              4,
+            ],
+          },
+        ],
+      },
+    };
+    const act = activityOf(multi);
+    const groups = groupsOf(act.chats);
+    const acme = groups.find((g) => g.project === "acme/app")!;
+    expect(acme.live).toBe(1);
+    expect(acme.subs).toBe(1);
+    // 09:00-09:30 and 09:15-09:45 merge into 09:00-09:45; 10:30-10:40 and 11:58-11:58:30 stay separate.
+    expect(acme.bursts).toEqual([
+      { a: Date.parse("2026-11-22T09:00:00Z"), b: Date.parse("2026-11-22T09:45:00Z") },
+      { a: Date.parse("2026-11-22T10:30:00Z"), b: Date.parse("2026-11-22T10:40:00Z") },
+      { a: Date.parse("2026-11-22T11:58:00Z"), b: Date.parse("2026-11-22T11:58:30Z") },
+    ]);
+
+    const { list, height } = rowsOf(groups, new Set(), new Set(["claude-code\0a"]));
+    expect(rowAtY([], 0)).toBeUndefined();
+    expect(rowAtY(list, -1)).toBeUndefined();
+    expect(rowAtY(list, Number.NaN)).toBeUndefined();
+    expect(rowAtY(list, height)).toBeUndefined();
+    for (let y = 0; y < height; y++) {
+      expect(rowAtY(list, y)).toBe(list.find((q) => y >= q.y && y < q.y + q.h));
+    }
+
+    // drawRows uses the pre-merged group summary bursts (3 bars instead of 4 raw bursts) and skips scrolled rows.
+    const rects: { fill: string; y: number; h: number }[] = [];
+    const noop = () => {};
+    const ctx = {
+      fillStyle: "",
+      font: "",
+      textBaseline: "",
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: (_x: number, y: number, _w: number, h: number) => {
+        rects.push({ fill: typeof ctx.fillStyle === "string" ? ctx.fillStyle : "", y, h });
+      },
+      fillText: noop,
+      beginPath: noop,
+      roundRect: noop,
+      fill: noop,
+      arc: noop,
+      measureText: () => ({ width: 20 }),
+    } as unknown as CanvasRenderingContext2D;
+    const palette: Palette = {
+      fg: "#000",
+      fgSoft: "fgSoft",
+      muted: "#666",
+      dim: "#999",
+      line: "#ddd",
+      line2: "#ccc",
+      sunk: "#eee",
+      group: "#fff",
+      acc: "#06f",
+      accSoft: "#ccf",
+      accHl: "#eef",
+      onAcc: "#fff",
+      other: "#888",
+      sub: "#a0f",
+      idle: "#ccc",
+      mono: "monospace",
+      sans: "sans-serif",
+      harness: {},
+    };
+    const frame: Frame = {
+      w: 800,
+      h: 40,
+      dpr: 1,
+      t1: NOW,
+      span: 24 * 3600_000,
+      act,
+      C: palette,
+    };
+    drawRows(ctx, frame, list, 0, undefined);
+    const groupBars = rects.filter((r) => r.fill === "fgSoft" && r.h === 2);
+    expect(groupBars).toHaveLength(3);
   });
 });
 

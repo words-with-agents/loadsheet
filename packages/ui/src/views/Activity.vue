@@ -10,7 +10,16 @@ import {
   useMutationObserver,
   usePreferredDark,
 } from "@vueuse/core";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import HarnessMark from "../components/HarnessMark.vue";
 import {
   HOUR,
@@ -21,6 +30,7 @@ import {
   dur,
   groupsOf,
   hm,
+  rowAtY,
   rowsOf,
   type Chat,
   type Sub,
@@ -73,7 +83,8 @@ const shown = computed(() =>
   act.value.chats.filter((c) => view.harness === "all" || c.harness === view.harness),
 );
 const conc = computed(() => concurrency(shown.value, act.value.since, act.value.now));
-const rows = computed(() => rowsOf(groupsOf(shown.value), view.closed, view.open));
+const groups = computed(() => groupsOf(shown.value));
+const rows = computed(() => rowsOf(groups.value, view.closed, view.open));
 const ago = (c: Chat) => (c.live ? "running" : dur(act.value.now - c.end));
 
 // ─── canvas
@@ -88,7 +99,12 @@ const AHEAD = 0.1;
 const spanOf = (hours: number) => (hours * HOUR) / (1 - AHEAD);
 const span = ref(spanOf(24));
 const t1 = ref(0);
-const hover = ref<{ c: Chat; s?: Sub }>();
+const hover = shallowRef<{ c: Chat; s?: Sub }>();
+function setHover(next: { c: Chat; s?: Sub } | undefined) {
+  const cur = hover.value;
+  if (cur?.c === next?.c && cur?.s === next?.s) return;
+  hover.value = next;
+}
 /** The axis canvas's height. */
 const AH = 92;
 /** The canvases' width and the timeline's height, measured by `size`. */
@@ -116,6 +132,11 @@ function size() {
   axis.value.height = AH * box.dpr;
 }
 
+function drawAxisOnly() {
+  const c = axis.value?.getContext("2d");
+  const f = frame(AH);
+  if (c && f) drawAxis(c, f, conc.value);
+}
 function drawTimeline() {
   const c = tl.value?.getContext("2d");
   const f = frame(box.th);
@@ -123,9 +144,7 @@ function drawTimeline() {
     drawRows(c, f, rows.value.list, scroller.value.scrollTop, hover.value);
 }
 function draw() {
-  const c = axis.value?.getContext("2d");
-  const f = frame(AH);
-  if (c && f) drawAxis(c, f, conc.value);
+  drawAxisOnly();
   drawTimeline();
 }
 
@@ -205,7 +224,7 @@ function cancel() {
 function leave() {
   if (drag) return;
   hideTip();
-  hover.value = undefined;
+  setHover(undefined);
 }
 function wheel(e: WheelEvent, el: HTMLCanvasElement | undefined, onTimeline: boolean) {
   if (!el) return;
@@ -241,7 +260,7 @@ function rowAt(e: PointerEvent) {
   const r = tl.value.getBoundingClientRect();
   const y = e.clientY - r.top + (scroller.value?.scrollTop ?? 0);
   return {
-    row: rows.value.list.find((q) => y >= q.y && y < q.y + q.h),
+    row: rowAtY(rows.value.list, y),
     px: e.clientX - r.left,
     py: y,
   };
@@ -251,14 +270,14 @@ function hoverAt(e: PointerEvent) {
   const row = at?.row;
   if (!at || !row || row.kind === "g") {
     hideTip();
-    hover.value = undefined;
+    setHover(undefined);
     return;
   }
   const t = T(at.px);
   const tol = (6 / box.w) * span.value;
   const near = (l: { start: number; end: number }) => t >= l.start - tol && t <= l.end + tol;
   if (row.kind === "s") {
-    hover.value = { c: row.c, s: row.s };
+    setHover({ c: row.c, s: row.s });
     if (near(row.s)) showTip(e, subTip(row.s, row.c));
     else hideTip();
     return;
@@ -273,7 +292,7 @@ function hoverAt(e: PointerEvent) {
             x.bursts.some((b) => t >= b.a - tol && t <= b.b + tol),
         )
       : undefined;
-  hover.value = s ? { c: ch, s } : { c: ch };
+  setHover(s ? { c: ch, s } : { c: ch });
   if (s) showTip(e, subTip(s, ch));
   else if (near(ch)) showTip(e, chatTip(ch, t));
   else hideTip();
@@ -323,7 +342,8 @@ watch(
   () => rows.value.height,
   () => nextTick(resize),
 );
-watch([t1, span, hover, rows, conc], draw);
+watch([t1, span, conc, act], drawAxisOnly);
+watch([t1, span, hover, rows, act], drawTimeline);
 </script>
 
 <template>
@@ -421,7 +441,7 @@ watch([t1, span, hover, rows, conc], draw);
           />
         </div>
         <div class="act-body">
-          <div class="act-list" @pointerleave="hover = undefined">
+          <div class="act-list" @pointerleave="setHover(undefined)">
             <template
               v-for="r in rows.list"
               :key="
@@ -454,13 +474,9 @@ watch([t1, span, hover, rows, conc], draw);
                 <span class="act-name">{{ r.project }}</span>
                 <span class="act-meta"
                   >{{ plural(r.chats.length, "chat")
-                  }}<template v-if="r.chats.some((c) => c.subs.length)">
-                    · {{ fmt(r.chats.reduce((n, c) => n + c.subs.length, 0)) }} sub</template
-                  ><template v-if="r.chats.some((c) => c.live)">
-                    ·
-                    <span class="act-on"
-                      >{{ fmt(r.chats.filter((c) => c.live).length) }} running</span
-                    ></template
+                  }}<template v-if="r.subs"> · {{ fmt(r.subs) }} sub</template
+                  ><template v-if="r.live">
+                    · <span class="act-on">{{ fmt(r.live) }} running</span></template
                   ></span
                 >
               </div>
@@ -473,7 +489,7 @@ watch([t1, span, hover, rows, conc], draw);
                 :aria-expanded="r.c.subs.length ? view.open.has(r.c.key) : undefined"
                 @click="pick(r.c)"
                 @keydown="onKey($event, () => pick(r.c))"
-                @pointerenter="hover = { c: r.c }"
+                @pointerenter="setHover({ c: r.c })"
               >
                 <svg
                   v-if="r.c.subs.length"
@@ -511,7 +527,7 @@ watch([t1, span, hover, rows, conc], draw);
                 v-else
                 class="act-s"
                 :class="{ 'act-hl': hover?.s === r.s }"
-                @pointerenter="hover = { c: r.c, s: r.s }"
+                @pointerenter="setHover({ c: r.c, s: r.s })"
               >
                 <span class="act-sd" aria-hidden="true" />
                 <span class="act-ti">{{ r.s.type || "Subagent" }}</span>
