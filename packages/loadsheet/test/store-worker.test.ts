@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   claudeCode,
+  codex,
   githubPullsPath,
   hostLineage,
   hostPullStores,
@@ -101,6 +102,37 @@ it("reads linked pulls without usage for queries", async () => {
   expect(query.usage?.pulls).toMatchObject([{ project: "acme/app", commits: 3 }]);
   expect(query.usage?.tokens).toEqual([]);
   expect(query).toEqual(await scan({ stores }));
+});
+
+it("keeps Codex titles and skips usage backfill on the store worker", async () => {
+  mkdirSync(join(home, ".codex"));
+  const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+  db.exec(`CREATE TABLE threads (id TEXT, name TEXT, created_at INTEGER, created_at_ms INTEGER,
+    updated_at INTEGER, updated_at_ms INTEGER, originator TEXT, source TEXT,
+    thread_source TEXT, git_origin_url TEXT, cwd TEXT);
+    INSERT INTO threads (id, name, created_at) VALUES ('one', 'First', 1700000000)`);
+  db.close();
+  const cacheDir = join(home, "cache");
+  const options = {
+    harnesses: [codex],
+    days: 30,
+    tool: "test",
+    place: { home, env: {} },
+    cacheDir,
+    storeWorker: SCAN_WORKER,
+  };
+  const query = await scanMachine({
+    ...options,
+    talliesOnly: { items: false, transcripts: true, titles: true },
+  });
+  const cached = () => readdirSync(cacheDir).filter((file) => file.endsWith(".store"));
+  expect(query.stores.titles).toMatchObject([{ harness: "codex", title: "First" }]);
+  expect(cached()).toHaveLength(1);
+  await scanMachine({
+    ...options,
+    onTallies: (_, all) => expect(all).toStrictEqual(query.stores),
+  });
+  expect(cached()).toHaveLength(2);
 });
 
 it("reports the database name when the worker cannot read pulls", async () => {

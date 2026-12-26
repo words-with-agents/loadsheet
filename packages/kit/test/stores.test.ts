@@ -481,6 +481,38 @@ const stored: Harness = defineHarness({
 });
 
 describe("scanMachine's stores", () => {
+  it("skips owned usage stores even when a query needs titles", async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+    makeDb(false).close();
+    const path = vi.fn(() => `${home}/.db/sessions.db`);
+    const titles = sqliteStore({
+      name: "titles",
+      titles: true,
+      facts: () => [{ type: "usage-title", threadId: "one", title: "Test" }],
+    });
+    const stores = vi.fn(() => [sqliteStore({ path }), titles]);
+    const options = {
+      harnesses: [{ ...stored, machine: { ...stored.machine!, stores } }],
+      days: 7,
+      tool: "test",
+      now: NOW,
+      place: place(),
+      cacheDir: false,
+    } as const;
+    const only = { items: false, transcripts: false, titles: false };
+    const empty = await scanMachine({ ...options, talliesOnly: only });
+    expect(stores).not.toHaveBeenCalled();
+    expect(empty.stores.titles).toEqual([]);
+    const query = await scanMachine({ ...options, talliesOnly: { ...only, titles: true } });
+    expect(path).not.toHaveBeenCalled();
+    expect(query.stores.titles).toMatchObject([{ title: "Test" }]);
+    await scanMachine({
+      ...options,
+      onTallies: (_, all) => expect(query.stores).toStrictEqual(all),
+    });
+    expect(path).toHaveBeenCalled();
+  });
+
   it("adds their usage, never their sessions, and lists the stores it could not read", async () => {
     await session("code/a", "s1", { day: "2026-11-20", input: 5 }, IN);
     await session("code/a", "s2", { day: "2026-11-21", input: 6 }, IN);

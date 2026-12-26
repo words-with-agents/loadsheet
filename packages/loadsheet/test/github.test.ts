@@ -253,10 +253,19 @@ describe("--github", () => {
 
   it("skips malformed entries without discarding valid cached answers", async () => {
     const kept = { gone: true, checkedAt: NOW.toISOString() };
-    const pulls = { "acme/app#1": null, "acme/app#2": kept, "acme/app#3": false };
+    const pulls = {
+      "acme/app#1": null,
+      "acme/app#2": kept,
+      "acme/app#3": false,
+      "acme/app#4": [],
+      ["__proto__"]: kept,
+      constructor: 1,
+    };
     await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
     await NodeFSP.writeFile(path, JSON.stringify({ version: 2, pulls }));
-    expect((await readCache(path)).pulls).toEqual({ "acme/app#2": kept });
+    const cached = (await readCache(path)).pulls;
+    expect(cached).toStrictEqual({ "acme/app#2": kept, ["__proto__"]: kept });
+    expect(Object.getPrototypeOf(cached)).toBe(Object.prototype);
   });
 
   it("asks again when T3 has since seen a pull request in another state", async () => {

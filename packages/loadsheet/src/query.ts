@@ -1,6 +1,8 @@
 // `loadsheet usage query`: a named query, or one SELECT with --sql, over typed tables built from the
 // scan cache's Tally and the installed Items of this machine; `loadsheet usage audit`: every named
 // query, one after another. Nothing here leaves the machine.
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type { Tally } from "@loadsheet/kit";
 import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
@@ -207,7 +209,7 @@ async function scanTables(
   const [
     { splitRecordedProject, sumTallies },
     { namedItems, queryTables },
-    { harnesses, hostLineage, hostPullStores, hostTitles, sessionDrivers },
+    { harnesses, hostLineage, hostPullStores, hostTitles, paseo, pi, sessionDrivers },
     { scanMachine },
   ] = await Promise.all([
     import("@loadsheet/kit"),
@@ -215,8 +217,27 @@ async function scanTables(
     import("@loadsheet/harnesses"),
     import("@loadsheet/kit/node"),
   ]);
-  let parts: (TallyPart & { tally: Tally })[] = [];
-  let stores: StoresQueried = { pulls: [], titles: [], threadLinks: [] };
+  const selected = harnesses.filter(({ id }) => !values.harness || values.harness.includes(id));
+  const reads = (...tables: (keyof QueryTables)[]) => tables.some((table) => only.has(table));
+  const runs = reads("runs", "firstTurns", "wakes", "threadTokens");
+  const detailed = runs || reads("threadTools", "threadCompactions");
+  const via = runs || reads("tokens", "conversations", "sessions", "skillCalls");
+  const titles = only.has("titles");
+  const transcripts = detailed || via || titles;
+  // Host drivers attribute Pi transcripts. Paseo can attribute other harnesses too.
+  const piSessions =
+    via &&
+    selected.includes(pi) &&
+    pi.machine
+      .roots({
+        home: homedir(),
+        env: process.env,
+        cwd: process.cwd(),
+        pathStyle: process.platform === "win32" ? "win32" : "posix",
+      })
+      .some(existsSync);
+  let parts: (TallyPart & { tally: Tally })[];
+  let stores: StoresQueried;
   const progress = reader.progress(PROGRESS);
   // The cache is shared with every other command: the same tool, so the same cached tallies.
   const options = {
@@ -240,32 +261,35 @@ async function scanTables(
     );
   };
   try {
-    await scanMachine({
+    ({ parts, stores } = await scanMachine({
       ...options,
-      harnesses,
-      drivers: sessionDrivers,
-      stores: [...hostTitles, ...hostPullStores, ...hostLineage],
+      harnesses: selected,
+      talliesOnly: { items: reads("items", "skillCalls"), transcripts, titles },
+      queries: detailed ? "all" : "none",
+      drivers: !via ? [] : piSessions ? sessionDrivers : [paseo],
+      stores: [
+        ...(titles ? hostTitles : []),
+        ...(only.has("pulls") ? hostPullStores : []),
+        ...(only.has("threadLinks") ? hostLineage : []),
+      ],
       // A day more than asked, for a disk whose file times are local or a clock set back since.
       ...(allTitles ? {} : { transcriptDays: days + 1 }),
-      onTallies: (read, stored) => {
-        parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
-        stores = stored;
-      },
-    });
+    }));
     const unnamed = allTitles || !only.has("skillCalls") ? [] : parts.filter(unnamedSkill);
     // Only the names are missing, so no driver or shared store is read again.
-    if (unnamed.length)
-      await scanMachine({
+    if (unnamed.length) {
+      const older = await scanMachine({
         ...options,
-        harnesses: harnesses.filter(({ id }) => unnamed.some(({ harness }) => harness === id)),
-        onTallies: (read) => {
-          for (const { harness, tally } of read) {
-            const part = parts.find((each) => each.harness === harness);
-            if (part && tally.listedSkills)
-              part.tally = { ...part.tally, listedSkills: tally.listedSkills };
-          }
-        },
+        harnesses: selected.filter(({ id }) => unnamed.some(({ harness }) => harness === id)),
+        talliesOnly: { items: false, transcripts: true, titles: false },
+        queries: "none",
       });
+      for (const { harness, tally } of older.parts) {
+        const part = unnamed.find((each) => each.harness === harness);
+        if (part && tally.listedSkills)
+          part.tally = { ...part.tally, listedSkills: tally.listedSkills };
+      }
+    }
   } catch (error) {
     progress.stop();
     exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
@@ -273,7 +297,7 @@ async function scanTables(
   progress.stop();
   return queryTables(
     parts.map((part) =>
-      part.harness === "codex" && (!values.harness || values.harness.includes(part.harness))
+      part.harness === "codex"
         ? { ...part, tally: queryTally(part.tally, splitRecordedProject, sumTallies, only) }
         : part,
     ),

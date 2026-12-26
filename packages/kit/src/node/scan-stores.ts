@@ -79,6 +79,7 @@ export const readDrivers = async (
  */
 export interface StoresRequest {
   readonly machines: readonly string[];
+  readonly titlesOnly?: boolean;
   readonly extra: readonly { readonly harness: string; readonly id: string }[];
   readonly place: Place;
   readonly usage: { window: readonly [Day, Day]; sinceMs: number };
@@ -118,12 +119,14 @@ export const readStores = async (
   withSessions: ReadonlyMap<string, ReadonlySet<string>>,
   driven: DriversRead,
   cache?: StoreCache,
-  onMiss?: () => Promise<StoresRead>,
+  { onMiss, titlesOnly }: { onMiss?: () => Promise<StoresRead>; titlesOnly?: boolean } = {},
 ): Promise<StoresRead> => {
   const [firstDay, lastDay] = usageWindow.window;
   const stores = [
     ...machines.flatMap(({ harness, machine }) =>
-      (machine.stores?.(place) ?? []).map((store) => ({ harness: harness.id, store })),
+      (machine.stores?.(place) ?? [])
+        .filter((store) => !titlesOnly || (store.kind === "sqlite" && store.titles))
+        .map((store) => ({ harness: harness.id, store })),
     ),
     ...extra.map((store) => ({ harness: store.harness, store })),
   ];

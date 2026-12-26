@@ -13,10 +13,10 @@ import {
   type GithubPull,
   type HostAdapter,
 } from "@loadsheet/harnesses";
-import type { Place } from "@loadsheet/kit";
+import { isRecord, type Place } from "@loadsheet/kit";
 import { querySqlite } from "@loadsheet/kit/node";
 import type { Progress } from "readerly";
-import { codeOf, fieldsOf, messageOf } from "./common.ts";
+import { codeOf, messageOf } from "./common.ts";
 
 /** Pull requests asked about in one GraphQL query, at most 8,000 commit nodes. */
 const BATCH = 80;
@@ -65,10 +65,16 @@ const keyOf = (pull: PullKey) => `${pull.repo}#${pull.number}`;
  */
 export const readCache = async (path: string): Promise<Cache> => {
   try {
-    const doc = fieldsOf(JSON.parse(await readFile(path, "utf8")));
-    const listed = fieldsOf(doc?.pulls);
-    if (doc?.version === 2 && listed) {
-      for (const [key, value] of Object.entries(listed)) if (!fieldsOf(value)) delete listed[key];
+    const doc: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (
+      isRecord(doc) &&
+      Object.hasOwn(doc, "version") &&
+      doc.version === 2 &&
+      Object.hasOwn(doc, "pulls") &&
+      isRecord(doc.pulls)
+    ) {
+      const listed = doc.pulls;
+      for (const key of Object.keys(listed)) if (!isRecord(listed[key])) delete listed[key];
       // The remaining objects in a version 2 file are the answers loadsheet kept.
       const pulls = listed as Record<string, Kept>;
       return { version: 2, pulls };

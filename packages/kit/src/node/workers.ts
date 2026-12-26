@@ -154,7 +154,17 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
     if (!store) throw new Error(`the store reader has no store ${harness}/${id}`);
     return store;
   });
-  return readStores(owned, named, place, usage, listed, withSessions, driven, request.stores.cache);
+  return readStores(
+    owned,
+    named,
+    place,
+    usage,
+    listed,
+    withSessions,
+    driven,
+    request.stores.cache,
+    { titlesOnly: request.stores.titlesOnly },
+  );
 };
 
 /**
