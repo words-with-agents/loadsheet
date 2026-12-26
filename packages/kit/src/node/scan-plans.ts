@@ -18,7 +18,7 @@ import { addTally, decodeTally, encodeTally, openTally } from "./cache-tally.ts"
 import { limiter } from "./limit.ts";
 import {
   listTranscriptFiles,
-  parentContextOf,
+  sameAnswers,
   parentFile,
   type ParentContext,
   type ParentFile,
@@ -264,7 +264,7 @@ export const planTranscripts = async (
       const key = cache?.key(source);
       const prior = key === undefined ? undefined : cache?.getParent(key);
       const found = await parentFile(source, byPath);
-      if (!found) contexts.set(source, parentContextOf(new Set()));
+      if (!found) contexts.set(source, { names: new Set() });
       else if (prior && found.stamp === prior.stamp) {
         contexts.set(source, prior);
         keptParents.set(key!, prior);
@@ -297,9 +297,10 @@ export const planTranscripts = async (
     const key = cache?.key(file.path);
     const asParent = parentDone.get(file.path);
     const previous = key === undefined ? undefined : cache?.get(key);
-    // A parent's entry holds when it keeps the names its lines gave.
+    // A parent's entry holds when it keeps the names its lines gave, and a child's while its parent
+    // gives the same answers.
     const cached =
-      previous?.position.parentNamesHash === parentContext?.hash &&
+      sameAnswers(previous?.position.parentAnswers, parentContext?.names) &&
       (!asParent || previous?.position.names !== undefined)
         ? previous
         : undefined;
@@ -318,7 +319,7 @@ export const planTranscripts = async (
         ? { ...cached, tally: fallbackThread(cached.tally, fallback) }
         : cached;
       fromCache.push({ file: counted, order, old, via });
-      asParent?.(parentContextOf(new Set(cached.position.names)));
+      asParent?.({ names: new Set(cached.position.names) });
       return undefined;
     }
     // A file that changed without growing may have been rewritten before the cached position.
@@ -511,7 +512,7 @@ export const readPlans = async (
         ? pool.read(job, bytes)
         : limited(() => readTranscriptTally(plan.format, job)));
       // An unreadable parent names nothing, as `readParentContext` says of one.
-      asParent?.(parentContextOf(new Set(result?.names)));
+      asParent?.({ names: new Set(result?.names) });
       if (result === null) return;
       if (id !== undefined) plan.ids.add(id);
       const { strings } = result;

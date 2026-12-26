@@ -8,6 +8,7 @@ import {
   viaHost,
   writtenBy,
   type Fact,
+  type ParentNames,
 } from "@loadsheet/kit";
 import type { Day, Id, Thread } from "@loadsheet/schema";
 import { NAME, SKILL_NAME } from "../claude-code-names.ts";
@@ -60,7 +61,7 @@ export interface LineRead {
   day: Day;
   via: string;
   project: string;
-  parentNames: ReadonlySet<string> | undefined;
+  parentNames: ParentNames | undefined;
 }
 
 /** The counters of a turn Fact. */
