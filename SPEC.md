@@ -223,7 +223,7 @@ The one package that calls `readMessages`, and a bin of its own, `loadsheet-hist
 
 ### `@loadsheet/resolve` (`packages/resolve`)
 
-Weighs a GitHub skills source for loadsheet.dev. `parsePackSource` supports GitHub source forms from `skills add`, not local paths or other hosts. `resolvePack` downloads the GitHub tarball through `githubFiles`, builds `memoryFiles`, then runs `skills.resolveSource` on a temporary local copy to discover which skills to weigh. It inventories those skills with the Claude Code adapter and calls `packReport`. `test/parity.test.ts` checks discovery against the skills CLI.
+Weighs a GitHub skills source for loadsheet.dev. `parsePackSource` supports GitHub source forms from `skills add`, not local paths or other hosts. `resolvePack` downloads the GitHub tarball through `githubFiles`, which decodes files on first read. It runs `skills.resolveSource` on a temporary copy of the selected folder’s `SKILL.md` files, Claude plugin manifests, `skills.sh.json` and `skills-lock.json` to discover which skills to weigh. It inventories those skills with the Claude Code adapter and calls `packReport`. `test/parity.test.ts` checks discovery against the skills CLI.
 
 ### `@loadsheet/ui` (`packages/ui`)
 
