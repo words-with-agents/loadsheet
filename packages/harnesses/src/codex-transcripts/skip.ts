@@ -213,8 +213,8 @@ const quietMessage = (line: LineBytes, state: CodexState, role: string | undefin
 /**
  * True only when `parse` would return no Facts and leave `state` as it is. Reads the line's first
  * members, and searches the whole line only for strings whose absence settles it. It assumes, as
- * Codex's writer (serde_json) guarantees, no duplicate keys and no escaped printable ASCII; a line
- * that is not JSON is a no-op either way.
+ * Codex's writer (serde_json) guarantees, no duplicate keys. An escaped marker may need
+ * the full JSON reader.
  */
 export const skip = (line: LineBytes, state: CodexState): boolean => {
   const head = readHead(line.bytes.subarray(0, HEAD_BYTES));
@@ -227,6 +227,7 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
   if (type === "compacted") return state.copying;
   if (type === "turn_context") return false;
   if (type === "world_state") {
+    if (line.includes("\\u")) return false;
     return (
       (state.skills || !line.includes('"host_skills"')) &&
       (state.instructions || !line.includes('"agents_md"')) &&
@@ -234,6 +235,11 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
     );
   }
   const kind = head.payloadType;
+  if (
+    (kind === undefined || kind === "message" || kind === "item_completed") &&
+    line.includes("\\u")
+  )
+    return false;
   const is = (name: string) => (kind === undefined ? line.includes(`"${name}"`) : kind === name);
   if (type === "event_msg") {
     // Every `token_count` moves the running totals, a copied one too, and every `task_started`
