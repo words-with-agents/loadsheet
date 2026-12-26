@@ -679,6 +679,79 @@ describe("shareableWrapped", () => {
     expect(JSON.stringify(shared)).not.toContain("acme/app");
     expect(local.projects[0]?.project).toBe("acme/app");
   });
+
+  it("handles zero hidden projects, prefix overlaps, and regex metacharacters", () => {
+    const allPublic = wrappedData(report, {
+      isPublic: () => true,
+      favicons: { "acme/app": "data:," },
+    })!;
+    expect(shareableWrapped(allPublic)).toEqual(allPublic);
+
+    const overlapping = wrappedData({
+      ...report,
+      usage: {
+        ...report.usage!,
+        tokens: [
+          tokens({ project: "acme/app-web", output: 2000 }),
+          tokens({ project: "acme/app", output: 1000 }),
+          tokens({ project: "acme/agent.v2+beta", output: 500 }),
+          tokens({ project: "acme/foo(bar)[1]", output: 400 }),
+        ],
+      },
+    })!;
+    const withSetValue = {
+      ...overlapping,
+      doctor: {
+        ...overlapping.doctor,
+        settingsFixes: [
+          {
+            rule: "test",
+            harness: "claude-code",
+            evidence: {},
+            set: [
+              {
+                key: "note",
+                value:
+                  "seen acme/app-web then acme/app then acme/agent.v2+beta and acme/foo(bar)[1]",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const shared = shareableWrapped(withSetValue);
+    expect(shared.doctor.settingsFixes[0]!.set[0]!.value).toBe(
+      "seen private project then private project then private project and private project",
+    );
+  });
+});
+
+describe("wrappedData edge cases", () => {
+  it("handles session-only days, session-only projects, and single-harness windows", () => {
+    const sparse = wrappedData({
+      ...report,
+      usage: {
+        tokens: [tokens({ day: "2026-11-20", project: "acme/app", output: 1000 })],
+        sessions: [
+          sessions({ day: "2026-11-20", project: "acme/app", sessions: 2 }),
+          sessions({ day: "2026-11-22", project: "acme/sessions-only", sessions: 5 }),
+        ],
+      },
+    })!;
+    expect(sparse.window).toMatchObject({
+      firstDay: "2026-11-20",
+      lastDay: "2026-11-22",
+      days: 3,
+      activeDays: 2,
+      perHarness: { "claude-code": ["2026-11-20", "2026-11-22"] },
+    });
+    expect(sparse.projectCount).toBe(1);
+    expect(sparse.projects.map((p) => p.project)).toEqual(["acme/app"]);
+    expect(sparse.dayMix["2026-11-20"]).toBeDefined();
+    expect(sparse.dayMix["2026-11-22"]).toBeUndefined();
+    expect(sparse.busiestDay.bySessions.day).toBe("2026-11-22");
+    expect(sparse.busiestDay.byTokens.day).toBe("2026-11-20");
+  });
 });
 
 describe("rhythmOf", () => {

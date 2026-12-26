@@ -1,8 +1,62 @@
 // The row builders `queryTables` calls, one per source of rows in a harness's Tally.
-import type { Day } from "@loadsheet/schema";
-import type { Usage } from "@loadsheet/schema";
-import { cellUsd } from "../wrapped.ts";
+import type { Day, Usage } from "@loadsheet/schema";
+import type { ModelPrice } from "../wrapped/types.ts";
+import { PRICES, priceOf } from "../wrapped/usage.ts";
 import type { QueryTables, TallyPart } from "./tables.ts";
+
+/** Per-call model-to-price cache for `addThreads` and `addUsage`. */
+export type PriceCache = Map<string, ModelPrice | null>;
+
+/** Format a UTC day number (days since Unix epoch) as `YYYY-MM-DD`, cached in `cache`. */
+const dayOfNumber = (dayNum: number, cache: Map<number, string>): string => {
+  let day = cache.get(dayNum);
+  if (day === undefined) {
+    day = new Date(dayNum * 86_400_000).toISOString().slice(0, 10);
+    cache.set(dayNum, day);
+  }
+  return day;
+};
+
+/** Format epoch seconds as UTC to the minute (`YYYY-MM-DDTHH:MMZ`) using `cache`. */
+export const utcMinuteOf = (at: number, cache: Map<number, string>): string => {
+  const sec = Math.floor(Math.trunc(at * 1000) / 1000);
+  const dayNum = Math.floor(sec / 86_400);
+  const secOfDay = sec - dayNum * 86_400;
+  const hour = (secOfDay / 3600) | 0;
+  const minute = ((secOfDay - hour * 3600) / 60) | 0;
+  const h = hour < 10 ? `0${hour}` : `${hour}`;
+  const m = minute < 10 ? `0${minute}` : `${minute}`;
+  return `${dayOfNumber(dayNum, cache)}T${h}:${m}Z`;
+};
+
+const rowUsd = (
+  cell: {
+    model: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    cacheWrite5m: number;
+    cacheWrite1h: number;
+  },
+  cache: PriceCache,
+): number | null => {
+  let price = cache.get(cell.model);
+  if (price === undefined) {
+    price = priceOf(cell.model, PRICES) ?? null;
+    cache.set(cell.model, price);
+  }
+  if (price === null) return null;
+  const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
+  return (
+    (cell.input * price.input +
+      cell.output * price.output +
+      cell.cacheRead * price.cacheRead +
+      (cell.cacheWrite5m + rest) * price.cacheWrite5m +
+      cell.cacheWrite1h * price.cacheWrite1h) /
+    1e6
+  );
+};
 
 /** Which days and harnesses a TableRange keeps. */
 export interface Keep {
@@ -71,6 +125,7 @@ export const addRuns = (
   tally: TallyPart["tally"],
   keep: Keep,
   agents?: AgentIndex | null,
+  dayCache: Map<number, string> = new Map(),
 ) => {
   const spend = tally.spend;
   if (!spend?.length) return;
@@ -92,7 +147,7 @@ export const addRuns = (
       if (dayNum === cachedDayNum) {
         day = cachedDay;
       } else {
-        day = new Date(first * 1000).toISOString().slice(0, 10);
+        day = dayOfNumber(dayNum, dayCache);
         cachedDayNum = dayNum;
         cachedDay = day;
       }
@@ -126,6 +181,7 @@ export const addThreads = (
   tally: TallyPart["tally"],
   keep: Keep,
   agents?: AgentIndex | null,
+  priceCache: PriceCache = new Map(),
 ) => {
   const threadTokens = tally.threadTokens;
   if (threadTokens?.length) {
@@ -158,7 +214,7 @@ export const addThreads = (
         activeSeconds: cell.activeSeconds,
         first: cell.first,
         last: cell.last,
-        usd: cellUsd(cell) ?? null,
+        usd: rowUsd(cell, priceCache),
       });
     }
   }
@@ -192,7 +248,13 @@ export const namedItems = ({ items, tally }: TallyPart): Set<string> => {
 };
 
 /** The token, conversation and skill-call rows of one harness's usage, added to `tables`. */
-export const addUsage = (tables: QueryTables, part: TallyPart, usage: Usage, keep: Keep) => {
+export const addUsage = (
+  tables: QueryTables,
+  part: TallyPart,
+  usage: Usage,
+  keep: Keep,
+  priceCache: PriceCache = new Map(),
+) => {
   for (const cell of usage.tokens) {
     if (!keep.inRange(cell.day) || !keep.wanted(cell.harness)) continue;
     tables.tokens.push({
@@ -212,7 +274,7 @@ export const addUsage = (tables: QueryTables, part: TallyPart, usage: Usage, kee
       cacheWrite1h: cell.cacheWrite1h,
       unsplit: cell.unsplit ?? 0,
       activeSeconds: cell.activeSeconds ?? 0,
-      usd: cellUsd(cell) ?? null,
+      usd: rowUsd(cell, priceCache),
     });
   }
   for (const cell of usage.sessions) {

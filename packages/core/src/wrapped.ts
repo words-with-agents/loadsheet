@@ -11,6 +11,8 @@ export type { ModelPrice, PriceTable, WrappedData, WrappedOptions } from "./wrap
 /** What a shared card calls a project that is not known to be public. */
 export const PRIVATE_PROJECT = "private project";
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 /**
  * Wrapped data to share outside the machine: every project not known to be public renamed
  * `private project`, wherever its name appears, and only public projects' favicons kept.
@@ -36,10 +38,10 @@ export const shareableWrapped = (data: WrappedData): WrappedData => {
         }
       : {}),
   };
-  let json = JSON.stringify(copy);
-  for (const name of hidden) json = json.split(name).join(PRIVATE_PROJECT);
+  if (hidden.length === 0) return copy;
+  const pattern = new RegExp(hidden.map(escapeRegExp).join("|"), "gu");
   // Renaming a project changes text only, so the JSON is still the WrappedData it was.
-  return JSON.parse(json) as WrappedData;
+  return JSON.parse(JSON.stringify(copy).replace(pattern, PRIVATE_PROJECT)) as WrappedData;
 };
 
 /** One fix the Wrapped doctor lists, with the tokens per chat it saves when it saves any. */

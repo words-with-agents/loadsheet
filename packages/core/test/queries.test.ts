@@ -1060,4 +1060,97 @@ describe("one thread's stats", () => {
       answer.sections.find(({ title }) => title.startsWith("Tools"))?.rows[0]?.errors,
     ).toBeNull();
   });
+
+  it("preserves title insertion order when store titles interleave and overwrite", () => {
+    const built = queryTables(
+      [
+        {
+          ...part,
+          tally: {
+            ...part.tally,
+            usage: {
+              sessions: [],
+              tokens: [],
+              titles: [
+                { harness: "claude-code", id: "t1", title: "Original 1" },
+                { harness: "claude-code", id: "t2", title: "Original 2" },
+              ],
+            },
+          },
+        },
+      ],
+      range,
+      {
+        pulls: [],
+        titles: [
+          { harness: "codex", id: "c1", title: "Codex 1" },
+          { harness: "claude-code", id: "t1", title: "Updated 1" },
+          { harness: "claude-code", id: "t3", title: "Added 3" },
+        ],
+      },
+    );
+    expect(built.titles).toEqual([
+      { harness: "claude-code", id: "t1", title: "Updated 1" },
+      { harness: "claude-code", id: "t2", title: "Original 2" },
+      { harness: "codex", id: "c1", title: "Codex 1" },
+      { harness: "claude-code", id: "t3", title: "Added 3" },
+    ]);
+  });
+
+  it("handles empty wakes, multi-harness wakes, zero-token pulls, and tied first-turn timestamps", () => {
+    const wakesQuery = findQuery("wakes")!;
+    expect(wakesQuery.run({ ...threadTables, wakes: [] }, {}).coverage[0]).toMatchObject({
+      matched: 0,
+      total: 0,
+    });
+    const multiHarnessWakes = wakesQuery.run(
+      {
+        ...threadTables,
+        runs: [...threadTables.runs, { ...threadTables.runs[0]!, harness: "codex", id: "t1" }],
+        wakes: [
+          { ...threadTables.wakes[0]!, harness: "claude-code", id: "t1" },
+          { ...threadTables.wakes[0]!, harness: "codex", id: "t1" },
+          { ...threadTables.wakes[0]!, harness: "codex", id: "missing" },
+        ],
+      },
+      {},
+    );
+    expect(multiHarnessWakes.coverage[0]).toMatchObject({ matched: 2, total: 3 });
+
+    const costPullQuery = findQuery("cost-per-merged-pull")!;
+    expect(costPullQuery.run({ ...threadTables, pulls: [] }, {}).coverage[0]).toMatchObject({
+      matched: 0,
+      total: 0,
+    });
+    const zeroTokenPull = costPullQuery.run(
+      {
+        ...threadTables,
+        runs: [{ ...threadTables.runs[0]!, tokens: 0 }],
+        pulls: [{ ...threadTables.pulls[0]!, state: "merged", thread: "t1" }],
+      },
+      {},
+    );
+    expect(zeroTokenPull.sections[0]!.rows[0]).toMatchObject({
+      joined: 1,
+      tokens: 0,
+      perMerged: 0,
+      covered: "full",
+    });
+
+    // 15 first turns with tied timestamps: keeps the first 12 in stable order.
+    const firstTurnQuery = findQuery("first-turn-context")!;
+    const baseTurn = threadTables.firstTurns[0]!;
+    const tied = Array.from({ length: 15 }, (_, index) => ({
+      ...baseTurn,
+      id: `ft-${index}`,
+      at: index < 14 ? t0 + 60 : t0 + 120,
+      time: index < 14 ? "2026-11-21T10:01Z" : "2026-11-21T10:02Z",
+      tokens: 1000 + index,
+    }));
+    const latest = firstTurnQuery.run({ ...threadTables, firstTurns: tied }, {}).sections[2]!.rows;
+    expect(latest).toHaveLength(12);
+    expect(latest.map((row) => row.tokens)).toEqual([
+      1014, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010,
+    ]);
+  });
 });

@@ -1,5 +1,12 @@
-import type { Day, Report, Sheet, UsageSessionCell, UsageTokenCell } from "@loadsheet/schema";
-import { daysBetween } from "../common.ts";
+import type {
+  Day,
+  Report,
+  Sheet,
+  UsageSessionCell,
+  UsageTokenCell,
+  UsageTurnCell,
+} from "@loadsheet/schema";
+import { compare, daysBetween } from "../common.ts";
 import {
   concerns,
   fixesFor,
@@ -10,6 +17,7 @@ import {
 } from "../summary/savings.ts";
 import { NO_REPOSITORY } from "../usage-view.ts";
 import type {
+  ModelPrice,
   PriceTable,
   WrappedData,
   WrappedDay,
@@ -24,14 +32,12 @@ import type {
   WrappedProject,
   WrappedSaving,
   WrappedSkill,
-  WrappedTokens,
   WrappedWindow,
 } from "./types.ts";
 import {
   add,
   agentTimeOf,
   CAVEATS,
-  cellUsd,
   groupBy,
   limitsOf,
   modelKey,
@@ -77,89 +83,313 @@ const saving = (found: { items: number; tokensPerChat: number }): WrappedSaving 
   pct200k: pct(found.tokensPerChat, BASE),
 });
 
-/** What every part of wrappedData reads. */
-interface WrappedState {
-  report: Report;
-  options: WrappedOptions;
-  tokenCells: UsageTokenCell[];
-  sessionCells: UsageSessionCell[];
-  prices: PriceTable;
-  /** Every harness with usage, sorted. */
-  harnessIds: string[];
-  /** The sheets of harnesses with any session. */
-  live: Sheet[];
-  /** The token counters summed over every cell. */
-  sum: WrappedTokens;
+interface ModelAcc {
+  harnesses: Set<string>;
+  tokens: number;
+  requests: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  spend: number | undefined;
 }
 
-const sessionsOf = (cells: UsageSessionCell[], thread: "main" | "subagent") =>
-  cells.filter((c) => c.thread === thread).reduce((a, c) => a + c.sessions, 0);
+interface HarnessAcc {
+  days: Set<Day>;
+  tokens: number;
+  sessions: number;
+  subagentSessions: number;
+  compactions: number;
+  usd: number;
+  mainRequests: number;
+  readUsd: number;
+  readTokens: number;
+}
 
-const windowOf = ({
-  report,
-  tokenCells,
-  sessionCells,
-  harnessIds,
-}: WrappedState): WrappedWindow => {
+interface DayAcc {
+  row: WrappedDay;
+  h: Map<string, number> | undefined;
+  m: Map<string, number> | undefined;
+}
+
+interface ProjectAcc {
+  tokens: number;
+  hasTokens: boolean;
+  sessions: number;
+  compactions: number;
+}
+
+const emptyHarnessAcc = (): HarnessAcc => ({
+  days: new Set(),
+  tokens: 0,
+  sessions: 0,
+  subagentSessions: 0,
+  compactions: 0,
+  usd: 0,
+  mainRequests: 0,
+  readUsd: 0,
+  readTokens: 0,
+});
+
+const priceCost = (cell: UsageTokenCell, price: ModelPrice): number => {
+  const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
+  return (
+    (cell.input * price.input +
+      cell.output * price.output +
+      cell.cacheRead * price.cacheRead +
+      (cell.cacheWrite5m + rest) * price.cacheWrite5m +
+      cell.cacheWrite1h * price.cacheWrite1h) /
+    1e6
+  );
+};
+
+const top2 = (map: Map<string, number>): [string, number][] => {
+  let first: [string, number] | undefined;
+  let second: [string, number] | undefined;
+  for (const entry of map) {
+    if (!first || entry[1] > first[1]) {
+      second = first;
+      first = entry;
+    } else if (!second || entry[1] > second[1]) {
+      second = entry;
+    }
+  }
+  return second ? [first!, second] : first ? [first] : [];
+};
+
+/** Single pass over token, session and turn cells to compute totals, window, models, harnesses, days and projects. */
+const aggregateUsage = (
+  report: Report,
+  options: WrappedOptions,
+  tokenCells: UsageTokenCell[],
+  sessionCells: UsageSessionCell[],
+  turns: UsageTurnCell[],
+  prices: PriceTable,
+) => {
+  const sum = sumTokens([]);
+  const modelCache = new Map<
+    string,
+    { key: string; price: ModelPrice | undefined; acc: ModelAcc }
+  >();
+  const projectCache = new Map<string, ProjectAcc>();
+  const modelsMap = new Map<string, ModelAcc>();
+  const harnessesMap = new Map<string, HarnessAcc>();
+  const daysMap = new Map<Day, DayAcc>();
+  const projectsMap = new Map<string, ProjectAcc>();
+  let unpricedTokens = 0;
+
+  for (const cell of tokenCells) {
+    const tokens = totalOf(cell);
+    const unsplit = cell.unsplit ?? 0;
+    sum.input += cell.input;
+    sum.output += cell.output;
+    sum.reasoning += cell.reasoning;
+    sum.cacheRead += cell.cacheRead;
+    sum.cacheWrite += cell.cacheWrite;
+    sum.cacheWrite5m += cell.cacheWrite5m;
+    sum.cacheWrite1h += cell.cacheWrite1h;
+    sum.unsplit += unsplit;
+    sum.requests += cell.requests;
+    sum.tokens += tokens;
+
+    let info = modelCache.get(cell.model);
+    if (!info) {
+      const key = modelKey(cell.model);
+      let acc = modelsMap.get(key);
+      if (!acc) {
+        acc = {
+          harnesses: new Set(),
+          tokens: 0,
+          requests: 0,
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite5m: 0,
+          cacheWrite1h: 0,
+          spend: undefined,
+        };
+        modelsMap.set(key, acc);
+      }
+      info = { key, price: priceOf(cell.model, prices), acc };
+      modelCache.set(cell.model, info);
+    }
+    const { key: mKey, price, acc: m } = info;
+    const cost = price ? priceCost(cell, price) : undefined;
+
+    m.harnesses.add(cell.harness);
+    m.tokens += tokens;
+    m.requests += cell.requests;
+    m.input += cell.input;
+    m.output += cell.output;
+    m.cacheRead += cell.cacheRead;
+    m.cacheWrite += cell.cacheWrite;
+    m.cacheWrite5m += cell.cacheWrite5m;
+    m.cacheWrite1h += cell.cacheWrite1h;
+    if (cost === undefined) {
+      unpricedTokens += tokens;
+    } else {
+      m.spend = (m.spend ?? 0) + cost;
+      unpricedTokens += unsplit;
+    }
+
+    let h = harnessesMap.get(cell.harness);
+    if (!h) {
+      h = emptyHarnessAcc();
+      harnessesMap.set(cell.harness, h);
+    }
+    h.days.add(cell.day);
+    h.tokens += tokens;
+    if (cost !== undefined) h.usd += cost;
+    if (cell.thread === "main") h.mainRequests += cell.requests;
+    if (price) {
+      h.readUsd += cell.cacheRead * price.cacheRead;
+      h.readTokens += cell.cacheRead;
+    }
+
+    let d = daysMap.get(cell.day);
+    if (!d) {
+      d = {
+        row: { day: cell.day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 },
+        h: new Map(),
+        m: new Map(),
+      };
+      daysMap.set(cell.day, d);
+    }
+    d.row.tokens += tokens;
+    d.row.requests += cell.requests;
+    add(d.h!, cell.harness, tokens);
+    add(d.m!, mKey, tokens);
+
+    let p = projectCache.get(cell.project);
+    if (!p) {
+      const proj = projectOf(cell.project);
+      p = projectsMap.get(proj);
+      if (!p) {
+        p = { tokens: 0, hasTokens: true, sessions: 0, compactions: 0 };
+        projectsMap.set(proj, p);
+      }
+      projectCache.set(cell.project, p);
+    }
+    p.tokens += tokens;
+  }
+
+  // rows that add up to no tokens have nothing to tell; the page shows its empty state
+  if (!sum.tokens) return undefined;
+
+  let mainSessions = 0;
+  let subagentSessions = 0;
+  let compactions = 0;
+  let manualCompactions = 0;
+  let sessionsCompacted = 0;
+  for (const cell of sessionCells) {
+    const isMain = cell.thread === "main";
+    const isSub = cell.thread === "subagent";
+    if (isMain) {
+      mainSessions += cell.sessions;
+      sessionsCompacted += cell.compacted;
+    } else if (isSub) {
+      subagentSessions += cell.sessions;
+    }
+    compactions += cell.compactions;
+    manualCompactions += cell.manualCompactions;
+
+    let h = harnessesMap.get(cell.harness);
+    if (!h) {
+      h = emptyHarnessAcc();
+      harnessesMap.set(cell.harness, h);
+    }
+    h.days.add(cell.day);
+    if (isMain) h.sessions += cell.sessions;
+    else if (isSub) h.subagentSessions += cell.sessions;
+    h.compactions += cell.compactions;
+
+    let d = daysMap.get(cell.day);
+    if (!d) {
+      d = {
+        row: { day: cell.day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 },
+        h: undefined,
+        m: undefined,
+      };
+      daysMap.set(cell.day, d);
+    }
+    if (isMain) d.row.sessions += cell.sessions;
+    else d.row.subagentSessions += cell.sessions;
+
+    let p = projectCache.get(cell.project);
+    if (!p) {
+      const proj = projectOf(cell.project);
+      p = projectsMap.get(proj);
+      if (!p) {
+        p = { tokens: 0, hasTokens: false, sessions: 0, compactions: 0 };
+        projectsMap.set(proj, p);
+      }
+      projectCache.set(cell.project, p);
+    }
+    if (isMain) p.sessions += cell.sessions;
+    p.compactions += cell.compactions;
+  }
+
   // a day counts once a harness used tokens, started a session or started a turn: a turn cancelled
   // before its first token still shows the day was worked. Turns count only for a harness with a row.
-  const used = [
-    ...tokenCells,
-    ...sessionCells,
-    ...(report.usage?.turns ?? []).filter((c) => c.turns > 0 && harnessIds.includes(c.harness)),
-  ];
-  const allDays = used.map((c) => c.day).sort();
-  const perHarness: WrappedWindow["perHarness"] = {};
-  for (const harness of harnessIds) {
-    perHarness[harness] = [
-      ...new Set(used.filter((c) => c.harness === harness).map((c) => c.day)),
-    ].sort();
+  for (const cell of turns) {
+    if (cell.turns > 0) harnessesMap.get(cell.harness)?.days.add(cell.day);
   }
-  return {
+
+  const harnessIds = [...harnessesMap.keys()].sort();
+  const perHarness: WrappedWindow["perHarness"] = {};
+  let firstDay = "";
+  let lastDay = "";
+  let activeDays = 0;
+  if (harnessIds.length === 1) {
+    const id = harnessIds[0]!;
+    const sorted = [...harnessesMap.get(id)!.days].sort(compare);
+    perHarness[id] = sorted;
+    firstDay = sorted[0]!;
+    lastDay = sorted[sorted.length - 1]!;
+    activeDays = sorted.length;
+  } else {
+    const allDays = new Set<Day>();
+    for (const id of harnessIds) {
+      const sorted = [...harnessesMap.get(id)!.days].sort(compare);
+      perHarness[id] = sorted;
+      if (!firstDay || sorted[0]! < firstDay) firstDay = sorted[0]!;
+      const last = sorted[sorted.length - 1]!;
+      if (!lastDay || last > lastDay) lastDay = last;
+      for (const day of sorted) allDays.add(day);
+    }
+    activeDays = allDays.size;
+  }
+  const window: WrappedWindow = {
     report: report.window,
     perHarness,
-    firstDay: allDays[0]!,
-    lastDay: allDays.at(-1)!,
-    days: daysBetween(allDays[0]!, allDays.at(-1)!),
-    activeDays: new Set(allDays).size,
+    firstDay,
+    lastDay,
+    days: daysBetween(firstDay, lastDay),
+    activeDays,
     requestedDays: report.config.window,
     ...(report.config.usageWindow === undefined ? {} : { usageDays: report.config.usageWindow }),
   };
-};
 
-const totalsOf = ({ sessionCells, sum }: WrappedState): WrappedData["totals"] => {
-  const main = sessionsOf(sessionCells, "main");
-  const subagent = sessionsOf(sessionCells, "subagent");
-  return {
+  const totals: WrappedData["totals"] = {
     ...sum,
-    sessions: { main, subagent, all: main + subagent },
-    compactions: sessionCells.reduce((a, c) => a + c.compactions, 0),
-    manualCompactions: sessionCells.reduce((a, c) => a + c.manualCompactions, 0),
-    sessionsCompacted: sessionCells
-      .filter((c) => c.thread === "main")
-      .reduce((a, c) => a + c.compacted, 0),
+    sessions: {
+      main: mainSessions,
+      subagent: subagentSessions,
+      all: mainSessions + subagentSessions,
+    },
+    compactions,
+    manualCompactions,
+    sessionsCompacted,
   };
-};
 
-/** Each model's tokens and dollars, the most tokens first, and the dollars of them all. */
-const modelsOf = ({ tokenCells, prices, sum }: WrappedState) => {
   const models: WrappedModel[] = [];
   const unpricedModels: string[] = [];
   let usd = 0;
-  let unpricedTokens = 0;
-  for (const [model, cells] of groupBy(tokenCells, (c) => modelKey(c.model))) {
-    const own = sumTokens(cells);
-    let spend: number | undefined;
-    for (const cell of cells) {
-      const cost = cellUsd(cell, prices);
-      if (cost === undefined) {
-        unpricedTokens += totalOf(cell);
-      } else {
-        spend = (spend ?? 0) + cost;
-        unpricedTokens += cell.unsplit ?? 0;
-      }
-    }
-    const modelUsd = spend === undefined ? undefined : round(spend, 2);
+  for (const [model, own] of modelsMap) {
+    const modelUsd = own.spend === undefined ? undefined : round(own.spend, 2);
     if (modelUsd === undefined) {
       unpricedModels.push(model);
     } else {
@@ -167,7 +397,7 @@ const modelsOf = ({ tokenCells, prices, sum }: WrappedState) => {
     }
     models.push({
       model,
-      harnesses: [...new Set(cells.map((c) => c.harness))].sort(),
+      harnesses: [...own.harnesses].sort(),
       tokens: own.tokens,
       share: share(own.tokens, sum.tokens),
       requests: own.requests,
@@ -192,108 +422,65 @@ const modelsOf = ({ tokenCells, prices, sum }: WrappedState) => {
     prices,
     caveats: CAVEATS,
   };
-  return { models, dollars };
-};
 
-const harnessesOf = ({
-  tokenCells,
-  sessionCells,
-  prices,
-  harnessIds,
-  sum,
-}: WrappedState): WrappedHarness[] =>
-  harnessIds
+  const harnesses: WrappedHarness[] = harnessIds
     .map((harness) => {
-      const cells = tokenCells.filter((c) => c.harness === harness);
-      const sessions = sessionCells.filter((c) => c.harness === harness);
-      const tokens = cells.reduce((a, c) => a + totalOf(c), 0);
+      const h = harnessesMap.get(harness)!;
       return {
         harness,
-        tokens,
-        share: share(tokens, sum.tokens),
-        sessions: sessionsOf(sessions, "main"),
-        subagentSessions: sessionsOf(sessions, "subagent"),
-        compactions: sessions.reduce((a, c) => a + c.compactions, 0),
-        usd: round(
-          cells.reduce((a, c) => a + (cellUsd(c, prices) ?? 0), 0),
-          2,
-        ),
+        tokens: h.tokens,
+        share: share(h.tokens, sum.tokens),
+        sessions: h.sessions,
+        subagentSessions: h.subagentSessions,
+        compactions: h.compactions,
+        usd: round(h.usd, 2),
       };
     })
     .sort((a, b) => b.tokens - a.tokens);
 
-/** Each day's tokens and sessions, the busiest days, and each day's top harnesses and models. */
-const daysOf = ({ tokenCells, sessionCells }: WrappedState) => {
-  const days = new Map<Day, WrappedDay>();
-  const dayOf = (day: Day) => {
-    let entry = days.get(day);
-    if (!entry) {
-      entry = { day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 };
-      days.set(day, entry);
-    }
-    return entry;
-  };
-  const mix = new Map<Day, { h: Map<string, number>; m: Map<string, number> }>();
-  for (const cell of tokenCells) {
-    const entry = dayOf(cell.day);
-    const tokens = totalOf(cell);
-    entry.tokens += tokens;
-    entry.requests += cell.requests;
-    let split = mix.get(cell.day);
-    if (!split) {
-      split = { h: new Map(), m: new Map() };
-      mix.set(cell.day, split);
-    }
-    add(split.h, cell.harness, tokens);
-    add(split.m, modelKey(cell.model), tokens);
-  }
-  for (const cell of sessionCells) {
-    const entry = dayOf(cell.day);
-    if (cell.thread === "main") entry.sessions += cell.sessions;
-    else entry.subagentSessions += cell.sessions;
-  }
-  const perDay = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
+  const perDay = [...daysMap.values()].map((d) => d.row).sort((a, b) => compare(a.day, b.day));
   const most = (key: "tokens" | "sessions") =>
     perDay.reduce((best, day) => (day[key] > best[key] ? day : best));
-  const top2 = (map: Map<string, number>) => [...map].sort((a, b) => b[1] - a[1]).slice(0, 2);
   const dayMix: Record<Day, WrappedDayMix> = {};
   for (const day of perDay) {
-    const split = mix.get(day.day);
-    if (split) dayMix[day.day] = { h: top2(split.h), m: top2(split.m) };
+    const split = daysMap.get(day.day);
+    if (split?.h) dayMix[day.day] = { h: top2(split.h), m: top2(split.m!) };
   }
-  return { perDay, busiestDay: { byTokens: most("tokens"), bySessions: most("sessions") }, dayMix };
-};
 
-/** The projects with the most tokens, and how many projects have any. */
-const projectsOf = ({ options, tokenCells, sessionCells, sum }: WrappedState) => {
-  const projectTokens = new Map<string, number>();
-  const projectSessions = new Map<string, number>();
-  const projectCompactions = new Map<string, number>();
-  for (const cell of tokenCells) add(projectTokens, projectOf(cell.project), totalOf(cell));
-  for (const cell of sessionCells) {
-    const project = projectOf(cell.project);
-    if (cell.thread === "main") add(projectSessions, project, cell.sessions);
-    add(projectCompactions, project, cell.compactions);
-  }
-  const projects: WrappedProject[] = [...projectTokens]
-    .sort((a, b) => b[1] - a[1])
+  const tokenProjects: [string, ProjectAcc][] = [];
+  for (const entry of projectsMap) if (entry[1].hasTokens) tokenProjects.push(entry);
+  const projects: WrappedProject[] = tokenProjects
+    .sort((a, b) => b[1].tokens - a[1].tokens)
     .slice(0, PROJECTS)
-    .map(([project, tokens]) => {
+    .map(([project, acc]) => {
       const known =
         options.isPublic && (project === NO_REPOSITORY ? false : options.isPublic(project));
       return {
         project,
         ...(known === undefined ? {} : { public: known }),
-        tokens,
-        share: share(tokens, sum.tokens),
-        sessions: projectSessions.get(project) ?? 0,
-        compactions: projectCompactions.get(project) ?? 0,
+        tokens: acc.tokens,
+        share: share(acc.tokens, sum.tokens),
+        sessions: acc.sessions,
+        compactions: acc.compactions,
       };
     });
-  return { projects, projectCount: projectTokens.size };
+
+  return {
+    window,
+    totals,
+    models,
+    dollars,
+    harnesses,
+    harnessesMap,
+    perDay,
+    busiestDay: { byTokens: most("tokens"), bySessions: most("sessions") },
+    dayMix,
+    projects,
+    projectCount: tokenProjects.length,
+  };
 };
 
-const skillsOf = ({ live }: WrappedState): WrappedSkill[] =>
+const skillsOf = (live: Sheet[]): WrappedSkill[] =>
   live
     .flatMap((sheet) =>
       sheet.lines
@@ -318,20 +505,10 @@ const skillsOf = ({ live }: WrappedState): WrappedSkill[] =>
 
 /** The fixes summary.ts lists, each item counted once, priced at the cache-read rate. */
 const doctorOf = (
-  { report, tokenCells, prices, live }: WrappedState,
-  harnesses: WrappedHarness[],
+  report: Report,
+  live: Sheet[],
+  harnessesMap: Map<string, HarnessAcc>,
 ): WrappedDoctor => {
-  const mainRequests = new Map<string, number>();
-  const readUsd = new Map<string, number>();
-  const readTokens = new Map<string, number>();
-  for (const cell of tokenCells) {
-    if (cell.thread === "main") add(mainRequests, cell.harness, cell.requests);
-    const price = priceOf(cell.model, prices);
-    if (price) {
-      add(readUsd, cell.harness, cell.cacheRead * price.cacheRead);
-      add(readTokens, cell.harness, cell.cacheRead);
-    }
-  }
   const perHarnessDoctor: WrappedDoctorHarness[] = live.map((sheet) => {
     const harness = sheet.harness;
     const found = report.findings.filter((finding) => concerns(finding, sheet));
@@ -362,10 +539,11 @@ const doctorOf = (
     const applied = unionSavings(applicable, sheet);
     const all = unionSavings([...applicable, ...ask], sheet);
     const contextWindow = sheet.contextWindow ?? BASE;
-    const read = readTokens.get(harness) ?? 0;
-    const price = read ? (readUsd.get(harness) ?? 0) / read : 0;
-    const sessions = harnesses.find((h) => h.harness === harness)?.sessions ?? 0;
-    const requests = mainRequests.get(harness) ?? 0;
+    const h = harnessesMap.get(harness);
+    const read = h?.readTokens ?? 0;
+    const price = read ? (h?.readUsd ?? 0) / read : 0;
+    const sessions = h?.sessions ?? 0;
+    const requests = h?.mainRequests ?? 0;
     const startsWith = sheet.fixedTokens?.value;
     const dollars = (tokens: number, times: number) => round((tokens * times * price) / 1e6, 2);
     return {
@@ -427,7 +605,7 @@ const doctorOf = (
 
 /** Per harness, never summed across harnesses. */
 const derivedOf = (
-  { report }: WrappedState,
+  report: Report,
   doctor: WrappedDoctor,
   skills: WrappedSkill[],
   harnesses: WrappedHarness[],
@@ -503,51 +681,43 @@ export const wrappedData = (
   options: WrappedOptions = {},
 ): WrappedData | undefined => {
   const tokenCells = report.usage?.tokens ?? [];
-  const sum = sumTokens(tokenCells);
-  // rows that add up to no tokens have nothing to tell; the page shows its empty state
-  if (!sum.tokens) return undefined;
+  if (!tokenCells.length) return undefined;
   const sessionCells: UsageSessionCell[] = report.usage?.sessions ?? [];
-  const state: WrappedState = {
-    report,
-    options,
-    tokenCells,
-    sessionCells,
-    prices: options.prices ?? PRICES,
-    harnessIds: [...new Set([...tokenCells, ...sessionCells].map((c) => c.harness))].sort(),
-    live: report.sheet.filter((sheet) => sheet.sessions > 0),
-    sum,
-  };
-  const { models, dollars } = modelsOf(state);
-  const harnesses = harnessesOf(state);
-  const skills = skillsOf(state);
-  const doctor = doctorOf(state, harnesses);
-  const { projects, projectCount } = projectsOf(state);
+  const turns: UsageTurnCell[] = report.usage?.turns ?? [];
+  const prices = options.prices ?? PRICES;
+  const aggregated = aggregateUsage(report, options, tokenCells, sessionCells, turns, prices);
+  if (!aggregated) return undefined;
+  const live = report.sheet.filter((sheet) => sheet.sessions > 0);
+  const skills = skillsOf(live);
+  const doctor = doctorOf(report, live, aggregated.harnessesMap);
   const rhythm = rhythmOf(report, options.timeZone);
   const agentTime = agentTimeOf(tokenCells);
   const limits = limitsOf(
     report.usage?.limits ?? [],
     tokenCells,
     report.usage?.hours ?? [],
-    state.prices,
+    prices,
   );
   const together = togetherOf(report, options.timeZone);
-  const turnLengths = turnLengthsOf(report.usage?.turns ?? []);
-  const tone = toneOf(report.usage?.turns ?? [], sessionCells);
+  const turnLengths = turnLengthsOf(turns);
+  const tone = toneOf(turns, sessionCells);
   return {
     schema: "loadsheet-wrapped/1",
     generatedAt: report.generatedAt,
     tool: report.tool,
-    window: windowOf(state),
-    totals: totalsOf(state),
-    dollars,
-    ...daysOf(state),
-    projects,
-    projectCount,
-    models,
-    harnesses,
+    window: aggregated.window,
+    totals: aggregated.totals,
+    dollars: aggregated.dollars,
+    perDay: aggregated.perDay,
+    busiestDay: aggregated.busiestDay,
+    dayMix: aggregated.dayMix,
+    projects: aggregated.projects,
+    projectCount: aggregated.projectCount,
+    models: aggregated.models,
+    harnesses: aggregated.harnesses,
     skills,
     doctor,
-    derived: derivedOf(state, doctor, skills, harnesses),
+    derived: derivedOf(report, doctor, skills, aggregated.harnesses),
     ...(rhythm ? { rhythm } : {}),
     ...(agentTime ? { agentTime } : {}),
     ...(together ? { together } : {}),

@@ -45,8 +45,21 @@ it("agrees with Date.parse at leap days, offsets, midnight and malformed times",
     "2024-02-29T13:64:05.001Z",
     "2024-02-29T23:59:60.999Z",
     "2024-02-29T12:x0:00.020Z",
+    "2026-12-25T23:59:59Z",
+    "2026-12-25T23:59:59.Z",
+    "2026-12-25T23:59:59.5Z",
+    "2026-12-25T23:59:59.52Z",
+    "2026-12-25T23:59:59.5234Z",
+    "2026-12-25T23:59:59.523456Z",
+    "2026-12-25T23:59:59.523456789Z",
+    "2026-12-25T23:59:59.5234567891Z",
+    "2026-12-25T23:59:59.523x56Z",
+    "2024-02-29T/:00:00Z",
+    "2024-02-29T12:/:00Z",
+    "1969-12-31T23:59:59Z",
+    "1969-12-31T23:59:59.1Z",
   ]) {
-    const ms = Date.parse(value);
+    const ms = Date.parse(value.replace(/(\.\d{3})\d+/u, "$1"));
     const date = new Date(ms);
     expect(instantOf(value), value).toEqual(
       Number.isNaN(ms)

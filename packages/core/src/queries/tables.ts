@@ -3,7 +3,15 @@
 // the last days of activity only. A column holds a counter, a day or a name the cache or an Item
 // or a local session store already holds.
 import type { Cell, Day, Item, SessionCell, Usage } from "@loadsheet/schema";
-import { addRuns, addThreads, addUsage, indexAgents, type Keep } from "./table-rows.ts";
+import {
+  addRuns,
+  addThreads,
+  addUsage,
+  indexAgents,
+  utcMinuteOf,
+  type Keep,
+  type PriceCache,
+} from "./table-rows.ts";
 export { namedItems } from "./table-rows.ts";
 
 /** One harness's transcripts summed: the parts of kit's Tally a query reads. */
@@ -523,10 +531,9 @@ export const queryTables = (
     inRange: (day) => day >= range.since && day <= range.until,
   };
   const { wanted, inRange } = keep;
-  const titles = new Map<string, TitleRow>();
-  const addTitle = ({ harness, id, title }: TitleRow) => {
-    if (wanted(harness)) titles.set(JSON.stringify([harness, id]), { harness, id, title });
-  };
+  const dayCache = new Map<number, string>();
+  const priceCache: PriceCache = new Map();
+  const titleIndex = new Map<string, Map<string, number>>();
   const tables: QueryTables = {
     tokens: [],
     conversations: [],
@@ -542,6 +549,22 @@ export const queryTables = (
     threadCompactions: [],
     threadLinks: [],
     titles: [],
+  };
+  const addTitle = ({ harness, id, title }: TitleRow) => {
+    if (!wanted(harness)) return;
+    let byId = titleIndex.get(harness);
+    if (!byId) {
+      byId = new Map();
+      titleIndex.set(harness, byId);
+    }
+    const existing = byId.get(id);
+    const row = { harness, id, title };
+    if (existing !== undefined) {
+      tables.titles[existing] = row;
+    } else {
+      byId.set(id, tables.titles.length);
+      tables.titles.push(row);
+    }
   };
   for (const link of stores.threadLinks ?? []) {
     if (!range.includeAllThreadLinks && !wanted(link.harness)) continue;
@@ -598,7 +621,7 @@ export const queryTables = (
     for (const first of tally.firsts ?? []) {
       if (!inRange(first.day) || !wanted(first.harness)) continue;
       const { day, via, project, id, at, tokens } = first;
-      const time = `${new Date(at * 1000).toISOString().slice(0, 16)}Z`;
+      const time = utcMinuteOf(at, dayCache);
       tables.firstTurns.push({ day, harness: first.harness, via, project, id, at, time, tokens });
     }
     for (const cell of tally.wakes ?? []) {
@@ -607,12 +630,11 @@ export const queryTables = (
       tables.wakes.push({ day, harness: cell.harness, via, project, id, kind, wakes });
     }
     const agents = tally.spend?.length || tally.threadTokens?.length ? indexAgents(tally) : null;
-    addRuns(tables, tally, keep, agents);
-    addThreads(tables, tally, keep, agents);
+    addRuns(tables, tally, keep, agents, dayCache);
+    addThreads(tables, tally, keep, agents, priceCache);
     for (const title of tally.usage?.titles ?? []) addTitle(title);
-    if (tally.usage) addUsage(tables, part, tally.usage, keep);
+    if (tally.usage) addUsage(tables, part, tally.usage, keep, priceCache);
   }
   for (const title of stores.titles ?? []) addTitle(title);
-  tables.titles = [...titles.values()];
   return tables;
 };
