@@ -240,10 +240,10 @@ export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer
     pattern.test(line.toString("latin1"));
 }
 
-const gates = new WeakMap<LineFormat<unknown, unknown>, (line: Buffer) => boolean>();
+const gates = new WeakMap<readonly [string, ...string[]], (line: Buffer) => boolean>();
 const gateOf = (format: LineFormat<unknown, unknown>): ((line: Buffer) => boolean) => {
-  let gate = gates.get(format);
-  if (gate === undefined) gates.set(format, (gate = lineGate(format.markers)));
+  let gate = gates.get(format.markers);
+  if (gate === undefined) gates.set(format.markers, (gate = lineGate(format.markers)));
   return gate;
 };
 
