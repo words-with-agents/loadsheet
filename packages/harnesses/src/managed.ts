@@ -1,9 +1,8 @@
 // What installed a skill folder, from the records the installers leave behind. Reads files only;
 // it never runs fleetrc or the skills CLI.
-import type { Files } from "@loadsheet/kit";
+import { isRecord, once, type Files } from "@loadsheet/kit";
 import type { ManagedBy } from "@loadsheet/schema";
 import { parseJson } from "./json.ts";
-import { isRecord } from "@loadsheet/kit";
 
 /** What installed one entry and where it came from. */
 export interface Manager {
@@ -48,19 +47,13 @@ const fleetrcLinks = async (files: Files, dir: string) => {
   return links;
 };
 
-/** Name to source, for the skills the skills CLI's lock (version 3 or later) records; a source that is not an identifier is left out. */
-const lockedSkills = async (files: Files) => {
+const EMPTY_LOCKED: ReadonlyMap<string, string | undefined> = new Map();
+
+const parseLockedSkills = (text: string): ReadonlyMap<string, string | undefined> => {
+  const lock = parseJson(text);
+  if (!isRecord(lock) || typeof lock.version !== "number" || lock.version < 3) return EMPTY_LOCKED;
+  if (!isRecord(lock.skills)) return EMPTY_LOCKED;
   const skills = new Map<string, string | undefined>();
-  // The XDG lock wins, the way the CLI reads it when XDG_STATE_HOME is set.
-  const paths = files.paths
-    .filter((path) => path.endsWith(`/${SKILLS_LOCK}`))
-    .sort(
-      (a, b) =>
-        Number(b.endsWith(`/skills/${SKILLS_LOCK}`)) - Number(a.endsWith(`/skills/${SKILLS_LOCK}`)),
-    );
-  const lock = paths[0] === undefined ? undefined : await readJson(files, paths[0]);
-  if (!isRecord(lock) || typeof lock.version !== "number" || lock.version < 3) return skills;
-  if (!isRecord(lock.skills)) return skills;
   for (const [name, entry] of Object.entries(lock.skills)) {
     // A local source is a path on this machine, whatever it looks like; a URL may carry credentials.
     const fetched =
@@ -69,6 +62,32 @@ const lockedSkills = async (files: Files) => {
     skills.set(name, SKILLS_SOURCE.test(source) ? source : undefined);
   }
   return skills;
+};
+
+const lockedByFiles = new WeakMap<Files, Promise<ReadonlyMap<string, string | undefined>>>();
+
+/** Name to source, for the skills the skills CLI's lock (version 3 or later) records; a source that is not an identifier is left out. */
+const lockedSkills = (files: Files): Promise<ReadonlyMap<string, string | undefined>> => {
+  let pending = lockedByFiles.get(files);
+  if (!pending) {
+    pending = (async () => {
+      // The XDG lock wins, the way the CLI reads it when XDG_STATE_HOME is set.
+      let lockPath: string | undefined;
+      for (const path of files.paths) {
+        if (!path.endsWith(`/${SKILLS_LOCK}`)) continue;
+        if (path.endsWith(`/skills/${SKILLS_LOCK}`)) {
+          lockPath = path;
+          break;
+        }
+        lockPath ??= path;
+      }
+      if (lockPath === undefined) return EMPTY_LOCKED;
+      const text = await files.text(lockPath);
+      return text === undefined ? EMPTY_LOCKED : once(files, parseLockedSkills, text);
+    })();
+    lockedByFiles.set(files, pending);
+  }
+  return pending;
 };
 
 /**
@@ -83,7 +102,7 @@ export const readManagers = async (
   // The skills CLI installs skill folders only; its lock says nothing of commands or subagents.
   const [links, locked] = await Promise.all([
     fleetrcLinks(files, dir),
-    dir.endsWith("/skills") ? lockedSkills(files) : new Map<string, string | undefined>(),
+    dir.endsWith("/skills") ? lockedSkills(files) : Promise.resolve(EMPTY_LOCKED),
   ]);
   return (name) => {
     const fleetrc = links.get(name);

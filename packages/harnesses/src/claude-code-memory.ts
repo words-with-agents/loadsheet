@@ -29,17 +29,81 @@ const ARCHIVABLE_FRONTMATTER = new RegExp(MEMORY_ARCHIVABLE_FRONTMATTER, "iu");
 const LOADED_LINES = 200;
 const LOADED_BYTES = 25 * 1024;
 
-const bytesOf = (text: string) => new TextEncoder().encode(text).length;
+/**
+ * Walks UTF-16 code units in `text.slice(0, end)` up to `maxBytes` UTF-8 bytes (matching
+ * `TextEncoder`, including surrogate pairs and lone surrogates), never splitting a surrogate pair.
+ */
+const utf8Prefix = (text: string, end: number, maxBytes: number) => {
+  let bytes = 0;
+  let i = 0;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    let charBytes: number;
+    let step = 1;
+    if (code < 0x80) {
+      charBytes = 1;
+    } else if (code < 0x800) {
+      charBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        charBytes = 4;
+        step = 2;
+      } else {
+        charBytes = 3;
+      }
+    } else {
+      charBytes = 3;
+    }
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    i += step;
+  }
+  return { length: i, bytes };
+};
+
+const utf8ByteLength = (text: string) =>
+  utf8Prefix(text, text.length, Number.POSITIVE_INFINITY).bytes;
 
 /** Lines as `wc -l` counts them: newline characters. */
-const linesOf = (text: string) => text.split("\n").length - 1;
+const linesOf = (text: string) => {
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count += 1;
+  return count;
+};
 
-/** The characters of MEMORY.md a session loads. */
+/** The characters of MEMORY.md a session loads: up to 200 lines and 25KB UTF-8, without splitting a surrogate pair. */
 const loadedChars = (text: string) => {
-  let loaded = text.split("\n").slice(0, LOADED_LINES).join("\n");
-  if (linesOf(text) >= LOADED_LINES) loaded += "\n";
-  while (bytesOf(loaded) > LOADED_BYTES) loaded = loaded.slice(0, -256);
-  return loaded.length;
+  let end = text.length;
+  let lines = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+    lines += 1;
+    if (lines === LOADED_LINES) {
+      end = at + 1;
+      break;
+    }
+  }
+  return utf8Prefix(text, end, LOADED_BYTES).length;
+};
+
+const DIR_CONCURRENCY = 32;
+const FILE_CONCURRENCY = 8;
+
+const mapLimit = async <T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> => {
+  const results: R[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 };
 
 /**
@@ -103,57 +167,85 @@ export const claudeMemoryItems = async (
     entry.files.push(rest);
     folders.set(key, entry);
   }
-  const items: Item[] = [];
-  for (const [key, { root, files: names }] of folders) {
-    if (!names.includes("MEMORY.md")) continue;
-    const folder = key.slice(`${root}/projects/`.length);
-    const alias = homeAlias(folder, place);
-    const unknownHome = alias === undefined && SOME_HOME.test(folder);
-    const folderDigest = await sha256(folder);
-    const name = alias ?? (unknownHome ? `~unknown-${folderDigest}` : folder);
-    if (!MEMORY_NAME.test(name) || name === "") continue;
-    const indexPath = `${key}/memory/MEMORY.md`;
-    const index = await files.text(indexPath);
-    const size = index === undefined ? await files.size?.(indexPath) : bytesOf(index);
-    if (size === undefined || (index === undefined && size <= MAX_FILE_BYTES)) continue;
-    const directIndex = (await files.isDirect?.(indexPath)) !== false;
-    let latest: number | undefined;
-    let stale = 0;
-    for (const file of names) {
-      const path = `${key}/memory/${file}`;
-      const modified = await files.modified?.(path);
-      if (modified !== undefined) latest = Math.max(latest ?? 0, modified);
-      // A memory is a Markdown file beside the index, as the archive command finds them.
-      if (file === "MEMORY.md" || file.includes("/") || !file.endsWith(".md")) continue;
-      if (modified === undefined) continue;
-      if (now - modified <= STALE_MEMORY_DAYS * 86_400_000) continue;
-      if (directIndex && (await files.isDirect?.(path)) === false) continue;
-      const text = await files.text(path);
-      if (text !== undefined && looksDated(text)) stale += 1;
-    }
-    const memory: MemoryStats = {
-      lines: index === undefined ? null : linesOf(index),
-      bytes: size,
-      files: names.length,
-      stale,
-      ...(place && !unknownHome && directIndex ? { folderDigest } : {}),
-    };
-    if (latest !== undefined) memory.modified = new Date(latest).toISOString().slice(0, 10);
-    items.push({
-      id: `memory:${name}`,
-      ref: { kind: "memory", name },
-      harnesses: ["claude-code"],
-      scope: "project",
-      managedBy: "hand",
-      path: `${root}/projects/${name}/memory/MEMORY.md`,
-      digest: await sha256(index ?? `oversized-memory:${folderDigest}:${size}`),
-      chars:
-        index === undefined
-          ? { listed: 0, body: 0 }
-          : { listed: loadedChars(index), body: index.length },
-      modelInvocable: true,
-      memory,
-    });
-  }
-  return items;
+  const entries = [...folders.entries()].filter(([, { files: names }]) =>
+    names.includes("MEMORY.md"),
+  );
+  const hasModified = files.modified !== undefined;
+  const staleCutoff = STALE_MEMORY_DAYS * 86_400_000;
+  const resolved = await mapLimit(
+    entries,
+    DIR_CONCURRENCY,
+    async ([key, { root, files: names }]): Promise<Item | undefined> => {
+      const folder = key.slice(`${root}/projects/`.length);
+      const alias = homeAlias(folder, place);
+      const unknownHome = alias === undefined && SOME_HOME.test(folder);
+      const candidate = unknownHome ? undefined : (alias ?? folder);
+      if (candidate !== undefined && (!MEMORY_NAME.test(candidate) || candidate === "")) {
+        return undefined;
+      }
+      const indexPath = `${key}/memory/MEMORY.md`;
+      const [folderDigest, index, directIndexRaw] = await Promise.all([
+        sha256(folder),
+        files.text(indexPath),
+        files.isDirect?.(indexPath),
+      ]);
+      const name = candidate ?? `~unknown-${folderDigest}`;
+      const size = index === undefined ? await files.size?.(indexPath) : utf8ByteLength(index);
+      if (size === undefined || (index === undefined && size <= MAX_FILE_BYTES)) return undefined;
+      const directIndex = directIndexRaw !== false;
+      const [fileStats, digest] = await Promise.all([
+        hasModified
+          ? mapLimit(names, FILE_CONCURRENCY, async (file) => {
+              const path = `${key}/memory/${file}`;
+              const modified = await files.modified?.(path);
+              if (
+                modified === undefined ||
+                file === "MEMORY.md" ||
+                file.includes("/") ||
+                !file.endsWith(".md") ||
+                now - modified <= staleCutoff
+              ) {
+                return { modified, stale: false };
+              }
+              if (directIndex && (await files.isDirect?.(path)) === false) {
+                return { modified, stale: false };
+              }
+              const text = await files.text(path);
+              return { modified, stale: text !== undefined && looksDated(text) };
+            })
+          : Promise.resolve([]),
+        sha256(index ?? `oversized-memory:${folderDigest}:${size}`),
+      ]);
+      let latest: number | undefined;
+      let stale = 0;
+      for (const stat of fileStats) {
+        if (stat.modified !== undefined) latest = Math.max(latest ?? 0, stat.modified);
+        if (stat.stale) stale += 1;
+      }
+      const memory: MemoryStats = {
+        lines: index === undefined ? null : linesOf(index),
+        bytes: size,
+        files: names.length,
+        stale,
+        ...(place && !unknownHome && directIndex ? { folderDigest } : {}),
+      };
+      if (latest !== undefined) memory.modified = new Date(latest).toISOString().slice(0, 10);
+      return {
+        id: `memory:${name}`,
+        ref: { kind: "memory", name },
+        harnesses: ["claude-code"],
+        scope: "project",
+        managedBy: "hand",
+        path: `${root}/projects/${name}/memory/MEMORY.md`,
+        digest,
+        chars:
+          index === undefined
+            ? { listed: 0, body: 0 }
+            : { listed: loadedChars(index), body: index.length },
+        modelInvocable: true,
+        memory,
+      };
+    },
+  );
+  return resolved.filter((item): item is Item => item !== undefined);
 };

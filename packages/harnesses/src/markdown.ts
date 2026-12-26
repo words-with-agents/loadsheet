@@ -379,6 +379,9 @@ interface BracketOpener {
   active: boolean;
 }
 
+const INLINE_WITH_LINKS = /[\\`<![\]]/g;
+const INLINE_CODE_ONLY = /[\\`<]/g;
+
 const scanInlineBlock = (
   segments: readonly Segment[],
   source: string,
@@ -391,6 +394,10 @@ const scanInlineBlock = (
       ? source.slice(segments[0]!.start, segments[0]!.end)
       : segments.map((s) => source.slice(s.start, s.end)).join("\n");
   if (!text) return;
+
+  const hasTick = text.includes("`");
+  const activeDestinations = destinations !== null && text.includes("[") ? destinations : null;
+  if (!hasTick && activeDestinations === null) return;
 
   const addCodeRange = (a: number, b: number) => {
     if (segments.length === 1) {
@@ -416,9 +423,33 @@ const scanInlineBlock = (
     }
   };
 
+  // Fast path: plain prose with inline code spans only (no links, HTML or backslash escapes).
+  if (activeDestinations === null && !text.includes("<") && !text.includes("\\")) {
+    let i = 0;
+    while (i < text.length) {
+      const tick = text.indexOf("`", i);
+      if (tick === -1) break;
+      const end = matchCodeSpan(text, tick);
+      if (end !== -1) {
+        addCodeRange(tick, end);
+        i = end;
+      } else {
+        i = tick + 1;
+        while (i < text.length && text.charCodeAt(i) === 96) i += 1;
+      }
+    }
+    return;
+  }
+
   const stack: BracketOpener[] = [];
+  let activeLinks = 0;
+  const special = activeDestinations !== null ? INLINE_WITH_LINKS : INLINE_CODE_ONLY;
   let i = 0;
   while (i < text.length) {
+    special.lastIndex = i;
+    const next = special.exec(text);
+    if (!next) break;
+    i = next.index;
     const ch = text.charCodeAt(i);
     if (ch === 92 && i + 1 < text.length && isAsciiPunct(text.charCodeAt(i + 1))) {
       i += 2;
@@ -456,7 +487,7 @@ const scanInlineBlock = (
         continue;
       }
     }
-    if (!destinations) {
+    if (!activeDestinations) {
       i += 1;
       continue;
     }
@@ -467,12 +498,18 @@ const scanInlineBlock = (
     }
     if (ch === 91) {
       stack.push({ textStart: i + 1, image: false, active: true });
+      activeLinks += 1;
       i += 1;
       continue;
     }
     if (ch === 93) {
       const opener = stack.pop();
-      if (!opener || !opener.active) {
+      if (!opener) {
+        i += 1;
+        continue;
+      }
+      if (!opener.image && opener.active) activeLinks -= 1;
+      if (!opener.active) {
         i += 1;
         continue;
       }
@@ -496,7 +533,7 @@ const scanInlineBlock = (
               q += 1;
             }
             if (q < text.length && text.charCodeAt(q) === 41) {
-              destinations.add(dest.url);
+              activeDestinations.add(dest.url);
               matched = true;
               nextI = q + 1;
             } else if (hadWs) {
@@ -505,7 +542,7 @@ const scanInlineBlock = (
                 let r = title.end;
                 while (r < text.length && isWhitespace(text.charCodeAt(r))) r += 1;
                 if (r < text.length && text.charCodeAt(r) === 41) {
-                  destinations.add(dest.url);
+                  activeDestinations.add(dest.url);
                   matched = true;
                   nextI = r + 1;
                 }
@@ -515,63 +552,71 @@ const scanInlineBlock = (
         }
       }
 
-      if (!matched && after < text.length && text.charCodeAt(after) === 91) {
-        let p = after + 1;
-        let validRef = true;
-        while (p < text.length && p - after <= 1000) {
-          const c = text.charCodeAt(p);
-          if (c === 92 && p + 1 < text.length && isAsciiPunct(text.charCodeAt(p + 1))) {
-            p += 2;
-            continue;
+      if (!matched && definitions.size > 0) {
+        let suppressedShortcut = false;
+        if (after < text.length && text.charCodeAt(after) === 91) {
+          let p = after + 1;
+          let validRef = true;
+          while (p < text.length && p - after <= 1000) {
+            const c = text.charCodeAt(p);
+            if (c === 92 && p + 1 < text.length && isAsciiPunct(text.charCodeAt(p + 1))) {
+              p += 2;
+              continue;
+            }
+            if (c === 91) {
+              validRef = false;
+              break;
+            }
+            if (c === 93) break;
+            p += 1;
           }
-          if (c === 91) {
-            validRef = false;
-            break;
+          if (validRef && p < text.length && text.charCodeAt(p) === 93) {
+            const refRaw =
+              p === after + 1 ? text.slice(opener.textStart, i) : text.slice(after + 1, p);
+            const id = normalizeLabel(refRaw);
+            const url = id ? definitions.get(id) : undefined;
+            if (url !== undefined) {
+              activeDestinations.add(url);
+              matched = true;
+              nextI = p + 1;
+            } else {
+              suppressedShortcut = true;
+            }
           }
-          if (c === 93) break;
-          p += 1;
         }
-        if (validRef && p < text.length && text.charCodeAt(p) === 93) {
-          const refRaw =
-            p === after + 1 ? text.slice(opener.textStart, i) : text.slice(after + 1, p);
-          const id = normalizeLabel(refRaw);
-          const url = id ? definitions.get(id) : undefined;
-          if (url !== undefined) {
-            destinations.add(url);
-            matched = true;
-            nextI = p + 1;
-          } else {
-            i += 1;
-            continue;
+
+        if (!matched && !suppressedShortcut) {
+          const raw = text.slice(opener.textStart, i);
+          let validShortcut = raw.length <= 999;
+          for (let k = 0; validShortcut && k < raw.length; k++) {
+            const c = raw.charCodeAt(k);
+            if (c === 92 && k + 1 < raw.length && isAsciiPunct(raw.charCodeAt(k + 1))) {
+              k += 1;
+              continue;
+            }
+            if (c === 91 || c === 93) validShortcut = false;
+          }
+          if (validShortcut) {
+            const id = normalizeLabel(raw);
+            const url = id ? definitions.get(id) : undefined;
+            if (url !== undefined) {
+              activeDestinations.add(url);
+              matched = true;
+              nextI = after;
+            }
           }
         }
       }
 
-      if (!matched) {
-        const raw = text.slice(opener.textStart, i);
-        let validShortcut = raw.length <= 999;
-        for (let k = 0; validShortcut && k < raw.length; k++) {
-          const c = raw.charCodeAt(k);
-          if (c === 92 && k + 1 < raw.length && isAsciiPunct(raw.charCodeAt(k + 1))) {
-            k += 1;
-            continue;
+      if (matched && !opener.image && activeLinks > 0) {
+        for (let s = stack.length - 1; s >= 0; s--) {
+          const item = stack[s]!;
+          if (!item.image) {
+            if (!item.active) break;
+            item.active = false;
+            activeLinks -= 1;
+            if (activeLinks === 0) break;
           }
-          if (c === 91 || c === 93) validShortcut = false;
-        }
-        if (validShortcut) {
-          const id = normalizeLabel(raw);
-          const url = id ? definitions.get(id) : undefined;
-          if (url !== undefined) {
-            destinations.add(url);
-            matched = true;
-            nextI = after;
-          }
-        }
-      }
-
-      if (matched && !opener.image) {
-        for (const item of stack) {
-          if (!item.image) item.active = false;
         }
       }
       i = nextI;
@@ -619,22 +664,35 @@ export const scanMarkdown = (
   extractLinks = true,
 ): { prose: string; destinations: Set<string> } => {
   const lines: { start: number; contentEnd: number }[] = [];
-  let offset = 0;
-  while (offset <= source.length) {
-    let end = offset;
-    while (end < source.length) {
-      const ch = source.charCodeAt(end);
-      if (ch === 10 || ch === 13) break;
-      end += 1;
+  if (!source.includes("\r")) {
+    let offset = 0;
+    for (;;) {
+      const end = source.indexOf("\n", offset);
+      if (end === -1) {
+        lines.push({ start: offset, contentEnd: source.length });
+        break;
+      }
+      lines.push({ start: offset, contentEnd: end });
+      offset = end + 1;
     }
-    let next = end;
-    if (next < source.length) {
-      if (source.charCodeAt(next) === 13 && source.charCodeAt(next + 1) === 10) next += 2;
-      else next += 1;
+  } else {
+    let offset = 0;
+    while (offset <= source.length) {
+      let end = offset;
+      while (end < source.length) {
+        const ch = source.charCodeAt(end);
+        if (ch === 10 || ch === 13) break;
+        end += 1;
+      }
+      let next = end;
+      if (next < source.length) {
+        if (source.charCodeAt(next) === 13 && source.charCodeAt(next + 1) === 10) next += 2;
+        else next += 1;
+      }
+      lines.push({ start: offset, contentEnd: end });
+      if (end === source.length) break;
+      offset = next;
     }
-    lines.push({ start: offset, contentEnd: end });
-    if (end === source.length) break;
-    offset = next;
   }
 
   const containers: Container[] = [];
@@ -815,7 +873,8 @@ export const scanMarkdown = (
         continue;
       }
 
-      const end = line[ws.pos] === "<" ? htmlBlockEnd(line.slice(ws.pos), inParagraph) : null;
+      const firstChar = line.charCodeAt(ws.pos);
+      const end = firstChar === 60 ? htmlBlockEnd(line.slice(ws.pos), inParagraph) : null;
       if (end) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
@@ -824,7 +883,7 @@ export const scanMarkdown = (
         continue;
       }
 
-      if (/^#{1,6}(?:[ \t]|$)/u.test(line.slice(ws.pos))) {
+      if (firstChar === 35 && /^#{1,6}(?:[ \t]|$)/u.test(line.slice(ws.pos))) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
@@ -835,6 +894,7 @@ export const scanMarkdown = (
       if (
         inParagraph &&
         matched === containers.length &&
+        (firstChar === 61 || firstChar === 45) &&
         /^(?:=+|-+)[ \t]*$/u.test(line.slice(ws.pos))
       ) {
         flushBlock();
