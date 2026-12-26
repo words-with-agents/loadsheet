@@ -175,7 +175,9 @@ export interface MessageContext {
    * give two such lines the same `id`.
    */
   readonly file?: string;
-  /** The zero-based physical line index in the file, including skipped lines. */
+  /** Present only after a seek. Set retry if a record needs state from the omitted lines. */
+  readonly tail?: { inWindow(at: number): boolean; retry: boolean };
+  /** Zero-based physical line index, including skipped lines, relative to the seek when tail is set. */
   readonly lineIndex: number;
 }
 
@@ -198,7 +200,7 @@ export interface MessageWindow {
 /**
  * How a harness's transcript lines become messages. It has the shape of the `LineFormat` that
  * `readTranscript` in `@loadsheet/kit/node` reads, with a state of its own that holds no text, and
- * no cache ever stores that state: each file is read from its start.
+ * no cache ever stores that state: each walk reads the header afresh.
  *
  * The format alone says whose a line is. The walk rewrites nothing: a harness whose subagent files
  * hold no prompt of the user's says so in `parse`, with `context.source` in hand.
@@ -214,6 +216,13 @@ export interface MessageFormat<State = unknown> {
   fromPath?(path: string): MessageSource;
   /** A line that contains none of these byte strings is skipped before it is decoded. */
   readonly markers: readonly [string, ...string[]];
+  /** A format may resume after its header when it can detect missing state in parse. */
+  readonly seek?: {
+    /** Epoch milliseconds. Delayed deliveries and fork headers do not establish write order. */
+    timestamp(bytes: Uint8Array): { at: number; unordered?: boolean } | undefined;
+    /** After each header line, drop transient state when ready, or require a full scan. */
+    prepare(state: State): "more" | "ready" | "scan";
+  };
   /** Plain JSON data, with no text of a message in it. */
   initial(): State;
   /**

@@ -69,6 +69,9 @@ export interface CodexMessagesState {
   /** A task of the session's own started and has not ended: the usage reader's turn in progress. */
   task?: true;
   recordsTurnErrors?: boolean;
+  /** After a seek, which task and agent states have been established by the tail. */
+  taskKnown?: boolean;
+  doneKnown?: Record<string, true>;
 }
 
 /** How a `compacted` line starts. It holds the history it replaced, megabytes of it, and is not decoded. */
@@ -140,7 +143,12 @@ const userMessage = (
  * started it through the `started` event; the first after each completion, since a finished
  * subagent returns one answer. Any other in plain text is an agent's.
  */
-const agentMessage = (payload: Record<string, unknown>, state: CodexMessagesState): Written => {
+const agentMessage = (
+  payload: Record<string, unknown>,
+  state: CodexMessagesState,
+  tail: MessageContext["tail"],
+  timestamp: number,
+): Written => {
   if (hasPart(payload, (type) => type !== "input_text")) return { by: "harness", reason: "peer" };
   const text = texts(payload).join("\n");
   if (!text.trim()) return { by: "harness", reason: "empty" };
@@ -148,6 +156,11 @@ const agentMessage = (payload: Record<string, unknown>, state: CodexMessagesStat
   const { done } = state;
   const at = author === undefined ? -1 : (done?.indexOf(author) ?? -1);
   const started = author === undefined ? undefined : state.agents?.[author];
+  if (tail && author !== undefined) {
+    if (tail.inWindow(timestamp) && (!started || !state.doneKnown?.[author])) tail.retry = true;
+    // A start in the prefix could also have consumed this completion before the window.
+    if (!started && at !== -1) tail.retry = true;
+  }
   if (!done || at === -1 || started === undefined) return [{ by: "agent", kind: "prompt" }, text];
   done.splice(at, 1);
   if (!done.length) delete state.done;
@@ -158,6 +171,8 @@ const agentMessage = (payload: Record<string, unknown>, state: CodexMessagesStat
 const activity = (item: Record<string, unknown>, state: CodexMessagesState): void => {
   if (typeof item.agent_path !== "string" || !item.agent_path) return;
   const path = threadHash(item.agent_path);
+  if (state.doneKnown && (item.kind === "completed" || item.kind === "interacted"))
+    state.doneKnown[path] = true;
   if (item.kind === "started") {
     // The event's id is the `spawn_agent` call's.
     if (typeof item.id !== "string" || typeof item.agent_thread_id !== "string") return;
@@ -178,7 +193,7 @@ const activity = (item: Record<string, unknown>, state: CodexMessagesState): voi
 const parseCodexRecord = (
   raw: unknown,
   state: CodexMessagesState,
-  { place, source }: MessageContext,
+  { place, source, tail }: MessageContext,
 ): readonly MessageLine[] => {
   const value = recordOf(raw);
   const payload = recordOf(value?.payload);
@@ -223,11 +238,16 @@ const parseCodexRecord = (
         state.copying = false;
       }
       if (state.copying) return [];
+      if (tail) state.taskKnown = true;
       state.task = true;
       return mark("open");
     }
     const ended = taskEnded(payload, state.recordsTurnErrors);
     if (ended !== undefined) {
+      if (tail && !state.taskKnown) {
+        if (tail.inWindow(at)) tail.retry = true;
+        state.taskKnown = true;
+      }
       // A copied end is the parent's, and an end with no task of its own ends no turn.
       if (state.copying || !state.task) return [];
       delete state.task;
@@ -255,6 +275,7 @@ const parseCodexRecord = (
     key = `${own}|call|${payload.call_id}`;
   } else if (typeof value.ordinal === "number") key = `${own}|#${value.ordinal}`;
   else {
+    if (tail?.inWindow(at)) tail.retry = true;
     state.bare = (state.bare ?? 0) + 1;
     key = `${own}|${stamp}|${kind}|${state.bare}`;
   }
@@ -267,7 +288,8 @@ const parseCodexRecord = (
     const text = texts(payload).join("\n");
     return text ? [{ ...where, reply: { id, at, text } }] : [];
   }
-  if (kind === "agent_message") return [messageLine(where, id, at, agentMessage(payload, state))];
+  if (kind === "agent_message")
+    return [messageLine(where, id, at, agentMessage(payload, state, tail, at))];
   // Arguments that are not JSON hold no brief.
   const text = briefText(
     jsonRecord(typeof payload.arguments === "string" ? payload.arguments : ""),
@@ -453,7 +475,8 @@ const skipCodexLine = (
   if (type === "event_msg") {
     if (kind === undefined) return false;
     if (kind === "task_started") return false;
-    if (kind === "task_complete" || kind === "turn_aborted") return state.copying || !state.task;
+    if (kind === "task_complete" || kind === "turn_aborted")
+      return state.taskKnown !== false && (state.copying || !state.task);
     if (kind === "item_completed") return state.copying || !line.includes(`"${ACTIVITY}"`);
     return true;
   }
@@ -546,6 +569,26 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
     `"${ACTIVITY}"`,
   ],
   initial: () => ({ started: false, copying: false }),
+  seek: {
+    prepare(state) {
+      if (!state.started) return "more";
+      if (state.copying) return "scan";
+      delete state.bare;
+      delete state.agents;
+      delete state.done;
+      delete state.task;
+      state.taskKnown = false;
+      state.doneKnown = {};
+      return "ready";
+    },
+    timestamp(bytes) {
+      const { at } = readCodexHead(bytes.subarray(0, CODEX_HEAD_BYTES));
+      if (at !== undefined) return { at };
+      const stamp = jsonRecord(new TextDecoder().decode(bytes))?.timestamp;
+      const parsed = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+      return Number.isNaN(parsed) ? undefined : { at: parsed };
+    },
+  },
   skip: skipCodexLine,
   parseRecord: parseCodexRecord,
   parse(line, state, context) {

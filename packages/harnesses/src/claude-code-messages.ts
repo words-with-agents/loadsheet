@@ -145,7 +145,11 @@ const typed = (text: string, slashOnly = false): string | undefined => {
  * and neither is one with any other status or none: a launch's block holds an internal id and
  * instructions for the agent.
  */
-const agentResult = (record: Json, state: ClaudeMessagesState): Authored | undefined => {
+const agentResult = (
+  record: Json,
+  state: ClaudeMessagesState,
+  tail: MessageContext["tail"],
+): Authored | undefined => {
   const result = isRecord(record.toolUseResult) ? record.toolUseResult : undefined;
   if (typeof result?.agentId !== "string" || !result.agentId) return undefined;
   const content = isRecord(record.message) ? record.message.content : undefined;
@@ -155,7 +159,10 @@ const agentResult = (record: Json, state: ClaudeMessagesState): Authored | undef
     const call = threadHash(block.tool_use_id);
     const { calls } = state;
     const at = calls?.indexOf(call) ?? -1;
-    if (!calls || at === -1) continue;
+    if (!calls || at === -1) {
+      if (tail && result.status === FINISHED) tail.retry = true;
+      continue;
+    }
     calls.splice(at, 1);
     if (!calls.length) delete state.calls;
     if (result.status !== FINISHED) return undefined;
@@ -188,8 +195,9 @@ const author = (
   child: boolean,
   driven: boolean,
   lineIndex: number,
+  tail: MessageContext["tail"],
 ): Written => {
-  const result = agentResult(record, state);
+  const result = agentResult(record, state, tail);
   if (result !== undefined) return result;
   const message = isRecord(record.message) ? record.message : undefined;
   const text = textOf(message?.content);
@@ -265,7 +273,7 @@ const dropped = (record: Json, driven: boolean): Authored | undefined => {
 const parseClaudeRecord = (
   raw: unknown,
   state: ClaudeMessagesState,
-  { place, source, file, lineIndex }: MessageContext,
+  { place, source, file, lineIndex, tail }: MessageContext,
 ): readonly MessageLine[] => {
   // Whatever this line is, it is the line after the last one.
   const last = state.command?.lineIndex === lineIndex - 1 ? state.command.hash : undefined;
@@ -321,6 +329,7 @@ const parseClaudeRecord = (
   const name = queue ? record.commandUuid : attachment?.source_uuid;
   let key = typeof record.uuid === "string" ? record.uuid : "";
   if (!key && (typeof name !== "string" || !name)) {
+    if (tail?.inWindow(at)) tail.retry = true;
     // The file, and the resolved thread and agent, so two files of one thread differ.
     key = `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|${record.type}|${lineIndex}`;
   }
@@ -336,7 +345,9 @@ const parseClaudeRecord = (
   }
   const message = isRecord(record.message) ? record.message : undefined;
   if (record.type === "user") {
-    const authored = author(record, state, last, child, driven, lineIndex);
+    const check = tail?.inWindow(at) ? tail : undefined;
+    if (check && lineIndex === 0 && record.isMeta === true) check.retry = true;
+    const authored = author(record, state, last, child, driven, lineIndex, check);
     return marked(
       said(authored, Array.isArray(authored) ? id : threadHash(`user-metadata|${key}`)),
       stopsTurn(record) ? "interrupted" : starts(authored),
@@ -493,6 +504,13 @@ const readClaudeHead = (bytes: Uint8Array): ClaudeHead => {
   }
 };
 
+const claudeTimestamp = (bytes: Uint8Array, head: ClaudeHead) => {
+  const tail = bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES));
+  const found = tailMember(tail, TIMESTAMP_KEY);
+  if (found) return parseUtcIsoBytes(tail, found[0], found[1]);
+  if (head.resumeAt !== undefined) return scanTopLevelTimestamp(bytes, head.resumeAt);
+};
+
 /**
  * True only when `parse` would return no records inside `[window.since, window.until)` and leave
  * all state needed by later in-window lines unchanged. Assumes, as Claude Code's writer
@@ -535,12 +553,7 @@ const skipClaudeLine = (
     if (head.attachment === OTHER) return true;
     if (head.attachment === undefined && !line.includes('"queued_command"')) return true;
   }
-  if (at === undefined) {
-    const tail = bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES));
-    const found = tailMember(tail, TIMESTAMP_KEY);
-    if (found !== undefined) at = parseUtcIsoBytes(tail, found[0], found[1]);
-    else if (head.resumeAt !== undefined) at = scanTopLevelTimestamp(bytes, head.resumeAt);
-  }
+  at ??= claudeTimestamp(bytes, head);
   if (at === undefined || (at >= window.since && at < window.until)) return false;
   if (type === "attachment") return true;
   if (type === "assistant") {
@@ -626,6 +639,27 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   // The usage reader's own gate, so both read the same lines, and the queue's records beside.
   markers: ['"entrypoint"', `"${QUEUE}"`],
   initial: () => ({}),
+  seek: {
+    prepare(state) {
+      if (state.via === undefined) return "more";
+      delete state.calls;
+      delete state.command;
+      return "ready";
+    },
+    timestamp(bytes) {
+      const head = readClaudeHead(bytes.subarray(0, HEAD_BYTES));
+      let at = head.at ?? claudeTimestamp(bytes, head);
+      let queued = head.attachment === "queued_command";
+      if (at === undefined || (head.type === "attachment" && head.attachment === undefined)) {
+        const record = jsonRecord(new TextDecoder().decode(bytes));
+        if (typeof record?.timestamp !== "string") return;
+        at = Date.parse(record.timestamp);
+        if (Number.isNaN(at)) return;
+        queued = recordOf(record.attachment)?.type === "queued_command";
+      }
+      return { at, unordered: queued };
+    },
+  },
   skip: skipClaudeLine,
   parseRecord: parseClaudeRecord,
   parse(line, state, context) {

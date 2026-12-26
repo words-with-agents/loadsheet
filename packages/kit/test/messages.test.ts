@@ -592,3 +592,37 @@ describe("@loadsheet/kit/messages", () => {
     expect(node).not.toContain("readDatabase");
   });
 });
+
+it.each(["success", "shrink", "error"])("wipes the seek buffer after %s", async (mode) => {
+  const lines = Array.from({ length: 300 }, (_, i) => row({ n: (i - 299) * 60_000, pad: 4000 }));
+  NodeFS.writeFileSync(file(), lines.join("\n"));
+  const reader = format();
+  let buffer: Uint8Array | undefined;
+  let enteredTail = false;
+  const result = await drain({
+    since: t0 - 10 * 60_000,
+    until: t0 + 1,
+    format: {
+      ...reader,
+      seek: {
+        prepare: () => "ready",
+        timestamp(bytes) {
+          buffer ??= new Uint8Array(bytes.buffer);
+          if (mode === "error") throw new Error("failed probe");
+          const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
+          return { at: line.at };
+        },
+      },
+      parse(line, state, context) {
+        if (context.tail && !enteredTail) {
+          enteredTail = true;
+          if (mode === "shrink") NodeFS.truncateSync(file(), 0);
+        }
+        return reader.parse(line, state, context);
+      },
+    },
+  });
+  expect(enteredTail).toBe(mode !== "error");
+  expect(buffer?.every((byte) => byte === 0)).toBe(true);
+  expect(texts(result.found)).toHaveLength(mode === "shrink" ? 0 : 11);
+});

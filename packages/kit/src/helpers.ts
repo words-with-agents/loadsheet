@@ -36,6 +36,7 @@ export const threadTitle = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
   const title = value.replace(/\s+/gu, " ").trim();
   if (!title) return undefined;
+  if (title.length <= TITLE_CHARS) return title;
   const chars = Array.from(title);
   return chars.length > TITLE_CHARS
     ? `${chars
