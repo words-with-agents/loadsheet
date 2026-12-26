@@ -194,6 +194,7 @@ export const createProjectResolver = ({
   const hostRoots = new Map(HOST_ROOTS.map((key) => [toPath(key), key]));
   const hosts = new Map<string, { names: Set<string>; matches: Map<string, string[]> }>();
   const byName = new Map<string, string | undefined>();
+  const votesByPrefix = new Map<string, string | undefined>();
   const hostIndex = (key: string) => {
     let index = hosts.get(key);
     if (index) return index;
@@ -282,10 +283,21 @@ export const createProjectResolver = ({
     const key = `${root}/${name}`;
     if (byName.has(key)) return byName.get(key);
     const index = hostIndex(root);
+    const live = index.names.has(name);
+    let winner: string | undefined;
     for (const prefix of prefixes(name)) {
+      const matches = index.matches.get(prefix);
+      if (!matches) continue;
+      // Only a live worktree skips its own vote. Deleted worktrees share even a tied result.
+      const group = `${root}/${prefix}`;
+      if (!live && votesByPrefix.has(group)) {
+        winner = votesByPrefix.get(group);
+        if (winner) break;
+        continue;
+      }
       const votes = new Map<string, number>();
       let tried = 0;
-      for (const each of index.matches.get(prefix) ?? []) {
+      for (const each of matches) {
         if (each === name) continue;
         if (++tried > MAX_SIBLINGS) break;
         const repo = remoteOf(join(toPath(root), each));
@@ -293,13 +305,12 @@ export const createProjectResolver = ({
           votes.set(repo, (votes.get(repo) ?? 0) + 1);
       }
       const [first, second] = [...votes].toSorted((a, b) => b[1] - a[1]);
-      if (first && first[1] !== second?.[1]) {
-        byName.set(key, first[0]);
-        return first[0];
-      }
+      winner = first && first[1] !== second?.[1] ? first[0] : undefined;
+      if (!live) votesByPrefix.set(group, winner);
+      if (winner) break;
     }
-    byName.set(key, undefined);
-    return undefined;
+    byName.set(key, winner);
+    return winner;
   };
 
   /** A host worktree's repository when a live worktree names it, else what the key folds to. */

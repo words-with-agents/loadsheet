@@ -3,6 +3,7 @@
 // `@loadsheet/kit/node` export none of it, so the scan, its worker and the CLI cannot reach it, and
 // `vp lint` refuses the import there. It reads on this thread, through no cache, and writes no file.
 import * as NodeFS from "node:fs";
+import { readdir } from "node:fs/promises";
 import * as NodePath from "node:path";
 import { threadHash, type Place, type StoreRow } from "../index.ts";
 import type {
@@ -16,6 +17,7 @@ import type {
   SessionMessages,
   SkippedLines,
 } from "../messages.ts";
+import { limiter } from "./limit.ts";
 import { lineGate, readTranscript, type LineFormat } from "./reader.ts";
 import { querySqlite } from "./stores.ts";
 
@@ -50,47 +52,79 @@ const UNKNOWN = "unknown";
 /** How long before `since` a file may have last been written and still be read. */
 const MTIME_MARGIN_MS = 60 * 60_000;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
+const FS_CONCURRENCY = 64;
 
 const isGone = (error: unknown): boolean =>
   error instanceof Error && "code" in error && error.code === "ENOENT";
 
 /**
- * The `.jsonl` and `.jsonl.zst` files under `dir` last written at or after `since`, less the
+ * The `.jsonl` and `.jsonl.zst` files under `root` last written at or after `since`, less the
  * margin. A folder or a file that is gone holds nothing; one that
  * cannot be listed or stat'd throws, naming its path.
  */
-const listFiles = (
-  dir: string,
+const listFiles = async (
+  root: string,
   since: number,
   found: Map<string, { source: MessageSource | undefined; size: number }>,
   format: MessageFormat,
   filter: ReadMessagesOptions["filter"],
-): void => {
-  let entries;
-  try {
-    entries = NodeFS.readdirSync(dir, { withFileTypes: true });
-  } catch (cause) {
-    if (isGone(cause)) return;
-    throw new Error(`readMessages: cannot list ${dir}`, { cause });
-  }
-  for (const entry of entries) {
-    const path = NodePath.join(dir, entry.name);
-    if (entry.isDirectory()) listFiles(path, since, found, format, filter);
-    else if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
-      if (found.has(path)) continue;
-      const source = format.fromPath?.(path);
-      if (filter && !filter(source, path)) continue;
-      let stats;
-      try {
-        stats = NodeFS.statSync(path);
-      } catch (cause) {
-        if (isGone(cause)) continue;
-        throw new Error(`readMessages: cannot read ${path}`, { cause });
-      }
-      // A harness stamps a line as it writes it, so a file's mtime can sit just before its last
-      // line's time; a file last written a whole margin before the window holds nothing in it.
-      if (stats.mtimeMs >= since - MTIME_MARGIN_MS) found.set(path, { source, size: stats.size });
+): Promise<void> => {
+  const limited = limiter(FS_CONCURRENCY);
+  const list = (dir: string) =>
+    limited(() => readdir(dir, { withFileTypes: true })).catch((cause) =>
+      isGone(cause) ? [] : new Error(`readMessages: cannot list ${dir}`, { cause }),
+    );
+  // Use one promise per batch. A slower stat must not change which error gets reported.
+  const pending: { path: string; source: MessageSource | undefined }[] = [];
+  const flush = () =>
+    new Promise<void>((resolve, reject) => {
+      let left = pending.length;
+      let failed = left;
+      let error: Error | undefined;
+      pending.forEach(({ path, source }, index) => {
+        NodeFS.stat(path, (cause, stats) => {
+          if (cause) {
+            if (cause.code !== "ENOENT" && index < failed) {
+              failed = index;
+              error = new Error(`readMessages: cannot read ${path}`, { cause });
+            }
+          } else if (stats.mtimeMs >= since - MTIME_MARGIN_MS) {
+            found.set(path, { source, size: stats.size });
+          }
+          if (--left) return;
+          pending.length = 0;
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    });
+
+  // Prefetch sibling directories, but visit them and report failures in listing order.
+  const walk = async (dir: string, listing = list(dir)): Promise<void> => {
+    const entries = await listing;
+    if (entries instanceof Error) throw entries;
+    const folders = new Map<string, ReturnType<typeof list>>();
+    for (const entry of entries) {
+      if (entry.isDirectory()) folders.set(entry.name, list(NodePath.join(dir, entry.name)));
     }
+    for (const entry of entries) {
+      const path = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(path, folders.get(entry.name));
+      } else if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
+        if (found.has(path)) continue;
+        const source = format.fromPath?.(path);
+        if (filter && !filter(source, path)) continue;
+        pending.push({ path, source });
+        if (pending.length === FS_CONCURRENCY) await flush();
+      }
+    }
+  };
+  try {
+    await walk(root);
+  } finally {
+    // A stat failure here precedes any later listing or filter error.
+    if (pending.length) await flush();
   }
 };
 
@@ -408,7 +442,7 @@ export async function* readMessages(
   for (const format of options.formats) {
     const paths = new Map<string, { source: MessageSource | undefined; size: number }>();
     for (const root of format.roots(options.place))
-      listFiles(NodePath.resolve(root), since, paths, format, options.filter);
+      await listFiles(NodePath.resolve(root), since, paths, format, options.filter);
     const context: {
       readonly place: Place;
       source?: MessageSource;
@@ -447,6 +481,10 @@ export async function* readMessages(
         ? { records: sought, tail: [], skippedLines: 0, skippedTail: false }
         : await readTranscript(path, lineFormat, undefined, {
             wipe: true,
+            // Small plain files need a smaller window to wipe after the full read.
+            chunkBytes: path.endsWith(".jsonl")
+              ? Math.max(4096, Math.min(size, HEADER_BYTES))
+              : undefined,
             maxLineBytes,
             sync: true,
           });
