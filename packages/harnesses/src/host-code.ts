@@ -34,7 +34,6 @@ import {
   noTokens,
   projectOfCwd,
   tokensOf,
-  utcDay,
 } from "./store-facts.ts";
 
 /** An adapter that says what its host holds about the sessions of the agents it drives. */
@@ -73,8 +72,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
 
   const rowFacts = (row: StoreRow, place: Place): StoreFact[] => {
     const harness = harnessOf(row.provider);
-    const day = utcDay(row.at);
-    if (!harness || !day) return [];
+    const at = instantOf(row.at);
+    if (!harness || !at) return [];
+    const { day } = at;
     const base = {
       harness,
       day,
@@ -153,17 +153,14 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
       ...tokens,
       ...threadOf(row),
     });
-    const at = instantOf(row.at);
-    if (at) {
-      facts.push({
-        type: "usage-hour",
-        harness,
-        day: at.day,
-        hour: at.hour,
-        thread: base.thread,
-        requests: 1,
-      });
-    }
+    facts.push({
+      type: "usage-hour",
+      harness,
+      day,
+      hour: at.hour,
+      thread: base.thread,
+      requests: 1,
+    });
     return facts;
   };
 
