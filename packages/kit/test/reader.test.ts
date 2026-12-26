@@ -701,6 +701,32 @@ describe("listTranscriptFiles", () => {
     expect(listed.failedPaths).toBe(0);
   });
 
+  it("keeps depth-first order, checks sidecars locally and follows file links only", async () => {
+    const nested = NodePath.join(dir, "a");
+    await NodeFSP.mkdir(nested);
+    const child = NodePath.join(nested, "agent.jsonl.zst");
+    const sibling = NodePath.join(dir, "a.jsonl");
+    const link = NodePath.join(dir, "agent.jsonl");
+    await NodeFSP.writeFile(child, "child");
+    await NodeFSP.writeFile(sibling, "sibling");
+    await NodeFSP.writeFile(NodePath.join(nested, "agent.meta.json"), "{}");
+    await NodeFSP.symlink(child, link);
+    await NodeFSP.symlink(nested, NodePath.join(dir, "linked"), "dir");
+    await NodeFSP.symlink("missing", NodePath.join(dir, "gone.jsonl"));
+
+    const listed = await listTranscriptFiles(dir, 0, (path) =>
+      NodePath.basename(path).startsWith("agent.")
+        ? NodePath.join(NodePath.dirname(path), "agent.meta.json")
+        : undefined,
+    );
+    expect(listed.failedPaths).toBe(0);
+    expect(listed.files.map(({ path, size, hasSidecar }) => [path, size, hasSidecar])).toEqual([
+      [child, 5, true],
+      [sibling, 7, undefined],
+      [link, 5, undefined],
+    ]);
+  });
+
   it("counts a missing root as failed", async () => {
     expect((await listTranscriptFiles(NodePath.join(dir, "none"), 0)).failedPaths).toBe(1);
   });

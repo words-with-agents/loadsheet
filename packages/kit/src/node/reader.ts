@@ -142,7 +142,7 @@ export interface ParentContext {
 export const GUARD_LENGTH = 64;
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const CHUNK_BYTES = 256 * 1024;
-const STAT_CONCURRENCY = 32;
+const STAT_CONCURRENCY = 64;
 const NEWLINE = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
 
@@ -157,7 +157,7 @@ function fnv1a(buffer: Buffer): number {
 
 /**
  * Walks `root` for `.jsonl` and `.jsonl.zst` files modified at or after `sinceMs`, in readdir
- * order. Folders are listed and files stat'd while others are, at most STAT_CONCURRENCY at once.
+ * order. Both directory reads and file stats run at most STAT_CONCURRENCY at once.
  */
 export async function listTranscriptFiles(
   root: string,
@@ -166,51 +166,68 @@ export async function listTranscriptFiles(
 ): Promise<{ files: TranscriptFile[]; failedPaths: number }> {
   let failedPaths = 0;
   const limited = limiter(STAT_CONCURRENCY);
-  const statFile = async (path: string, hasSidecar: boolean): Promise<TranscriptFile[]> => {
-    try {
-      const stats = await limited(() => NodeFSP.stat(path));
-      if (stats.mtimeMs < sinceMs) return [];
-      return [
-        {
-          path,
-          size: stats.size,
-          mtimeMs: stats.mtimeMs,
-          ctimeMs: stats.ctimeMs,
-          ...(hasSidecar ? { hasSidecar } : {}),
-        },
-      ];
-    } catch (error) {
-      // A file deleted between readdir and stat is gone, not failed.
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-        failedPaths += 1;
-      }
-      return [];
-    }
-  };
-  const walk = async (dir: string): Promise<TranscriptFile[]> => {
-    let entries;
-    try {
-      entries = await limited(() => NodeFSP.readdir(dir, { withFileTypes: true }));
-    } catch {
+  const readDir = (dir: string) =>
+    limited(() => NodeFSP.readdir(dir, { withFileTypes: true })).catch(() => {
       failedPaths += 1;
       return [];
+    });
+
+  // Start sibling listings together but visit them in readdir order, even when a
+  // directory and a file share a prefix (e.g. "session/" and "session.jsonl").
+  const paths: string[] = [];
+  const sidecars = new Set<number>();
+  const walk = async (dir: string, listing = readDir(dir)): Promise<void> => {
+    const entries = await listing;
+    const folders = new Map<string, ReturnType<typeof readDir>>();
+    for (const entry of entries) {
+      if (entry.isDirectory()) folders.set(entry.name, readDir(NodePath.join(dir, entry.name)));
     }
-    const names = sidecar ? new Set(entries.map((entry) => entry.name)) : undefined;
-    const found = await Promise.all(
-      entries.map(async (entry) => {
-        const child = NodePath.join(dir, entry.name);
-        if (entry.isDirectory()) return walk(child);
-        if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
-          const beside = sidecar?.(child);
-          return statFile(child, beside !== undefined && !!names?.has(NodePath.basename(beside)));
+    let names: Set<string> | undefined;
+    for (const entry of entries) {
+      const { name } = entry;
+      if (entry.isDirectory()) {
+        await walk(NodePath.join(dir, name), folders.get(name));
+      } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
+        const path = NodePath.join(dir, name);
+        const beside = sidecar?.(path);
+        if (beside !== undefined) {
+          names ??= new Set(entries.map((entry) => entry.name));
+          if (names.has(NodePath.basename(beside))) sidecars.add(paths.length);
         }
-        return [];
-      }),
-    );
-    return found.flat();
+        paths.push(path);
+      }
+    }
   };
-  const files = await walk(root);
-  return { files, failedPaths };
+  await walk(root);
+
+  // Reuse a callback per worker. A slow stat can't move a file past its siblings.
+  const files: TranscriptFile[] = [];
+  let next = 0;
+  const worker = () =>
+    new Promise<void>((resolve) => {
+      let index = next++;
+      const done = (error: NodeJS.ErrnoException | null, stats: NodeFS.Stats) => {
+        // A file deleted between readdir and stat is gone, not failed.
+        if (error) {
+          if (error.code !== "ENOENT") failedPaths += 1;
+        } else if (stats.mtimeMs >= sinceMs) {
+          const { size, mtimeMs, ctimeMs } = stats;
+          files[index] = {
+            path: paths[index]!,
+            size,
+            mtimeMs,
+            ctimeMs,
+            ...(sidecars.has(index) ? { hasSidecar: true } : {}),
+          };
+        }
+        index = next++;
+        if (index < paths.length) NodeFS.stat(paths[index]!, done);
+        else resolve();
+      };
+      NodeFS.stat(paths[index]!, done);
+    });
+  await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, paths.length) }, worker));
+  return { files: files.filter(Boolean), failedPaths };
 }
 
 /**

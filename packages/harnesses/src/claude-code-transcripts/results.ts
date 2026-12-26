@@ -275,7 +275,7 @@ export const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined
       }
       const end = valueEnd(bytes, value);
       if (isToken(bytes, key, keyEnd, "type")) {
-        if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "user")) unproven();
+        if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "user")) return -1;
         user = true;
       } else if (isToken(bytes, key, keyEnd, "isSidechain")) side = isTrue(bytes, value);
       else if (isToken(bytes, key, keyEnd, "origin")) unproven();

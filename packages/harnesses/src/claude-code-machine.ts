@@ -155,12 +155,27 @@ const skillOverrides = (settings: Record<string, unknown>) => {
 const fileItem = async (
   files: Files,
   file: string,
-  entry: { kind: Kind; name: string; path: string; manager: Manager; override?: Override },
+  entry: {
+    kind: Kind;
+    dir: string;
+    relative: string;
+    manager: Manager;
+    overrides: ReadonlyMap<string, Override>;
+  },
 ): Promise<Item | undefined> => {
   const source = await files.text(file);
   if (source === undefined) return undefined;
   const md = once(files, readSkillMd, source);
-  const { kind, name, override } = entry;
+  const { kind, dir, relative, overrides } = entry;
+  // Commands use folder:name. Skills and subagents prefer a valid frontmatter name.
+  const command = kind === "skill" && !dir.endsWith("/skills");
+  const name = command
+    ? relative.replaceAll("/", ":")
+    : md.name && SKILL_NAME.test(md.name)
+      ? md.name
+      : relative.split("/").pop()!;
+  const path = kind === "skill" && !command ? `${dir}/${relative}` : file;
+  const override = kind === "skill" ? overrides.get(name) : undefined;
   const hidden = override === "off" || override === "user-invocable-only";
   const listed =
     kind === "subagent"
@@ -178,7 +193,7 @@ const fileItem = async (
     scope: "user",
     ...(entry.manager.pack === undefined ? {} : { pack: entry.manager.pack }),
     managedBy: entry.manager.managedBy,
-    path: entry.path,
+    path,
     digest: await once(files, sha256, source),
     chars: { listed, body: md.bodyChars },
     modelInvocable: kind === "subagent" || (!hidden && !md.disableModelInvocation),
@@ -323,36 +338,22 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
       { dir: `${config}/commands`, kind: "skill" as const, pattern: /^(.+)\.md$/u },
       { dir: `${config}/agents`, kind: "subagent" as const, pattern: /^(.+)\.md$/u },
     ];
+    const pending: Promise<Item | undefined>[] = [];
+    const flush = async () => {
+      for (const item of await Promise.all(pending)) if (item) items.push(item);
+      pending.length = 0;
+    };
     for (const { dir, kind, pattern } of folders) {
       const managers = await readManagers(files, dir);
       for (const file of files.paths) {
         if (!file.startsWith(`${dir}/`)) continue;
-        const match = pattern.exec(file.slice(dir.length + 1));
-        if (!match?.[1]) continue;
-        const relative = match[1];
-        const top = relative.split("/")[0]!;
-        let name: string;
-        let path: string;
-        if (kind === "skill" && !dir.endsWith("/skills")) {
-          // A command in a subfolder is named `folder:name`.
-          name = relative.replaceAll("/", ":");
-          path = file;
-        } else {
-          // A skill and a subagent go by their frontmatter name. Claude Code refuses one it cannot
-          // show, such as a name with two spaces in a row, and goes by the folder or file instead.
-          const declared = once(files, readSkillMd, (await files.text(file)) ?? "").name;
-          name = declared && SKILL_NAME.test(declared) ? declared : relative.split("/").pop()!;
-          path = kind === "skill" ? `${dir}/${relative}` : file;
-        }
-        const item = await fileItem(files, file, {
-          kind,
-          name,
-          path,
-          manager: managers(top),
-          ...(kind === "skill" && overrides.has(name) ? { override: overrides.get(name)! } : {}),
-        });
-        if (item) items.push(item);
+        const relative = pattern.exec(file.slice(dir.length + 1))?.[1];
+        if (!relative) continue;
+        const manager = managers(relative.split("/")[0]!);
+        pending.push(fileItem(files, file, { kind, dir, relative, manager, overrides }));
+        if (pending.length === 32) await flush();
       }
+      await flush();
     }
 
     for (const { key, root } of await enabledPlugins(files, config, settings)) {

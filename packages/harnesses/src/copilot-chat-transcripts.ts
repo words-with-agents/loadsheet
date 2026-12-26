@@ -362,6 +362,15 @@ const provisionalUsage = (state: CopilotChatState): Fact[] =>
 // needs the JSON reader. A comma after the third key means a nested update.
 const OPERATION = /^\{"kind":(\d+),"k":\["([^"\\]+)"([,\]])/u;
 const REQUEST_FIELD = /^\{"kind":\d+,"k":\["requests",\d+,"([^"\\]+)"([,\]])/u;
+const LARGE_UPDATE =
+  /^\{"kind":(?:2,"k":\["requests",\d+,"response"|1,"k":\["requests",\d+,"result")\]/u;
+const requestAt = (state: CopilotChatState, index: number) => {
+  const id = state.ids[index];
+  return id === undefined ? undefined : state.requests[id];
+};
+
+const needsUtf8 = (value: unknown) => typeof value === "string" && /[^\x20-\x7e]/u.test(value);
+
 const FIELDS = new Set([
   "modelId",
   "result",
@@ -395,6 +404,44 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
     if (field[1] === "response")
       return !line.includes('"toolInvocationSerialized"') && !line.includes("\\u");
     return op[1] !== "1" || !FIELDS.has(field[1]!);
+  },
+  quick(line, state) {
+    if (line.length < 4096 || !state.valid || !LARGE_UPDATE.test(line.slice(0, 128)))
+      return undefined;
+    // Parse the whole operation as latin1. Check every field we use before changing
+    // the request, so a UTF-8 fallback never sees a partially applied operation.
+    const entry = jsonRecord(line.slice(0));
+    if (!entry || !Array.isArray(entry.k) || entry.k.length !== 3) return undefined;
+    const [top, index, name]: unknown[] = entry.k;
+    if (top !== "requests" || typeof index !== "number") return undefined;
+    const request = requestAt(state, index);
+    if (!request) return [];
+    if (entry.kind === 2 && name === "response" && Array.isArray(entry.v)) {
+      for (const part of entry.v) {
+        if (!isRecord(part) || part.kind !== "toolInvocationSerialized") continue;
+        if (
+          needsUtf8(part.toolCallId) ||
+          needsUtf8(part.toolId) ||
+          needsUtf8(part.subAgentInvocationId) ||
+          needsUtf8(part.startedAt) ||
+          (isRecord(part.source) && needsUtf8(part.source.label))
+        )
+          return undefined;
+      }
+      return parts(state, request, entry.v);
+    }
+    if (entry.kind === 1 && name === "result" && isRecord(entry.v)) {
+      const metadata = entry.v.metadata;
+      if (!isRecord(metadata)) return [];
+      if (needsUtf8(metadata.resolvedModel)) return undefined;
+      if (
+        Array.isArray(metadata.toolCallRounds) &&
+        metadata.toolCallRounds.some((round) => isRecord(round) && needsUtf8(round.timestamp))
+      )
+        return undefined;
+      return field(state, request, name, entry.v);
+    }
+    return undefined;
   },
   provisional: provisionalUsage,
   parse(line, state, place) {
@@ -438,8 +485,7 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
     }
     if (typeof index !== "number") return [];
     if (entry.k.length === 2) return entry.kind === 1 ? whole(state, index, entry.v) : [];
-    const id = state.ids[index];
-    const request = id === undefined ? undefined : state.requests[id];
+    const request = requestAt(state, index);
     if (request === undefined || typeof name !== "string") return [];
     if (name === "response") {
       if (entry.k.length !== 3 || (entry.kind !== 1 && entry.kind !== 2)) return [];
