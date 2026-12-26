@@ -55,37 +55,37 @@ const shares = (values: number[]) => {
   return out;
 };
 
-const rowsBy = (usage: Usage, key: (cell: { harness: string; project: string }) => string) => {
-  const rows = new Map<string, UsageRow>();
-  const row = (name: string) => {
-    let known = rows.get(name);
-    if (!known) rows.set(name, (known = { name, sessions: 0, compacted: 0, tokens: 0, share: 0 }));
-    return known;
-  };
-  for (const cell of usage.sessions) {
-    if (cell.thread !== "main") continue;
-    const known = row(key(cell));
-    known.sessions += cell.sessions;
-    known.compacted += cell.compacted;
-  }
-  for (const cell of usage.tokens)
-    row(key(cell)).tokens +=
-      cell.input + cell.output + cell.cacheRead + cell.cacheWrite + (cell.unsplit ?? 0);
+const finalizeRows = (rows: Map<string, UsageRow>) => {
   const sorted = [...rows.values()].sort(
     (a, b) =>
       b.tokens - a.tokens || b.sessions - a.sessions || (a.name < b.name ? -1 : +(a.name > b.name)),
   );
-  shares(sorted.map((each) => each.tokens)).forEach((share, index) => {
-    sorted[index]!.share = share;
-  });
+  if (sorted.length) {
+    const pct = shares(sorted.map((each) => each.tokens));
+    for (let i = 0; i < sorted.length; i++) sorted[i]!.share = pct[i]!;
+  }
   return sorted;
 };
 
-/** The days `cells` span, `2026-08-01 to 2026-11-28` or `on 2026-11-28`; undefined without any. */
-const dayRange = (cells: readonly { day: Day }[]): string | undefined => {
+const getOrCreateRow = (rows: Map<string, UsageRow>, name: string) => {
+  let known = rows.get(name);
+  if (!known) {
+    known = { name, sessions: 0, compacted: 0, tokens: 0, share: 0 };
+    rows.set(name, known);
+  }
+  return known;
+};
+
+/** The days usage's sessions and tokens span, `2026-08-01 to 2026-11-28` or `on 2026-11-28`; undefined without any. */
+export const usageRange = (usage: Usage | undefined): string | undefined => {
+  if (!usage) return undefined;
   let first: Day | undefined;
   let last: Day | undefined;
-  for (const cell of cells) {
+  for (const cell of usage.sessions) {
+    if (!first || cell.day < first) first = cell.day;
+    if (!last || cell.day > last) last = cell.day;
+  }
+  for (const cell of usage.tokens) {
     if (!first || cell.day < first) first = cell.day;
     if (!last || cell.day > last) last = cell.day;
   }
@@ -93,13 +93,20 @@ const dayRange = (cells: readonly { day: Day }[]): string | undefined => {
   return first === last ? `on ${first}` : `${first} to ${last}`;
 };
 
-/** The days usage's sessions and tokens span, `2026-08-01 to 2026-11-28` or `on 2026-11-28`; undefined without any. */
-export const usageRange = (usage: Usage | undefined): string | undefined =>
-  dayRange([...(usage?.sessions ?? []), ...(usage?.tokens ?? [])]);
-
 /** The days usage's pull requests were opened on, as `usageRange` writes them; undefined without any. */
-export const pullRange = (usage: Usage | undefined): string | undefined =>
-  dayRange((usage?.pulls ?? []).filter((cell) => cell.pulls > 0));
+export const pullRange = (usage: Usage | undefined): string | undefined => {
+  const pulls = usage?.pulls;
+  if (!pulls?.length) return undefined;
+  let first: Day | undefined;
+  let last: Day | undefined;
+  for (const cell of pulls) {
+    if (cell.pulls <= 0) continue;
+    if (!first || cell.day < first) first = cell.day;
+    if (!last || cell.day > last) last = cell.day;
+  }
+  if (!first || !last) return undefined;
+  return first === last ? `on ${first}` : `${first} to ${last}`;
+};
 
 /**
  * Where a store that backfills a harness's gone sessions read them, and what they lack, by store
@@ -135,18 +142,65 @@ const projectName = (project: string) => (isRepository(project) ? project : NO_R
  * the tokens whose split is unknown.
  */
 export const usageTotals = (usage: Usage | undefined): UsageTotals => {
-  const cells: Usage = usage ?? { sessions: [], tokens: [] };
-  const [all] = rowsBy(cells, () => "all");
+  if (!usage || (usage.sessions.length === 0 && usage.tokens.length === 0)) {
+    return {
+      all: { name: "all", sessions: 0, compacted: 0, tokens: 0, share: 0 },
+      subagentSessions: 0,
+      harnesses: [],
+      orgs: [],
+      projects: [],
+    };
+  }
+  let allSessions = 0;
+  let allCompacted = 0;
+  let allTokens = 0;
+  let subagentSessions = 0;
+  const harnessMap = new Map<string, UsageRow>();
+  const projectMap = new Map<string, UsageRow>();
+
+  for (const cell of usage.sessions) {
+    if (cell.thread === "subagent") {
+      subagentSessions += cell.sessions;
+      continue;
+    }
+    allSessions += cell.sessions;
+    allCompacted += cell.compacted;
+    const h = getOrCreateRow(harnessMap, cell.harness);
+    h.sessions += cell.sessions;
+    h.compacted += cell.compacted;
+    const p = getOrCreateRow(projectMap, projectName(cell.project));
+    p.sessions += cell.sessions;
+    p.compacted += cell.compacted;
+  }
+
+  for (const cell of usage.tokens) {
+    const count = cell.input + cell.output + cell.cacheRead + cell.cacheWrite + (cell.unsplit ?? 0);
+    allTokens += count;
+    getOrCreateRow(harnessMap, cell.harness).tokens += count;
+    getOrCreateRow(projectMap, projectName(cell.project)).tokens += count;
+  }
+
+  const orgMap = new Map<string, UsageRow>();
+  for (const row of projectMap.values()) {
+    const org = row.name === NO_REPOSITORY ? NO_REPOSITORY : orgOf(row.name);
+    const o = getOrCreateRow(orgMap, org);
+    o.sessions += row.sessions;
+    o.compacted += row.compacted;
+    o.tokens += row.tokens;
+  }
+
   return {
-    all: all ?? { name: "all", sessions: 0, compacted: 0, tokens: 0, share: 0 },
-    subagentSessions: cells.sessions
-      .filter((cell) => cell.thread === "subagent")
-      .reduce((total, cell) => total + cell.sessions, 0),
-    harnesses: rowsBy(cells, (cell) => cell.harness),
-    orgs: rowsBy(cells, (cell) =>
-      isRepository(cell.project) ? orgOf(cell.project) : NO_REPOSITORY,
-    ),
-    projects: rowsBy(cells, (cell) => projectName(cell.project)),
+    all: {
+      name: "all",
+      sessions: allSessions,
+      compacted: allCompacted,
+      tokens: allTokens,
+      share: allTokens > 0 ? 100 : 0,
+    },
+    subagentSessions,
+    harnesses: finalizeRows(harnessMap),
+    orgs: finalizeRows(orgMap),
+    projects: finalizeRows(projectMap),
   };
 };
 
@@ -241,7 +295,7 @@ const source = (from: string | undefined) => (from && from !== "default" ? `, fr
 const settingLines = (
   harness: string,
   settings: Settings,
-  usage: Usage | undefined,
+  stoppedDay: () => Day | undefined,
 ): [string, string][] => {
   if (harness === "claude-code") {
     const cache: string =
@@ -251,8 +305,7 @@ const settingLines = (
           ? `${LIFETIME[settings.cacheTtl]}${source(settings.cacheTtlFrom)}`
           : "Claude Code's default";
     // A cache now kept for an hour that was kept for 5 minutes earlier in the window says since when.
-    const stopped =
-      settings.caching === "off" ? undefined : promptCacheDays(usage, { byVia: false })[0]?.stopped;
+    const stopped = settings.caching === "off" ? undefined : stoppedDay();
     return [
       ["prompt cache", cache],
       ...(stopped ? [["", `5-minute writes stopped ${stopped}`] satisfies [string, string]] : []),
@@ -291,10 +344,19 @@ const settingsBlock = (report: Report, style: Style, used: Set<string>) => {
   for (const harness of harnesses) {
     const rows = report.coverage.filter((row) => row.harness === harness && row.settings);
     const each = rows.length > 1 && !sameSettings(rows) ? rows : rows.slice(0, 1);
+    let stopped: Day | undefined;
+    let stoppedLoaded = false;
+    const stoppedDay = () => {
+      if (!stoppedLoaded) {
+        stoppedLoaded = true;
+        stopped = promptCacheDays(report.usage, { byVia: false })[0]?.stopped;
+      }
+      return stopped;
+    };
     for (const row of each) {
       const name =
         each.length > 1 ? `${harnessName(harness)} on ${row.machine}` : harnessName(harness);
-      const lines = settingLines(harness, row.settings!, report.usage);
+      const lines = settingLines(harness, row.settings!, stoppedDay);
       if (!lines.length) continue;
       // Older days a store filled in are said on the harness's last line.
       const clause = backfillClause(

@@ -16,24 +16,32 @@ import type {
   UsageActivityCell,
   UsageAgent,
   UsageAgentNode,
-  UsageHourCell,
-  UsageLimitCell,
-  UsagePullCell,
-  UsagePullSpendCell,
-  UsageSessionCell,
-  UsageSkillCell,
-  UsageSubagentCell,
-  UsageThreadCell,
   UsageTitle,
-  UsageTokenCell,
-  UsageToolCell,
-  UsageTurnCell,
-  UsageWakeCell,
 } from "@loadsheet/schema";
 import { parseId, retainUsageAgents, SIGNALS, titleKey } from "@loadsheet/schema";
 import { NO_SIGNALS, runRules } from "./engine.ts";
 import { estimateTokens, type Install, type RuleSheet, type Unfiltered } from "./rules/rule.ts";
-import { heaviestThreads, sumUsage, withoutPullSpend, withoutRuleParts } from "./usage.ts";
+import {
+  cmpActivity,
+  cmpAgent,
+  cmpHour,
+  cmpLimit,
+  cmpPull,
+  cmpPullSpend,
+  cmpSession,
+  cmpSkill,
+  cmpSubagent,
+  cmpThread,
+  cmpTitle,
+  cmpToken,
+  cmpTool,
+  cmpTurn,
+  cmpWake,
+  heaviestThreads,
+  sumUsage,
+  withoutPullSpend,
+  withoutRuleParts,
+} from "./usage.ts";
 import { byTokens, compare, daysBetween } from "./common.ts";
 
 /** Input for buildReport. */
@@ -452,98 +460,6 @@ const sheetLines = (
 const agentKey = (cell: { harness: string; id: string; agent?: string }) =>
   `${cell.harness}\u0000${cell.id}\u0000${cell.agent ?? ""}`;
 
-const cmpSession = (a: UsageSessionCell, b: UsageSessionCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread);
-
-const cmpToken = (a: UsageTokenCell, b: UsageTokenCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread) ||
-  compare(a.model, b.model);
-
-const cmpTurn = (a: UsageTurnCell, b: UsageTurnCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread);
-
-const cmpHour = (a: UsageHourCell, b: UsageHourCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.thread, b.thread) ||
-  a.hour - b.hour;
-
-const cmpTool = (a: UsageToolCell, b: UsageToolCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.thread, b.thread) ||
-  compare(a.tool, b.tool);
-
-const cmpSkill = (a: UsageSkillCell, b: UsageSkillCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.thread, b.thread) ||
-  compare(a.item, b.item);
-
-const cmpLimit = (a: UsageLimitCell, b: UsageLimitCell) =>
-  compare(a.day, b.day) || compare(a.harness, b.harness) || a.windowMinutes - b.windowMinutes;
-
-const cmpPull = (a: UsagePullCell, b: UsagePullCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.model, b.model);
-
-const cmpThread = (a: UsageThreadCell, b: UsageThreadCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.project, b.project) ||
-  compare(a.id, b.id);
-
-const cmpTitle = (a: UsageTitle, b: UsageTitle) =>
-  compare(a.harness, b.harness) || compare(a.id, b.id);
-
-const cmpActivity = (a: UsageActivityCell, b: UsageActivityCell) =>
-  compare(a.harness, b.harness) ||
-  compare(a.id, b.id) ||
-  compare(a.via, b.via) ||
-  compare(a.agent ?? "", b.agent ?? "") ||
-  compare(a.project, b.project) ||
-  compare(a.model, b.model);
-
-const cmpAgent = (
-  a: { harness: string; id: string; agent?: string },
-  b: { harness: string; id: string; agent?: string },
-) => compare(a.harness, b.harness) || compare(a.id, b.id) || compare(a.agent ?? "", b.agent ?? "");
-
-const cmpSubagent = (a: UsageSubagentCell, b: UsageSubagentCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.type, b.type) ||
-  compare(a.model, b.model);
-
-const cmpWake = (a: UsageWakeCell, b: UsageWakeCell) =>
-  compare(a.day, b.day) ||
-  compare(a.harness, b.harness) ||
-  compare(a.via, b.via) ||
-  compare(a.id, b.id) ||
-  compare(a.kind, b.kind);
-
-const cmpPullSpend = (a: UsagePullSpendCell, b: UsagePullSpendCell) =>
-  compare(a.day, b.day) || compare(a.harness, b.harness) || compare(a.via, b.via);
-
 interface SingleUsageFilter {
   harness?: string;
   wanted?: Set<string>;
@@ -557,17 +473,8 @@ interface SingleUsageFilter {
   copyCells: boolean;
 }
 
-/**
- * Filters a single Scan's usage without re-summing or re-sorting when its arrays are already
- * strictly sorted by key (as Scans produced by `toScan` are). Returns `null` when an array is
- * unsorted or holds duplicate keys so the caller falls back to `sumUsage`.
- */
-const filterSingleUsage = (
-  usage: ScanUsage,
-  filter: SingleUsageFilter,
-): ScanUsage | undefined | null => {
-  const { harness, wanted, first, last, firstSec, lastEndSec, include, exclude, copyCells } =
-    filter;
+const makeUsageMatcher = (filter: SingleUsageFilter) => {
+  const { harness, wanted, first, last, include, exclude, copyCells } = filter;
   const hasViaFilter = include.size > 0 || exclude.size > 0;
   const matchHarness = (value: string) =>
     harness !== undefined ? value === harness : !wanted || wanted.has(value);
@@ -604,39 +511,14 @@ const filterSingleUsage = (
     return out;
   };
 
-  const sessions = filterSorted(usage.sessions, cmpSession);
-  if (!sessions) return null;
-  const tokens = filterSorted(usage.tokens, cmpToken);
-  if (!tokens) return null;
-  const turns = filterSorted(usage.turns, cmpTurn);
-  if (!turns) return null;
-  const hours = filterSorted(usage.hours, cmpHour, (cell) => cell.hour >= 0 && cell.hour <= 99);
-  if (!hours) return null;
-  const tools = filterSorted(usage.tools, cmpTool);
-  if (!tools) return null;
-  const skills = filterSorted(usage.skills, cmpSkill);
-  if (!skills) return null;
-  const limits = filterSorted(
-    usage.limits,
-    cmpLimit,
-    (cell) => cell.windowMinutes >= 0 && cell.windowMinutes < 1_000_000_000,
-  );
-  if (!limits) return null;
-  const pulls = filterSorted(usage.pulls, cmpPull);
-  if (!pulls) return null;
-  const threads = filterSorted(usage.threads, cmpThread);
-  if (!threads) return null;
-  const subagents = filterSorted(usage.subagents, cmpSubagent);
-  if (!subagents) return null;
-  const wakes = filterSorted(usage.wakes, cmpWake);
-  if (!wakes) return null;
-  const pullSpend = filter.omitPullSpend ? [] : filterSorted(usage.pullSpend, cmpPullSpend);
-  if (!pullSpend) return null;
-
-  const activity: UsageActivityCell[] = [];
-  if (usage.activity?.length) {
+  const filterActivity = (
+    cells: readonly UsageActivityCell[] | undefined,
+  ): UsageActivityCell[] | null => {
+    const activity: UsageActivityCell[] = [];
+    if (!cells?.length) return activity;
+    const { firstSec, lastEndSec } = filter;
     let prevActivity: UsageActivityCell | undefined;
-    for (const cell of usage.activity) {
+    for (const cell of cells) {
       if (!matchHarness(cell.harness) || !matchVia(cell.via)) continue;
       let runs: number[];
       if (firstSec === undefined) {
@@ -657,7 +539,58 @@ const filterSingleUsage = (
       prevActivity = cell;
       activity.push(runs === cell.runs && !copyCells ? cell : { ...cell, runs });
     }
-  }
+    return activity;
+  };
+
+  return { matchHarness, matchVia, keepCell, filterSorted, filterActivity };
+};
+
+const isValidHour = (cell: { hour: number }) =>
+  Number.isInteger(cell.hour) && cell.hour >= 0 && cell.hour <= 99;
+const isValidLimit = (cell: { windowMinutes: number }) =>
+  Number.isInteger(cell.windowMinutes) &&
+  cell.windowMinutes >= 0 &&
+  cell.windowMinutes < 1_000_000_000;
+
+/**
+ * Filters a single Scan's usage without re-summing or re-sorting when its arrays are already
+ * strictly sorted by key (as Scans produced by `toScan` are). Returns `null` when an array is
+ * unsorted or holds duplicate keys so the caller falls back to `sumUsage`.
+ */
+const filterSingleUsage = (
+  usage: ScanUsage,
+  filter: SingleUsageFilter,
+): ScanUsage | undefined | null => {
+  const { copyCells } = filter;
+  const { matchHarness, filterSorted, filterActivity } = makeUsageMatcher(filter);
+
+  const sessions = filterSorted(usage.sessions, cmpSession);
+  if (!sessions) return null;
+  const tokens = filterSorted(usage.tokens, cmpToken);
+  if (!tokens) return null;
+  const turns = filterSorted(usage.turns, cmpTurn);
+  if (!turns) return null;
+  const hours = filterSorted(usage.hours, cmpHour, isValidHour);
+  if (!hours) return null;
+  const tools = filterSorted(usage.tools, cmpTool);
+  if (!tools) return null;
+  const skills = filterSorted(usage.skills, cmpSkill);
+  if (!skills) return null;
+  const limits = filterSorted(usage.limits, cmpLimit, isValidLimit);
+  if (!limits) return null;
+  const pulls = filterSorted(usage.pulls, cmpPull);
+  if (!pulls) return null;
+  const threads = filterSorted(usage.threads, cmpThread);
+  if (!threads) return null;
+  const subagents = filterSorted(usage.subagents, cmpSubagent);
+  if (!subagents) return null;
+  const wakes = filterSorted(usage.wakes, cmpWake);
+  if (!wakes) return null;
+  const pullSpend = filter.omitPullSpend ? [] : filterSorted(usage.pullSpend, cmpPullSpend);
+  if (!pullSpend) return null;
+
+  const activity = filterActivity(usage.activity);
+  if (!activity) return null;
 
   if (
     sessions.length === 0 &&
@@ -733,6 +666,268 @@ const filterSingleUsage = (
   };
 };
 
+/**
+ * Filters one machine's usage for `sheet.usageOn(machine)`: eagerly filters only the six fields
+ * rules inspect (`sessions`, `tokens`, `tools`, `subagents`, `wakes`, `pullSpend`), and exposes
+ * the remaining ten fields through memoized lazy getters that preserve the full `Usage` contract.
+ */
+const filterUsageLazy = (
+  usage: ScanUsage,
+  filter: SingleUsageFilter,
+  fallbackKeep: (cell: { day: string; harness: string; via?: string }) => boolean,
+): ScanUsage | undefined | null => {
+  const { matchHarness, matchVia, keepCell, filterSorted, filterActivity } =
+    makeUsageMatcher(filter);
+
+  const sessions = filterSorted(usage.sessions, cmpSession);
+  if (!sessions) return null;
+  const tokens = filterSorted(usage.tokens, cmpToken);
+  if (!tokens) return null;
+  const tools = filterSorted(usage.tools, cmpTool);
+  if (!tools) return null;
+  const subagents = filterSorted(usage.subagents, cmpSubagent);
+  if (!subagents) return null;
+  const wakes = filterSorted(usage.wakes, cmpWake);
+  if (!wakes) return null;
+  const pullSpend = filter.omitPullSpend ? [] : filterSorted(usage.pullSpend, cmpPullSpend);
+  if (!pullSpend) return null;
+
+  let nonEmpty =
+    sessions.length > 0 ||
+    tokens.length > 0 ||
+    tools.length > 0 ||
+    subagents.length > 0 ||
+    wakes.length > 0 ||
+    pullSpend.length > 0;
+
+  if (!nonEmpty) {
+    const anyCell = (cells: readonly { day: Day; harness: string; via?: string }[] | undefined) => {
+      if (!cells?.length) return false;
+      for (const cell of cells) {
+        if (keepCell(cell)) return true;
+      }
+      return false;
+    };
+    nonEmpty =
+      anyCell(usage.turns) ||
+      anyCell(usage.hours) ||
+      anyCell(usage.skills) ||
+      anyCell(usage.limits) ||
+      anyCell(usage.pulls) ||
+      anyCell(usage.threads);
+    if (!nonEmpty && usage.activity?.length) {
+      const { firstSec, lastEndSec } = filter;
+      for (const cell of usage.activity) {
+        if (!matchHarness(cell.harness) || !matchVia(cell.via)) continue;
+        if (firstSec === undefined) {
+          if (cell.runs.length >= 3) {
+            nonEmpty = true;
+            break;
+          }
+        } else {
+          for (let index = 0; index + 2 < cell.runs.length; index += 3) {
+            const end = cell.runs[index + 1]!;
+            if (end >= firstSec && end < lastEndSec!) {
+              nonEmpty = true;
+              break;
+            }
+          }
+          if (nonEmpty) break;
+        }
+      }
+    }
+    if (!nonEmpty) return undefined;
+  }
+
+  const out: ScanUsage = {
+    sessions,
+    tokens,
+    ...(tools.length ? { tools } : {}),
+    ...(subagents.length ? { subagents } : {}),
+    ...(wakes.length ? { wakes } : {}),
+    ...(pullSpend.length ? { pullSpend } : {}),
+  };
+
+  const defineLazy = <K extends keyof ScanUsage>(key: K, compute: () => ScanUsage[K]) => {
+    let loaded = false;
+    let value: ScanUsage[K];
+    Object.defineProperty(out, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (!loaded) {
+          loaded = true;
+          value = compute();
+        }
+        return value;
+      },
+    });
+  };
+
+  const lazyArray = <
+    K extends "turns" | "hours" | "skills" | "limits" | "pulls" | "threads",
+    T extends { day: Day; harness: string; via?: string },
+  >(
+    key: K,
+    raw: readonly T[] | undefined,
+    cmp: (a: T, b: T) => number,
+    valid?: (cell: T) => boolean,
+  ) => {
+    if (!raw?.length) return () => [] as T[];
+    let cached: T[] | undefined;
+    const get = () => {
+      if (cached !== undefined) return cached;
+      const fast = filterSorted(raw, cmp, valid);
+      if (fast !== null) {
+        cached = fast;
+      } else {
+        const fallback = sumUsage([{ sessions: [], tokens: [], [key]: raw }], fallbackKeep);
+        cached = (fallback?.[key] as T[] | undefined) ?? [];
+      }
+      return cached;
+    };
+    defineLazy(key, () => {
+      const list = get();
+      return (list.length ? list : undefined) as ScanUsage[K];
+    });
+    return get;
+  };
+
+  lazyArray("turns", usage.turns, cmpTurn);
+  lazyArray("hours", usage.hours, cmpHour, isValidHour);
+  lazyArray("skills", usage.skills, cmpSkill);
+  lazyArray("limits", usage.limits, cmpLimit, isValidLimit);
+  lazyArray("pulls", usage.pulls, cmpPull);
+  const getThreads = lazyArray("threads", usage.threads, cmpThread);
+
+  let cachedActivity: UsageActivityCell[] | undefined;
+  const getActivity = (): UsageActivityCell[] => {
+    if (cachedActivity !== undefined) return cachedActivity;
+    if (!usage.activity?.length) {
+      cachedActivity = [];
+      return cachedActivity;
+    }
+    const fast = filterActivity(usage.activity);
+    if (fast !== null) {
+      cachedActivity = fast;
+    } else {
+      const fallback = sumUsage(
+        [{ sessions: [], tokens: [], activity: usage.activity }],
+        fallbackKeep,
+      );
+      cachedActivity = fallback?.activity ?? [];
+    }
+    return cachedActivity;
+  };
+  if (usage.activity?.length) {
+    defineLazy("activity", () => {
+      const list = getActivity();
+      return list.length ? list : undefined;
+    });
+  }
+
+  if (usage.titles?.length && (usage.threads?.length || usage.activity?.length)) {
+    defineLazy("titles", () => {
+      const threads = getThreads();
+      const activity = getActivity();
+      if (!threads.length && !activity.length) return undefined;
+      const counted = new Set<string>();
+      for (const cell of threads) counted.add(titleKey(cell));
+      for (const cell of activity) counted.add(titleKey(cell));
+      const kept: UsageTitle[] = [];
+      let prev: UsageTitle | undefined;
+      let ordered = true;
+      for (const title of usage.titles!) {
+        if (!matchHarness(title.harness) || !counted.has(titleKey(title))) continue;
+        if (prev !== undefined && cmpTitle(prev, title) >= 0) {
+          ordered = false;
+          break;
+        }
+        prev = title;
+        kept.push(title);
+      }
+      if (ordered) return kept.length ? kept : undefined;
+      const fallback = sumUsage(
+        [
+          {
+            sessions: [],
+            tokens: [],
+            threads: usage.threads,
+            activity: usage.activity,
+            titles: usage.titles,
+          },
+        ],
+        fallbackKeep,
+      );
+      return fallback?.titles;
+    });
+  }
+
+  if (usage.activity?.length && (usage.agents?.length || usage.agentTree?.length)) {
+    let cachedMeta: Pick<ScanUsage, "agents" | "agentTree"> | undefined;
+    const getMeta = (): Pick<ScanUsage, "agents" | "agentTree"> => {
+      if (cachedMeta !== undefined) return cachedMeta;
+      const activity = getActivity();
+      if (!activity.length) {
+        cachedMeta = {};
+        return cachedMeta;
+      }
+      const keptAgents: UsageAgent[] = [];
+      let prevAgent: UsageAgent | undefined;
+      let ordered = true;
+      for (const agent of usage.agents ?? []) {
+        if (!matchHarness(agent.harness)) continue;
+        if (prevAgent !== undefined && cmpAgent(prevAgent, agent) >= 0) {
+          ordered = false;
+          break;
+        }
+        prevAgent = agent;
+        keptAgents.push(agent);
+      }
+      const keptTree: UsageAgentNode[] = [];
+      if (ordered) {
+        let prevNode: UsageAgentNode | undefined;
+        for (const node of usage.agentTree ?? []) {
+          if (!matchHarness(node.harness)) continue;
+          if (prevNode !== undefined && cmpAgent(prevNode, node) >= 0) {
+            ordered = false;
+            break;
+          }
+          prevNode = node;
+          keptTree.push(node);
+        }
+      }
+      if (ordered) {
+        const ran = new Set<string>();
+        for (const cell of activity) ran.add(agentKey(cell));
+        cachedMeta = retainUsageAgents(keptAgents, keptTree, (agent) => ran.has(agentKey(agent)));
+      } else {
+        const fallback = sumUsage(
+          [
+            {
+              sessions: [],
+              tokens: [],
+              activity: usage.activity,
+              agents: usage.agents,
+              agentTree: usage.agentTree,
+            },
+          ],
+          fallbackKeep,
+        );
+        cachedMeta = {
+          ...(fallback?.agents ? { agents: fallback.agents } : {}),
+          ...(fallback?.agentTree ? { agentTree: fallback.agentTree } : {}),
+        };
+      }
+      return cachedMeta;
+    };
+    if (usage.agents?.length) defineLazy("agents", () => getMeta().agents);
+    if (usage.agentTree?.length) defineLazy("agentTree", () => getMeta().agentTree);
+  }
+
+  return out;
+};
+
 /** One harness's sheet and what its rules see behind it. */
 const buildSheet = (
   harness: string,
@@ -806,24 +1001,27 @@ const buildSheet = (
           usageCache.set(machine, undefined);
           return undefined;
         }
-        const fast = filterSingleUsage(raw, {
-          harness,
-          first,
-          last,
-          firstSec,
-          lastEndSec,
-          include,
-          exclude,
-          omitPullSpend,
-          copyCells: false,
-        });
+        const fallbackKeep = (cell: { day: string; harness: string; via?: string }) =>
+          cell.harness === harness && keep(cell);
+        const fast = filterUsageLazy(
+          raw,
+          {
+            harness,
+            first,
+            last,
+            firstSec,
+            lastEndSec,
+            include,
+            exclude,
+            omitPullSpend,
+            copyCells: false,
+          },
+          fallbackKeep,
+        );
         const resolved =
           fast !== null
             ? fast
-            : sumUsage(
-                [omitPullSpend ? withoutPullSpend(raw) : raw],
-                (cell) => cell.harness === harness && keep(cell),
-              );
+            : sumUsage([omitPullSpend ? withoutPullSpend(raw) : raw], fallbackKeep);
         usageCache.set(machine, resolved);
         return resolved;
       },

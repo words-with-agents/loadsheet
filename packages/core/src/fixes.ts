@@ -181,31 +181,72 @@ const HARNESSES: Record<string, HarnessFixes> = {
 const withMachine = (machine: string, change: Change | undefined): Fix | undefined =>
   change && { machine, ...change };
 
+const EMPTY_INSTALLS: Install[] = [];
+const installsOfCache = new WeakMap<RuleSheet["installs"], WeakMap<Line, Install[]>>();
+
 /** Each install of a line on the machines it holds for. */
 export const installsOf = (sheet: RuleSheet, line: Line) => {
-  const raw = sheet.installs(line.item);
-  if (raw.length === 0 || line.machines.length === 0) return [];
-  if (line.machines.length === 1) {
-    const only = line.machines[0]!;
-    return raw.filter((install) => install.machine === only);
+  let byLine = installsOfCache.get(sheet.installs);
+  if (!byLine) {
+    byLine = new WeakMap();
+    installsOfCache.set(sheet.installs, byLine);
   }
-  const machines = new Set(line.machines);
-  return raw.filter((install) => machines.has(install.machine));
+  const cached = byLine.get(line);
+  if (cached !== undefined) return cached;
+  const raw = sheet.installs(line.item);
+  let result: Install[];
+  if (raw.length === 0 || line.machines.length === 0) {
+    result = EMPTY_INSTALLS;
+  } else if (line.machines.length === 1) {
+    const only = line.machines[0]!;
+    let allMatch = true;
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i]!.machine !== only) {
+        allMatch = false;
+        break;
+      }
+    }
+    result = allMatch ? raw : raw.filter((install) => install.machine === only);
+  } else {
+    const machines = new Set(line.machines);
+    let allMatch = true;
+    for (let i = 0; i < raw.length; i++) {
+      if (!machines.has(raw[i]!.machine)) {
+        allMatch = false;
+        break;
+      }
+    }
+    result = allMatch ? raw : raw.filter((install) => machines.has(install.machine));
+  }
+  byLine.set(line, result);
+  return result;
 };
+
+const encodeOpt = (text: string | undefined) =>
+  text === undefined ? "-" : `s${text.length}:${text}`;
 
 /**
  * One Fix per distinct machine, action, path and key, and per machine and command: a command run
  * once does its work, so the same command again would fail. The first of each is kept.
  */
 export const uniqueFixes = (fixes: Fix[]) => {
-  const seen = new Set<string>();
-  return fixes.filter((fix) => {
-    const keys = [JSON.stringify([fix.machine, fix.action, fix.path, fix.set?.key])];
-    if (fix.run !== undefined) keys.push(JSON.stringify([fix.machine, fix.run]));
-    if (keys.some((key) => seen.has(key))) return false;
-    for (const key of keys) seen.add(key);
-    return true;
-  });
+  if (fixes.length <= 1) return fixes.slice();
+  const seenAction = new Set<string>();
+  let seenRun: Set<string> | undefined;
+  const out: Fix[] = [];
+  for (const fix of fixes) {
+    const actionKey = `${encodeOpt(fix.machine)}|${fix.action.length}:${fix.action}|${fix.path.length}:${fix.path}|${encodeOpt(fix.set?.key)}`;
+    if (seenAction.has(actionKey)) continue;
+    let runKey: string | undefined;
+    if (fix.run !== undefined) {
+      runKey = `${encodeOpt(fix.machine)}|${fix.run}`;
+      if (seenRun?.has(runKey)) continue;
+    }
+    seenAction.add(actionKey);
+    if (runKey !== undefined) (seenRun ??= new Set()).add(runKey);
+    out.push(fix);
+  }
+  return out;
 };
 
 /** Keeps a skill from one harness's model on every machine where the model may still invoke it. */

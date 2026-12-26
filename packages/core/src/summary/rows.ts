@@ -148,13 +148,13 @@ export const exactSavings = (
   ).tokensPerChat;
 };
 
-interface ScopedMachine {
+export interface ScopedMachine {
   name: string;
   sessions: number;
   scoped: Sheet;
 }
 
-const scopedSheets = (report: Report, sheet: Sheet): ScopedMachine[] => {
+export const scopedSheets = (report: Report, sheet: Sheet): ScopedMachine[] => {
   const machines = report.machines.filter((machine) => machine.reachable);
   if (!machines.length) return [];
   const coverageSessions = new Map<string, number>();
@@ -294,7 +294,19 @@ export const setupMonth = (report: Report, sheet: Sheet, findings: Finding[], ex
   return setupMonthWithScoped(report, sheet, findings, exact, scopedSheets(report, sheet));
 };
 
-export const fixRows = (report: Report, sheet: Sheet, project = false): Row[] => {
+interface FixRowsOptions {
+  project?: boolean;
+  places?: boolean;
+  scoped?: () => ScopedMachine[];
+}
+
+interface AskRowsOptions {
+  project?: boolean;
+  scoped?: () => ScopedMachine[];
+}
+
+export const fixRows = (report: Report, sheet: Sheet, options: FixRowsOptions = {}): Row[] => {
+  const { project = false, places: includePlaces = true, scoped: getScoped } = options;
   const groups = new Map<string, Finding[]>();
   for (const finding of report.findings) {
     if (!concerns(finding, sheet) || !fixesFor(finding, sheet.harness).length) continue;
@@ -307,28 +319,35 @@ export const fixRows = (report: Report, sheet: Sheet, project = false): Row[] =>
     }
     list.push(finding);
   }
-  const scoped = project && groups.size ? scopedSheets(report, sheet) : undefined;
+  const scoped =
+    project && groups.size ? (getScoped ? getScoped() : scopedSheets(report, sheet)) : undefined;
   return [...groups].map(([rule, findings]) => {
     const { count } = tally(findings, sheet);
     // The same per-chat figure the linked summary prints: a fix on one machine saves nothing in a fleet chat.
     const saves = exactSavings(findings, sheet);
     const noun = NOUN[rule]?.(count, report) ?? `${plural(count, "item")} (${rule})`;
-    const fixes = findings.flatMap((finding) =>
-      fixesFor(finding, sheet.harness).map((fix) => ({ fix, finding })),
-    );
-    const places = new Set(fixes.map(({ fix, finding }) => placeOf(fix, namesOf(finding, sheet))));
-    const actions = new Set(fixes.map(({ fix }) => fix.action));
-    const action = actions.size === 1 ? [...actions][0]! : "set";
+    const places = includePlaces ? new Set<string>() : undefined;
+    const actions = new Set<Fix["action"]>();
+    for (const finding of findings) {
+      const fixes = fixesFor(finding, sheet.harness);
+      const names = places ? namesOf(finding, sheet) : undefined;
+      for (const fix of fixes) {
+        actions.add(fix.action);
+        if (places && names !== undefined) places.add(placeOf(fix, names));
+      }
+    }
+    const action = actions.size === 1 ? actions.values().next().value! : "set";
     const verb = action === "set" ? (VERB[rule] ?? "fix") : ACTION[action];
     const month = scoped ? setupMonthWithScoped(report, sheet, findings, true, scoped) : 0;
-    return { text: `${verb} ${noun}`, saves, month, places: [...places] };
+    return { text: `${verb} ${noun}`, saves, month, places: places ? [...places] : [] };
   });
 };
 
 const INSTALLER: Record<string, string> = { skills: "the skills CLI", fleetrc: "fleetrc" };
 
 /** Findings with no fix, grouped by what installed their lines: those are the person's call. */
-export const askRows = (report: Report, sheet: Sheet, project = false): AskRow[] => {
+export const askRows = (report: Report, sheet: Sheet, options: AskRowsOptions = {}): AskRow[] => {
+  const { project = false, scoped: getScoped } = options;
   const { include, exclude } = report.config.via;
   const filteredByEntrypoint = include.length > 0 || exclude.length > 0;
   let usedPacks: Set<string | undefined> | undefined;
@@ -369,7 +388,8 @@ export const askRows = (report: Report, sheet: Sheet, project = false): AskRow[]
     }
     group.findings.push(finding);
   }
-  const scoped = project && groups.size ? scopedSheets(report, sheet) : undefined;
+  const scoped =
+    project && groups.size ? (getScoped ? getScoped() : scopedSheets(report, sheet)) : undefined;
   return [...groups.values()].map(({ rule, source, how, findings }) => {
     const { count, saves } = tally(findings, sheet);
     const noun = NOUN[rule]?.(count, report, true) ?? `${plural(count, "item")} (${rule})`;

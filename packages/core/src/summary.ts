@@ -3,7 +3,17 @@ import { harnessTokens, setupTokens } from "./setup.ts";
 import { AGENT_DOC, visible } from "./text.ts";
 import { cell, fit, num, plain, plural, type Format, type Style } from "./common.ts";
 import { concerns, fixesFor, installed, linesOf } from "./summary/savings.ts";
-import { askRows, bySaves, exactSavings, fixRows, leverRows, setupMonth } from "./summary/rows.ts";
+import {
+  askRows,
+  bySaves,
+  exactSavings,
+  fixRows,
+  leverRows,
+  scopedSheets,
+  setupMonth,
+  type AskRow,
+  type ScopedMachine,
+} from "./summary/rows.ts";
 import { big, k, minus, thousands } from "./summary/units.ts";
 
 export interface SummaryOptions {
@@ -206,13 +216,23 @@ const overview = (report: Report, sheets: Sheet[], style: Style, command: Follow
   const scale = Math.max(...sheets.map(totalOf), 1);
   for (const sheet of sheets) out.push("", ...harnessBlock(style, sheet, scale));
 
-  const groups = sheets.map((sheet) => ({
-    name: harnessName(sheet.harness),
-    rows: fixRows(report, sheet, true)
-      .filter((row) => row.saves > 0 || row.month > 0)
-      .sort((a, b) => b.month - a.month || b.saves - a.saves)
-      .map((row) => ({ text: row.text, chat: row.saves, month: row.month, saving: true })),
-  }));
+  const groups: {
+    name: string;
+    rows: { text: string; chat: number; month: number; saving: boolean }[];
+  }[] = [];
+  const asks: AskRow[] = [];
+  for (const sheet of sheets) {
+    let scoped: ScopedMachine[] | undefined;
+    const getScoped = () => (scoped ??= scopedSheets(report, sheet));
+    groups.push({
+      name: harnessName(sheet.harness),
+      rows: fixRows(report, sheet, { project: true, places: false, scoped: getScoped })
+        .filter((row) => row.saves > 0 || row.month > 0)
+        .sort((a, b) => b.month - a.month || b.saves - a.saves)
+        .map((row) => ({ text: row.text, chat: row.saves, month: row.month, saving: true })),
+    });
+    asks.push(...askRows(report, sheet, { project: true, scoped: getScoped }));
+  }
   const levers = leverRows(report);
   if (levers.length)
     groups.push({
@@ -227,7 +247,6 @@ const overview = (report: Report, sheets: Sheet[], style: Style, command: Follow
   const shown = groups
     .filter(({ rows }) => rows.length)
     .sort((a, b) => b.rows[0]!.month - a.rows[0]!.month);
-  const asks = sheets.flatMap((sheet) => askRows(report, sheet, true));
   const ask = [...asks].sort((a, b) => b.saves - a.saves)[0];
   const hasEdits = report.findings.some((finding) => finding.fixes.length > 0);
   out.push("");

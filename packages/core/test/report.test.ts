@@ -28,8 +28,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { expensiveDescription } from "../src/rules/expensive-description.ts";
+import { rules } from "../src/rules/index.ts";
 import { NOTHING_UNFILTERED, type RuleSheet } from "../src/rules/rule.ts";
 import {
   buildReport,
@@ -39,6 +40,7 @@ import {
   renderText,
   renderUsage,
   setupTokens,
+  sumUsage,
   wrappedData,
   wrappedFixes,
   withRuleUsage,
@@ -3628,6 +3630,21 @@ describe("what a session starts with", () => {
 });
 
 describe("Report threads", () => {
+  it("copies the last title when a scan repeats a thread", () => {
+    const key = { harness: "claude-code", id: "t0" };
+    const last = { ...key, title: "Last" };
+    const usage = sumUsage([
+      {
+        sessions: [],
+        tokens: [],
+        threads: [{ ...key, day: LAST, via: "cli", project: "acme/app", requests: 1, tokens: 1 }],
+        titles: [{ ...key, title: "First" }, last],
+      },
+    ]);
+    expect(usage?.titles).toEqual([last]);
+    expect(usage?.titles?.[0]).not.toBe(last);
+  });
+
   it("keeps the heaviest threads and only their titles", () => {
     const threads = Array.from({ length: REPORT_THREADS + 2 }, (_, i) => ({
       day: LAST,
@@ -4270,5 +4287,382 @@ describe("rules over the usage queries", () => {
     const expectedFixes = invisFindings[0]!.fixes;
     expect(expectedFixes).toHaveLength(2);
     for (const finding of invisFindings) expect(finding.fixes).toEqual(expectedFixes);
+  });
+
+  it("usageOn lazy getters match sumUsage across all 16 Usage fields on sorted and unsorted scans", () => {
+    const fullSignals: Record<Signal, Grade> = {
+      ...EXACT,
+      cacheTtl: "exact",
+      turns: "exact",
+      hours: "exact",
+      tools: "exact",
+      limits: "exact",
+    };
+    const inSec = Date.parse(`${LAST}T10:00:00Z`) / 1000;
+    const outSec = Date.parse("2026-10-01T10:00:00Z") / 1000;
+    const fullUsage = {
+      sessions: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          sessions: 4,
+          compacted: 1,
+          compactions: 1,
+          manualCompactions: 0,
+        },
+        {
+          day: "2026-10-01",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          sessions: 2,
+          compacted: 0,
+          compactions: 0,
+          manualCompactions: 0,
+        },
+      ],
+      tokens: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          model: "claude-opus-4-6",
+          requests: 3,
+          input: 1000,
+          output: 200,
+          reasoning: 0,
+          cacheRead: 5000,
+          cacheWrite: 1000,
+          cacheWrite5m: 1000,
+          cacheWrite1h: 0,
+          cacheRewrite: 200,
+        },
+        {
+          day: LAST,
+          harness: "codex",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          model: "gpt-5",
+          requests: 1,
+          input: 500,
+          output: 50,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite5m: 0,
+          cacheWrite1h: 0,
+          cacheRewrite: 0,
+        },
+      ],
+      turns: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          turns: 3,
+          interrupted: 0,
+          timed: 3,
+          durationMs: 3000,
+          toolCalls: 4,
+          withSubagents: 1,
+          longer: [3, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        },
+        {
+          day: "2026-10-01",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          turns: 1,
+          interrupted: 0,
+          timed: 1,
+          durationMs: 1000,
+          toolCalls: 1,
+          withSubagents: 0,
+        },
+      ],
+      hours: [
+        {
+          day: LAST,
+          hour: 10,
+          harness: "claude-code",
+          thread: "main" as const,
+          requests: 3,
+          turns: 2,
+        },
+        {
+          day: LAST,
+          hour: 11,
+          harness: "claude-code",
+          thread: "main" as const,
+          requests: 1,
+          turns: 1,
+        },
+      ],
+      tools: [
+        { day: LAST, harness: "claude-code", thread: "main" as const, tool: "Read", calls: 6 },
+      ],
+      skills: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          thread: "main" as const,
+          item: "skill:a",
+          calls: 2,
+        },
+      ],
+      limits: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          windowMinutes: 300,
+          usedPercent: 30,
+          peakUsedPercent: 30,
+          at: inSec,
+          reached: 0,
+        },
+      ],
+      pulls: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          model: "claude-opus-4-6",
+          pulls: 1,
+          merged: 1,
+          closed: 0,
+          open: 0,
+          stale: 0,
+          mergeSeconds: 600,
+          mergedIn1h: 1,
+          mergedIn1d: 1,
+          checked: 1,
+          checkedMerged: 1,
+          commits: 1,
+          commitsAfterOpen: 0,
+          oneShot: 1,
+        },
+      ],
+      threads: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          id: "t1",
+          requests: 3,
+          tokens: 6000,
+        },
+        {
+          day: "2026-10-01",
+          harness: "claude-code",
+          via: "cli",
+          project: "acme/app",
+          id: "t-old",
+          requests: 1,
+          tokens: 100,
+        },
+      ],
+      titles: [
+        { harness: "claude-code", id: "t-old", title: "Old" },
+        { harness: "claude-code", id: "t1", title: "In window" },
+        { harness: "codex", id: "t1", title: "Other harness" },
+      ],
+      activity: [
+        {
+          harness: "claude-code",
+          id: "t1",
+          via: "cli",
+          agent: "ag1",
+          project: "acme/app",
+          model: "claude-opus-4-6",
+          runs: [outSec, outSec + 30, 1, inSec, inSec + 60, 2],
+        },
+      ],
+      agents: [
+        { harness: "claude-code", id: "t1", agent: "ag1", type: "Explore" },
+        { harness: "claude-code", id: "t1", agent: "root", type: "Plan" },
+      ],
+      agentTree: [{ harness: "claude-code", id: "t1", agent: "ag1", parent: "root" }],
+      subagents: [
+        {
+          day: LAST,
+          harness: "claude-code",
+          via: "cli",
+          type: "Explore",
+          model: "claude-opus-4-6",
+          requests: 2,
+          context: 100_000,
+        },
+      ],
+      wakes: [{ day: LAST, harness: "claude-code", via: "cli", id: "t1", kind: "pull", wakes: 2 }],
+      pullSpend: [
+        { day: LAST, harness: "claude-code", via: "cli", pulls: 1, joined: 1, tokens: 500 },
+      ],
+    };
+
+    const sortedUsage = sumUsage([fullUsage])!;
+    const unsortedUsage = {
+      ...sortedUsage,
+      turns: [...sortedUsage.turns!].reverse(),
+      hours: [...sortedUsage.hours!].reverse(),
+      threads: [...sortedUsage.threads!].reverse(),
+      titles: [...sortedUsage.titles!].reverse(),
+      agents: [...sortedUsage.agents!].reverse(),
+    };
+    const lazyOnlyUsage = {
+      sessions: [],
+      tokens: [],
+      threads: [fullUsage.threads[0]!],
+      titles: [fullUsage.titles[1]!],
+    };
+    const emptyWindowUsage = {
+      sessions: [fullUsage.sessions[1]!],
+      tokens: [],
+    };
+
+    const captureUsageOn = (usage: Scan["usage"]) => {
+      let captured: ReturnType<RuleSheet["usageOn"]>;
+      const spy = vi.spyOn(rules["cache-off"], "run").mockImplementation(({ sheets }) => {
+        captured = sheets[0]?.usageOn("desk");
+        return [];
+      });
+      try {
+        report(
+          [
+            scan("desk", {
+              coverage: [coverage("desk", "claude-code", { signals: fullSignals })],
+              usage,
+            }),
+          ],
+          only("cache-off"),
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      return captured;
+    };
+
+    const expected = sumUsage(
+      [sortedUsage],
+      (cell) => cell.harness === "claude-code" && cell.day >= "2026-10-26" && cell.day <= LAST,
+    )!;
+    const allFields = [
+      "sessions",
+      "tokens",
+      "turns",
+      "hours",
+      "tools",
+      "skills",
+      "limits",
+      "pulls",
+      "threads",
+      "titles",
+      "activity",
+      "agents",
+      "agentTree",
+      "subagents",
+      "wakes",
+      "pullSpend",
+    ] as const;
+
+    for (const candidate of [sortedUsage, unsortedUsage]) {
+      const lazy = captureUsageOn(candidate)!;
+      expect(lazy).toBeDefined();
+      for (const field of allFields) {
+        expect(lazy[field], field).toEqual(expected[field]);
+      }
+    }
+
+    const lazyOnly = captureUsageOn(lazyOnlyUsage)!;
+    expect(lazyOnly).toBeDefined();
+    expect(lazyOnly.threads).toEqual([fullUsage.threads[0]]);
+    expect(lazyOnly.titles).toEqual([fullUsage.titles[1]]);
+    expect(lazyOnly.activity).toBeUndefined();
+
+    expect(captureUsageOn(emptyWindowUsage)).toBeUndefined();
+  });
+
+  it("harness-mismatch skips keptPaths when all harnesses meet minSessions and catches partial mismatch", () => {
+    const activeBoth = [
+      scan("desk", {
+        coverage: [coverage("desk", "claude-code"), coverage("desk", "codex")],
+        sessions: [...sessions(30), ...sessions(30, {}, "codex")],
+        items: [skill("a", { harnesses: ["claude-code"] }), skill("b", { harnesses: ["codex"] })],
+      }),
+      scan("laptop", {
+        coverage: [coverage("laptop", "claude-code"), coverage("laptop", "codex")],
+        sessions: [...sessions(30), ...sessions(30, {}, "codex")],
+        items: [skill("a", { harnesses: ["claude-code"] }), skill("b", { harnesses: ["codex"] })],
+      }),
+    ];
+    expect(findingsOf(activeBoth, "harness-mismatch").findings).toEqual([]);
+
+    const partialMismatch = [
+      activeBoth[0]!,
+      scan("laptop", {
+        coverage: [coverage("laptop", "claude-code"), coverage("laptop", "codex")],
+        sessions: sessions(30),
+        items: [skill("a", { harnesses: ["claude-code"] }), skill("b", { harnesses: ["codex"] })],
+      }),
+    ];
+    expect(findingsOf(partialMismatch, "harness-mismatch").findings).toMatchObject([
+      { item: "skill:b", where: [{ machine: "laptop", harness: "codex" }] },
+    ]);
+  });
+
+  it("drift handles single-digest matches, multi-digest sets and differing variants", () => {
+    const d1 = "a".repeat(64);
+    const d2 = "b".repeat(64);
+    const d3 = "c".repeat(64);
+    const sameSingle = [
+      scan("desk", { items: [skill("same", { digest: d1 })] }),
+      scan("laptop", { items: [skill("same", { digest: d1 })] }),
+    ];
+    expect(findingsOf(sameSingle, "drift").findings).toEqual([]);
+
+    const sameSet = [
+      scan("desk", {
+        items: [
+          skill("dup", { path: "~/.claude/skills/dup-1", digest: d1 }),
+          skill("dup", { path: "~/.claude/skills/dup-2", digest: d2 }),
+        ],
+      }),
+      scan("laptop", {
+        items: [
+          skill("dup", { path: "~/.claude/skills/dup-2", digest: d2 }),
+          skill("dup", { path: "~/.claude/skills/dup-1", digest: d1 }),
+        ],
+      }),
+    ];
+    expect(findingsOf(sameSet, "drift").findings).toEqual([]);
+
+    const different = [
+      scan("desk", {
+        items: [
+          skill("mixed", { path: "~/.claude/skills/mixed-1", digest: d1 }),
+          skill("mixed", { path: "~/.claude/skills/mixed-2", digest: d2 }),
+        ],
+      }),
+      scan("laptop", { items: [skill("mixed", { digest: d3 })] }),
+    ];
+    expect(findingsOf(different, "drift").findings).toMatchObject([
+      {
+        id: "drift:skill:mixed",
+        evidence: { variants: 3, machines: 2 },
+      },
+    ]);
   });
 });

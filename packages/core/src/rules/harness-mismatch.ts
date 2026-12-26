@@ -1,6 +1,6 @@
 import type { Finding, Id } from "@loadsheet/schema";
 import { installsOf, removeFixes, uniqueFixes } from "../fixes.ts";
-import { byWaste, defineRule, tokensOf, type Hit, type Install } from "./rule.ts";
+import { byWaste, defineRule, tokensOf, type Hit, type Install, type RuleSheet } from "./rule.ts";
 
 interface Mismatch extends Hit {
   /** The installs every harness that loads them leaves unused on their machine. */
@@ -27,29 +27,55 @@ export const harnessMismatch = defineRule({
       : [],
   enough: (sheet) => sheet.machines.length > 0,
   run: ({ sheets, options, unfiltered }) => {
+    const unusedByMachine = new Map<string, Map<string, boolean>>();
+    const isUnusedOn = (machine: string, harness: string) => {
+      let map = unusedByMachine.get(machine);
+      if (!map) {
+        map = new Map();
+        unusedByMachine.set(machine, map);
+      }
+      const known = map.get(harness);
+      if (known !== undefined) return known;
+      const sessions = unfiltered.sessions(machine, harness);
+      const belowMinimum = sessions !== undefined && sessions < options.minSessions;
+      map.set(harness, belowMinimum);
+      return belowMinimum;
+    };
+    const unusedMachines = new Set<string>();
+    const unusedSheets: RuleSheet[] = [];
+    for (const sheet of sheets) {
+      let hasUnused = false;
+      for (const machine of sheet.machines) {
+        if (isUnusedOn(machine, sheet.harness)) {
+          unusedMachines.add(machine);
+          hasUnused = true;
+        }
+      }
+      if (hasUnused) unusedSheets.push(sheet);
+    }
+    if (unusedMachines.size === 0) return [];
+
     const keptPaths = new Map<string, Set<string>>();
     for (const machine of unfiltered.machines) {
+      if (!unusedMachines.has(machine)) continue;
       const paths = new Set<string>();
-      const unused = new Map<string, boolean>();
-      const isUnused = (harness: string) => {
-        const known = unused.get(harness);
-        if (known !== undefined) return known;
-        const sessions = unfiltered.sessions(machine, harness);
-        const belowMinimum = sessions !== undefined && sessions < options.minSessions;
-        unused.set(harness, belowMinimum);
-        return belowMinimum;
-      };
       for (const item of unfiltered.items(machine)) {
-        if (item.ref.kind === "skill" && !item.harnesses.every(isUnused)) paths.add(item.path);
+        if (
+          item.ref.kind === "skill" &&
+          !item.harnesses.every((harness) => isUnusedOn(machine, harness))
+        ) {
+          paths.add(item.path);
+        }
       }
       keptPaths.set(machine, paths);
     }
     const hits = new Map<Id, Mismatch[]>();
-    for (const sheet of sheets) {
+    for (const sheet of unusedSheets) {
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
         const installs = installsOf(sheet, line).filter(
-          ({ machine, item }) => !keptPaths.get(machine)?.has(item.path),
+          ({ machine, item }) =>
+            isUnusedOn(machine, sheet.harness) && !keptPaths.get(machine)?.has(item.path),
         );
         if (!installs.length) continue;
         const machines = [...new Set(installs.map(({ machine }) => machine))];

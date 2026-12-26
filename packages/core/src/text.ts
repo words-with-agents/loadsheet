@@ -21,15 +21,151 @@ const WIDTH = 100;
 /** The widest a finding's item is padded to; a longer one pushes its evidence along. */
 const ITEM_WIDTH = 32;
 
+const VISIBLE_RE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu;
+
+/** Fast ASCII-printable scan matching every code point in `VISIBLE_RE` without invoking the regex engine. */
+const hasDirtyChar = (text: string): boolean => {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) continue;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /**
  * Control characters and direction overrides made visible. Names, paths and commands come from
  * files on the machine, and one of them must not move the cursor or recolour the terminal.
  */
 export const visible = (text: string) =>
-  text.replace(
-    /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  hasDirtyChar(text)
+    ? text.replace(VISIBLE_RE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    : text;
+
+const hasDirtyOpt = (text: string | undefined) => text !== undefined && hasDirtyChar(text);
+
+/** Checks only the non-`usage` fields `renderText` reads, leaving `fix.set.value` untouched. */
+const hasDirtyTextFields = (report: Report): boolean => {
+  if (
+    hasDirtyChar(report.tool) ||
+    hasDirtyChar(report.mode) ||
+    hasDirtyOpt(report.source) ||
+    hasDirtyChar(report.window[0]) ||
+    hasDirtyChar(report.window[1])
+  ) {
+    return true;
+  }
+  for (const machine of report.machines) {
+    if (hasDirtyChar(machine.name) || hasDirtyOpt(machine.error)) return true;
+  }
+  for (const sheet of report.sheet) {
+    if (hasDirtyChar(sheet.harness) || hasDirtyOpt(sheet.fixedTokens?.basis)) return true;
+    for (const line of sheet.lines) {
+      if (
+        hasDirtyChar(line.item) ||
+        hasDirtyChar(line.ref.kind) ||
+        hasDirtyOpt(line.path) ||
+        hasDirtyOpt(line.managedBy) ||
+        hasDirtyOpt(line.pack)
+      ) {
+        return true;
+      }
+    }
+  }
+  for (const entry of report.coverage) {
+    if (
+      hasDirtyChar(entry.machine) ||
+      hasDirtyChar(entry.harness) ||
+      hasDirtyOpt(entry.settings?.cacheTtlFrom) ||
+      hasDirtyOpt(entry.settings?.cacheTtl) ||
+      hasDirtyOpt(entry.settings?.caching)
+    ) {
+      return true;
+    }
+  }
+  for (const finding of report.findings) {
+    if (
+      hasDirtyChar(finding.id) ||
+      hasDirtyChar(finding.rule) ||
+      hasDirtyChar(finding.level) ||
+      hasDirtyOpt(finding.item) ||
+      hasDirtyOpt(finding.pack) ||
+      hasDirtyOpt(finding.via)
+    ) {
+      return true;
+    }
+    for (const where of finding.where) {
+      if (hasDirtyChar(where.machine) || hasDirtyChar(where.harness)) return true;
+    }
+    if (finding.frontmatterFiles) {
+      for (const file of finding.frontmatterFiles) {
+        if (
+          hasDirtyOpt(file.machine) ||
+          hasDirtyChar(file.harness) ||
+          hasDirtyChar(file.path) ||
+          hasDirtyChar(file.status)
+        ) {
+          return true;
+        }
+      }
+    }
+    for (const fix of finding.fixes) {
+      if (
+        hasDirtyOpt(fix.machine) ||
+        hasDirtyChar(fix.action) ||
+        hasDirtyChar(fix.path) ||
+        hasDirtyOpt(fix.run) ||
+        hasDirtyOpt(fix.managedBy) ||
+        hasDirtyOpt(fix.pack) ||
+        hasDirtyOpt(fix.set?.key)
+      ) {
+        return true;
+      }
+    }
+  }
+  for (const skip of report.skipped) {
+    if (hasDirtyChar(skip.rule) || hasDirtyChar(skip.harness) || hasDirtyChar(skip.reason)) {
+      return true;
+    }
+    if (skip.missing) {
+      for (const item of skip.missing) {
+        if (hasDirtyChar(item)) return true;
+      }
+    }
+  }
+  return false;
+};
+
+const sanitizeValue = (value: unknown, key?: string): unknown => {
+  if (typeof value === "string") return key === "value" ? value : visible(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeValue(item));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      out[k] = sanitizeValue(v, k);
+    }
+    return out;
+  }
+  return value;
+};
+
+/** Clones and sanitizes every non-`usage` field with exact `key !== "value"` reviver semantics. */
+const sanitizeTextReport = (exact: Report): Report => {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(exact)) {
+    if (key === "usage" || value === undefined) continue;
+    out[key] = sanitizeValue(value, key);
+  }
+  return out as unknown as Report;
+};
 
 /**
  * Rows as columns two spaces apart; `right` columns align right, the last column is never padded.
@@ -382,26 +518,36 @@ interface FixEntry {
   key: string;
 }
 
+const encOptStr = (text: string | undefined) =>
+  text === undefined ? "-" : `s${text.length}:${text}`;
+
+const encVal = (value: unknown) => {
+  if (value === undefined || value === null) return "-";
+  if (typeof value === "string") return `s${value.length}:${value}`;
+  if (typeof value === "boolean") return value ? "T" : "F";
+  if (typeof value === "number")
+    return Number.isFinite(value) ? `n${value === 0 ? 0 : value};` : "-";
+  const json = JSON.stringify(value);
+  return `j${json.length}:${json}`;
+};
+
 /** What a fix changes, whatever the machine. */
-const bodyKey = (fix: Omit<Fix, "machine">) =>
-  JSON.stringify([
-    fix.action,
-    fix.path,
-    fix.run,
-    fix.set?.key,
-    fix.set?.value,
-    fix.managedBy,
-    fix.pack,
-  ]);
+const bodyKey = (fix: Omit<Fix, "machine">) => {
+  return `${fix.action.length}:${fix.action}|${fix.path.length}:${fix.path}|${encOptStr(fix.run)}|${encOptStr(fix.set?.key)}|${encVal(fix.set?.value)}|${encOptStr(fix.managedBy)}|${encOptStr(fix.pack)}`;
+};
 
 /** Fixes, those that differ only by machine merged into one. */
-const entriesOf = (fixes: Fix[]): FixEntry[] => {
+const entriesOf = (fixes: Fix[], entriesByFix: ReadonlyMap<Fix, { body: string }>): FixEntry[] => {
   const entries = new Map<string, FixEntry>();
-  for (const { machine, ...fix } of fixes) {
-    const key = bodyKey(fix);
-    const entry = entries.get(key) ?? { machines: [], fix, key };
-    if (machine !== undefined && !entry.machines.includes(machine)) entry.machines.push(machine);
-    entries.set(key, entry);
+  for (const fix of fixes) {
+    const key = entriesByFix.get(fix)!.body;
+    let entry = entries.get(key);
+    if (!entry) {
+      entry = { machines: [], fix, key };
+      entries.set(key, entry);
+    }
+    if (fix.machine !== undefined && !entry.machines.includes(fix.machine))
+      entry.machines.push(fix.machine);
   }
   return [...entries.values()];
 };
@@ -428,15 +574,53 @@ const fixLines = (entry: FixEntry, showMachine: boolean, indent: string): string
 
 const INSTALLER: Record<string, string> = { skills: "the skills CLI", fleetrc: "fleetrc" };
 
+interface SheetLineIndex {
+  byHarnessItem: Map<string, Map<string, Line>>;
+  firstByItem: Map<string, Line>;
+  pluginPacks: Set<string | undefined>;
+}
+
+const buildSheetLineIndex = (report: Report): SheetLineIndex => {
+  const byHarnessItem = new Map<string, Map<string, Line>>();
+  const firstByItem = new Map<string, Line>();
+  const pluginPacks = new Set<string | undefined>();
+  for (const sheet of report.sheet) {
+    let byItem = byHarnessItem.get(sheet.harness);
+    if (!byItem) {
+      byItem = new Map();
+      byHarnessItem.set(sheet.harness, byItem);
+    }
+    for (const line of sheet.lines) {
+      if (!byItem.has(line.item)) byItem.set(line.item, line);
+      if (!firstByItem.has(line.item)) firstByItem.set(line.item, line);
+      if (line.managedBy === "plugin") pluginPacks.add(line.pack);
+    }
+  }
+  return { byHarnessItem, firstByItem, pluginPacks };
+};
+
 /** A finding's line on a harness it was found on, else on any. */
-const lineOf = (report: Report, finding: Finding, harnesses: Set<string>) =>
-  [...report.sheet]
-    .sort((a, b) => Number(harnesses.has(b.harness)) - Number(harnesses.has(a.harness)))
-    .flatMap((sheet) => sheet.lines)
-    .find((candidate) => candidate.item === finding.item);
+const lineOf = (
+  report: Report,
+  finding: Finding,
+  harnesses: Set<string>,
+  index: SheetLineIndex,
+) => {
+  if (finding.item === undefined) return undefined;
+  for (const sheet of report.sheet) {
+    if (!harnesses.has(sheet.harness)) continue;
+    const hit = index.byHarnessItem.get(sheet.harness)?.get(finding.item);
+    if (hit) return hit;
+  }
+  return index.firstByItem.get(finding.item);
+};
 
 /** Why a finding has no fix, from what the Report holds about its line. */
-const noFixReason = (report: Report, finding: Finding): string => {
+const noFixReason = (
+  report: Report,
+  finding: Finding,
+  getLineIndex: () => SheetLineIndex,
+): string => {
   const harnesses = new Set(finding.where.map((where) => where.harness));
   const settings = report.coverage
     .filter((row) =>
@@ -511,15 +695,14 @@ const noFixReason = (report: Report, finding: Finding): string => {
     case "duplicate":
       return "loadsheet cannot tell which copy the harness skips, or that none is in use; keep one and remove the others with the tool that installed them.";
     case "dead-pack": {
-      const lines = report.sheet.flatMap((sheet) => sheet.lines);
-      if (lines.some((line) => line.pack === finding.pack && line.managedBy === "plugin"))
+      if (getLineIndex().pluginPacks.has(finding.pack))
         return "its skills come with a plugin. Turning the plugin off in /plugin also turns off its hooks and commands, which loadsheet does not read: check you need none of them first.";
       break;
     }
   }
   if (finding.level === "info") return "this is for you to know; there is nothing to change.";
   if (finding.item === undefined) return "loadsheet has no safe change to offer.";
-  const line = lineOf(report, finding, harnesses);
+  const line = lineOf(report, finding, harnesses, getLineIndex());
   if (!line) return "loadsheet has no safe change to offer.";
   if (line.path === undefined)
     return "it is installed nowhere loadsheet reads, so there is no file to change.";
@@ -572,56 +755,87 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
 
   // One machine's fix that several findings carry is printed once, with the findings it covers.
   // Machines share its line only when their fix covers the same findings.
-  const fixKey = (fix: Fix) => JSON.stringify([fix.machine, bodyKey(fix)]);
-  const coveredBy = new Map<string, Finding[]>();
-  for (const finding of report.findings) {
+  interface CoverEntry {
+    fix: Fix;
+    body: string;
+    covers: Finding[];
+    lastIdx: number;
+    idxKey: string;
+    sharedKey?: string;
+  }
+  const coveredBy = new Map<string, CoverEntry>();
+  const entryByFix = new Map<Fix, CoverEntry>();
+  const groupsByRule = new Map<string, Finding[]>();
+  const minLevelByRule = new Map<string, number>();
+  const rules: string[] = [];
+
+  for (let findingIdx = 0; findingIdx < report.findings.length; findingIdx++) {
+    const finding = report.findings[findingIdx]!;
+    let group = groupsByRule.get(finding.rule);
+    if (!group) {
+      group = [];
+      groupsByRule.set(finding.rule, group);
+      rules.push(finding.rule);
+      minLevelByRule.set(finding.rule, LEVEL_RANK[finding.level] ?? 3);
+    } else {
+      const rank = LEVEL_RANK[finding.level] ?? 3;
+      if (rank < minLevelByRule.get(finding.rule)!) minLevelByRule.set(finding.rule, rank);
+    }
+    group.push(finding);
     for (const fix of finding.fixes) {
-      const covers = coveredBy.get(fixKey(fix)) ?? [];
-      if (!covers.includes(finding)) covers.push(finding);
-      coveredBy.set(fixKey(fix), covers);
+      const body = bodyKey(fix);
+      const key = `${encOptStr(fix.machine)}|${body}`;
+      let entry = coveredBy.get(key);
+      if (!entry) {
+        entry = {
+          fix,
+          body,
+          covers: [finding],
+          lastIdx: findingIdx,
+          idxKey: String(findingIdx),
+        };
+        coveredBy.set(key, entry);
+      } else if (entry.lastIdx !== findingIdx) {
+        entry.lastIdx = findingIdx;
+        entry.covers.push(finding);
+        entry.idxKey = `${entry.idxKey},${findingIdx}`;
+      }
+      entryByFix.set(fix, entry);
     }
   }
-  const sharedKey = (fix: Fix) => {
-    const covers = coveredBy.get(fixKey(fix))!;
-    if (covers.length < 2) return undefined;
-    return JSON.stringify([
-      bodyKey(fix),
-      covers.map((finding) => report.findings.indexOf(finding)),
-    ]);
-  };
+
   const shared = new Map<string, { entry: FixEntry; covers: Finding[]; rule?: string }>();
-  for (const finding of report.findings) {
-    for (const fix of finding.fixes) {
-      const key = sharedKey(fix);
-      if (key === undefined) continue;
-      const { machine, ...body } = fix;
-      const known = shared.get(key) ?? {
-        entry: { machines: [], fix: body, key },
-        covers: coveredBy.get(fixKey(fix))!,
+  for (const entry of coveredBy.values()) {
+    if (entry.covers.length < 2) continue;
+    const key = `${entry.body}|${entry.idxKey}`;
+    entry.sharedKey = key;
+    let known = shared.get(key);
+    if (!known) {
+      known = {
+        entry: { machines: [], fix: entry.fix, key },
+        covers: entry.covers,
       };
-      if (machine !== undefined && !known.entry.machines.includes(machine))
-        known.entry.machines.push(machine);
       shared.set(key, known);
     }
+    const { machine } = entry.fix;
+    if (machine !== undefined && !known.entry.machines.includes(machine)) {
+      known.entry.machines.push(machine);
+    }
   }
 
-  const rules = [...new Set(report.findings.map((finding) => finding.rule))];
-  const levelOf = (rule: string) =>
-    Math.min(
-      ...report.findings
-        .filter((finding) => finding.rule === rule)
-        .map((finding) => LEVEL_RANK[finding.level] ?? 3),
-    );
-  rules.sort((a, b) => levelOf(a) - levelOf(b));
+  rules.sort((a, b) => minLevelByRule.get(a)! - minLevelByRule.get(b)!);
 
-  const groupOf = (rule: string) => report.findings.filter((finding) => finding.rule === rule);
   const summary = [
     `${plural(report.findings.length, "finding")}; the number is tokens a session would save`,
     ...table(
       rules.map((rule) => {
-        const group = groupOf(rule);
-        const saves = group.reduce((sum, finding) => sum + (finding.savesTokens?.value ?? 0), 0);
-        const fixed = group.filter((finding) => finding.fixes.length).length;
+        const group = groupsByRule.get(rule)!;
+        let saves = 0;
+        let fixed = 0;
+        for (const finding of group) {
+          saves += finding.savesTokens?.value ?? 0;
+          if (finding.fixes.length) fixed++;
+        }
         return [
           rule,
           num(group.length),
@@ -632,11 +846,17 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
       [1, 2],
     ),
   ];
+  let lineIndex: SheetLineIndex | undefined;
+  const getLineIndex = () => (lineIndex ??= buildSheetLineIndex(report));
   const out: string[] = [];
   for (const rule of rules) {
-    const group = groupOf(rule);
-    const fixable = group.filter((finding) => finding.fixes.length);
-    const fixless = group.filter((finding) => !finding.fixes.length);
+    const group = groupsByRule.get(rule)!;
+    const fixable: Finding[] = [];
+    const fixless: Finding[] = [];
+    for (const finding of group) {
+      if (finding.fixes.length) fixable.push(finding);
+      else fixless.push(finding);
+    }
     if (out.length) out.push("");
     out.push(
       `${rule} (${group[0]!.level}), ${num(group.length)}${RULE_TITLE[rule] ? `: ${RULE_TITLE[rule]}` : ""}`,
@@ -646,15 +866,26 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     const rows = new Map(findingRows(group).map((row, index) => [group[index]!, row]));
     for (const finding of fixable) {
       out.push(rows.get(finding)!);
-      const own = finding.fixes.filter((fix) => sharedKey(fix) === undefined);
-      for (const entry of entriesOf(own)) out.push(...fixLines(entry, showMachine, "    "));
-      for (const key of new Set(finding.fixes.flatMap((fix) => sharedKey(fix) ?? []))) {
-        const known = shared.get(key)!;
-        if (known.rule === undefined) {
-          known.rule = rule;
-          sharedHere.push(key);
-        } else if (known.rule !== rule) {
-          out.push(`      the fix shared with ${label(known.covers[0]!)}, under ${known.rule}`);
+      const own: Fix[] = [];
+      let findingShared: Set<string> | undefined;
+      for (const fix of finding.fixes) {
+        const key = entryByFix.get(fix)!.sharedKey;
+        if (key === undefined) own.push(fix);
+        else (findingShared ??= new Set()).add(key);
+      }
+      if (own.length) {
+        for (const entry of entriesOf(own, entryByFix))
+          out.push(...fixLines(entry, showMachine, "    "));
+      }
+      if (findingShared) {
+        for (const key of findingShared) {
+          const known = shared.get(key)!;
+          if (known.rule === undefined) {
+            known.rule = rule;
+            sharedHere.push(key);
+          } else if (known.rule !== rule) {
+            out.push(`      the fix shared with ${label(known.covers[0]!)}, under ${known.rule}`);
+          }
         }
       }
     }
@@ -669,8 +900,13 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     }
     const reasons = new Map<string, Finding[]>();
     for (const finding of fixless) {
-      const reason = noFixReason(report, finding);
-      reasons.set(reason, [...(reasons.get(reason) ?? []), finding]);
+      const reason = noFixReason(report, finding, getLineIndex);
+      let list = reasons.get(reason);
+      if (!list) {
+        list = [];
+        reasons.set(reason, list);
+      }
+      list.push(finding);
     }
     for (const [reason, findings] of reasons) {
       const count = fixable.length || reasons.size > 1 ? ` for ${num(findings.length)}` : "";
@@ -723,11 +959,9 @@ const skippedBlock = (report: Report): string[] => {
  * lets loadsheet see, the findings by rule with every fix in full, and the rules that did not run.
  */
 export const renderText = (exact: Report): string => {
-  // Every string of the Report but a value to set, which is printed as JSON and escaped there. The
-  // parse gives back the Report it was given, so it is still one.
-  const report = JSON.parse(JSON.stringify(exact), (key, value: unknown) =>
-    typeof value === "string" && key !== "value" ? visible(value) : value,
-  ) as Report;
+  // Fast zero-copy check over the printed fields; only clone and sanitize non-usage fields when
+  // control or bidi characters are actually present, preserving `fix.set.value` untouched.
+  const report = hasDirtyTextFields(exact) ? sanitizeTextReport(exact) : exact;
   const findings = findingsBlocks(report);
   const blocks = [
     header(report),
