@@ -379,7 +379,8 @@ const unownedParts = (parts: readonly HarnessScan[], stored: StoresRead): Harnes
  */
 export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> => {
   const now = options.now ?? new Date();
-  const place = await withGitRoots(options.place ?? herePlace());
+  const place = options.place ?? herePlace();
+  const projectPlace = withGitRoots(place);
   const cacheDir = options.cacheDir ?? defaultCacheDir(place);
   const maxWorkers = options.workers ?? availableParallelism() - 1;
   const { window, sinceMs } = scanWindow(now, options.days);
@@ -421,7 +422,9 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // What is installed for every harness is read at once, beside the listing and the reads: it
     // waits on the disk, and once the stores are being read this thread is seldom free.
     const reads = scanReads();
-    const inventoried = Promise.all(machines.map((machine) => inventoryOf(machine, place, reads)));
+    const inventoried = projectPlace.then((project) =>
+      Promise.all(machines.map((machine) => inventoryOf(machine, project, reads))),
+    );
     // Awaited below; this only keeps a rejection before then from going unhandled.
     inventoried.catch(() => {});
     // The drivers' records are read on the store reader's thread, while the plans list the files;

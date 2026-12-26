@@ -1,7 +1,7 @@
 // Each skill's SKILL.md and the files of its folder, for the Skills page that `loadsheet --ui` serves on 127.0.0.1.
 // They are read when the page asks for them and are never written anywhere: not into the Report,
 // the cache, `--json`, a share link or a `build` folder.
-import { constants, type Stats } from "node:fs";
+import { constants, type Dirent, type Stats } from "node:fs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -47,6 +47,10 @@ const MAX_FILE = 256 * 1024;
 export const MAX_FILES = 200;
 /** Text read for one answer, so a huge folder cannot hold the page up. */
 const MAX_TOTAL = 32 * 1024 * 1024;
+const CONCURRENCY = 32;
+
+// Even if every file is text, the batch must fit. Near the cap try one file at a time.
+const batchSize = (left: number) => Math.min(CONCURRENCY, Math.max(1, Math.floor(left / MAX_FILE)));
 
 /** The file with its text, when it is small enough, the budget has room and it is not binary. */
 const withText = async (file: SkillFile, real: string, left: number): Promise<SkillFile> => {
@@ -88,43 +92,55 @@ const readFolder = async (root: string): Promise<SkillFolder> => {
     } catch {
       return;
     }
-    for (const entry of entries) {
-      if (skipped(entry.name)) continue;
-      // Past the cap only the files already listed are counted, with no stat and no walk.
-      if (more > 0) {
-        if (entry.isFile()) more += 1;
-        continue;
-      }
+    const read = async (entry: Dirent) => {
       const path = join(dir, entry.name);
       let target = join(real, entry.name);
       let stats;
       try {
         if (entry.isSymbolicLink()) {
           target = await realpath(target);
-          if (!inside(root, target)) continue;
+          if (!inside(root, target)) return;
         }
+        // Recheck directories too, in case a link has replaced one since readdir.
         stats = await lstat(target);
       } catch {
+        return;
+      }
+      if (stats.isDirectory() && !entry.isFile()) return { path, target };
+      if (!stats.isFile()) return;
+      const file: SkillFile = { path: relative(root, path).split(sep).join("/"), size: stats.size };
+      return files.length === MAX_FILES ? file : withText(file, target, left);
+    };
+
+    for (let i = 0; i < entries.length;) {
+      const first = entries[i++]!;
+      if (skipped(first.name)) continue;
+      if (more > 0) {
+        if (first.isFile()) more += 1;
         continue;
       }
-      if (stats.isDirectory()) {
-        if (walked.has(target)) continue;
-        walked.add(target);
-        await walk(path, target);
-        continue;
+      // A folder or link can consume the rest of either budget. Visit it on its own.
+      const batch = [first];
+      if (first.isFile()) {
+        const count = Math.min(batchSize(left), MAX_FILES - files.length);
+        while (batch.length < count && entries[i]?.isFile()) {
+          const next = entries[i++]!;
+          if (!skipped(next.name)) batch.push(next);
+        }
       }
-      if (!stats.isFile()) continue;
-      if (files.length >= MAX_FILES) {
-        more = 1;
-        continue;
+      for (const result of await Promise.all(batch.map(read))) {
+        if (!result) continue;
+        if ("target" in result) {
+          if (walked.has(result.target)) continue;
+          walked.add(result.target);
+          await walk(result.path, result.target);
+        } else if (files.length >= MAX_FILES) {
+          more = 1;
+        } else {
+          if (result.text !== undefined) left -= result.size;
+          files.push(result);
+        }
       }
-      const file = await withText(
-        { path: relative(root, path).split(sep).join("/"), size: stats.size },
-        target,
-        left,
-      );
-      if (file.text !== undefined) left -= file.size;
-      files.push(file);
     }
   };
   await walk(root, root);
@@ -156,8 +172,6 @@ interface LocalSkill {
 }
 
 export type LocalSkills = ReadonlyMap<string, LocalSkill>;
-
-const CONCURRENCY = 32;
 
 /**
  * Only for a Report just built by createReport. A scoped local line gets its path from the
@@ -225,8 +239,7 @@ export const readSkillMains = async (local: LocalSkills): Promise<SkillMains> =>
   let left = MAX_TOTAL;
   const entries = [...local];
   for (let i = 0; i < entries.length;) {
-    // Reserve room for a full batch. Near the cap a smaller file may still fit.
-    const count = Math.min(CONCURRENCY, Math.max(1, Math.floor(left / MAX_FILE)));
+    const count = batchSize(left);
     const batch = entries.slice(i, i + count);
     i += count;
     const files = await Promise.all(batch.map(([, skill]) => readMain(skill, left)));

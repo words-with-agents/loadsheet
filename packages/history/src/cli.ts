@@ -2,9 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import { parseArgs } from "node:util";
-import { createOut, failure, FailureError, resolveProfile } from "readerly";
 import pkg from "../package.json" with { type: "json" };
-import { readHistory } from "./index.ts";
 
 const USAGE = `Usage: loadsheet-history [--since 7d] [--until <date>] [--out <file>]
 
@@ -19,6 +17,20 @@ one row per line, oldest first. Piped, it writes to stdout; in a terminal, to hi
   -h, --help     Print this help.`;
 
 const argv = process.argv.slice(2);
+if (argv.length === 1 && process.env.LOADSHEET_HISTORY_FORMAT === undefined) {
+  const [flag] = argv;
+  if (flag === "--version" || flag === "-v") {
+    console.log(pkg.version);
+    process.exit(0);
+  }
+  if (flag === "--help" || flag === "-h") {
+    console.log(USAGE);
+    process.exit(0);
+  }
+}
+
+const { createOut, failure, FailureError, resolveProfile } = await import("readerly");
+
 /** stdout is the JSONL, so readerly says everything else on stderr. */
 const reader = createOut({
   tool: "loadsheet-history",
@@ -41,7 +53,7 @@ const READER_OPTIONS = {
 
 const DAY = 24 * 60 * 60_000;
 
-const usageError = (message: string): FailureError =>
+const usageError = (message: string) =>
   new FailureError(
     failure("usage", message, {
       exitCode: 2,
@@ -96,6 +108,7 @@ const main = async (): Promise<number> => {
     throw usageError(`--since (${values.since}) is after --until (${values.until ?? "now"}).`);
   const out = values.out ?? (process.stdout.isTTY ? "history.jsonl" : "-");
 
+  const { readHistory } = await import("./index.ts");
   const rows = await readHistory({
     place: { home: NodeOS.homedir(), env: process.env, cwd: process.cwd() },
     since,

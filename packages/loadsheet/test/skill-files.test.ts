@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { machineItems } from "@loadsheet/kit/node";
 import type { Report } from "@loadsheet/schema";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { localSkills, readSkillFolder, readSkillMains } from "../src/skill-files.ts";
+import { localSkills, MAX_FILES, readSkillFolder, readSkillMains } from "../src/skill-files.ts";
 
 vi.mock("@loadsheet/kit/node", () => ({ machineItems: vi.fn(async () => []) }));
 vi.mock("node:fs/promises", async (original) => {
@@ -82,4 +82,19 @@ it("charges cached and fresh flat files against the same 32 MiB in report order"
   const expected = [...skills.keys()].slice(0, 128);
   expect(Object.keys(await readSkillMains(skills))).toEqual(expected);
   expect(Object.keys(await readSkillMains(skills))).toEqual(expected);
+});
+
+it("keeps a linked folder in path order and counts only listed files after the cap", async () => {
+  const skill = new Map([["kit", { path: root, folder: true }]]);
+  const dir = join(root, "z");
+  mkdirSync(dir);
+  symlinkSync("z", join(root, "b"));
+  writeFileSync(join(root, "a"), "first");
+  for (let i = 0; i <= MAX_FILES; i++) writeFileSync(join(dir, String(i).padStart(3, "0")), "x");
+  writeFileSync(join(root, "c"), "last");
+  const folder = await readSkillFolder(skill, "kit");
+  expect(folder?.files[0]).toEqual({ path: "a", size: 5, text: "first" });
+  expect(folder?.files.at(-1)?.path).toBe("b/198");
+  expect(folder?.more).toBe(3);
+  expect(readFile).toHaveBeenCalledTimes(MAX_FILES);
 });
