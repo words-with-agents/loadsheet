@@ -8,9 +8,9 @@ import { openCache } from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
 import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
 import {
+  planTally,
   planTranscripts,
   readPlans,
-  summedTallies,
   type TranscriptPlan,
 } from "../src/node/scan-plans.ts";
 import { readTranscriptTally, type TranscriptPool } from "../src/node/workers.ts";
@@ -93,7 +93,7 @@ const plan = async (
       concurrency: 4,
       window: WINDOW,
       usageWindow: WINDOW,
-      queries: true,
+      queries: "all",
     },
     Promise.resolve(driven),
   );
@@ -146,7 +146,7 @@ describe("reads summed as they arrive", () => {
     const driven = new Map([[NodePath.basename(opener!.file.path, ".jsonl"), "driver"]]);
     const cold = await read(cacheDir, ascending, since, driven);
     const metadata = (planned: TranscriptPlan) => {
-      const { usage } = sumTallies(summedTallies(planned), WINDOW, WINDOW);
+      const { usage } = sumTallies([planTally(planned)], WINDOW, WINDOW);
       return { titles: usage?.titles, agents: usage?.agents, agentTree: usage?.agentTree };
     };
     const expected = {
@@ -175,10 +175,10 @@ describe("reads summed as they arrive", () => {
     const forward = await read(where(), ascending);
     const backward = await read(where(), ascending.toReversed());
     const shuffled = await read(where(), [3, 0, 5, 1, 4, 2]);
-    const sums = [forward, backward, shuffled].map((planned) => summedTallies(planned));
+    const sums = [forward, backward, shuffled].map((planned) => planTally(planned));
     expect(sums[1]).toEqual(sums[0]);
     expect(sums[2]).toEqual(sums[0]);
-    const usage = sumTallies(sums[0]!).usage!;
+    const usage = sums[0]!.usage!;
     // The file listed last has the last word on the title and the type, as if read after the others.
     const last = forward.toRead.reduce((a, b) => (b.order > a.order ? b : a));
     const index = Number(NodePath.basename(last.file.path, ".jsonl"));
@@ -186,9 +186,7 @@ describe("reads summed as they arrive", () => {
     expect(usage.agents).toEqual([
       { harness: "fake", id: "thread", agent: "agent", type: `type ${index}` },
     ]);
-    const uses = sums[0]!
-      .flatMap(({ cells }) => cells)
-      .reduce((sum, cell) => sum + cell.byModel, 0);
+    const uses = sums[0]!.cells.reduce((sum, cell) => sum + cell.byModel, 0);
     expect(uses).toBe((FILES * (FILES + 1)) / 2);
   });
 
@@ -203,7 +201,7 @@ describe("reads summed as they arrive", () => {
     }
     const warm = await plan(cacheDir);
     expect(warm.toRead).toHaveLength(0);
-    expect(summedTallies(warm)).toEqual(summedTallies(first));
+    expect(planTally(warm)).toEqual(planTally(first));
   });
 });
 
@@ -234,7 +232,7 @@ describe("provisional facts at the end of a transcript", () => {
           concurrency: 1,
           window: WINDOW,
           usageWindow: WINDOW,
-          queries: true,
+          queries: "all",
         },
         Promise.resolve(undefined),
       ))!;
@@ -248,7 +246,7 @@ describe("provisional facts at the end of a transcript", () => {
       };
       await readPlans([planned], { concurrency: 1, pool, place });
       await planned.cache?.save(planned.kept);
-      return { opens, tally: sumTallies(summedTallies(planned)) };
+      return { opens, tally: planTally(planned) };
     };
     const line = (item: string) => JSON.stringify({ t: "use", text: item });
     await NodeFSP.writeFile(path, line("skill:a") + "\n");

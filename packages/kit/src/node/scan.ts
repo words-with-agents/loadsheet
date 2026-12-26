@@ -7,16 +7,17 @@ import {
   ACTIVITY_SECONDS,
   SIGNALS,
   retainUsageAgents,
+  titleKey,
   type Day,
   type Grade,
   type Item,
   type Scan,
   type Signal,
+  type Usage,
   type UsageTitle,
 } from "@loadsheet/schema";
 import {
   buildScan,
-  sumTallies,
   type Harness,
   type HarnessScan,
   type Place,
@@ -27,13 +28,13 @@ import {
   type SessionStore,
   type Tally,
 } from "../index.ts";
-import { Accumulator } from "../sum.ts";
+import { Accumulator, type QueryMode } from "../sum.ts";
 import { codeKey } from "./cache-key.ts";
 import { defaultCacheDir } from "./cache.ts";
 import { createProjectResolver } from "./projects.ts";
 import { reachesOf, withReach } from "./reach.ts";
 import {
-  summedTallies,
+  planTally,
   planTranscripts,
   readPlans,
   type PlanOptions,
@@ -54,6 +55,8 @@ import {
   type StoreReader,
   type TranscriptPool,
 } from "./workers.ts";
+
+export type { QueryMode } from "../sum.ts";
 
 export interface ScanMachineOptions {
   /** The harnesses to read; those without a `machine` reader are skipped. */
@@ -120,6 +123,13 @@ export interface ScanMachineOptions {
   readonly drivers?: readonly SessionDriver[];
   /** Called as transcript files are read: how many files and bytes of how many are done. */
   readonly onProgress?: (progress: ScanProgress) => void;
+  /**
+   * Which query-only tally parts to fold during the scan: `"none"` skips all of them, `"rules"`
+   * keeps only `spend` and `wakes` inside the report window (for `withRuleUsage`), and `"all"`
+   * keeps every query table (bypassing the two-tier scan rollup). Defaults to `"all"` when
+   * `onTallies` is given, else `"none"`.
+   */
+  readonly queries?: QueryMode;
   /**
    * Called once with each harness's Items and its transcripts' Tally, the cached ones decoded and
    * the fresh ones summed, cut to the windows: before the stores add to it, projects resolve or
@@ -327,24 +337,16 @@ const planAll = async (
 const transcriptPart = (
   { harness, installed, items, rejectedSkills, contextWindow, settings }: Inventory,
   plan: TranscriptPlan | undefined,
-  window: readonly [Day, Day],
-  usageWindow: readonly [Day, Day],
-): HarnessScan => {
-  const tallies = plan ? summedTallies(plan) : [];
-  return {
-    harness: harness.id,
-    installed,
-    signals: harness.signals,
-    items,
-    ...(rejectedSkills.length ? { rejectedSkills } : {}),
-    tally:
-      tallies.length === 1 && !plan?.sidecar && !plan?.drivenByThread.size
-        ? tallies[0]!
-        : sumTallies(plan?.sidecar ? [...tallies, plan.sidecar] : tallies, window, usageWindow),
-    ...(contextWindow === undefined ? {} : { contextWindow }),
-    ...(settings === undefined ? {} : { settings }),
-  };
-};
+): HarnessScan => ({
+  harness: harness.id,
+  installed,
+  signals: harness.signals,
+  items,
+  ...(rejectedSkills.length ? { rejectedSkills } : {}),
+  tally: plan ? planTally(plan) : EMPTY,
+  ...(contextWindow === undefined ? {} : { contextWindow }),
+  ...(settings === undefined ? {} : { settings }),
+});
 
 /** `part` with what the stores said of its harness: whether it is unread, and what they backfilled. */
 const withStores = (part: HarnessScan, stored: StoresRead): HarnessScan => ({
@@ -434,6 +436,8 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
     const concurrency = options.concurrency ?? 16;
+    const queries: QueryMode = options.queries ?? (options.onTallies ? "all" : "none");
+    const activityFloor = Math.floor(now.getTime() / 1000) - ACTIVITY_SECONDS - 86_400;
     const plans = await planAll(
       machines,
       place,
@@ -443,7 +447,8 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
         concurrency,
         window,
         usageWindow: usage.window,
-        queries: !!options.onTallies,
+        queries,
+        activityFloor,
       },
       driven,
       (plan) => growPool(state, plan, options, maxWorkers),
@@ -484,14 +489,8 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
     // Awaited below; this only keeps a rejection before then from going unhandled.
     storesRead.catch(() => {});
 
-    // The cache is saved while the stores are read.
-    const saved = reading.then(() =>
-      Promise.all(
-        [...plans.values()].flatMap(({ cache, kept, keptParents, keptSidecars, whole }) =>
-          cache ? [cache.save(kept, keptParents, keptSidecars, whole)] : [],
-        ),
-      ),
-    );
+    // The cache and rollup snapshots are saved while the stores are read.
+    const saved = reading.then(() => Promise.all([...plans.values()].map((plan) => plan.save())));
     // Awaited below; this only keeps a rejection before then from going unhandled.
     saved.catch(() => {});
     const inventories = await inventoried;
@@ -505,7 +504,7 @@ export const scanMachine = async (options: ScanMachineOptions): Promise<Scan> =>
 
     await reading;
     const transcripted = inventories.map((inventory) =>
-      transcriptPart(inventory, plans.get(inventory.harness.id), window, usage.window),
+      transcriptPart(inventory, plans.get(inventory.harness.id)),
     );
     // Projects resolve while the stores are read; the stores' own are resolved when they arrive.
     resolve = createProjectResolver({ home: place.home, hints });
@@ -593,6 +592,23 @@ const NO_SIGNALS = Object.fromEntries(SIGNALS.map((signal) => [signal, "none"]))
 >;
 const EMPTY: Tally = { sessions: [], cells: [], versions: [] };
 
+const projectChanged = (
+  cells: readonly { project: string }[] | undefined,
+  resolve: (key: string) => string,
+  unchanged: Set<string>,
+): boolean => {
+  if (!cells) return false;
+  let last: string | undefined;
+  for (let i = 0; i < cells.length; i += 1) {
+    const project = cells[i]!.project;
+    if (project === last || unchanged.has(project)) continue;
+    if (resolve(project) !== project) return true;
+    unchanged.add(project);
+    last = project;
+  }
+  return false;
+};
+
 /**
  * The Scan with each usage cell's project named by its repository, where the disk or a harness's
  * hints tell it, and cells that then name the same project summed: worktrees of one repository
@@ -606,26 +622,111 @@ export const resolveProjects = (
   resolve = createProjectResolver({ home: place.home, hints }),
 ): Scan => {
   if (!scan.usage) return scan;
-  const counters = new Accumulator();
-  const { sessions, tokens, turns, skills, threads, activity, ...rest } = scan.usage;
+  const { sessions, tokens, turns, skills, threads, activity, titles, ...rest } = scan.usage;
+  const unchanged = new Set<string>();
+  const sessionsChanged = projectChanged(sessions, resolve, unchanged);
+  const tokensChanged = projectChanged(tokens, resolve, unchanged);
+  const turnsChanged = projectChanged(turns, resolve, unchanged);
+  const skillsChanged = projectChanged(skills, resolve, unchanged);
+  const threadsChanged = projectChanged(threads, resolve, unchanged);
+  const activityChanged = projectChanged(activity, resolve, unchanged);
+
+  // A store names every thread it has, read or not: only the titles of counted threads stay.
+  let keptTitles = titles;
+  if (titles?.length) {
+    if (!threads?.length) {
+      keptTitles = undefined;
+    } else {
+      const counted = new Set<string>();
+      for (let i = 0; i < threads.length; i += 1) counted.add(titleKey(threads[i]!));
+      if (titles.some((title) => !counted.has(titleKey(title)))) {
+        const filtered = titles.filter((title) => counted.has(titleKey(title)));
+        keptTitles = filtered.length ? filtered : undefined;
+      }
+    }
+  }
+
+  if (
+    !sessionsChanged &&
+    !tokensChanged &&
+    !turnsChanged &&
+    !skillsChanged &&
+    !threadsChanged &&
+    !activityChanged
+  ) {
+    const hasAny =
+      sessions.length > 0 ||
+      tokens.length > 0 ||
+      (turns?.length ?? 0) > 0 ||
+      (rest.hours?.length ?? 0) > 0 ||
+      (rest.tools?.length ?? 0) > 0 ||
+      (skills?.length ?? 0) > 0 ||
+      (rest.subagents?.length ?? 0) > 0 ||
+      (rest.wakes?.length ?? 0) > 0 ||
+      (rest.pullSpend?.length ?? 0) > 0 ||
+      (rest.limits?.length ?? 0) > 0 ||
+      (threads?.length ?? 0) > 0 ||
+      (rest.pulls?.length ?? 0) > 0 ||
+      (keptTitles?.length ?? 0) > 0 ||
+      (activity?.length ?? 0) > 0 ||
+      (rest.agents?.length ?? 0) > 0 ||
+      (rest.agentTree?.length ?? 0) > 0;
+    if (!hasAny) {
+      const { usage: _titlesAlone, ...withoutUsage } = scan;
+      return withoutUsage;
+    }
+    if (keptTitles === titles) return scan;
+    const usage: Usage = {
+      sessions,
+      tokens,
+      ...(turns ? { turns } : {}),
+      ...(skills ? { skills } : {}),
+      ...(threads ? { threads } : {}),
+      ...(activity ? { activity } : {}),
+      ...rest,
+      ...(keptTitles ? { titles: keptTitles } : {}),
+    };
+    return { ...scan, usage };
+  }
+
+  // Only re-fold the project-bearing arrays whose keys actually changed.
+  const counters = new Accumulator(undefined, undefined, undefined, "none");
   counters.usage({
-    ...rest,
-    sessions: sessions.map((cell) => ({ ...cell, project: resolve(cell.project) })),
-    tokens: tokens.map((cell) => ({ ...cell, project: resolve(cell.project) })),
-    ...(turns ? { turns: turns.map((cell) => ({ ...cell, project: resolve(cell.project) })) } : {}),
-    ...(skills
-      ? { skills: skills.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
+    sessions: sessionsChanged
+      ? sessions.map((cell) => ({ ...cell, project: resolve(cell.project) }))
+      : [],
+    tokens: tokensChanged
+      ? tokens.map((cell) => ({ ...cell, project: resolve(cell.project) }))
+      : [],
+    ...(turnsChanged
+      ? { turns: turns!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
       : {}),
-    ...(threads
-      ? { threads: threads.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
+    ...(skillsChanged
+      ? { skills: skills!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
       : {}),
-    ...(activity
-      ? { activity: activity.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
+    ...(threadsChanged
+      ? { threads: threads!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
+      : {}),
+    ...(activityChanged
+      ? { activity: activity!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
       : {}),
   });
-  // A store names every thread it has, read or not: only the titles of counted threads stay.
-  const usage = counters.usageResult({ onlyCountedTitles: true });
-  if (usage) return { ...scan, usage };
-  const { usage: _titlesAlone, ...withoutUsage } = scan;
-  return withoutUsage;
+  const merged = counters.usageResult();
+  const nextSessions = sessionsChanged ? (merged?.sessions ?? []) : sessions;
+  const nextTokens = tokensChanged ? (merged?.tokens ?? []) : tokens;
+  const nextTurns = turnsChanged ? merged?.turns : turns;
+  const nextSkills = skillsChanged ? merged?.skills : skills;
+  const nextThreads = threadsChanged ? merged?.threads : threads;
+  const nextActivity = activityChanged ? merged?.activity : activity;
+  const usage: Usage = {
+    sessions: nextSessions,
+    tokens: nextTokens,
+    ...(nextTurns ? { turns: nextTurns } : {}),
+    ...(nextSkills ? { skills: nextSkills } : {}),
+    ...(nextThreads ? { threads: nextThreads } : {}),
+    ...(nextActivity ? { activity: nextActivity } : {}),
+    ...rest,
+    ...(keptTitles ? { titles: keptTitles } : {}),
+  };
+  return { ...scan, usage };
 };

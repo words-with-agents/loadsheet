@@ -49,6 +49,13 @@ export interface SidecarEntry {
   readonly fact?: UsageAgentFact;
 }
 
+/** Paths belonging to a hit rollup tier whose cache entries stay untouched during a whole save. */
+export interface PreserveEntries {
+  readonly files?: readonly string[];
+  readonly parents?: readonly string[];
+  readonly sidecars?: readonly string[];
+}
+
 /** One harness's cache: its files by key, valid for the code its `key` stands for. */
 export interface HarnessCache {
   /** Hashes a transcript's absolute path into its key. */
@@ -67,17 +74,18 @@ export interface HarnessCache {
     strings: readonly string[],
   ): CachedFile;
   /** Adds a cached file to a sum without building its Tally when still encoded. */
-  add(sum: Accumulator, entry: CachedFile): void;
+  add(sum: Accumulator, entry: CachedFile, old?: boolean): void;
   /**
    * Saves `files`, appending the entries that changed and writing nothing when none did. When
-   * they are `whole`, every transcript on disk, the entries they leave out are forgotten; when the
-   * run looked at only some, those stay as they are.
+   * they are `whole`, every transcript on disk, the entries they leave out (except `preserve`)
+   * are forgotten; when the run looked at only some, those stay as they are.
    */
   save(
     files: ReadonlyMap<string, CachedFile>,
     parents?: ReadonlyMap<string, ParentContext>,
     sidecars?: ReadonlyMap<string, SidecarEntry>,
     whole?: boolean,
+    preserve?: PreserveEntries,
   ): Promise<void>;
   /**
    * Saves what a run has read so far, so a run that is interrupted resumes from it; `save` then
@@ -192,12 +200,27 @@ const decodeValue = (raw: unknown, strings: readonly string[]): unknown => {
 };
 
 /** An encoded value moved from one table to another, without decoding it. */
-const retable = (raw: unknown, from: readonly string[], to: StringTable): unknown => {
+const retable = (
+  raw: unknown,
+  from: readonly string[],
+  to: StringTable,
+  remap?: Int32Array,
+): unknown => {
   // checkValue accepted every string as an index into `from`.
-  if (typeof raw === "number") return to.ref(from[raw]!);
-  if (Array.isArray(raw)) return raw.map((item) => retable(item, from, to));
+  if (typeof raw === "number") {
+    if (remap) {
+      let mapped = remap[raw]!;
+      if (mapped === -1) {
+        mapped = to.ref(from[raw]!);
+        remap[raw] = mapped;
+      }
+      return mapped;
+    }
+    return to.ref(from[raw]!);
+  }
+  if (Array.isArray(raw)) return raw.map((item) => retable(item, from, to, remap));
   if (isRecord(raw) && Array.isArray(raw.a))
-    return { a: raw.a.map((item: unknown) => retable(item, from, to)) };
+    return { a: raw.a.map((item: unknown) => retable(item, from, to, remap)) };
   return raw;
 };
 
@@ -541,13 +564,15 @@ export const openCache = async (
   const written = new Set<object>();
   let checkpoints = true;
 
+  const keyOf = (path: string) => sha256(`${keySalt}\u0000${path}`);
+
   /** An entry's state and tally encoded into `target`. */
-  const encodeEntry = (entry: CachedFile, target: StringTable) => {
+  const encodeEntry = (entry: CachedFile, target: StringTable, remap?: Int32Array) => {
     const from = held.get(entry);
     if (from) {
       return {
-        state: retable(stateOf(bytes, from, decoder), decoder.strings, target),
-        tally: retableTally(tallyOf(bytes, from, decoder), decoder.strings, target),
+        state: retable(stateOf(bytes, from, decoder), decoder.strings, target, remap),
+        tally: retableTally(tallyOf(bytes, from, decoder), decoder.strings, target, remap),
       };
     }
     const raw = kept.get(entry);
@@ -556,17 +581,17 @@ export const openCache = async (
       tally: raw
         ? target === table
           ? raw
-          : retableTally(openTally(raw, table.strings), table.strings, target)
+          : retableTally(openTally(raw, table.strings), table.strings, target, remap)
         : encodeTally(entry.tally, target),
     };
   };
 
-  const fileBody = (key: string, entry: CachedFile, target: StringTable) => {
+  const fileBody = (key: string, entry: CachedFile, target: StringTable, remap?: Int32Array) => {
     if (target === table && opened.get(key) === entry) {
       const [start, end] = ranges.F.get(key)!;
       return bytes.toString("utf8", start, end - SUM_BYTES);
     }
-    const { state, tally } = encodeEntry(entry, target);
+    const { state, tally } = encodeEntry(entry, target, remap);
     return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
   };
   const parentBody = (key: string, { stamp, names }: ParentContext) =>
@@ -623,17 +648,27 @@ export const openCache = async (
     nextParents: ReadonlyMap<string, ParentContext>,
     nextSidecars: ReadonlyMap<string, SidecarEntry>,
     whole: boolean,
+    preserve?: PreserveEntries,
   ): Promise<boolean> => {
     const generation = randomBytes(16).toString("hex");
     const seed = crc32(generation);
+    const keepF = whole && preserve?.files ? new Set(preserve.files.map(keyOf)) : undefined;
+    const keepP = whole && preserve?.parents ? new Set(preserve.parents.map(keyOf)) : undefined;
+    const keepC = whole && preserve?.sidecars ? new Set(preserve.sidecars.map(keyOf)) : undefined;
     // Estimate unused strings by the share of replaced file bytes. Carry the estimate
     // across rewrites so repeated small changes eventually rebuild the table too.
     let stale = stored.fileBytes;
     for (const [key, [start, end]] of ranges.F) {
-      if (next.has(key) ? opened.get(key) === next.get(key) : !whole) stale -= end - start + 1;
+      if (next.has(key) ? opened.get(key) === next.get(key) : !whole || keepF?.has(key))
+        stale -= end - start + 1;
     }
-    const reuse = disk.table === table && ranges.F.size > 0 && stale * 10 <= stored.fileBytes;
+    // On a cold cache (`ranges.F.size === 0` and no prior strings on disk), reuse `table` so
+    // checkpoint #1 keeps the same string table that `keep` already encoded into.
+    const reuse =
+      disk.table === table &&
+      (ranges.F.size === 0 ? stored.strings.length === 0 : stale * 10 <= stored.fileBytes);
     const target = reuse ? table : new StringTable();
+    const remap = reuse ? undefined : new Int32Array(table.strings.length).fill(-1);
     const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -664,19 +699,26 @@ export const openCache = async (
           size += line.length;
           if (size >= CHUNK_BYTES) await flush();
         };
-        for (const [key, entry] of next) await add(fileBody(key, entry, target), entry);
+        for (const [key, entry] of next) await add(fileBody(key, entry, target, remap), entry);
         for (const [key, context] of nextParents) await add(parentBody(key, context), context);
         for (const [key, entry] of nextSidecars) await add(sidecarBody(key, entry), entry);
-        if (!whole) {
+        if (!whole || keepF) {
           for (const key of ranges.F.keys()) {
-            const entry = next.has(key) ? undefined : get(key, reuse ? "lazy" : undefined);
-            if (entry) await add(fileBody(key, entry, target), entry);
+            if (next.has(key) || (whole && !keepF?.has(key))) continue;
+            const entry = get(key, reuse ? "lazy" : undefined);
+            if (entry) await add(fileBody(key, entry, target, remap), entry);
           }
+        }
+        if (!whole || keepP) {
           for (const [key, context] of parents) {
-            if (!nextParents.has(key)) await add(parentBody(key, context), context);
+            if (!nextParents.has(key) && (!whole || keepP?.has(key)))
+              await add(parentBody(key, context), context);
           }
+        }
+        if (!whole || keepC) {
           for (const [key, entry] of sidecars) {
-            if (!nextSidecars.has(key)) await add(sidecarBody(key, entry), entry);
+            if (!nextSidecars.has(key) && (!whole || keepC?.has(key)))
+              await add(sidecarBody(key, entry), entry);
           }
         }
         await flush();
@@ -714,6 +756,7 @@ export const openCache = async (
     nextSidecars: ReadonlyMap<string, SidecarEntry>,
     whole: boolean,
     final: boolean,
+    preserve?: PreserveEntries,
   ): Promise<boolean> => {
     try {
       if (!disk.mustCompact) {
@@ -749,9 +792,14 @@ export const openCache = async (
             put("C", key, entry, sidecarBody(key, entry));
         }
         if (whole) {
-          for (const key of ranges.F.keys()) if (!next.has(key)) drop("F", key);
-          for (const key of ranges.P.keys()) if (!nextParents.has(key)) drop("P", key);
-          for (const key of ranges.C.keys()) if (!nextSidecars.has(key)) drop("C", key);
+          const keepF = preserve?.files ? new Set(preserve.files.map(keyOf)) : undefined;
+          const keepP = preserve?.parents ? new Set(preserve.parents.map(keyOf)) : undefined;
+          const keepC = preserve?.sidecars ? new Set(preserve.sidecars.map(keyOf)) : undefined;
+          for (const key of ranges.F.keys()) if (!next.has(key) && !keepF?.has(key)) drop("F", key);
+          for (const key of ranges.P.keys())
+            if (!nextParents.has(key) && !keepP?.has(key)) drop("P", key);
+          for (const key of ranges.C.keys())
+            if (!nextSidecars.has(key) && !keepC?.has(key)) drop("C", key);
         }
         const strings = disk.table.strings.length;
         if (strings > disk.strings) {
@@ -781,7 +829,7 @@ export const openCache = async (
         const now = await stat(file).catch(() => undefined);
         if (now?.ino !== disk.ino || (now?.size ?? 0) !== disk.size) return false;
       }
-      return await compact(next, nextParents, nextSidecars, whole);
+      return await compact(next, nextParents, nextSidecars, whole, preserve);
     } catch {
       // The cache only saves time: a run that cannot write it still returns its Scan.
       return false;
@@ -789,7 +837,7 @@ export const openCache = async (
   };
 
   return {
-    key: (path) => sha256(`${keySalt}\u0000${path}`),
+    key: keyOf,
     getParent: (key) => parents.get(key),
     getSidecar: (key) => sidecars.get(key),
     keep(file, tally, strings) {
@@ -807,13 +855,13 @@ export const openCache = async (
       return entry;
     },
     get,
-    add(sum, entry) {
+    add(sum, entry, old = false) {
       const cached = held.get(entry);
-      if (cached) addTally(sum, tallyOf(bytes, cached, decoder), decoder.strings);
-      else sum.tally(entry.tally);
+      if (cached) addTally(sum, tallyOf(bytes, cached, decoder), decoder.strings, old);
+      else sum.tally(entry.tally, old);
     },
-    async save(next, nextParents = new Map(), nextSidecars = new Map(), whole = true) {
-      await write(next, nextParents, nextSidecars, whole, true);
+    async save(next, nextParents = new Map(), nextSidecars = new Map(), whole = true, preserve) {
+      await write(next, nextParents, nextSidecars, whole, true, preserve);
     },
     async checkpoint(next, nextParents, nextSidecars) {
       checkpoints &&= await write(next, nextParents, nextSidecars, false, false);

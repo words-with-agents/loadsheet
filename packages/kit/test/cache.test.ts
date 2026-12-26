@@ -472,7 +472,7 @@ describe("the scan cache file", () => {
     setEntry(all, "f1", entry);
     await writeLines(all);
     const cache = await open();
-    const sum = new Accumulator(undefined, undefined, undefined, false);
+    const sum = new Accumulator(undefined, undefined, undefined, "none");
     expect(() => cache.add(sum, cache.get("f1", "lazy")!)).toThrow();
     expect(sum.result()).toEqual(sumTallies([]));
   });

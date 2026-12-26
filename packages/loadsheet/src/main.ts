@@ -480,6 +480,7 @@ const execute = async (
         worker: SCAN_WORKER,
         storeWorker: SCAN_WORKER,
         ...(values["no-cache"] ? { cacheDir: false as const } : {}),
+        queries: "rules",
         onTallies: (read, stored) => {
           parts = read.map(({ harness, items, tally }) => ({ harness, items, tally }));
           pulls = stored;
