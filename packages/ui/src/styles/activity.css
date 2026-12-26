@@ -120,7 +120,7 @@
   cursor: pointer;
   user-select: none;
 }
-:where(.loadsheet) .act-g:first-child {
+:where(.loadsheet) .act-g-first {
   border-top: 0;
 }
 :where(.loadsheet) .act-chev {

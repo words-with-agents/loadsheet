@@ -237,23 +237,32 @@ const lit = computed(() => {
   }
   return out;
 });
-/** The mask's shapes: the lit ones, then those that went out a moment ago and are still fading. */
-const shapes = shallowRef<{ key: string; d: string; out?: number }[]>([]);
+// Keep each fading path in place. Removing one makes the tabs recheck focus across the entire panel.
+type Shape = { key: string; d: string; out?: number };
+const shapes = shallowRef<(Shape | null)[]>([]);
 watch(lit, (now) => {
   const at = performance.now();
-  const had = new Set<string>();
-  const kept = shapes.value.flatMap((s) => {
-    had.add(s.key);
-    const d = now.get(s.key);
-    if (d) return [{ key: s.key, d }];
-    const out = s.out ?? at;
-    return at - out < FADED ? [{ ...s, out }] : [];
+  const added = new Map(now);
+  const free: number[] = [];
+  const slots = shapes.value.map((s, i): Shape | null => {
+    if (s) {
+      const d = now.get(s.key);
+      if (d) {
+        added.delete(s.key);
+        return { key: s.key, d };
+      }
+      if (s.out === undefined) return { ...s, out: at };
+      if (at - s.out < FADED) return s;
+    }
+    free.push(i);
+    return null;
   });
-  // Shapes keep their place in the list: moving an element would restart its fade.
-  for (const [key, d] of now) if (!had.has(key)) kept.push({ key, d });
-  shapes.value = kept;
+  for (const [key, d] of added) slots[free.pop() ?? slots.length] = { key, d };
+  shapes.value = slots;
 });
 
+// A text vnode updates its data in place. Replacing the label's textContent also triggers a tab scan.
+const HubText = ({ value }: { value: string }) => value;
 const hubR = computed(() => r(1) - 4);
 const hub = computed(() => {
   const cut = (s: string) => {
@@ -433,12 +442,12 @@ const deadTokens = computed(() =>
           <g class="sb-lit">
             <rect v-bind="BOX" :class="{ on: !litRoots }" />
             <path
-              v-for="s in shapes"
-              :key="s.key"
-              :d="s.d"
+              v-for="(s, slot) in shapes"
+              :key="slot"
+              :d="s?.d"
               :class="{
-                on: s.out === undefined,
-                ring: focused && s.key === `${focused.key}\u0000`,
+                on: s && s.out === undefined,
+                ring: focused && s?.key === `${focused.key}\u0000`,
               }"
             />
           </g>
@@ -455,8 +464,8 @@ const deadTokens = computed(() =>
         @keydown="onKey($event, () => onHub(true))"
       >
         <circle :r="hubR" />
-        <text class="num a" :class="{ dead: hub.dead }" y="-4">{{ hub.a }}</text>
-        <text class="b" y="18">{{ hub.b }}</text>
+        <text class="num a" :class="{ dead: hub.dead }" y="-4"><HubText :value="hub.a" /></text>
+        <text class="b" y="18"><HubText :value="hub.b" /></text>
       </g>
       <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs" mask="url(#sb-lit)">
         <path

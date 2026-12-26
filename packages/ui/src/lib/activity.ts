@@ -1,5 +1,5 @@
 import { pad } from "@loadsheet/core";
-import { ACTIVITY_SECONDS, joinRuns, type Report } from "@loadsheet/schema";
+import { ACTIVITY_SECONDS, joinRuns, type Report, type UsageActivityCell } from "@loadsheet/schema";
 import { projectOf } from "./report";
 
 export const MIN = 60_000;
@@ -64,7 +64,29 @@ export interface Activity {
   subs: number;
 }
 
-function lane(runs: number[], models: Map<string, number>, now: number): Lane {
+/** Most lanes have just one model and project. Ties go to the first seen. */
+function mostUsed(cells: UsageActivityCell[], field: "model" | "project") {
+  let best = cells[0]?.[field] ?? "";
+  if (cells.every((cell) => cell[field] === best)) return best;
+  const counts = new Map<string, number>();
+  for (const cell of cells) {
+    let n = counts.get(cell[field]) ?? 0;
+    for (let i = 2; i < cell.runs.length; i += 3) n += cell.runs[i]!;
+    counts.set(cell[field], n);
+  }
+  let max = -1;
+  for (const [key, count] of counts) {
+    if (count > max) {
+      best = key;
+      max = count;
+    }
+  }
+  return best;
+}
+
+function lane(cells: UsageActivityCell[], now: number): Lane {
+  const runs =
+    cells.length === 1 ? joinRuns(cells[0]!.runs) : joinRunLists(cells.map((c) => c.runs));
   const bursts: Burst[] = [];
   let requests = 0;
   // A lane is live from its last real request, not the drawing minimum; one with none is not.
@@ -77,7 +99,7 @@ function lane(runs: number[], models: Map<string, number>, now: number): Lane {
   }
   const start = bursts[0]?.a ?? now;
   const end = bursts.reduce((t, b) => Math.max(t, b.b), start);
-  const model = [...models].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "";
+  const model = mostUsed(cells, "model");
   return { bursts, start, end, live: now - last < LIVE_MS, requests, model };
 }
 
@@ -108,7 +130,6 @@ function laneTaker(max: number) {
 /** Joins many run lists without spreading them onto the call stack. */
 function joinRunLists(lists: readonly (readonly number[])[]): number[] {
   if (lists.length === 0) return [];
-  if (lists.length === 1) return joinRuns(lists[0]!);
   if (lists.length <= 1024) return joinRuns(...lists);
   const flat: number[] = [];
   for (const list of lists) {
@@ -132,80 +153,57 @@ export function activityOf(report: Report): Activity {
   const usage = report.usage;
   const now = Date.parse(report.generatedAt);
   const since = now - ACTIVITY_SECONDS * 1000;
-  const titles = new Map((usage?.titles ?? []).map((t) => [`${t.harness}\0${t.id}`, t.title]));
-  const types = new Map(
-    (usage?.agents ?? []).map((a) => [`${a.harness}\0${a.id}\0${a.agent}`, a.type]),
-  );
-  interface Gather {
-    harness: string;
-    id: string;
-    runs: number[][];
-    models: Map<string, number>;
-    projects: Map<string, number>;
-    subs: Map<string, { runs: number[][]; models: Map<string, number> }>;
-  }
-  const threads = new Map<string, Gather>();
-  const add = (into: Map<string, number>, key: string, runs: number[]) => {
-    let n = 0;
-    for (let i = 2; i < runs.length; i += 3) n += runs[i]!;
-    into.set(key, (into.get(key) ?? 0) + n);
-  };
-  for (const cell of usage?.activity ?? []) {
-    const key = `${cell.harness}\0${cell.id}`;
-    let t = threads.get(key);
-    if (!t) {
-      t = {
-        harness: cell.harness,
-        id: cell.id,
-        runs: [],
-        models: new Map(),
-        projects: new Map(),
-        subs: new Map(),
-      };
-      threads.set(key, t);
-    }
-    add(t.projects, cell.project, cell.runs);
-    if (cell.agent === undefined) {
-      t.runs.push(cell.runs);
-      add(t.models, cell.model, cell.runs);
-      continue;
-    }
-    let s = t.subs.get(cell.agent);
-    if (!s) t.subs.set(cell.agent, (s = { runs: [], models: new Map() }));
-    s.runs.push(cell.runs);
-    add(s.models, cell.model, cell.runs);
-  }
+  const titles = new Map<string, string>();
+  for (const t of usage?.titles ?? []) titles.set(`${t.harness}\0${t.id}`, t.title);
+  const types = new Map<string, string>();
+  for (const a of usage?.agents ?? []) types.set(`${a.harness}\0${a.id}\0${a.agent}`, a.type);
+  const threads = Map.groupBy(usage?.activity ?? [], (c) => `${c.harness}\0${c.id}`);
   const chats: Chat[] = [];
   let liveChats = 0;
-  for (const [key, t] of threads) {
+  let liveSubs = 0;
+  let totalSubs = 0;
+  for (const [key, cells] of threads) {
+    const { harness, id } = cells[0]!;
+    const agents = Map.groupBy(cells, (c) => c.agent);
+    const main = lane(agents.get(undefined) ?? [], now);
+    if (main.live) liveChats++;
+    const subs: Sub[] = [];
+    for (const [agent, runs] of agents) {
+      if (agent === undefined) continue;
+      subs.push({
+        ...lane(runs, now),
+        id: agent,
+        type: types.get(`${key}\0${agent}`) ?? "",
+        lane: 0,
+      });
+    }
+    totalSubs += subs.length;
+    if (subs.length > 1) subs.sort((x, y) => x.start - y.start);
     const take = laneTaker(LANES);
-    const subs: Sub[] = [...t.subs]
-      .map(([id, s]) => ({
-        ...lane(joinRunLists(s.runs), s.models, now),
-        id,
-        type: types.get(`${key}\0${id}`) ?? "",
-      }))
-      .sort((x, y) => x.start - y.start)
-      .map((s) => ({ ...s, lane: take(s) }));
-    const main = lane(joinRunLists(t.runs), t.models, now);
-    if (main.live) liveChats += 1;
     let start = main.bursts.length ? main.start : Infinity;
     let end = main.bursts.length ? main.end : -Infinity;
+    let { live, requests } = main;
     for (const s of subs) {
+      s.lane = take(s);
+      if (s.live) {
+        live = true;
+        liveSubs++;
+      }
+      requests += s.requests;
       if (s.start < start) start = s.start;
       if (s.end > end) end = s.end;
     }
     const title = titles.get(key);
-    const project = projectOf([...t.projects].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "unknown");
+    const project = projectOf(mostUsed(cells, "project"));
     chats.push({
       ...main,
       start,
       end,
-      live: main.live || subs.some((s) => s.live),
-      requests: main.requests + subs.reduce((n, s) => n + s.requests, 0),
+      live,
+      requests,
       key,
-      harness: t.harness,
-      id: t.id,
+      harness,
+      id,
       title: title ?? `untitled, ${project}`,
       titled: title !== undefined,
       project,
@@ -219,8 +217,8 @@ export function activityOf(report: Report): Activity {
     since,
     chats,
     liveChats,
-    liveSubs: chats.reduce((n, c) => n + c.subs.filter((s) => s.live).length, 0),
-    subs: chats.reduce((n, c) => n + c.subs.length, 0),
+    liveSubs,
+    subs: totalSubs,
   };
 }
 
@@ -373,19 +371,22 @@ export function rowsOf(groups: readonly Group[], closed: Set<string>, open: Set<
   return { list, height: y };
 }
 
-/** The row at vertical offset `y`, by binary search on the sorted, contiguous `rows`. */
-export function rowAtY(rows: readonly Row[], y: number): Row | undefined {
-  if (!(y >= 0)) return undefined;
+/** First row ending after y, or the length when y is past the list. */
+export function rowIndexAtY(rows: readonly Row[], y: number) {
   let lo = 0;
-  let hi = rows.length - 1;
-  while (lo <= hi) {
+  let hi = rows.length;
+  while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     const r = rows[mid]!;
-    if (y < r.y) hi = mid - 1;
-    else if (y >= r.y + r.h) lo = mid + 1;
-    else return r;
+    if (r.y + r.h <= y) lo = mid + 1;
+    else hi = mid;
   }
-  return undefined;
+  return lo;
+}
+
+/** The row at vertical offset `y`, by binary search on the sorted, contiguous `rows`. */
+export function rowAtY(rows: readonly Row[], y: number): Row | undefined {
+  return y >= 0 ? rows[rowIndexAtY(rows, y)] : undefined;
 }
 
 // ─── formatting

@@ -41,7 +41,7 @@ afterEach(() => {
 const arcs = () => [...root.querySelectorAll<SVGPathElement>(".sb-arcs path")];
 const arc = (label: string) => arcs().find((p) => p.getAttribute("aria-label")!.startsWith(label))!;
 const lit = () => root.querySelectorAll(".sb-lit path.on").length;
-const fading = () => root.querySelectorAll(".sb-lit path:not(.on)").length;
+const fading = () => root.querySelectorAll(".sb-lit path[d]:not(.on)").length;
 const allLit = () => root.querySelector(".sb-lit rect")!.classList.contains("on");
 /** Fires `type` on `el` and returns how many changes the arcs took for it. */
 async function changes(el: Element, type: string) {
@@ -63,10 +63,14 @@ it("dims the other arcs on hover through the mask, without touching an arc", asy
   expect(allLit()).toBe(true);
   expect(lit()).toBe(0);
 
+  const label = root.querySelector(".sb-hub .b")!.firstChild!;
+  expect(label.textContent).toBe("skill calls");
   // A skill: its own wedge, its project and its harness.
   expect(await changes(arc("s2,"), "mouseenter")).toBe(0);
   expect(allLit()).toBe(false);
   expect(lit()).toBe(3);
+  expect(root.querySelector(".sb-hub .b")!.firstChild).toBe(label);
+  expect(label.textContent).toContain("s2");
 
   // Its project: one wedge over the project and its 5 skills, and the harness. The skill's wedge fades out.
   arc("s2,").dispatchEvent(new MouseEvent("mouseleave"));
@@ -84,7 +88,7 @@ it("dims the other arcs on hover through the mask, without touching an arc", asy
   expect(lit()).toBe(0);
 });
 
-it("lights a skill in every project from its table row, and drops the shapes that faded", async () => {
+it("lights a skill in every project from its table row, and reuses faded shapes without removing paths", async () => {
   const row = [...root.querySelectorAll(".sbt tbody tr")].find((tr) =>
     tr.textContent!.includes("s3"),
   )!;
@@ -95,10 +99,15 @@ it("lights a skill in every project from its table row, and drops the shapes tha
   expect(lit()).toBe(0);
   expect(fading()).toBe(9);
 
+  const slots = [...root.querySelectorAll(".sb-lit path")];
   vi.advanceTimersByTime(1000);
   expect(await changes(arc("Codex,"), "mouseenter")).toBe(0);
   expect(lit()).toBe(1);
   expect(fading()).toBe(0);
+  const paths = root.querySelectorAll(".sb-lit path");
+  expect(paths).toHaveLength(slots.length);
+  slots.forEach((slot, i) => expect(paths[i]).toBe(slot));
+  expect(slots.some((slot) => slot.classList.contains("on"))).toBe(true);
 });
 
 it("keeps a clicked skill lit, and its arc focusable", async () => {

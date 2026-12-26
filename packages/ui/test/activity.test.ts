@@ -74,6 +74,21 @@ describe("activityOf", () => {
     expect([act.liveChats, act.liveSubs, act.subs]).toEqual([1, 0, 1]);
   });
 
+  it("uses request totals and breaks model and project ties in first-seen order", () => {
+    const cell = withActivity.usage!.activity![0]!;
+    const at = cell.runs[0]!;
+    const activity = [
+      { ...cell, runs: [at, at, 1] },
+      { ...cell, model: "other", project: "acme/api", runs: [at, at, 3] },
+      { ...cell, via: "web", runs: [at, at, 2] },
+    ];
+    const usage = { ...withActivity.usage!, activity };
+    const chat = () => activityOf({ ...withActivity, usage }).chats[0]!;
+    expect(chat()).toMatchObject({ model: cell.model, project: cell.project });
+    activity.push({ ...cell, model: "other", project: "acme/api", runs: [at, at, 1] });
+    expect(chat()).toMatchObject({ model: "other", project: "acme/api" });
+  });
+
   it("counts a chat as running from its last request, not the drawn 30 seconds", () => {
     const at = s("2026-11-22T11:55:00Z") - 10;
     const usage = {
