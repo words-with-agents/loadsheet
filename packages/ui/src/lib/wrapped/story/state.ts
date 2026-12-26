@@ -264,6 +264,8 @@ export function createContext(D: WrappedData, COPY: WrappedCopy) {
     CW: 0,
     CH: 0,
     U: 0,
+    chartTop: Infinity,
+    hitsBound: false,
   };
 }
 
@@ -419,7 +421,7 @@ export const fDur = (sec: number) =>
       ? `${Math.round(sec / 60)} min`
       : `${(sec / 3600).toFixed(1).replace(/\.0$/, "")} h`;
 
-export const div = (cls: string, parent: Element) => {
+export const div = (cls: string, parent: Element | DocumentFragment) => {
   const d = parent.ownerDocument.createElement("div");
   if (cls) d.className = cls;
   parent.append(d);

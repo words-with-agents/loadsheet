@@ -493,15 +493,17 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
   }
   const dst = Object.values(T).flatMap((t) => (!t.hidden && t.L.w > 2 ? [t.L] : []));
   const r = rnd(11);
-  for (const p of old) {
-    const cs = getComputedStyle(p.el),
-      from = cs.transform === "none" ? "translate(0px,0px) scale(1)" : cs.transform,
-      op = cs.opacity;
-    p.el.getAnimations().forEach((a) => a.cancel());
+  const leaving = old.map((p) => {
+    const { transform, opacity } = getComputedStyle(p.el);
+    return { p, transform, opacity, animations: p.el.getAnimations() };
+  });
+  for (const { p, transform, opacity, animations } of leaving) {
+    const from = transform === "none" ? "translate(0px,0px) scale(1)" : transform;
+    animations.forEach((a) => a.cancel());
     const [tx, ty] = randomPointIn(st, dst, r);
     const a = p.el.animate(
       [
-        { transform: from, opacity: op },
+        { transform: from, opacity },
         {
           transform: `translate(${(tx - p.x).toFixed(1)}px,${(ty - p.y).toFixed(1)}px) scale(.4)`,
           opacity: 0,
