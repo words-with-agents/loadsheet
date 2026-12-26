@@ -77,16 +77,33 @@ export function showItems(s: Session) {
   renderItems(s.dom, s.T, s.card.items, s.has, s.state.show);
 }
 
-/** Redraws every thumbnail and the full card; the image changed, so what is on the clipboard is stale. */
-export function draw(s: Session) {
-  const env = {
+function paintEnv(s: Session) {
+  return {
     input: s.input,
     K: s.T.card,
     on: (item: Item) => s.has[item] && s.state.show[item],
     logo: s.logo,
   };
+}
+
+/** The first paint and newly loaded assets affect every card. */
+export function draw(s: Session) {
+  const env = paintEnv(s);
   for (const { card, el } of s.thumbs) paintCard(el, card, THUMB, env);
-  paintCard(s.dom.canvas, s.card, SCALE, env); // the full card last, so the last fillText calls are the card's
+  drawMain(s, env);
+}
+
+/** Each item belongs to just one card. */
+export function drawCurrent(s: Session) {
+  const env = paintEnv(s);
+  const thumb = s.thumbs.find(({ card }) => card === s.card);
+  if (thumb) paintCard(thumb.el, s.card, THUMB, env);
+  drawMain(s, env);
+}
+
+/** A different image invalidates both the queued PNG and the clipboard step. */
+function drawMain(s: Session, env = paintEnv(s)) {
+  paintCard(s.dom.canvas, s.card, SCALE, env);
   s.painted = true;
   s.state.copied = false;
   renderSteps(s.dom, s.T, false);
@@ -101,7 +118,8 @@ export function select(s: Session, tpl: string) {
   s.card = card;
   for (const r of s.dom.radios) r.checked = r.value === tpl;
   showItems(s);
-  draw(s);
+  if (s.painted) drawMain(s);
+  else draw(s); // programmatic selection before the dialog first opens
 }
 
 /** Resolves once the fonts and the logo are in, and redraws with them. */
