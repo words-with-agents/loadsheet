@@ -40,8 +40,11 @@ useSeoMeta({
   // A source GitHub couldn't serve isn't a page worth indexing.
   robots: () => (failure.value ? "noindex" : undefined),
 });
-if (failure.value && import.meta.server)
-  setResponseStatus(useRequestEvent()!, error.value!.status ?? 500);
+if (import.meta.server) {
+  if (failure.value) setResponseStatus(useRequestEvent()!, error.value!.status ?? 500);
+  else if (data.value)
+    useResponseHeader("cache-control").value = "public, max-age=300, stale-while-revalidate=600";
+}
 </script>
 
 <template>

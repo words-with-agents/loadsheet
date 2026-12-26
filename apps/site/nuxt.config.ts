@@ -4,10 +4,34 @@ import { fileURLToPath } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
 import viteHubNuxt from "vite-hub/nuxt";
 
-const uiFonts = join(
-  dirname(fileURLToPath(import.meta.resolve("@loadsheet/ui/styles.css"))),
-  "../fonts",
-);
+const uiStyles = fileURLToPath(import.meta.resolve("@loadsheet/ui/styles.css"));
+const uiFonts = join(dirname(uiStyles), "../fonts");
+
+/** Static site routes prerendered into `.output/public` so Cloudflare serves them from edge assets without invoking the Worker. */
+const staticPageRoutes = [
+  "/",
+  "/skills",
+  "/skills/anthropics/skills",
+  "/skills/obra/superpowers",
+  "/skills/mattpocock/skills",
+  "/skills/cursor/plugins/pstack",
+  "/skills/vercel-labs/agent-skills",
+  "/skills/antfu/skills",
+  "/skills/ibelick/ui-skills",
+  "/skills/humanlayer/skills",
+  "/skills/compare/workflow",
+  "/skills/compare/ui",
+];
+
+/** Client-only SPA shells (their data lives in the URL fragment, never on the server) prerendered as empty HTML shells. */
+const spaShellRoutes = [
+  "/report",
+  "/report/usage",
+  "/report/skills",
+  "/report/fixes",
+  "/report/activity",
+  "/wrapped",
+];
 
 /** Each name served under /schema/ and the `@loadsheet/schema` file it serves, at the URL its `$id` names. */
 const schemaFiles = {
@@ -51,33 +75,75 @@ export default defineNuxtConfig({
       "/",
       "/pack/mattpocock/skills",
       "/pack/cursor/plugins/pstack",
-      "/skills",
-      "/skills/anthropics/skills",
-      "/skills/obra/superpowers",
-      "/skills/mattpocock/skills",
-      "/skills/cursor/plugins/pstack",
-      "/skills/vercel-labs/agent-skills",
-      "/skills/antfu/skills",
-      "/skills/ibelick/ui-skills",
-      "/skills/humanlayer/skills",
-      "/skills/compare/workflow",
-      "/skills/compare/ui",
+      ...staticPageRoutes.slice(1),
     ],
   },
-  css: ["@loadsheet/ui/styles.css"],
-  // Geist and Geist Mono, the variable fonts that stylesheet draws loadsheet's pages in, for every page and the docs'
+  // Geist, Geist Mono and Geist Pixel Square, the fonts loadsheet's pages draw in, for every page and the docs'
   // OG images. Left to its provider, @nuxt/fonts would serve static cuts from Google and strip the stylesheet's own.
   fonts: {
     families: [
       { name: "Geist", src: "/fonts/geist.woff2", weight: "100 900", global: true },
       { name: "Geist Mono", src: "/fonts/geist-mono.woff2", weight: "100 900", global: true },
+      {
+        name: "Geist Pixel Square",
+        src: "/fonts/geist-pixel-square.woff2",
+        weight: "400",
+        global: true,
+      },
     ],
+  },
+  // Keep only the local `vitehub` icon collection in the server bundle instead of 220+ remote jsdelivr JSON fetches
+  // that time out during SSR/prerender; missing lucide icons resolve on demand via Iconify API (~1.5 KB) and inline
+  // into prerendered HTML, while interactive client icons fetch directly from Iconify CDN without waking the Worker.
+  icon: {
+    provider: { server: "server", client: "iconify" },
+    serverBundle: "local",
+    fetchTimeout: 5000,
   },
   nitro: {
     publicAssets: [{ dir: uiFonts, baseURL: "/fonts", maxAge: 31_536_000 }],
     // The packs /api/resolve keeps for five minutes live in each Worker's memory: a Report is some tens of kilobytes, so
     // this holds hundreds and drops the least recently used. A Report past the limit is not kept.
     cache: { memory: { maxBytes: 8 * 1024 * 1024, maxSize: 500 } },
+    prerender: {
+      routes: [...staticPageRoutes, ...spaShellRoutes],
+    },
+  },
+  vite: {
+    plugins: [
+      {
+        name: "loadsheet-site-css-dedupe",
+        enforce: "pre",
+        transform(code, id) {
+          const cleanId = id.split("?")[0];
+          // `@vite-hub/docs` already imports `@vite-hub/kit/styles/default.scoped.css` globally in `@layer kit`;
+          // omit the duplicate import from `@loadsheet/ui/styles.css` so non-docs pages do not ship it twice.
+          if (cleanId === uiStyles)
+            return code.replace(
+              /^@import\s+["']@vite-hub\/kit\/styles\/default\.scoped\.css["'];?\s*$/m,
+              "",
+            );
+          // Load `/_docs/comark-*.css` (~215 KB) only on `/docs` routes; app pages do not render Comark blocks.
+          if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts")) {
+            return `import file, { names } from "#docs/comark-css"
+import { defineNuxtPlugin, useHead, useRoute, useRuntimeConfig } from "#imports"
+
+export default defineNuxtPlugin(() => {
+  const { baseURL, cdnURL } = useRuntimeConfig().app
+  const base = (cdnURL || baseURL).replace(/\\/*$/, "/")
+  const marks = Object.fromEntries(names.map((name) => [\`data-comark-\${name}\`, ""]))
+  const route = useRoute()
+  useHead(() =>
+    route.path === "/docs" || route.path.startsWith("/docs/")
+      ? { link: [{ rel: "stylesheet", href: \`\${base}_docs/\${file}\`, tagPriority: "low", ...marks }] }
+      : {},
+  )
+})
+`;
+          }
+        },
+      },
+    ],
   },
   // loadsheet's pages and the kit read the theme from `data-theme` on <html>, and Nuxt UI from its class; one stored
   // choice, under the key loadsheet's theme button writes, sets both.
@@ -95,11 +161,12 @@ export default defineNuxtConfig({
       ],
       // ui-sdk prepends its runtime `<style id="ui-sdk-…">` tags to <head>, which would declare the kit's layer before
       // Preflight's `base` and let `button { font: inherit; color: inherit }` beat its parts. It places them after a
-      // style whose id starts with `ui-sdk-`, so this one goes first and fixes the order.
+      // style whose id starts with `ui-sdk-`, so this one goes first and fixes the order (including `docs.css`'s `kit`).
       style: [
         {
           id: "ui-sdk-layer-order",
-          textContent: "@layer properties, theme, base, ui-sdk, comark, components, utilities;",
+          textContent:
+            "@layer properties, theme, base, kit, ui-sdk, comark, components, utilities;",
           tagPriority: "critical",
         },
       ],
@@ -111,10 +178,10 @@ export default defineNuxtConfig({
   // @loadsheet/ui ships Vue source, not a build.
   build: { transpile: ["@loadsheet/ui"] },
   routeRules: {
+    ...Object.fromEntries(staticPageRoutes.map((route) => [route, { prerender: true }])),
     // A shared Report lives in the URL fragment, so these pages render only in the browser.
-    "/report": { ssr: false },
+    ...Object.fromEntries(spaShellRoutes.map((route) => [route, { ssr: false, prerender: true }])),
     "/report/**": { ssr: false },
-    "/wrapped": { ssr: false },
   },
   hooks: {
     // The JSON Schemas at https://loadsheet.dev/schema/*.json, the URLs their `$id`s name.

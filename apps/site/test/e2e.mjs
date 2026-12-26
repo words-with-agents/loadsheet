@@ -48,6 +48,11 @@ await check(`/pack/${PACK} markup holds each skill's name and description`, asyn
   assert.ok(pack, "no pack from /api/resolve");
   const res = await get(`/pack/${PACK}`);
   assert.equal(res.status, 200);
+  assert.equal(
+    res.headers.get("cache-control"),
+    "public, max-age=300, stale-while-revalidate=600",
+    "missing edge cache-control on 200 pack SSR HTML",
+  );
   const html = withoutScripts(await res.text());
   const skills = pack.sheet[0].lines.filter((l) => l.ref.kind === "skill" && l.description);
   assert.ok(skills.length > 0, "the pack lists no skill with a description");
@@ -57,6 +62,13 @@ await check(`/pack/${PACK} markup holds each skill's name and description`, asyn
     const first = l.description.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? l.description;
     assert.ok(html.includes(escapeHtml(first)), `missing description of ${l.ref.name}: ${first}`);
   }
+});
+
+await check("/pack for a missing repository answers 404 without public cache-control", async () => {
+  const res = await get("/pack/loadsheet-nonexistent-owner-404/no-such-repo");
+  assert.equal(res.status, 404);
+  const cc = res.headers.get("cache-control") ?? "";
+  assert.ok(!cc.includes("public"), `404 pack response should not be publicly cached: ${cc}`);
 });
 
 for (const source of ["/etc", "file:///etc", "git@github.com:a/b", "ssh://git@github.com/a/b"]) {
