@@ -96,8 +96,14 @@ export function fitPixel(c: Ctx, text: string, max: number, width: number) {
 }
 export function ellipsize(c: Ctx, text: string, width: number) {
   if (c.measureText(text).width <= width) return text;
-  while (text.length > 1 && c.measureText(text + "…").width > width) text = text.slice(0, -1);
-  return text + "…";
+  let lo = 1,
+    hi = text.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (c.measureText(text.slice(0, mid) + "…").width <= width) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo) + "…";
 }
 
 /* ---------- shapes ---------- */
@@ -151,19 +157,26 @@ export function mix(a: string, b: string, t: number) {
     [r2, g2, b2] = hex(b);
   return `rgb(${ch(r1, r2)},${ch(g1, g2)},${ch(b1, b2)})`;
 }
-const MARK = [
-  ["M7 3h10v26H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Z", "ink"],
-  ["M19 3h6a4 4 0 0 1 4 4v7H19Z", "mcp"],
-  ["M19 16h4.5v13H19Z", "instr"],
-  ["M25.5 16H29v9a4 4 0 0 1-3.5 4Z", "skill"],
-] as const;
+const MARK: readonly [string, string | null][] = [
+  ["M7 3h10v26H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Z", null],
+  ["M19 3h6a4 4 0 0 1 4 4v7H19Z", P.mcp],
+  ["M19 16h4.5v13H19Z", P.instr],
+  ["M25.5 16H29v9a4 4 0 0 1-3.5 4Z", P.skill],
+];
+let markPaths: {
+  ctor: typeof Path2D;
+  paths: readonly [Path2D, string | null][];
+} | null = null;
 function mark(c: Ctx, x: number, y: number, size: number, ink: string) {
+  if (!markPaths || markPaths.ctor !== Path2D) {
+    markPaths = { ctor: Path2D, paths: MARK.map(([d, color]) => [new Path2D(d), color] as const) };
+  }
   c.save();
   c.translate(x, y);
   c.scale(size / 32, size / 32);
-  for (const [d, k] of MARK) {
-    c.fillStyle = k === "ink" ? ink : P[k];
-    c.fill(new Path2D(d));
+  for (const [path2d, color] of markPaths.paths) {
+    c.fillStyle = color ?? ink;
+    c.fill(path2d);
   }
   c.restore();
 }

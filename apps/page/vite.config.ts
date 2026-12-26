@@ -306,6 +306,7 @@ function singleFile(): Plugin {
 export default defineConfig({
   // Relative paths, so the page works from whatever folder `loadsheet build` copies it into.
   base: "./",
+  define: { __VUE_OPTIONS_API__: false },
   plugins: [browserWhohostsMetadata(), vue(), singleFile()],
   resolve: {
     dedupe: ["vue", "vue-router"],

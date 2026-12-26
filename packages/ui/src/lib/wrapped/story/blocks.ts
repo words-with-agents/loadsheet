@@ -493,9 +493,18 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
   }
   const dst = Object.values(T).flatMap((t) => (!t.hidden && t.L.w > 2 ? [t.L] : []));
   const r = rnd(11);
+  let idleStyle: { transform: string; opacity: string } | null = null;
   const leaving = old.map((p) => {
+    const animations = p.el.getAnimations();
+    if (!animations.length) {
+      if (!idleStyle) {
+        const { transform, opacity } = getComputedStyle(p.el);
+        idleStyle = { transform, opacity };
+      }
+      return { p, transform: idleStyle.transform, opacity: idleStyle.opacity, animations };
+    }
     const { transform, opacity } = getComputedStyle(p.el);
-    return { p, transform, opacity, animations: p.el.getAnimations() };
+    return { p, transform, opacity, animations };
   });
   for (const { p, transform, opacity, animations } of leaving) {
     const from = transform === "none" ? "translate(0px,0px) scale(1)" : transform;

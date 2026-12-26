@@ -105,7 +105,18 @@ const rowsShown = computed(() => {
   const shown = foldGrid(rows.value.length) ? rows.value.slice(0, limit.value) : rows.value;
   return shown.map((row) => {
     const calls = new Map(row.projects);
-    return { row, cells: projects.map(({ id }) => ({ id, calls: calls.get(id) })) };
+    return {
+      row,
+      cells: projects.map(({ id }) => {
+        const n = calls.get(id);
+        return {
+          id,
+          calls: n,
+          style: n === undefined ? undefined : { "--m": `${cov.value.level(n)}%` },
+          sr: `${id}: ${plural(n ?? 0, "call")}`,
+        };
+      }),
+    };
   });
 });
 const remaining = computed(() => rows.value.length - rowsShown.value.length);
@@ -114,7 +125,6 @@ const picked = computed(() => rows.value.find((r) => r.s === pick.value));
 const column = computed(() => cov.value.projects.find((p) => p.id === col.value));
 const narrowSaves = computed(() => cov.value.narrow.reduce((n, s) => n + s.saves, 0));
 
-const dimRow = (s: string) => !!pick.value && pick.value !== s;
 const dimCol = (p: string) => !!col.value && col.value !== p;
 
 function onCell(e: MouseEvent) {
@@ -232,12 +242,22 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
             >
           </tr>
         </thead>
-        <tbody @mouseover="onCell" @mousemove="onCell" @mouseleave="hideTip">
-          <tr v-for="{ row, cells } in rowsShown" :key="row.s" :data-skill="row.s">
+        <tbody
+          :class="{ 'cv-has-pick': !!pick }"
+          @mouseover="onCell"
+          @mousemove="onCell"
+          @mouseleave="hideTip"
+        >
+          <tr
+            v-for="{ row, cells } in rowsShown"
+            :key="row.s"
+            v-memo="[row, cells, pick === row.s, col, maxima, filter]"
+            :class="{ 'cv-picked': pick === row.s }"
+            :data-skill="row.s"
+          >
             <th scope="row" class="cv-nm">
               <button
                 type="button"
-                :class="{ dim: dimRow(row.s) }"
                 :aria-pressed="pick === row.s"
                 @click="pick = pick === row.s ? null : row.s"
               >
@@ -249,22 +269,22 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
                 :class="{
                   on: p.calls !== undefined,
                   sel: pick === row.s && col === p.id,
-                  dim: dimRow(row.s) || dimCol(p.id),
+                  dim: dimCol(p.id),
                 }"
-                :style="p.calls === undefined ? undefined : { '--m': `${cov.level(p.calls)}%` }"
-              /><span class="sr">{{ p.id }}: {{ plural(p.calls ?? 0, "call") }}</span>
+                :style="p.style"
+              /><span class="sr">{{ p.sr }}</span>
             </td>
-            <td class="r cv-v cv-k3" :class="{ dim: dimRow(row.s), go: filter === 'narrow' }">
+            <td class="r cv-v cv-k3" :class="{ go: filter === 'narrow' }">
               <TableBar :value="value(row, 'n')" :max="maxima.n" :label="fmt(value(row, 'n'))" />
             </td>
-            <td class="r cv-v cv-k2" :class="{ dim: dimRow(row.s) }">
+            <td class="r cv-v cv-k2">
               <TableBar
                 :value="row.projects.length"
                 :max="maxima.projects"
                 :label="fmt(row.projects.length)"
               />
             </td>
-            <td class="r cv-v cv-k1" :class="{ dim: dimRow(row.s) }">
+            <td class="r cv-v cv-k1">
               <TableBar
                 :value="row.tokens ?? 0"
                 :max="maxima.tokens"

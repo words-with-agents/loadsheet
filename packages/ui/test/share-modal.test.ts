@@ -216,8 +216,8 @@ describe("the share dialog's drawing", () => {
         "overview": "450572ed",
         "rhythm": "ef7df120",
         "rhythm, hours off": "929b3d8c",
-        "setup": "f626a14f",
-        "setup, favorite off": "82f5bee1",
+        "setup": "3c754275",
+        "setup, favorite off": "3c637dff",
       }
     `);
   });
@@ -231,7 +231,7 @@ describe("the share dialog's drawing", () => {
       "setTransform(0.6,0,0,0.6,0,0)",
       "setTransform(2,0,0,2,0,0)",
     ]);
-    expect(digest(ops)).toMatchInlineSnapshot(`"f571d59c"`);
+    expect(digest(ops)).toMatchInlineSnapshot(`"3f79c6e8"`);
     modal.destroy();
   });
 
@@ -555,5 +555,55 @@ describe("the share dialog's events", () => {
     expect(modal.state.copied).toBe(false);
     expect(window.open).toHaveBeenCalledTimes(1);
     modal.destroy();
+  });
+
+  it("batches skillGrid into at most two fills, caches mark paths, and ellipsizes identically via binary search", async () => {
+    const { ellipsize } = await import("../src/lib/wrapped/share-modal/canvas");
+    const { modal, ops } = setup();
+    await modal.ready;
+    ops.length = 0;
+    modal.select("setup");
+    const roundRects = ops.filter((o) => o.startsWith("roundRect("));
+    // 1 cmd pill + 40 skill squares + 2 right tiles = 43 roundRect calls
+    expect(roundRects).toHaveLength(43);
+    // skillGrid uses 2 fill() calls (used + unused) instead of 40 separate fills
+    const fills = ops.filter((o) => o === "fill()");
+    expect(fills).toHaveLength(5);
+    // Re-painting reuses cached Path2D instances instead of constructing new ones each paint
+    let pathCount = 0;
+    class CountingPath extends FakePath {
+      constructor(d: string) {
+        super(d);
+        pathCount++;
+      }
+    }
+    vi.stubGlobal("Path2D", CountingPath);
+    modal.draw();
+    expect(pathCount).toBe(4);
+    modal.draw();
+    expect(pathCount).toBe(4);
+    modal.destroy();
+
+    let measureCalls = 0;
+    const ctx = {
+      measureText(s: string) {
+        measureCalls++;
+        return { width: s.length * 10 };
+      },
+    } as unknown as CanvasRenderingContext2D;
+    const linear = (text: string, width: number) => {
+      if (text.length * 10 <= width) return text;
+      while (text.length > 1 && (text.length + 1) * 10 > width) text = text.slice(0, -1);
+      return text + "…";
+    };
+    const long = "a".repeat(80);
+    for (const width of [0, 10, 20, 50, 250, 790, 800, 900]) {
+      expect(ellipsize(ctx, long, width)).toBe(linear(long, width));
+    }
+    expect(ellipsize(ctx, "x", 5)).toBe("x…");
+    expect(ellipsize(ctx, "", 0)).toBe("");
+    measureCalls = 0;
+    ellipsize(ctx, long, 250);
+    expect(measureCalls).toBeLessThanOrEqual(10);
   });
 });

@@ -2522,11 +2522,12 @@
   color: var(--muted-foreground);
 }
 :where(.loadsheet) .cv .dim,
-:where(.loadsheet) .cv-v.dim .tcell {
+:where(.loadsheet)
+  .cv-g
+  tbody.cv-has-pick
+  tr:not(.cv-picked)
+  :is(.cv-nm button, .cv-x i, .cv-v .tcell) {
   opacity: 0.35;
-}
-:where(.loadsheet) .cv .cv-v.dim {
-  opacity: 1;
 }
 :where(.loadsheet) .cv-g tr.more-row td {
   padding-top: 6px;

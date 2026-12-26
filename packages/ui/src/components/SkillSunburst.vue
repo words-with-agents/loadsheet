@@ -6,7 +6,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/vue/segmented-control";
 import { usePreferredReducedMotion } from "@vueuse/core";
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { fmt, harnessName, itemName, plural } from "../lib/report";
 import { compareBy, foldList, folds, useSort } from "../lib/table";
 import { onKey } from "../lib/ui";
@@ -73,10 +73,27 @@ const name = (n: SunNode) => (n.depth ? ringLabel(n.ring, n.id, harnessName) : "
 /** The name where there is room for it in full: the breadcrumb, the hub and screen readers. */
 const fullName = (n: SunNode) => (n.depth ? ringLabel(n.ring, n.id, harnessName, true) : "");
 
-// The zoom: `from` and `to` are the focused nodes' keys, `t` runs 0 to 1 between them.
+// The zoom: `from` and `to` are the focused nodes' keys; rAF drives `d` and hub `r` imperatively while `moving` is true.
 const from = ref<string | null>(null);
 const to = ref<string | null>(null);
-const t = ref(1);
+const moving = ref(false);
+const hubCircleEl = useTemplateRef<SVGCircleElement>("hubCircleEl");
+const litEl = useTemplateRef<SVGGElement>("litEl");
+interface TweenEntry {
+  el: Element;
+  x0a: number;
+  x1a: number;
+  y0a: number;
+  y1a: number;
+  x0b: number;
+  x1b: number;
+  y0b: number;
+  y1b: number;
+  lastD: string;
+}
+let tweenEntries: TweenEntry[] = [];
+let tweenStopsA: number[] = [];
+let tweenStopsB: number[] = [];
 const sel = ref<string | null>(null);
 const hover = shallowRef<SunNode | null>(null);
 /** The arc that has keyboard focus: its ring is drawn round it and the mask has to cover the ring. */
@@ -129,15 +146,115 @@ function zoom(node: SunNode, byKey = false) {
   }
   const still = motion.value === "reduce";
   if (still) {
-    t.value = 1;
+    moving.value = false;
+    tweenEntries = [];
     return settle();
   }
+  const aNode = fromNode.value;
+  const bNode = focus.value;
+  tweenStopsA = stopsFor(rings(aNode));
+  tweenStopsB = stopsFor(rings(bNode));
+  moving.value = true;
   const start = performance.now();
-  t.value = 0;
+  const buildTweenEntries = (): TweenEntry[] => {
+    const g = arcsEl.value;
+    if (!g) return [];
+    const byKey = new Map<string, Element>();
+    for (const child of g.children) {
+      const k = child.getAttribute("data-key");
+      if (k !== null) byKey.set(k, child);
+    }
+    const entries: TweenEntry[] = [];
+    for (const { n } of arcs.value) {
+      const el = byKey.get(n.key);
+      if (!el) continue;
+      const ca = arcIn(n, aNode);
+      const cb = arcIn(n, bNode);
+      entries.push({
+        el,
+        x0a: ca.x0,
+        x1a: ca.x1,
+        y0a: ca.y0,
+        y1a: ca.y1,
+        x0b: cb.x0,
+        x1b: cb.x1,
+        y0b: cb.y0,
+        y1b: cb.y1,
+        lastD: el.getAttribute("d") ?? "",
+      });
+    }
+    return entries;
+  };
+  let entriesReady = false;
+  const applyTween = (e: number) => {
+    if (!entriesReady) {
+      tweenEntries = buildTweenEntries();
+      entriesReady = true;
+    }
+    const s0 = tweenStopsA[0]! + (tweenStopsB[0]! - tweenStopsA[0]!) * e;
+    const s1 = tweenStopsA[1]! + (tweenStopsB[1]! - tweenStopsA[1]!) * e;
+    const s2 = tweenStopsA[2]! + (tweenStopsB[2]! - tweenStopsA[2]!) * e;
+    const s3 = tweenStopsA[3]! + (tweenStopsB[3]! - tweenStopsA[3]!) * e;
+    const s4 = tweenStopsA[4]! + (tweenStopsB[4]! - tweenStopsA[4]!) * e;
+    const radAt = (y: number) => {
+      const i = y <= 0 ? 0 : y >= 3 ? 3 : y | 0;
+      const f = y - i > 1 ? 1 : y - i < 0 ? 0 : y - i;
+      const a = i === 0 ? s0 : i === 1 ? s1 : i === 2 ? s2 : s3;
+      const b = i === 0 ? s1 : i === 1 ? s2 : i === 2 ? s3 : s4;
+      return RAD * (a + (b - a) * f);
+    };
+    hubCircleEl.value?.setAttribute("r", String(radAt(1) - 4));
+    for (let i = 0; i < tweenEntries.length; i++) {
+      const item = tweenEntries[i]!;
+      const x0 = item.x0a + (item.x0b - item.x0a) * e;
+      const x1 = item.x1a + (item.x1b - item.x1a) * e;
+      const y0 = item.y0a + (item.y0b - item.y0a) * e;
+      const y1 = item.y1a + (item.y1b - item.y1a) * e;
+      let d = "";
+      if (y1 <= 4 && y0 >= 1 && x1 > x0 + 1e-6) {
+        const r0 = radAt(y0);
+        const r1 = radAt(y1);
+        d = sectorPath(x0, x1, r0 + 0.75, Math.max(r0, r1 - 0.75));
+      }
+      if (d !== item.lastD) {
+        item.lastD = d;
+        item.el.setAttribute("d", d);
+      }
+    }
+    const roots = litRoots.value;
+    const maskGroup = litEl.value;
+    if (roots?.length && maskGroup) {
+      const active = new Map<string, string>();
+      for (const top of roots) {
+        const c = lerpArc(arcIn(top, aNode), arcIn(top, bNode), e);
+        const wedge = sectorPath(c.x0, c.x1, radAt(c.y0), SIZE / 2, 0);
+        if (wedge) active.set(`${top.key}\u0000`, wedge);
+        for (let n = top.parent; n?.depth; n = n.parent) {
+          const p = lerpArc(arcIn(n, aNode), arcIn(n, bNode), e);
+          if (shows(p)) active.set(n.key, sectorPath(p.x0, p.x1, radAt(p.y0), radAt(p.y1), 0));
+        }
+      }
+      const list = shapes.value;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || s.out !== undefined) continue;
+        const nextD = active.get(s.key);
+        if (nextD === undefined) continue;
+        const pathEl = maskGroup.children[i + 1];
+        if (pathEl) pathEl.setAttribute("d", nextD);
+      }
+    }
+  };
   const step = (now: number) => {
-    t.value = Math.min(1, (now - start) / 650);
-    if (t.value < 1) frame = requestAnimationFrame(step);
-    else settle();
+    const progress = Math.min(1, (now - start) / 650);
+    if (progress < 1) {
+      applyTween(ease(progress));
+      frame = requestAnimationFrame(step);
+    } else {
+      moving.value = false;
+      tweenEntries = [];
+      settle();
+    }
   };
   frame = requestAnimationFrame(step);
 }
@@ -145,26 +262,20 @@ onBeforeUnmount(() => cancelAnimationFrame(frame));
 watch([hf, flip], () => {
   cancelAnimationFrame(frame);
   from.value = to.value = sel.value = deadFor.value = null;
-  t.value = 1;
+  moving.value = false;
+  tweenEntries = [];
   moreSkills.value = moreDead.value = false;
+  hubCircleEl.value?.setAttribute("r", String(hubR.value));
 });
 
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
 const rings = (n: SunNode) => Math.min(3, order.value.length - n.depth);
-const moving = computed(() => t.value < 1);
-const stops = computed(() => {
-  const a = stopsFor(rings(fromNode.value));
-  const b = stopsFor(rings(focus.value));
-  const e = ease(t.value);
-  return a.map((s, i) => s + (b[i]! - s) * e);
-});
+const stops = computed(() => stopsFor(rings(moving.value ? fromNode.value : focus.value)));
 const r = (y: number) => radiusAt(stops.value, RAD, y);
-/** Where a node's arc sits now, part way through a zoom included. */
+/** Where a node's arc sits at rest (or at zoom start before rAF ticks). */
 const place = computed(() => {
-  const a = fromNode.value;
-  const b = focus.value;
-  const e = ease(t.value);
-  return (n: SunNode) => (e >= 1 ? arcIn(n, b) : lerpArc(arcIn(n, a), arcIn(n, b), e));
+  const target = moving.value ? fromNode.value : focus.value;
+  return (n: SunNode) => arcIn(n, target);
 });
 const visibleNodes = computed(() => {
   const b = focus.value;
@@ -179,10 +290,12 @@ const visibleNodes = computed(() => {
 });
 const arcs = computed(() => {
   const p = place.value;
+  const b = focus.value;
+  const isMoving = moving.value;
   const out: { n: SunNode; c: Arc }[] = [];
   for (const n of visibleNodes.value) {
     const c = p(n);
-    if (shows(c)) out.push({ n, c });
+    if (shows(c) || (isMoving && shows(arcIn(n, b)))) out.push({ n, c });
   }
   return out;
 });
@@ -195,7 +308,9 @@ const labels = computed(() =>
       }),
 );
 const pathOf = (c: Arc) =>
-  sectorPath(c.x0, c.x1, r(c.y0) + (c.y0 >= 1 ? 0.75 : 0), Math.max(r(c.y0), r(c.y1) - 0.75));
+  shows(c)
+    ? sectorPath(c.x0, c.x1, r(c.y0) + (c.y0 >= 1 ? 0.75 : 0), Math.max(r(c.y0), r(c.y1) - 0.75))
+    : "";
 const fill = (n: SunNode) => {
   if (flip.value)
     return n.ring === "s"
@@ -439,7 +554,7 @@ const deadTokens = computed(() =>
         </pattern>
         <mask id="sb-lit" maskUnits="userSpaceOnUse" v-bind="BOX">
           <rect class="sb-dim" v-bind="BOX" />
-          <g class="sb-lit">
+          <g ref="litEl" class="sb-lit">
             <rect v-bind="BOX" :class="{ on: !litRoots }" />
             <path
               v-for="(s, slot) in shapes"
@@ -463,7 +578,7 @@ const deadTokens = computed(() =>
         @click="onHub()"
         @keydown="onKey($event, () => onHub(true))"
       >
-        <circle :r="hubR" />
+        <circle ref="hubCircleEl" :r="hubR" />
         <text class="num a" :class="{ dead: hub.dead }" y="-4"><HubText :value="hub.a" /></text>
         <text class="b" y="18"><HubText :value="hub.b" /></text>
       </g>

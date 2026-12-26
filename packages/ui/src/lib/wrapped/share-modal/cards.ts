@@ -143,12 +143,22 @@ function skillGrid(c: Ctx, setup: Setup) {
     y0 = 404;
   if (n <= 0) return;
   const cell = Math.max(6, Math.min(26, Math.floor(Math.sqrt((gw * gh) / n)))),
-    cols = Math.max(1, Math.floor(gw / cell));
-  for (let i = 0; i < n; i++) {
-    const x = M + (i % cols) * cell,
-      y = y0 + Math.floor(i / cols) * cell,
-      dead = i >= n - setup.unusedSkills;
-    rect(c, x, y, cell - 3, cell - 3, dead ? P.dead2 : P.skill, 2);
+    cols = Math.max(1, Math.floor(gw / cell)),
+    usedN = Math.max(0, Math.min(n, n - setup.unusedSkills)),
+    sz = cell - 3;
+  if (usedN > 0) {
+    c.beginPath();
+    for (let i = 0; i < usedN; i++)
+      c.roundRect(M + (i % cols) * cell, y0 + Math.floor(i / cols) * cell, sz, sz, 2);
+    c.fillStyle = P.skill;
+    c.fill();
+  }
+  if (usedN < n) {
+    c.beginPath();
+    for (let i = usedN; i < n; i++)
+      c.roundRect(M + (i % cols) * cell, y0 + Math.floor(i / cols) * cell, sz, sz, 2);
+    c.fillStyle = P.dead2;
+    c.fill();
   }
 }
 
