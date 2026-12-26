@@ -2,19 +2,21 @@
 // called it, and the types its readers are written against. An entry of its own: the kit's root and
 // `@loadsheet/kit/node` export none of it, so the scan, its worker and the CLI cannot reach it, and
 // `vp lint` refuses the import there. It reads on this thread, through no cache, and writes no file.
-import * as NodeFSP from "node:fs/promises";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { threadHash, type Place, type StoreRow } from "../index.ts";
 import type {
   Message,
+  MessageContext,
   MessageFormat,
+  MessageWindow,
   MessageLine,
   MessageSource,
   MessagesSummary,
   SessionMessages,
   SkippedLines,
 } from "../messages.ts";
-import { readTranscript, type LineFormat } from "./reader.ts";
+import { lineGate, readTranscript, type LineFormat } from "./reader.ts";
 import { querySqlite } from "./stores.ts";
 
 export type * from "../messages.ts";
@@ -34,6 +36,8 @@ export interface ReadMessagesOptions {
    * prompt with pasted screenshots is one line that can pass a scan's 8 MB.
    */
   readonly maxLineBytes?: number;
+  /** Minimum plain file size for a seek. Default 1 MiB. Infinity forces a full scan. */
+  readonly minSeekBytes?: number;
   /**
    * When given, only files for which it returns true are stat'd, opened and read. Receives what
    * `format.fromPath` said of the file and its absolute path. Excluded files do not count toward
@@ -55,45 +59,278 @@ const isGone = (error: unknown): boolean =>
  * margin. A folder or a file that is gone holds nothing; one that
  * cannot be listed or stat'd throws, naming its path.
  */
-const listFiles = async (
+const listFiles = (
   dir: string,
   since: number,
-  found: Map<string, MessageSource | undefined>,
+  found: Map<string, { source: MessageSource | undefined; size: number }>,
   format: MessageFormat,
   filter: ReadMessagesOptions["filter"],
-): Promise<void> => {
+): void => {
   let entries;
   try {
-    entries = await NodeFSP.readdir(dir, { withFileTypes: true });
+    entries = NodeFS.readdirSync(dir, { withFileTypes: true });
   } catch (cause) {
     if (isGone(cause)) return;
     throw new Error(`readMessages: cannot list ${dir}`, { cause });
   }
   for (const entry of entries) {
     const path = NodePath.join(dir, entry.name);
-    if (entry.isDirectory()) await listFiles(path, since, found, format, filter);
+    if (entry.isDirectory()) listFiles(path, since, found, format, filter);
     else if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
       if (found.has(path)) continue;
       const source = format.fromPath?.(path);
       if (filter && !filter(source, path)) continue;
       let stats;
       try {
-        stats = await NodeFSP.stat(path);
+        stats = NodeFS.statSync(path);
       } catch (cause) {
         if (isGone(cause)) continue;
         throw new Error(`readMessages: cannot read ${path}`, { cause });
       }
       // A harness stamps a line as it writes it, so a file's mtime can sit just before its last
       // line's time; a file last written a whole margin before the window holds nothing in it.
-      if (stats.mtimeMs >= since - MTIME_MARGIN_MS) found.set(path, source);
+      if (stats.mtimeMs >= since - MTIME_MARGIN_MS) found.set(path, { source, size: stats.size });
     }
   }
 };
 
-/** Whether `path` is still there, when a read of it failed. */
-const exists = async (path: string): Promise<boolean> => {
+const PROBE_BYTES = 32 * 1024;
+const HEADER_BYTES = 256 * 1024;
+const LOOKBACK_MS = MTIME_MARGIN_MS;
+
+type Seek = NonNullable<MessageFormat["seek"]>;
+
+interface Probe {
+  start: number;
+  next: number;
+  maxAt: number;
+  minOrdered: number;
+  maxOrdered: number;
+}
+
+/** Only compare disjoint samples. Overlapping samples can cover hours of valid history. */
+const reversed = (a: Probe, b: Probe) =>
+  a.next <= b.start && a.maxOrdered - b.minOrdered > LOOKBACK_MS;
+
+/** Find a line boundary before the lookback. No probe may advance past a newer neighbor. */
+const seekOffset = (
+  fd: number,
+  size: number,
+  buffer: Buffer,
+  seek: Seek,
+  header: Probe,
+  target: number,
+): number | undefined => {
+  const samples = [header];
+  let budget = 4 * 1024 * 1024;
+  const probe = (offset: number): Probe | undefined => {
+    const sample = {
+      start: offset,
+      next: offset,
+      maxAt: -Infinity,
+      minOrdered: Infinity,
+      maxOrdered: -Infinity,
+    };
+    // Discard the partial first line. Keep extending a sample until we have a complete
+    // dated line, including when its timestamp is after a large message body.
+    let start = -1;
+    let end = 0;
+    while (end < buffer.length && offset + end < size && budget > 0) {
+      const length = Math.min(PROBE_BYTES, size - offset - end, budget);
+      if (NodeFS.readSync(fd, buffer, end, length, offset + end) !== length) return;
+      budget -= length;
+      const previous = end;
+      end += length;
+      const bytes = buffer.subarray(0, end);
+      for (let nl = bytes.indexOf(10, previous); nl !== -1; nl = bytes.indexOf(10, start)) {
+        if (start >= 0) {
+          const stamp = seek.timestamp(bytes.subarray(start, nl));
+          if (stamp) {
+            sample.maxAt = Math.max(sample.maxAt, stamp.at);
+            if (!stamp.unordered) {
+              if (sample.maxOrdered - stamp.at > LOOKBACK_MS) return;
+              sample.minOrdered = Math.min(sample.minOrdered, stamp.at);
+              sample.maxOrdered = Math.max(sample.maxOrdered, stamp.at);
+            }
+          }
+        } else sample.start = offset + nl + 1;
+        start = nl + 1;
+      }
+      // A delayed queue attachment by itself says nothing about write order.
+      if (sample.maxOrdered === -Infinity) continue;
+      sample.next = offset + start;
+      if (samples.some((other) => reversed(other, sample) || reversed(sample, other))) return;
+      samples.push(sample);
+      return sample;
+    }
+  };
+
+  let lo = header.next;
+  let hi = size;
+  const tail = probe(size - PROBE_BYTES);
+  if (!tail) return;
+  if (tail.maxAt < target) {
+    for (const fraction of [0.33, 0.66]) {
+      const middle = probe(lo + Math.floor((size - lo) * fraction));
+      if (!middle || middle.maxAt >= target) return;
+    }
+    lo = tail.start;
+  } else {
+    while (hi - lo > 2 * PROBE_BYTES) {
+      const mid = Math.floor((hi + lo) / 2);
+      const sample = probe(mid);
+      if (!sample) return;
+      if (sample.maxAt < target) {
+        if (sample.next >= hi) break;
+        lo = sample.next;
+      } else hi = mid;
+    }
+  }
+  if (lo - header.next < Math.max(128 * 1024, size / 4)) return;
+  return lo;
+};
+
+/**
+ * Every line over the limit crosses a multiple of the limit. Two newlines within
+ * 64 KiB on either side enclose at most 128 KiB, less than the smallest eligible
+ * limit. If either is missing let the full reader count skipped lines instead.
+ */
+const prefixFits = (fd: number, buffer: Buffer, offset: number, limit: number): boolean => {
+  if (offset <= limit) return true;
+  if (offset > 17 * limit) return false;
+  const half = 64 * 1024;
+  for (let at = limit; at < offset; at += limit) {
+    const length = half + Math.min(half, offset - at);
+    if (
+      NodeFS.readSync(fd, buffer, 0, length, at - half) !== length ||
+      !buffer.subarray(0, half).includes(10) ||
+      !buffer.subarray(half, length).includes(10)
+    )
+      return false;
+  }
+  return true;
+};
+
+/** The same storage serves the header, probes, length checks and tail, and never escapes. */
+const readTail = (
+  path: string,
+  size: number,
+  limit: number,
+  format: MessageFormat,
+  context: MessageContext,
+  window: MessageWindow,
+): MessageLine[] | undefined => {
+  const { seek } = format;
+  if (
+    !seek ||
+    size < HEADER_BYTES ||
+    limit < HEADER_BYTES ||
+    !Number.isSafeInteger(limit) ||
+    !path.endsWith(".jsonl")
+  )
+    return;
+  const buffer = Buffer.allocUnsafe(HEADER_BYTES);
+  let fd: number | undefined;
   try {
-    await NodeFSP.stat(path);
+    fd = NodeFS.openSync(path, "r");
+    const target = window.since - LOOKBACK_MS;
+    const state = format.initial();
+    const gate = lineGate(format.markers);
+    const tail = {
+      inWindow: (at: number) => at >= window.since && at < window.until,
+      retry: false,
+    };
+    const position: MessageContext & { lineIndex: number; tail?: typeof tail } = {
+      ...context,
+      lineIndex: 0,
+    };
+    const records: MessageLine[] = [];
+    let latest = -Infinity;
+    const consume = (start: number, end: number): boolean => {
+      const line = buffer.subarray(start, buffer[end - 1] === 13 ? end - 1 : end);
+      const stamp = seek.timestamp(line);
+      if (stamp) {
+        if (!position.tail && stamp.at >= target) return false;
+        if (!stamp.unordered) {
+          if (latest - stamp.at > LOOKBACK_MS) return false;
+          latest = Math.max(latest, stamp.at);
+        }
+      }
+      const view = {
+        bytes: line,
+        length: line.length,
+        includes: (s: string) => line.includes(s),
+        slice: (a: number, b?: number) => line.toString("latin1", a, b),
+      };
+      if (!format.skip?.(view, state, window) && gate(line)) {
+        for (const record of format.parse(line.toString("utf8"), state, position)) {
+          if (position.tail) records.push(record);
+          else {
+            const said = record.message ?? record.reply ?? record.turn;
+            if (said && said.at >= target) return false;
+          }
+        }
+      }
+      position.lineIndex++;
+      return !tail.retry;
+    };
+
+    // Keep an incomplete header line in place until the next chunk arrives.
+    let headerEnd = 0;
+    let length = 0;
+    header: for (;;) {
+      if (length === HEADER_BYTES) return;
+      if (NodeFS.readSync(fd, buffer, length, PROBE_BYTES, length) !== PROBE_BYTES) return;
+      length += PROBE_BYTES;
+      const bytes = buffer.subarray(0, length);
+      for (let nl = bytes.indexOf(10, headerEnd); nl >= 0; nl = bytes.indexOf(10, headerEnd)) {
+        if (!consume(headerEnd, nl)) return;
+        headerEnd = nl + 1;
+        const action = seek.prepare(state);
+        if (action === "scan") return;
+        if (action === "ready") break header;
+      }
+    }
+    const header = {
+      start: 0,
+      next: headerEnd,
+      maxAt: latest,
+      minOrdered: Infinity,
+      maxOrdered: latest,
+    };
+    const jump = seekOffset(fd, size, buffer, seek, header, target);
+    if (jump === undefined || !prefixFits(fd, buffer, jump, limit)) return;
+
+    position.lineIndex = 0;
+    position.tail = tail;
+    // Reread a split line from its beginning. Leave oversized lines to readTranscript.
+    for (let offset = jump; offset < size;) {
+      const count = Math.min(buffer.length, size - offset);
+      if (NodeFS.readSync(fd, buffer, 0, count, offset) !== count) return;
+      const bytes = buffer.subarray(0, count);
+      let start = 0;
+      while (start < count) {
+        const nl = bytes.indexOf(10, start);
+        if (nl < 0 && offset + count < size) break;
+        if (!consume(start, nl < 0 ? count : nl)) return;
+        start = nl < 0 ? count : nl + 1;
+      }
+      if (!start) return;
+      offset += start;
+    }
+    if (NodeFS.fstatSync(fd).size === size) return records;
+  } catch {
+    // Let the ordinary reader handle a read failure, deletion or parse error.
+  } finally {
+    buffer.fill(0);
+    if (fd !== undefined) NodeFS.closeSync(fd);
+  }
+};
+
+/** Whether `path` is still there, when a read of it failed. */
+const exists = (path: string): boolean => {
+  try {
+    NodeFS.statSync(path);
     return true;
   } catch (error) {
     return !isGone(error);
@@ -128,9 +365,12 @@ const exists = async (path: string): Promise<boolean> => {
  * the window is decided on its own timestamp alone, after the reader has said what each line is,
  * and nothing a walk returns depends on what an earlier walk read.
  *
- * **Which files are read.** Those last written since an hour before `since`, each from its start;
- * every line is then kept or left by its own timestamp. The hour is a margin: a file's mtime can
- * sit slightly before the time its last line carries. A file older than that is not opened.
+ * **Which files are read.** Those last written since an hour before `since`.
+ * A file's mtime can sit slightly before the time its last line carries.
+ * Large plain files with a known format are sampled to start reading an hour early.
+ * This assumes clocks do not move back over an hour between samples. A detected
+ * reversal or a record needing earlier state restarts the file from byte zero. Use `minSeekBytes: Infinity` for
+ * files with arbitrary timestamp order.
  *
  * **What is not returned.** Text the user types into a tool's dialog sits in that tool's result
  * line, and no tool result is read but a subagent's: the feedback given when denying a
@@ -166,9 +406,9 @@ export async function* readMessages(
   let skippedLines = 0;
   const skipped: SkippedLines[] = [];
   for (const format of options.formats) {
-    const paths = new Map<string, MessageSource | undefined>();
+    const paths = new Map<string, { source: MessageSource | undefined; size: number }>();
     for (const root of format.roots(options.place))
-      await listFiles(NodePath.resolve(root), since, paths, format, options.filter);
+      listFiles(NodePath.resolve(root), since, paths, format, options.filter);
     const context: {
       readonly place: Place;
       source?: MessageSource;
@@ -190,7 +430,7 @@ export async function* readMessages(
       },
     };
     for (const path of [...paths.keys()].sort()) {
-      const source = paths.get(path);
+      const { source, size } = paths.get(path)!;
       if (source === undefined) {
         delete context.source;
         delete window.source;
@@ -199,9 +439,19 @@ export async function* readMessages(
         window.source = source;
       }
       context.file = threadHash(path);
-      const read = await readTranscript(path, lineFormat, undefined, { wipe: true, maxLineBytes });
+      const sought =
+        size >= (options.minSeekBytes ?? 1024 * 1024)
+          ? readTail(path, size, maxLineBytes, format, context, window)
+          : undefined;
+      const read = sought
+        ? { records: sought, tail: [], skippedLines: 0, skippedTail: false }
+        : await readTranscript(path, lineFormat, undefined, {
+            wipe: true,
+            maxLineBytes,
+            sync: true,
+          });
       if (!read) {
-        if (await exists(path)) throw new Error(`readMessages: cannot read ${path}`);
+        if (exists(path)) throw new Error(`readMessages: cannot read ${path}`);
         continue;
       }
       files += 1;

@@ -101,5 +101,5 @@ export const readHistory = async (options: HistoryOptions): Promise<HistoryRow[]
     }
   }
   for (const reply of replies.values()) add(reply);
-  return rows.sort((a, b) => a.at.localeCompare(b.at));
+  return rows.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 };

@@ -102,7 +102,7 @@ const userMessage = (content: unknown): Written => {
 const parsePiRecord = (
   raw: unknown,
   state: PiMessagesState,
-  { place, source, file, lineIndex }: MessageContext,
+  { place, source, file, lineIndex, tail }: MessageContext,
 ): readonly MessageLine[] => {
   const entry = recordOf(raw);
   if (!entry || typeof entry.type !== "string") return [];
@@ -123,6 +123,7 @@ const parsePiRecord = (
   const at = instantOf(entry.timestamp)?.ms;
   if (at === undefined) return [];
 
+  if (tail?.inWindow(at) && (typeof entry.id !== "string" || !entry.id)) tail.retry = true;
   const thread = state.thread ?? source?.thread;
   const where = {
     via: PI_VIA,
@@ -327,6 +328,14 @@ export const piMessages: RecordMessageFormat<PiMessagesState> = {
     '"type":"custom_message"',
   ],
   initial: () => ({ started: false }),
+  seek: {
+    prepare: (state) => (state.started ? "ready" : "more"),
+    timestamp(bytes) {
+      const head = readPiHead(bytes.subarray(0, PI_HEAD_BYTES));
+      const at = head.at ?? instantOf(jsonRecord(new TextDecoder().decode(bytes))?.timestamp)?.ms;
+      return at === undefined ? undefined : { at, unordered: head.type === "session" };
+    },
+  },
   skip: skipPiLine,
   parseRecord: parsePiRecord,
   parse(line, state, context) {
