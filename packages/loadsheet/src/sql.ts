@@ -63,6 +63,12 @@ export const runSql = async (sql: string, load: LoadTables): Promise<SqlResult> 
     let statement = prepare();
     if (withoutComments(sql.slice(statement.sourceSQL.length)).trim())
       throw new SqlError("--sql takes one SELECT statement");
+    // SQLite can omit either side of an implicit join from SQLITE_READ. Include possible
+    // table names even in quoted SQL, accepting extra matches in comments and literals.
+    if (/\b(?:using|natural)\b/iu.test(statement.sourceSQL)) {
+      for (const word of statement.sourceSQL.match(/\w+/gu) ?? [])
+        referenced.add(word.toLowerCase());
+    }
     const selected = QUERY_TABLES.filter(({ name }) => referenced.has(name));
     if (selected.length) {
       const tables = await load(new Set(selected.map(({ key }) => key)));

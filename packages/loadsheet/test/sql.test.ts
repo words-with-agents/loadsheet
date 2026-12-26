@@ -47,6 +47,16 @@ describe.runIf(typeof DatabaseSync.prototype.setAuthorizer === "function")("read
     expect((await runSql("SELECT COUNT(*) FROM THREAD_TOOLS AS tools", load)).rows).toEqual([[2]]);
   });
 
+  it.each(["JOIN titles USING (harness, id)", "NATURAL JOIN titles"])(
+    "loads both implicit join inputs for %s",
+    async (join) => {
+      const from = `FROM thread_tools ${join}`;
+      expect((await runSql(`SELECT count(*) ${from}`, load)).rows).toEqual([[2]]);
+      const result = await runSql(`SELECT thread_tools.calls ${from} ORDER BY calls DESC`, load);
+      expect(result.rows).toEqual([[4], [2]]);
+    },
+  );
+
   it("does not scan for constants or recursive CTEs without table reads", async () => {
     const noScan = async (): Promise<QueryTables> => {
       throw new Error("unexpected scan");
