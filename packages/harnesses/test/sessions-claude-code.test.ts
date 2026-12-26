@@ -446,4 +446,108 @@ describe("readClaudeCodeSession", () => {
     expect(readClaudeCodeSession(jsonl(side, prompt)).thread).toBe("main");
     expect(readClaudeCodeSession(jsonl(side)).thread).toBe("subagent");
   });
+
+  it("handles CRLF, empty lines, malformed lines, large discarded records and 100 subagents", () => {
+    const lines: string[] = [
+      "",
+      JSON.stringify({
+        ...base,
+        type: "progress",
+        timestamp: "2026-11-01T09:59:59.000Z",
+        data: { chunk: "x".repeat(4000) },
+      }),
+      "   \t",
+      JSON.stringify({
+        ...base,
+        type: "user",
+        timestamp: "2026-11-01T10:00:00.000Z",
+        message: { role: "user", content: "Fan out." },
+      }),
+      '{"type":"assistant","truncated',
+      "[1,2,3]",
+      JSON.stringify({
+        ...base,
+        type: "attachment",
+        timestamp: "2026-11-01T10:00:00.500Z",
+        attachment: { type: "file_context", body: "y".repeat(4000) },
+      }),
+      JSON.stringify({
+        ...base,
+        forkedFrom: { sessionId: "parent", uuid: "f1" },
+        type: "assistant",
+        timestamp: "2026-11-01T09:00:00.000Z",
+        message: {
+          id: "forked-msg",
+          model: "claude-haiku-5",
+          content: [{ type: "text", text: "Copied." }],
+          usage: { input_tokens: 999 },
+        },
+      }),
+    ];
+    for (let i = 0; i < 100; i += 1) {
+      const agentId = `sub-${i}`;
+      lines.push(
+        JSON.stringify({
+          ...base,
+          type: "assistant",
+          isSidechain: true,
+          agentId,
+          timestamp: `2026-11-01T10:01:${String(i % 60).padStart(2, "0")}.000Z`,
+          message: {
+            id: `msg-${i}`,
+            model: "claude-haiku-5",
+            content: [{ type: "tool_use", id: `call-${i}`, name: "Read", input: { i } }],
+            usage: { input_tokens: 2, output_tokens: 3 },
+          },
+        }),
+        JSON.stringify({
+          ...base,
+          type: "user",
+          isSidechain: true,
+          agentId,
+          timestamp: `2026-11-01T10:02:${String(i % 60).padStart(2, "0")}.000Z`,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: `call-${i}`, content: `ok-${i}` }],
+          },
+          toolUseResult: { lines: i },
+        }),
+      );
+    }
+    lines.push(
+      JSON.stringify({
+        ...base,
+        type: "file-history-snapshot",
+        timestamp: "2026-11-01T10:05:00.000Z",
+        snapshot: {},
+      }),
+    );
+
+    const read = readClaudeCodeSession(`${lines.join("\r\n")}\r\n`);
+    expect(read.id).toBe("claude-1");
+    expect(read.cwd).toBe("/work/app");
+    expect(read.version).toBe("2.1.0");
+    expect(read.startedAt).toBe(Date.parse("2026-11-01T09:59:59.000Z"));
+    expect(read.endedAt).toBe(Date.parse("2026-11-01T10:05:00.000Z"));
+    expect(read.unreadLines).toBe(2);
+    expect(read.models).toEqual(["claude-haiku-5"]);
+    expect(read.steps).toHaveLength(101);
+    expect(read.steps[1]).toMatchObject({
+      type: "tool",
+      id: "call-0",
+      agent: "sub-0",
+      output: "ok-0",
+      details: { lines: 0 },
+    });
+    expect(read.usage).toHaveLength(100);
+    expect(read.usage[0]?.agent).toBe("sub-0");
+    expect(read.usage[99]?.agent).toBe("sub-99");
+    expect(sumUsage(read.usage)).toEqual({
+      input: 200,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 300,
+      reasoning: 0,
+    });
+  });
 });

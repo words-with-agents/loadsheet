@@ -1,7 +1,8 @@
 // The shape a session reader returns, and what the readers share. A reader hands a session's
 // steps, tool input and output included, to the program that called it, and to nothing else.
+import { isRecord } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
-import { jsonRecord } from "../json.ts";
+import { parseJson } from "../json.ts";
 
 /** The harnesses whose transcripts `@loadsheet/harnesses/sessions` reads. */
 export type SessionHarness = "claude-code" | "codex";
@@ -124,8 +125,6 @@ export interface Session {
   unreadLines: number;
 }
 
-const USAGE_KEYS = ["input", "cacheRead", "cacheWrite", "output", "reasoning"] as const;
-
 const noUsage = (): SessionUsage => ({
   input: 0,
   cacheRead: 0,
@@ -137,38 +136,69 @@ const noUsage = (): SessionUsage => ({
 /** The sum of `usage`, such as a session's entries for its main conversation. */
 export const sumUsage = (usage: readonly SessionUsage[]): SessionUsage => {
   const sum = noUsage();
-  for (const tokens of usage) for (const key of USAGE_KEYS) sum[key] += tokens[key];
+  for (const tokens of usage) {
+    sum.input += tokens.input;
+    sum.cacheRead += tokens.cacheRead;
+    sum.cacheWrite += tokens.cacheWrite;
+    sum.output += tokens.output;
+    sum.reasoning += tokens.reasoning;
+  }
   return sum;
 };
 
-/** Adds `tokens` to the entry of `usage` for the same model, thread and agent, made if missing. */
+/** Adds `tokens` to the entry for the same model, thread and agent, made if missing. */
 export const addUsage = (
-  usage: SessionModelUsage[],
+  usage: Map<string, SessionModelUsage>,
   { model, thread, agent }: Pick<SessionModelUsage, "model" | "thread" | "agent">,
   tokens: SessionUsage,
 ): void => {
-  let entry = usage.find(
-    (each) => each.model === model && each.thread === thread && each.agent === agent,
-  );
+  const key = `${thread === "main" ? "m" : "s"}:${model.length}:${model}${agent === undefined ? "" : `:${agent}`}`;
+  let entry = usage.get(key);
   if (entry === undefined) {
     entry = { model, thread, ...(agent === undefined ? {} : { agent }), ...noUsage() };
-    usage.push(entry);
+    usage.set(key, entry);
   }
-  for (const key of USAGE_KEYS) entry[key] += tokens[key];
+  entry.input += tokens.input;
+  entry.cacheRead += tokens.cacheRead;
+  entry.cacheWrite += tokens.cacheWrite;
+  entry.output += tokens.output;
+  entry.reasoning += tokens.reasoning;
 };
 
+const isAsciiLineSpace = (code: number): boolean => code === 0x20 || code === 0x09 || code === 0x0d;
+
 /**
- * A JSONL transcript's objects, and the count of lines that held none: a line cut off mid-write,
- * or one that is not a JSON object. Blank lines are neither.
+ * Visits each JSON object line in a JSONL transcript, returning the count of lines that held none:
+ * a line cut off mid-write, or one that is not a JSON object. Blank lines are neither.
  */
-export const jsonLines = (text: string): { records: Record<string, unknown>[]; unread: number } => {
-  const records: Record<string, unknown>[] = [];
+export const eachJsonLine = (
+  text: string,
+  visit: (record: Record<string, unknown>) => void,
+): number => {
+  const len = text.length;
   let unread = 0;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    const record = jsonRecord(line);
-    if (record === undefined) unread += 1;
-    else records.push(record);
+  let lineStart = 0;
+  while (lineStart < len) {
+    const nl = text.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? len : nl;
+    let start = lineStart;
+    while (start < lineEnd && isAsciiLineSpace(text.charCodeAt(start))) start += 1;
+    if (start < lineEnd) {
+      let end = lineEnd;
+      while (end > start && isAsciiLineSpace(text.charCodeAt(end - 1))) end -= 1;
+      const first = text.charCodeAt(start);
+      if (first === 0x7b && text.charCodeAt(end - 1) === 0x7d) {
+        const record = parseJson(text.slice(start, end));
+        if (isRecord(record)) visit(record);
+        else unread += 1;
+      } else if (first > 0x20 && first < 0x7f) {
+        unread += 1;
+      } else if (text.slice(start, end).trim()) {
+        unread += 1;
+      }
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
   }
-  return { records, unread };
+  return unread;
 };

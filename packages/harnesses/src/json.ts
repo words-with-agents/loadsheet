@@ -15,17 +15,28 @@ export const parseJson = (text: string): unknown => {
   }
 };
 
+const isJsonWhitespace = (code: number): boolean =>
+  code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+
+const looksLikeJsonObject = (text: string): boolean => {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isJsonWhitespace(text.charCodeAt(start))) start += 1;
+  if (start === end || text.charCodeAt(start) !== 0x7b) return false;
+  while (end > start && isJsonWhitespace(text.charCodeAt(end - 1))) end -= 1;
+  return text.charCodeAt(end - 1) === 0x7d;
+};
+
 /** JSON text's object; undefined when the text is not JSON or holds no object. */
 export const jsonRecord = (text: string): Record<string, unknown> | undefined => {
+  if (!looksLikeJsonObject(text)) return undefined;
   const value = parseJson(text);
   return isRecord(value) ? value : undefined;
 };
 
 /** JSON text's object; empty when there is no text, or it is not JSON or holds no object. */
-export const jsonObject = (text: string | undefined): Record<string, unknown> => {
-  const value = text === undefined ? undefined : parseJson(text);
-  return isRecord(value) ? value : {};
-};
+export const jsonObject = (text: string | undefined): Record<string, unknown> =>
+  (text === undefined ? undefined : jsonRecord(text)) ?? {};
 
 /** A JSON value when it is a string. */
 export const stringOf = (value: unknown): string | undefined =>

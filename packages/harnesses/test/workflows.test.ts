@@ -257,4 +257,151 @@ describe("evidence from structured results", () => {
       { attempts: 2, transportErrors: 1, recoveredRuns: 1, confirmed: 1 },
     ]);
   });
+
+  it("handles plain text, large JSON with and without error keys, executor batches and drop publish receipts in sessionSteps", () => {
+    const bigPayload = JSON.stringify({
+      ok: true,
+      items: Array.from({ length: 50 }, (_, i) => ({ id: i, text: "payload".repeat(20) })),
+    });
+    const steps = sessionSteps([
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "plain", name: "mcp__github__get_issue" },
+            { type: "tool_use", id: "ok-json", name: "mcp__github__list_issues" },
+            { type: "tool_use", id: "err-camel", name: "mcp__github__create_issue" },
+            { type: "tool_use", id: "err-snake", name: "mcp__github__close_issue" },
+            { type: "tool_use", id: "override-ok", name: "mcp__github__update_issue" },
+            { type: "tool_use", id: "fallback-err", name: "mcp__github__delete_issue" },
+            { type: "tool_use", id: "drop-ok", name: "mcp__quiver-drop__publish" },
+            { type: "tool_use", id: "drop-pending", name: "mcp__drop__publish" },
+            { type: "tool_use", id: "exec", name: "mcp__executor__execute" },
+            { type: "tool_use", id: "exec-err", name: "mcp__executor__call" },
+            { type: "tool_use", id: "dropped", name: "mcp__everyplace__search" },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "plain", content: "Plain text output" },
+            { type: "tool_result", tool_use_id: "ok-json", content: bigPayload },
+            {
+              type: "tool_result",
+              tool_use_id: "err-camel",
+              content: JSON.stringify({ isError: true, detail: "boom" }),
+            },
+            {
+              type: "tool_result",
+              tool_use_id: "err-snake",
+              content: JSON.stringify({ is_error: true, detail: "boom" }),
+            },
+            { type: "tool_result", tool_use_id: "dropped", content: bigPayload },
+          ],
+        },
+      },
+      {
+        type: "user",
+        toolUseResult: JSON.stringify({ ok: true }),
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "override-ok",
+              content: JSON.stringify({ isError: true }),
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        toolUseResult: "not json",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "fallback-err",
+              content: JSON.stringify({ isError: true }),
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "drop-ok",
+              content: JSON.stringify({ structuredContent: receipt }),
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "drop-pending",
+              content: JSON.stringify({ uploadUrl: "https://upload.example" }),
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "exec",
+              content: JSON.stringify({
+                structuredContent: {
+                  execution: {
+                    toolCalls: [{ name, outcome: "success", durationMs: 7 }],
+                    value: { path: name, value: receipt },
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "exec-err",
+              is_error: true,
+              content: JSON.stringify({
+                structuredContent: {
+                  execution: {
+                    toolCalls: [{ name: "tools.github.read", outcome: "failure", durationMs: 4 }],
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      },
+    ]);
+    expect(steps).toEqual([
+      { server: "github", tool: "get_issue", status: "success" },
+      { server: "github", tool: "list_issues", status: "success" },
+      { server: "github", tool: "create_issue", status: "failure" },
+      { server: "github", tool: "close_issue", status: "failure" },
+      { server: "github", tool: "update_issue", status: "success" },
+      { server: "github", tool: "delete_issue", status: "failure" },
+      { server: "quiver-drop", tool: "publish", status: "success", delivery: "confirmed" },
+      { server: "drop", tool: "publish", status: "success", delivery: "pending" },
+      { server: "drop", tool: "publish", status: "success", durationMs: 7, delivery: "confirmed" },
+      { server: "github", tool: "read", status: "failure", durationMs: 4 },
+    ]);
+  });
 });
