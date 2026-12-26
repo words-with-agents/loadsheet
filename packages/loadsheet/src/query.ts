@@ -155,15 +155,21 @@ const queryTally = (
   return repositories.size ? sumTallies([named]) : tally;
 };
 
-/** The transcript tallies, stored titles and linked pull requests as typed tables for `range`. */
+/**
+ * The transcript tallies, stored titles and linked pull requests as typed tables for `range`, from
+ * the sessions that changed in the last `days` days. `reads` says whether the answer takes a table
+ * whose rows older sessions decide: `titles` lists every thread's, and a call is in `skill_calls`
+ * when any session on the machine listed its skill.
+ */
 async function scanTables(
   values: Values,
   range: { since: string; until: string; includeAllThreadLinks?: boolean },
   days: number,
+  reads: (table: "titles" | "skill_calls") => boolean,
 ): Promise<QueryTables> {
   const [
     { splitRecordedProject, sumTallies },
-    { queryTables },
+    { namedItems, queryTables },
     { harnesses, hostLineage, hostPullStores, hostTitles, sessionDrivers },
     { scanMachine },
   ] = await Promise.all([
@@ -175,13 +181,14 @@ async function scanTables(
   let parts: (TallyPart & { readonly tally: Tally })[] = [];
   let stores: StoresQueried = { pulls: [], titles: [], threadLinks: [] };
   const progress = reader.progress(PROGRESS);
-  try {
+  const scan = (transcriptDays?: number) =>
     // The cache is shared with every other command: the same tool, so the same cached tallies.
-    await scanMachine({
+    scanMachine({
       harnesses,
       drivers: sessionDrivers,
       stores: [...hostTitles, ...hostPullStores, ...hostLineage],
       days,
+      ...(transcriptDays === undefined ? {} : { transcriptDays }),
       tool: TOOL,
       adapterModules: ADAPTER_MODULES,
       onProgress: (read) => progress.update(read),
@@ -193,6 +200,23 @@ async function scanTables(
         stores = stored;
       },
     });
+  /** Whether a skill called in `range` has no name yet, which an older session's listing may give. */
+  const unnamedSkill = () =>
+    parts.some((part) => {
+      if (values.harness && !values.harness.includes(part.harness)) return false;
+      const named = namedItems(part);
+      return part.tally.usage?.skills?.some(
+        ({ day, harness, item }) =>
+          day >= range.since &&
+          day <= range.until &&
+          (!values.harness || values.harness.includes(harness)) &&
+          !named.has(item),
+      );
+    });
+  try {
+    // A day more than asked, for a disk whose file times are local or a clock set back since.
+    await scan(reads("titles") ? undefined : days + 1);
+    if (!reads("titles") && reads("skill_calls") && unnamedSkill()) await scan();
   } catch (error) {
     progress.stop();
     exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
@@ -286,7 +310,16 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   const splitAt = dayFlag("split-at", values["split-at"]);
   if (since > until) fail(`--since ${since} is after --until ${until}`);
   const range = { since, until };
-  const tables = await scanTables(values, range, Math.max(1, daysFrom(since, currentDay)));
+  const { sql } = values;
+  const tables = await scanTables(
+    values,
+    range,
+    Math.max(1, daysFrom(since, currentDay)),
+    (table) =>
+      sql === undefined
+        ? table === "skill_calls" && (audit || id === "skill-weight")
+        : sql.toLowerCase().includes(table),
+  );
 
   if (values.sql !== undefined) {
     process.exitCode = await printSql(tables, values.sql, range, style);
@@ -374,6 +407,7 @@ export async function runThread(argv: string[]): Promise<void> {
       values,
       { ...range, includeAllThreadLinks: true },
       Math.max(1, daysFrom(since, today())),
+      () => false,
     ),
     import("@loadsheet/kit"),
     import("@loadsheet/core"),

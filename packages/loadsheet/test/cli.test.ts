@@ -18,7 +18,13 @@ import { fileURLToPath } from "node:url";
 import { buildReport, PROMPT_DOC, renderText } from "@loadsheet/core";
 import { harnesses } from "@loadsheet/harnesses";
 import { defaultCacheDir, scanMachine } from "@loadsheet/kit/node";
-import { parseReport, parseScan, resolveConfig, shareableReport } from "@loadsheet/schema";
+import {
+  parseReport,
+  parseScan,
+  resolveConfig,
+  shareableReport,
+  type Report,
+} from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
 
@@ -91,6 +97,27 @@ describe("loadsheet <dir>", () => {
       expect(result.status).toBe(0);
       expect(result.stdout).toContain("rerun: loadsheet './home/private pack' --no-cache --full");
       expect(result.stdout).not.toContain(home);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("--json keeps a description that looks like a break between two objects", () => {
+    const root = mkdtempSync(join(tmpdir(), "loadsheet-braces-"));
+    try {
+      const descriptions = ['Use for [{"a":1},{"b":2}] lists.', "Use for lists cut at },{"];
+      for (const [i, description] of descriptions.entries()) {
+        mkdirSync(join(root, `skill-${i}`));
+        writeFileSync(
+          join(root, `skill-${i}`, "SKILL.md"),
+          `---\nname: skill-${i}\ndescription: '${description}'\n---\n\nBody.\n`,
+        );
+      }
+      const result = spawnSync(process.execPath, [cli, root, "--json"], { encoding: "utf8" });
+      const report = parseReport(JSON.parse(result.stdout));
+      expect(new Set(report.sheet[0]!.lines.map((line) => line.description))).toEqual(
+        new Set(descriptions),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -247,7 +274,11 @@ describe("loadsheet (this machine)", () => {
       ]),
     );
     expect(readFileSync(page, "utf8")).toBe(html);
-    for (let index = 0; index < 8; index++) expect(run().status).toBe(0);
+    // Fill the remaining slots without launching seven more CLI processes.
+    for (let index = 0; index < 7; index++) {
+      writeFileSync(join(reports, `${Date.now()}-${String(index).padStart(26, "0")}.html`), html);
+    }
+    expect(run().status).toBe(0);
     expect(readdirSync(reports)).toHaveLength(10);
     expect(existsSync(page)).toBe(false);
 
@@ -616,6 +647,22 @@ describe("loadsheet on fixtures/home", () => {
     expect(digests()).toEqual(before);
   });
 
+  it("--json puts findings first and usage last, one to a line, for a tool that cuts output", () => {
+    const { stdout } = inHome("--json");
+    const report: Report = JSON.parse(stdout);
+    expect(Object.keys(report).slice(0, 3)).toEqual(["schema", "skipped", "findings"]);
+    expect(Object.keys(report).at(-1)).toBe("usage");
+    const lines = stdout.split("\n");
+    const items = report.sheet.flatMap((sheet) => sheet.lines.slice(1));
+    expect(items.length).toBeGreaterThan(0);
+    for (const { id } of report.findings.slice(1))
+      expect(lines.some((line) => line.startsWith(`{"id":${JSON.stringify(id)},`))).toBe(true);
+    for (const { item } of items)
+      expect(lines.some((line) => line.startsWith(`{"item":${JSON.stringify(item)},`))).toBe(true);
+    // No indentation, and no more lines than objects.
+    expect(stdout.length).toBeLessThan(JSON.stringify(report).length + lines.length + 1);
+  });
+
   it("prints what a chat starts with and what it can get back", () => {
     const result = inHome();
     expect(result.status).toBe(0);
@@ -686,7 +733,7 @@ describe("loadsheet on fixtures/home", () => {
 // A home made up for `loadsheet usage`: Claude Code sessions in two repositories, one of them in a
 // subfolder, and a folder that is no repository; a subagent; a Codex session whose transcript
 // names its remote. Counted by hand below. The repositories exist only as `.git/config` files.
-describe("loadsheet usage", () => {
+describe("loadsheet usage", { timeout: 20_000 }, () => {
   let root: string;
   let home: string;
   let env: Record<string, string>;

@@ -116,6 +116,20 @@ describe("query tables", () => {
 });
 
 describe("named queries", () => {
+  // `loadsheet usage query` reads older transcripts for these two tables only when it must.
+  it("read no titles, and skill calls only in skill-weight", () => {
+    const readers = (table: "titles" | "skillCalls") =>
+      queries.flatMap(({ id, run }) => {
+        let read = false;
+        const spied = { ...tables };
+        Object.defineProperty(spied, table, { get: () => ((read = true), tables[table]) });
+        run(spied, {});
+        return read ? [id] : [];
+      });
+    expect(readers("titles")).toEqual([]);
+    expect(readers("skillCalls")).toEqual(["skill-weight"]);
+  });
+
   it("each has why, when and related ids that exist", () => {
     for (const query of queries) {
       expect(query.why).not.toBe("");

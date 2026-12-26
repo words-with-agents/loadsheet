@@ -61,6 +61,24 @@ const transcriptFiles = async (
   return [...files.values()];
 };
 
+/**
+ * The files changed since `sinceMs` and the older ones of their sessions, such as a subagent's
+ * parent. A file whose path names no session may continue any, so it is always one of them.
+ */
+const sessionsSince = (
+  files: readonly TranscriptFile[],
+  sinceMs: number,
+  machine: MachineReader<unknown>,
+): TranscriptFile[] => {
+  const sessionOf = ({ path }: TranscriptFile) =>
+    machine.sessionId?.(path.replace(/\.zst$/u, ""))?.split("/", 1)[0];
+  const changed = new Set(files.filter((file) => file.mtimeMs >= sinceMs).map(sessionOf));
+  return files.filter((file) => {
+    const session = sessionOf(file);
+    return session === undefined || changed.has(session);
+  });
+};
+
 /** A transcript file the cache does not hold as it is, and the bytes of it to read. */
 interface ToRead {
   readonly file: TranscriptFile;
@@ -148,13 +166,13 @@ export interface TranscriptPlan {
 /**
  * Lists one harness's transcript files changed since `since.listMs` and sorts them into those the
  * cache holds and those to read. Those that last changed before the window, `since.windowMs`,
- * count towards usage only.
+ * count towards usage only. With `since.wholeSessions`, a listed file brings its session's others.
  */
 export const planTranscripts = async (
   machine: MachineReader<unknown>,
   harness: string,
   place: Place,
-  since: { listMs: number; windowMs: number },
+  since: { listMs: number; windowMs: number; wholeSessions?: boolean },
   options: { code: string; cacheDir: string | false; concurrency: number },
   drivenIds: Promise<ReadonlyMap<string, string> | undefined>,
 ): Promise<TranscriptPlan | undefined> => {
@@ -163,11 +181,15 @@ export const planTranscripts = async (
   if (!format || !machine.roots) return undefined;
   const [cache, allFiles] = await Promise.all([
     options.cacheDir === false ? undefined : openCache(options.cacheDir, harness, options.code),
-    transcriptFiles(machine.roots(place), format.threadFallback ? 0 : since.listMs, format.sidecar),
+    transcriptFiles(
+      machine.roots(place),
+      format.threadFallback || since.wholeSessions ? 0 : since.listMs,
+      format.sidecar,
+    ),
   ]);
-  const files = format.threadFallback
-    ? allFiles.filter((file) => file.mtimeMs >= since.listMs)
-    : allFiles;
+  const files = since.wholeSessions
+    ? sessionsSince(allFiles, since.listMs, machine)
+    : allFiles.filter((file) => file.mtimeMs >= since.listMs);
   const kept = new Map<string, CachedFile>();
   const keptParents = new Map<string, ParentContext>();
   const listed = new Set<string>();

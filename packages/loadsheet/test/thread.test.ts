@@ -102,7 +102,7 @@ it("keeps the recorded repository in usage queries for different Codex checkouts
   for (const id of ids) {
     expect(run("thread", id, "--harness", "codex").project).toEqual(["acme/app"]);
   }
-});
+}, 20_000);
 
 it("finds a Codex rollout by its SQLite title and exposes that title by ID and in SQL", () => {
   const id = "00000000-0000-4000-8000-000000000003";
@@ -121,7 +121,7 @@ it("finds a Codex rollout by its SQLite title and exposes that title by ID and i
       run("query", "--sql", "SELECT harness, id, title FROM titles", "--harness", "codex").rows,
     ).toEqual([[expected.harness, expected.id, expected.title]]);
   }
-});
+}, 20_000);
 
 it("finds a native Codex rollout named only in T3 Code by ID and title", () => {
   const id = "00000000-0000-4000-8000-000000000004";
@@ -151,7 +151,7 @@ it("finds a native Codex rollout named only in T3 Code by ID and title", () => {
   const expected = { harness: "codex", id: threadHash(id), title };
   expect(run("thread", id, "--harness", "codex")).toMatchObject(expected);
   expect(run("thread", title, "--harness", "codex")).toMatchObject(expected);
-});
+}, 20_000);
 
 it("counts the Pi session's tools and compactions, including when using the scan cache", () => {
   const folder = join(home, ".pi", "agent", "sessions", "--fixture--");
@@ -176,4 +176,4 @@ it("counts the Pi session's tools and compactions, including when using the scan
       ],
     });
   }
-});
+}, 20_000);

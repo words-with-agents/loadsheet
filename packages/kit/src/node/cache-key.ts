@@ -47,28 +47,35 @@ const hashFiles = (hash: Hash, dir: string, prefix = "") => {
  * told: kit's own package, each module's, and what each of those names under `dependencies`
  * (and `optionalDependencies` or `peerDependencies`, when installed) wherever Node finds it.
  */
-export const codePackages = (modules: readonly string[]): string[] | undefined => {
+export const codePackages = (modules: readonly string[], hash?: Hash): string[] | undefined => {
   const kit = packageOf(import.meta.url);
   const roots = [kit, ...modules.map(packageOf)];
-  const seen = new Set<string>();
+  // Number packages on first visit in dependency-name order. References to these numbers
+  // preserve shared dependencies and cycles without putting installation paths in the key.
+  const seen = new Map<string, number>();
   const missing: string[] = [];
-  const visit = (dir: string | undefined) => {
-    if (dir === undefined || seen.has(dir)) return;
-    seen.add(dir);
+  const visit = (dir: string | undefined): number | undefined => {
+    if (dir === undefined) return undefined;
+    if (seen.has(dir)) return seen.get(dir);
+    const id = seen.size;
+    seen.set(dir, id);
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     const needs = { ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies };
-    for (const name of Object.keys(needs)) {
+    for (const name of Object.keys(needs).sort()) {
       const found = installed(name, dir);
       // An optional one that is not installed cannot be imported; a dependency that is not where
       // Node keeps them is code this key cannot tell.
       if (found === undefined && pkg.dependencies?.[name] !== undefined) missing.push(name);
-      visit(found);
+      const target = visit(found);
+      hash?.update(JSON.stringify([id, name, target]));
     }
+    return id;
   };
   // Code in no package cannot be told either.
   if (roots.includes(undefined)) return undefined;
-  for (const root of roots) visit(root);
-  return missing.length === 0 ? [...seen].sort() : undefined;
+  const ids = roots.map(visit);
+  hash?.update(JSON.stringify(ids));
+  return missing.length === 0 ? [...seen.keys()] : undefined;
 };
 
 const keys = new Map<string, string>();
@@ -85,7 +92,7 @@ export const codeKey = (modules: readonly string[], files: readonly string[] = [
   if (kept !== undefined) return kept;
   const hash = createHash("sha256").update(`node ${process.version}\n`);
   try {
-    const dirs = codePackages(modules);
+    const dirs = codePackages(modules, hash);
     if (dirs === undefined) return randomUUID();
     for (const dir of dirs) {
       const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));

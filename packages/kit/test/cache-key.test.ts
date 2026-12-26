@@ -1,4 +1,12 @@
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -68,6 +76,30 @@ describe("codeKey", () => {
     expect(
       codeKey([pathToFileURL(join(moved, "node_modules", "adapters", "index.mjs")).href]),
     ).toBe(codeKey([first.module]));
+  });
+
+  it("changes when two readers swap their links to the same pair of parsers", () => {
+    const linked = (swap: boolean) => {
+      const dir = join(root, `install-${count++}`);
+      return ["a", "b"].map((name, index) => {
+        const reader = join(dir, name);
+        const parser = join(dir, `parser-${swap ? 1 - index : index}`);
+        writePackage(
+          parser,
+          { name: "parser" },
+          { "index.js": `module.exports = ${swap ? 1 - index : index}` },
+        );
+        writePackage(
+          reader,
+          { name, dependencies: { parser: "*" } },
+          { "index.js": 'require("parser")' },
+        );
+        mkdirSync(join(reader, "node_modules"));
+        symlinkSync(parser, join(reader, "node_modules", "parser"), "junction");
+        return pathToFileURL(join(reader, "index.js")).href;
+      });
+    };
+    expect(codeKey(linked(true))).not.toBe(codeKey(linked(false)));
   });
 
   it.each([

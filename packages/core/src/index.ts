@@ -76,6 +76,7 @@ export {
 } from "./queries/query.ts";
 export { coverageLine, renderQuery, renderQueryList, type QueryHeader } from "./queries/render.ts";
 export {
+  namedItems,
   QUERY_TABLES,
   queryTables,
   type ColumnType,

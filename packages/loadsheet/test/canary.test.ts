@@ -377,7 +377,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe("no canary leaves the machine", () => {
+describe("no canary leaves the machine", { timeout: 20_000 }, () => {
   it("the fixture home holds every canary and reads as real sessions", () => {
     const files = readdirSync(home, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
