@@ -167,6 +167,12 @@ describe("resolvePack", () => {
     ]);
   });
 
+  it.each(["node_modules", ".git"])("excludes explicit subfolders under %s", async (segment) => {
+    const folder = `nested/${segment}/pkg`;
+    const { get } = serve(archiveOf({ [`${folder}/SKILL.md`]: skill("pkg") }));
+    expect(await codeOf(resolvePack(`acme/pack/${folder}`, { fetch: get }))).toBe("not-found");
+  });
+
   it("distinguishes an empty archive from a folder with only unrelated files", async () => {
     const { get } = serve(archiveOf({}));
     expect(await codeOf(resolvePack("acme/pack", { fetch: get }))).toBe("no-skills");

@@ -321,15 +321,11 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
 
     // codeload puts everything under one `<repo>-<sha>/` folder.
     const inRepo = path.slice(path.indexOf("/") + 1);
-    if (!inRepo.startsWith(prefix)) {
+    if (!inRepo.startsWith(prefix) || hasSkippedSegment(inRepo)) {
       afterBody(size + padding);
       return pos;
     }
     const relative = prefix ? inRepo.slice(prefix.length) : inRepo;
-    if (hasSkippedSegment(relative)) {
-      afterBody(size + padding);
-      return pos;
-    }
 
     present.add(relative);
     const keepFile = size <= maxBytes && size <= maxArchiveBytes && (!keep || keep(relative));
