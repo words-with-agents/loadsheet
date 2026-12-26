@@ -32,8 +32,8 @@ const isItem = (s: Session, k: string | undefined): k is Item => k !== undefined
 export function mountShareModal(root: HTMLElement, input: ShareInput, copy: ShareCopy) {
   const s = createSession(root, input, copy);
 
-  const exportButtons = ["copy", "download", ...NETWORKS].map(
-    (act) => root.querySelector<HTMLButtonElement>(`[data-act=${act}]`)!,
+  const exportButtons = ["copy", "download", ...NETWORKS].map((act) =>
+    root.querySelector<HTMLButtonElement>(`[data-act=${act}]`)!,
   );
   for (const button of exportButtons) button.disabled = true;
   let readyPromise: Promise<void> | null = null;
