@@ -393,6 +393,32 @@ describe("thread queries", () => {
     expect(answer.coverage[1]).toMatchObject({ matched: 2_000, total: 2_000 });
   });
 
+  it("counts the same agents in grouped and interleaved runs on either side of a split", () => {
+    const run = threadTables.runs.find((row) => row.thread === "subagent")!;
+    const agent = { ...run, day: "2026-11-10" };
+    const second = { ...agent, agent: "second" };
+    const others = [
+      { ...agent, id: "another" },
+      { ...agent, harness: "codex" },
+      { ...agent, day: "2026-11-11" },
+      { ...agent, day: "2026-11-11", agentType: null },
+    ];
+    const query = findQuery("subagent-cost")!;
+    const options = { splitAt: "2026-11-11" };
+    const grouped = [agent, agent, second, second, ...others];
+    const interleaved = [agent, second, ...others, agent, second];
+    const answer = query.run({ ...threadTables, runs: grouped }, options);
+    expect(query.run({ ...threadTables, runs: interleaved }, options)).toStrictEqual(answer);
+    expect(answer.sections.map((section) => section.rows)).toMatchObject([
+      [{ type: "Explore", requests: 6, subagents: 4 }],
+      [
+        { type: "(untyped)", requests: 1, subagents: 1 },
+        { type: "Explore", requests: 1, subagents: 1 },
+      ],
+    ]);
+    expect(answer.coverage[0]).toMatchObject({ matched: 7, total: 8 });
+  });
+
   it("wakes counts each kind's wakes and threads, and their sum", () => {
     const answer = findQuery("wakes")!.run(threadTables, {});
     expect(answer.sections[0]!.rows).toEqual([
@@ -1031,6 +1057,44 @@ describe("one thread's stats", () => {
     expect(ids("IMPROVE")).toEqual(["aaaaaaaaaaaaaaaa"]);
     expect(ids("brewery")).toEqual(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
     expect(ids("nothing")).toEqual([]);
+  });
+
+  it("aggregates matches by harness in token order and uses the last title", () => {
+    const id = "abcdef123456";
+    const row = {
+      ...threads.threadTokens[0]!,
+      id,
+      harness: "codex",
+      usd: 1,
+      requests: 1,
+      last: 10,
+    };
+    const other = { ...row, harness: "claude-code", usd: 2 };
+    const tables = {
+      threadTokens: [row, other, { ...row, project: "later", last: 20 }],
+      titles: [
+        { harness: other.harness, id, title: "Debug build" },
+        { harness: row.harness, id, title: "Debug logs" },
+        { harness: row.harness, id, title: "Build logs" },
+        { harness: row.harness, id: "absent", title: "Build" },
+      ],
+    };
+    const exact = findThreads(tables, { hash: id, text: "debug" });
+    expect(exact).toMatchObject([
+      {
+        harness: row.harness,
+        title: "Build logs",
+        project: row.project,
+        usd: 2,
+        requests: 2,
+        last: 20,
+      },
+      { harness: other.harness, title: "Debug build", usd: 2, requests: 1 },
+    ]);
+    const search = (text: string) => findThreads(tables, { hash: "missing", text });
+    expect(search("ABCDEF")).toStrictEqual(exact);
+    expect(search("BUILD")).toStrictEqual(exact);
+    expect(search("debug")).toStrictEqual([exact[1]]);
   });
 
   it("prefers store titles without replacing a title from a different harness", () => {

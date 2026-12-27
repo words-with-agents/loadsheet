@@ -1,4 +1,6 @@
 import { performance } from "node:perf_hooks";
+import { CANARY, sanitize } from "@loadsheet/fixtures";
+import policy from "./fixtures/codex/policy.ts";
 import { expect, it } from "vite-plus/test";
 import { codexTranscripts, type CodexState } from "../src/codex-transcripts.ts";
 import {
@@ -11,6 +13,16 @@ import {
 
 const path = "café/SKILL.md";
 const filler = "const value = 123; ".repeat(5500);
+
+it("sanitizes through the last SKILL.md in each word and preserves reads and public MCP names", () => {
+  const input = "foo/SKILL.mdSKILL.md.extra; cat imagegen/SKILL.md && echo mcp__executor__run";
+  expect(sanitize({ payload: { input, arguments: "a".repeat(50_000) } }, policy)).toEqual({
+    payload: {
+      input: `${CANARY} dir-1/file-1 ; cat imagegen/SKILL.md mcp__executor__tool-1`,
+      arguments: CANARY,
+    },
+  });
+});
 
 it("bounds the whole brace product and preserves expansion order", () => {
   for (const count of [9, 16, 25, 1000]) {
