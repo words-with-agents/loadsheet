@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useEventListener } from "@vueuse/core";
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   type CItem,
   type Segment,
@@ -153,7 +153,6 @@ const CHUNK_THRESHOLD = 120;
 const INITIAL_CHUNK = 100;
 const FRAME_CHUNK = 140;
 
-// Keep SSR and hydration complete. Only chunk later expansions.
 const cap = ref(rows.value.length);
 let rafId = 0;
 
@@ -190,6 +189,18 @@ watch(
   },
 );
 
+// Hydrate every server row in place. A fresh client mount can paint the first screen immediately.
+onBeforeMount(() => {
+  if (
+    !room.value &&
+    cap.value > CHUNK_THRESHOLD &&
+    typeof requestAnimationFrame === "function" &&
+    typeof document !== "undefined" &&
+    !document.querySelector(".setup-table tbody tr")
+  )
+    cap.value = INITIAL_CHUNK;
+});
+onMounted(scheduleChunks);
 onBeforeUnmount(cancelChunking);
 
 const visibleRows = computed(() =>

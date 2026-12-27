@@ -336,6 +336,8 @@ const examples = [
       <div class="mp-r">
         <Treemap
           class="tm-land"
+          :width="556"
+          :height="452"
           :blocks
           @select="(id) => router.push({ name: 'report', query: { item: id } })"
         />

@@ -562,28 +562,43 @@ export default defineNuxtConfig({
           if (cleanId === viteHubUiStyles) return pruneViteHubUiCss(code);
           // Load only `comark-code/style.css` (~11.9 KB instead of the 210 KB 49-package bundle) on `/docs`.
           if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts")) {
-            return `import comarkCodeHref from ${JSON.stringify(`${comarkCodeStyles}?url`)}
-import { defineNuxtPlugin, useHead, useRoute } from "#imports"
+            return `import { shallowRef } from "vue"
+import { defineNuxtPlugin, useHead, useRoute, useRouter } from "#imports"
 
-export default defineNuxtPlugin(() => {
+const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")
+
+export default defineNuxtPlugin(async () => {
   const route = useRoute()
+  const href = shallowRef()
+  async function load(path) {
+    if (!isDocsPath(path)) return
+    href.value ??= (await import(${JSON.stringify(`${comarkCodeStyles}?url`)})).default
+  }
   useHead(() =>
-    route.path === "/docs" || route.path.startsWith("/docs/")
-      ? {
-          link: [
-            {
-              rel: "stylesheet",
-              href: comarkCodeHref,
-              tagPriority: "low",
-              "data-comark-code": "",
-              "data-comark-icon": "",
-            },
-          ],
-        }
+    isDocsPath(route.path) && href.value
+      ? { link: [{ rel: "stylesheet", href: href.value, crossorigin: "", tagPriority: "low",
+          "data-comark-code": "", "data-comark-icon": "" }] }
       : {},
   )
+  if (import.meta.client) useRouter().beforeResolve(to => load(to.path))
+  await load(route.path)
 })
 `;
+          }
+          // The search component owns the shortcut once mounted. Until then the shell opens it.
+          if (id.endsWith("/@vite-hub/docs/dist/runtime/app/components/AppSearch.vue")) {
+            return code
+              .replace(
+                "if (!import.meta.dev && !savesData()) onNuxtReady(() => load())",
+                `const stopShortcut = defineShortcuts({
+  meta_k: { usingInput: true, handler: () => { open.value = true } },
+})
+if (open.value) void load()`,
+              )
+              .replace(
+                "<LazyUContentSearch",
+                `<LazyUContentSearch v-if="status !== 'idle'" @vue:mounted="stopShortcut"`,
+              );
           }
           // Gate `@vite-hub/docs` icon-stroke plugin to `/docs` so `#docs/navigation` stays out of `#entry`.
           if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/icon-stroke.ts")) {

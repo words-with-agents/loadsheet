@@ -248,12 +248,20 @@ describe("site performance configuration", () => {
       'useHead({ link: [{ rel: "stylesheet" }] })',
       "/node_modules/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts",
     );
-    expect(comarkTransformed).toContain(
-      'route.path === "/docs" || route.path.startsWith("/docs/")',
-    );
+    expect(comarkTransformed).toContain("if (!isDocsPath(path)) return");
+    expect(comarkTransformed).toContain("await import(");
+    expect(comarkTransformed).not.toContain("import comarkCodeHref");
     expect(comarkTransformed).toContain("comark-code");
     expect(comarkTransformed).toContain('"data-comark-code": ""');
     expect(comarkTransformed).not.toContain("#docs/comark-css");
+
+    const searchPath = join(dirname(docsPkg), "dist/runtime/app/components/AppSearch.vue");
+    const search = plugin!.transform!(readFileSync(searchPath, "utf8"), searchPath);
+    expect(search).not.toContain("onNuxtReady");
+    expect(search).toContain("watch(open");
+    expect(search).toContain("meta_k");
+    expect(search).toMatch(/<LazyUContentSearch\s+v-if="status !== 'idle'"/);
+    expect(search).toContain("/api/_docs/search.json");
 
     const iconStrokeTransformed = plugin!.transform!(
       'import { docsIconStroke } from "#docs/navigation"',
@@ -498,6 +506,21 @@ describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
       const css = readFileSync(join(outputNuxtDir, file), "utf8");
       expect(css).not.toMatch(/@font-face\s*\{[^}]*KaTeX/i);
       expect(css).not.toContain("KaTeX_");
+    }
+  });
+
+  test("only docs pages link or preload the code stylesheet", () => {
+    const docs = readFileSync(join(outputPublicDir, "docs.html"), "utf8");
+    const href = docs.match(/<link[^>]*href="([^"]+)"[^>]*data-comark-code/)?.[1];
+    expect(href).toBeTruthy();
+    for (const file of readdirSync(outputPublicDir, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".html")) continue;
+      const html = readFileSync(join(outputPublicDir, file), "utf8");
+      const links = html.match(/<link\b[^>]+>/g) ?? [];
+      expect(
+        links.filter((tag) => tag.includes(href!)),
+        file,
+      ).toHaveLength(file === "docs.html" || file.startsWith("docs/") ? 1 : 0);
     }
   });
 

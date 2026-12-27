@@ -155,6 +155,8 @@ const again = computed(() => ["timeout", "rate-limited"].includes(props.error?.c
         <Treemap
           v-if="blocks.length"
           class="tm-pack"
+          :width="1120"
+          :height="230"
           :blocks="blocks"
           unit="tokens"
           :interactive="false"

@@ -74,6 +74,15 @@ it("hydrates a bounded list and keeps the keyboard and canvas on the same rows",
     root.querySelector(".act-tl")!.dispatchEvent(new PointerEvent("pointermove", { clientY: 1 }));
     await nextTick();
     expect(list.querySelector(".act-hl .act-ti")?.textContent).toBe("Chat 90");
+    const last = list.lastElementChild;
+    await scroll(target.y + 110);
+    expect(list.lastElementChild).toBe(last);
+    expect(parseFloat(list.style.paddingTop)).toBe(top);
+    await scroll(target.y + 180);
+    expect(list.lastElementChild).not.toBe(last);
+    expect(parseFloat(list.style.paddingTop)).toBeLessThanOrEqual(target.y + 180 - 120);
+    await scroll(target.y - 100);
+    expect(parseFloat(list.style.paddingTop)).toBeLessThanOrEqual(target.y - 100 - 120);
     await scroll(rows.height - 400);
     expect(list.style.paddingBottom).toBe("0px");
     expect(list.lastElementChild?.textContent).toContain("Chat 119");

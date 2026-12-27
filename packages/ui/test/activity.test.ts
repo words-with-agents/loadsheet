@@ -266,6 +266,8 @@ describe("activityOf", () => {
 
     // drawRows uses the pre-merged group summary bursts (3 bars instead of 4 raw bursts) and skips scrolled rows.
     const rects: { fill: string; y: number; h: number }[] = [];
+    const paths: number[] = [];
+    let measures = 0;
     const noop = () => {};
     const ctx = {
       fillStyle: "",
@@ -277,11 +279,14 @@ describe("activityOf", () => {
         rects.push({ fill: typeof ctx.fillStyle === "string" ? ctx.fillStyle : "", y, h });
       },
       fillText: noop,
-      beginPath: noop,
-      roundRect: noop,
+      beginPath: () => paths.push(0),
+      roundRect: () => paths[paths.length - 1]!++,
       fill: noop,
       arc: noop,
-      measureText: () => ({ width: 20 }),
+      measureText: () => {
+        measures++;
+        return { width: 20 };
+      },
     } as unknown as CanvasRenderingContext2D;
     const palette: Palette = {
       fg: "#000",
@@ -315,6 +320,12 @@ describe("activityOf", () => {
     drawRows(ctx, frame, list, 0, undefined);
     const groupBars = rects.filter((r) => r.fill === "fgSoft" && r.h === 2);
     expect(groupBars).toHaveLength(3);
+    // Both bursts share a path. The live dot has its own, with no room to measure a label.
+    expect(paths).toEqual([2, 0]);
+    expect(measures).toBe(0);
+    rects.length = 0;
+    drawRows(ctx, { ...frame, span: 60 * MIN }, list, 0, undefined);
+    expect(rects.filter((r) => r.fill === "fgSoft" && r.h === 2)).toHaveLength(1);
   });
 
   it("formats weekday labels identically across all seven days and collapses flat axis runs", () => {

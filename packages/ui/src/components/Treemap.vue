@@ -21,8 +21,15 @@ export interface Block {
   their kind, and both levels are squarified. A block too small to label keeps its name as hidden text and stays a button.
 */
 const props = withDefaults(
-  defineProps<{ blocks: Block[]; selected?: string; unit?: string; interactive?: boolean }>(),
-  { unit: "tokens a session", interactive: true },
+  defineProps<{
+    blocks: Block[];
+    selected?: string;
+    unit?: string;
+    interactive?: boolean;
+    width?: number;
+    height?: number;
+  }>(),
+  { unit: "tokens a session", interactive: true, width: 960, height: 480 },
 );
 const emit = defineEmits<{ select: [id: string] }>();
 
@@ -71,8 +78,8 @@ function strips<T extends { value: number }>(
 
 const rects = computed(() => {
   // Before the first measure, lay out at a nominal size so the names are in the DOM from the first render.
-  const W = size.value.w || 960;
-  const H = size.value.h || 480;
+  const W = size.value.w || props.width;
+  const H = size.value.h || props.height;
   const total = props.blocks.reduce((n, b) => n + b.value, 0);
   if (!total) return [];
   // A floor of about 8×8px keeps every block clickable, however few tokens it adds.
@@ -86,7 +93,7 @@ const rects = computed(() => {
       .sort((a, b) => Number(!!a.b.dead) - Number(!!b.b.dead) || b.value - a.value);
     return { items: mine, value: mine.reduce((n, x) => n + x.value, 0) };
   });
-  const out: { b: Block; x: number; y: number; w: number; h: number; mode: "" | "s" | "t" }[] = [];
+  const out: { b: Block; style: Record<string, string>; mode: "" | "s" | "t" }[] = [];
   for (const group of squarify(groups, 0, 0, W, H)) {
     const { item, x, y, w, h } = inset(group, GROUP / 2);
     const canStack =
@@ -98,10 +105,12 @@ const rects = computed(() => {
       const rect = inset(leaf, GAP / 2);
       out.push({
         b: rect.item.b,
-        x: rect.x,
-        y: rect.y,
-        w: rect.w,
-        h: rect.h,
+        style: {
+          left: `${(rect.x / W) * 100}%`,
+          top: `${(rect.y / H) * 100}%`,
+          width: `${(rect.w / W) * 100}%`,
+          height: `${(rect.h / H) * 100}%`,
+        },
         mode: rect.w >= 56 && rect.h >= 50 ? "" : rect.h >= 16 && rect.w >= 64 ? "s" : "t",
       });
     }
@@ -110,20 +119,37 @@ const rects = computed(() => {
 });
 
 const kindClass = (b: Block) => `k-${b.group === "harness" ? "h" : b.dead ? "dead" : b.group}`;
-const tipFor = (e: MouseEvent, b: Block) =>
+function blockAt(e: MouseEvent) {
+  const block = e.target instanceof Element && e.target.closest<HTMLElement>("[data-bi]");
+  return block ? rects.value[Number(block.dataset.bi)]?.b : undefined;
+}
+function move(e: MouseEvent) {
+  const b = blockAt(e);
+  if (!b) return hideTip();
   showTip(e, `<b>${esc(b.name)}</b> · ${fmt(b.value)} ${props.unit}`);
+}
+function select(e: MouseEvent) {
+  const b = blockAt(e);
+  if (props.interactive && b && b.group !== "harness") emit("select", b.id);
+}
 </script>
 
 <template>
-  <div ref="el" class="tm" :data-sel="(selected && interactive) || undefined">
-    <template v-for="r in rects" :key="r.b.id">
+  <div
+    ref="el"
+    class="tm"
+    @mousemove="move"
+    @mouseleave="hideTip"
+    @click="select"
+    :data-sel="(selected && interactive) || undefined"
+  >
+    <template v-for="(r, i) in rects" :key="r.b.id">
       <div
         v-if="r.b.group === 'harness' || !interactive"
         class="b"
         :class="[kindClass(r.b), r.mode]"
-        :style="{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` }"
-        @mousemove="tipFor($event, r.b)"
-        @mouseleave="hideTip"
+        :style="r.style"
+        :data-bi="i"
       >
         <template v-if="r.mode !== 't'">
           <b>{{ r.b.label }}</b><span class="num">{{ fmt(r.b.value) }}</span>
@@ -135,12 +161,10 @@ const tipFor = (e: MouseEvent, b: Block) =>
         type="button"
         class="b"
         :class="[kindClass(r.b), r.mode]"
-        :style="{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` }"
+        :style="r.style"
+        :data-bi="i"
         :aria-label="`${r.b.name}, ${fmt(r.b.value)} ${unit}${r.b.dead ? ', never used' : ''}`"
         :aria-pressed="selected === r.b.id"
-        @click="emit('select', r.b.id)"
-        @mousemove="tipFor($event, r.b)"
-        @mouseleave="hideTip"
       >
         <template v-if="r.mode !== 't'">
           <b>{{ r.b.label }}</b><span class="num">{{ fmt(r.b.value) }}</span>

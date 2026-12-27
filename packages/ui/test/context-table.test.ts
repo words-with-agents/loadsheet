@@ -51,6 +51,31 @@ describe("ContextTable DOM and progressive chunking", () => {
     }
   });
 
+  it("focuses a map target beyond the first two batches on mount", async () => {
+    const context = makeSkills(300);
+    const st = reactive(freshView());
+    st.src.add("skill:personal");
+    st.more.add("skill:personal");
+    st.flash = `item:skill:${context.segments.find((s) => s.id === "skill")!.items.at(-1)!.id}`;
+    st.revealPending = true;
+    const root = document.body.appendChild(document.createElement("div"));
+    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+      st,
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    });
+    app.mount(root);
+    try {
+      await nextTick();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(document.activeElement?.matches(".ctable tr.flash")).toBe(true);
+    } finally {
+      app.unmount();
+      root.remove();
+    }
+  });
+
   it("renders <=120 rows synchronously and chunks >120 rows across animation frames with clean cancellation", async () => {
     const pending = new Map<number, FrameRequestCallback>();
     let nextId = 1;
@@ -141,6 +166,43 @@ describe("ContextTable DOM and progressive chunking", () => {
     app.unmount();
     expect(cancelSpy).toHaveBeenCalledWith(42);
     vi.unstubAllGlobals();
+  });
+
+  it("streams a large initial mount but hydrates the complete table in place", async () => {
+    const context = makeSkills(150);
+    const view = {
+      st: reactive({ ...freshView(), all: true }),
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    };
+    const root = document.createElement("div");
+    document.body.append(root);
+    const frame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    const client = createApp(ContextTable).provide(VIEW, view);
+    const server = () => createSSRApp(ContextTable).provide(VIEW, view);
+    const hydrated = server();
+    try {
+      client.mount(root);
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
+      frame.mock.calls[0]![0]();
+      await nextTick();
+      expect(root.querySelectorAll("tr.it")).toHaveLength(150);
+      client.unmount();
+      frame.mockClear();
+      root.innerHTML = await renderToString(server());
+      const last = root.querySelectorAll("tr.it")[149];
+      expect(last).toBeTruthy();
+      hydrated.mount(root);
+      await nextTick();
+      expect(root.querySelectorAll("tr.it")[149]).toBe(last);
+      expect(frame).not.toHaveBeenCalled();
+      hydrated.unmount();
+    } finally {
+      root.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders every skill description in large server-rendered tables", async () => {
