@@ -1,5 +1,5 @@
 import type { Finding, Fix, Id, Item, MemoryStats } from "@loadsheet/schema";
-import type { RuleContext } from "./rule.ts";
+import type { RuleContext, RuleSheet } from "./rule.ts";
 
 /** A project's memory index on one machine of one harness. */
 export interface MemoryInstall {
@@ -8,6 +8,24 @@ export interface MemoryInstall {
   item: Item;
   memory: MemoryStats;
 }
+
+const memoryItemsCache = new WeakMap<RuleSheet["itemsOn"], Map<string, Item[]>>();
+
+const memoryItemsOn = (sheet: RuleSheet, machine: string): Item[] => {
+  let byMachine = memoryItemsCache.get(sheet.itemsOn);
+  if (!byMachine) {
+    byMachine = new Map();
+    memoryItemsCache.set(sheet.itemsOn, byMachine);
+  }
+  let cached = byMachine.get(machine);
+  if (cached !== undefined) return cached;
+  cached = [];
+  for (const item of sheet.itemsOn(machine)) {
+    if (item.ref.kind === "memory" && item.memory?.folderDigest) cached.push(item);
+  }
+  byMachine.set(machine, cached);
+  return cached;
+};
 
 /**
  * Every memory index the rules may judge, by item id: none in pack mode or for an ignored item.
@@ -21,13 +39,14 @@ export const memoryInstalls = ({
 }: Pick<RuleContext, "mode" | "sheets" | "config">) => {
   const byItem = new Map<Id, MemoryInstall[]>();
   if (mode === "pack") return byItem;
-  const ignored = new Set(config.ignore);
+  const ignored = config.ignore.length > 0 ? new Set(config.ignore) : null;
   for (const sheet of sheets) {
     for (const machine of sheet.machines) {
-      for (const item of sheet.itemsOn(machine)) {
-        if (item.ref.kind !== "memory" || !item.memory?.folderDigest || ignored.has(item.id))
-          continue;
-        const install = { machine, harness: sheet.harness, item, memory: item.memory };
+      const items = memoryItemsOn(sheet, machine);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        if (ignored !== null && ignored.has(item.id)) continue;
+        const install = { machine, harness: sheet.harness, item, memory: item.memory! };
         let list = byItem.get(item.id);
         if (!list) {
           list = [];

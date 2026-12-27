@@ -25,16 +25,25 @@ export const cacheOff = defineRule({
       for (const machine of sheet.machines) {
         const usage = sheet.usageOn(machine);
         if (!usage) continue;
-        const main = usage.sessions
-          .filter((cell) => cell.thread === "main")
-          .reduce((total, cell) => total + cell.sessions, 0);
         let sent = 0;
-        let read = 0;
-        for (const cell of usage.tokens) {
+        let readCache = false;
+        const tokenCells = usage.tokens;
+        for (let i = 0; i < tokenCells.length; i++) {
+          const cell = tokenCells[i]!;
+          if (cell.cacheRead > 0) {
+            readCache = true;
+            break;
+          }
           sent += cell.input + cell.cacheWrite;
-          read += cell.cacheRead;
         }
-        if (main < CACHE_OFF_SESSIONS || sent < CACHE_OFF_TOKENS || read > 0) continue;
+        if (readCache || sent < CACHE_OFF_TOKENS) continue;
+        let main = 0;
+        const sessionCells = usage.sessions;
+        for (let i = 0; i < sessionCells.length; i++) {
+          const cell = sessionCells[i]!;
+          if (cell.thread === "main") main += cell.sessions;
+        }
+        if (main < CACHE_OFF_SESSIONS) continue;
         where.push({ machine, harness: sheet.harness });
         fixes.push(...cachingOnFixes(machine, sheet.settingsOn(machine) ?? {}));
         sessions += main;

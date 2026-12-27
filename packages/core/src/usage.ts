@@ -494,12 +494,15 @@ const isValidHour = (cell: UsageHourCell) =>
 export const sumUsage = (
   usages: Iterable<Usage | undefined>,
   keep?: (cell: { day: string; harness: string; via?: string }) => boolean,
+  options?: { maxThreads?: number; omitRuleParts?: boolean },
 ): Usage | undefined => {
   const list: Usage[] = [];
   for (const usage of usages) {
     if (usage) list.push(usage);
   }
   if (list.length === 0) return undefined;
+  const maxThreads = options?.maxThreads;
+  const omitRuleParts = options?.omitRuleParts ?? false;
 
   const sessions = mergeUsageField(
     list,
@@ -582,43 +585,117 @@ export const sumUsage = (
     combinePull,
     keep,
   );
-  const threads = mergeUsageField(
-    list,
-    (u) => u.threads,
-    cmpThread,
-    threadKey,
-    (cell) => ({ ...cell }),
-    combineThread,
-    keep,
-  );
+  let threads: UsageThreadCell[];
+  let keptThreadIds: Map<string, Set<string>> | undefined;
+  let anyThread = false;
+  if (maxThreads !== undefined) {
+    const totals = new Map<string, Map<string, ThreadWeight>>();
+    let distinct = 0;
+    for (let s = 0; s < list.length; s++) {
+      const src = list[s]!.threads;
+      if (!src?.length) continue;
+      let lastHarness: string | undefined;
+      let lastIds: Map<string, ThreadWeight> | undefined;
+      for (let i = 0; i < src.length; i++) {
+        const cell = src[i]!;
+        if (keep && !keep(cell)) continue;
+        anyThread = true;
+        if (cell.harness !== lastHarness) {
+          lastHarness = cell.harness;
+          lastIds = totals.get(lastHarness);
+          if (!lastIds) totals.set(lastHarness, (lastIds = new Map()));
+        }
+        let entry = lastIds!.get(cell.id);
+        if (!entry) {
+          entry = { harness: cell.harness, id: cell.id, requests: 0, tokens: 0 };
+          lastIds!.set(cell.id, entry);
+          distinct += 1;
+        }
+        entry.requests += cell.requests;
+        entry.tokens += cell.tokens;
+      }
+    }
+    if (!anyThread) {
+      threads = [];
+    } else if (maxThreads <= 0) {
+      keptThreadIds = new Map();
+      threads = [];
+    } else if (distinct <= maxThreads) {
+      threads = mergeUsageField(
+        list,
+        (u) => u.threads,
+        cmpThread,
+        threadKey,
+        (cell) => ({ ...cell }),
+        combineThread,
+        keep,
+      );
+    } else {
+      keptThreadIds = threadIds(topWeights(totals, maxThreads));
+      let lastHarness: string | undefined;
+      let lastSet: Set<string> | undefined;
+      const keepThread = (cell: UsageThreadCell) => {
+        if (cell.harness !== lastHarness) {
+          lastHarness = cell.harness;
+          lastSet = keptThreadIds!.get(lastHarness);
+        }
+        return (lastSet?.has(cell.id) ?? false) && (!keep || keep(cell));
+      };
+      threads = mergeUsageField(
+        list,
+        (u) => u.threads,
+        cmpThread,
+        threadKey,
+        (cell) => ({ ...cell }),
+        combineThread,
+        keepThread,
+      );
+    }
+  } else {
+    threads = mergeUsageField(
+      list,
+      (u) => u.threads,
+      cmpThread,
+      threadKey,
+      (cell) => ({ ...cell }),
+      combineThread,
+      keep,
+    );
+  }
   const activity = mergeActivity(list, keep);
-  const subagents = mergeUsageField(
-    list,
-    (u) => u.subagents,
-    cmpSubagent,
-    subagentKey,
-    (cell) => ({ ...cell }),
-    combineSubagent,
-    keep,
-  );
-  const wakes = mergeUsageField(
-    list,
-    (u) => u.wakes,
-    cmpWake,
-    wakeKey,
-    (cell) => ({ ...cell }),
-    combineWake,
-    keep,
-  );
-  const pullSpend = mergeUsageField(
-    list,
-    (u) => u.pullSpend,
-    cmpPullSpend,
-    pullSpendKey,
-    (cell) => ({ ...cell }),
-    combinePullSpend,
-    keep,
-  );
+  const subagents = omitRuleParts
+    ? []
+    : mergeUsageField(
+        list,
+        (u) => u.subagents,
+        cmpSubagent,
+        subagentKey,
+        (cell) => ({ ...cell }),
+        combineSubagent,
+        keep,
+      );
+  const wakes = omitRuleParts
+    ? []
+    : mergeUsageField(
+        list,
+        (u) => u.wakes,
+        cmpWake,
+        wakeKey,
+        (cell) => ({ ...cell }),
+        combineWake,
+        keep,
+      );
+  const pullSpend = omitRuleParts
+    ? []
+    : mergeUsageField(
+        list,
+        (u) => u.pullSpend,
+        cmpPullSpend,
+        pullSpendKey,
+        (cell) => ({ ...cell }),
+        combinePullSpend,
+        keep,
+      );
 
   if (
     sessions.length === 0 &&
@@ -635,14 +712,44 @@ export const sumUsage = (
     wakes.length === 0 &&
     pullSpend.length === 0
   ) {
-    return undefined;
+    if (!omitRuleParts && !anyThread) return undefined;
+    if (!anyThread) {
+      const anyKept = (
+        get: (
+          usage: Usage,
+        ) => readonly { day: string; harness: string; via?: string }[] | undefined,
+      ) => {
+        for (let s = 0; s < list.length; s++) {
+          const cells = get(list[s]!);
+          if (!cells?.length) continue;
+          if (!keep) return true;
+          for (let i = 0; i < cells.length; i++) {
+            if (keep(cells[i]!)) return true;
+          }
+        }
+        return false;
+      };
+      if (
+        !anyKept((u) => u.subagents) &&
+        !anyKept((u) => u.wakes) &&
+        !anyKept((u) => u.pullSpend)
+      ) {
+        return undefined;
+      }
+    }
   }
 
   // A title stays with its thread, and a subagent's type and opener with its runs or with the runs
   // of a subagent it opened: what `keep` dropped goes.
   let titles: UsageTitle[] = [];
   if ((threads.length > 0 || activity.length > 0) && list.some((u) => u.titles?.length)) {
-    const counted = threadIds(activity, threadIds(threads));
+    const counted = keptThreadIds
+      ? activity.length > 0
+        ? threadIds(activity, keptThreadIds)
+        : keptThreadIds
+      : threadIds(activity, threadIds(threads));
+    let lastHarness: string | undefined;
+    let lastSet: Set<string> | undefined;
     titles = mergeUsageField(
       list,
       (u) => u.titles,
@@ -650,7 +757,13 @@ export const sumUsage = (
       titleKey,
       (cell) => ({ ...cell }),
       (_into, from) => ({ ...from }),
-      (title) => counted.get(title.harness)?.has(title.id) ?? false,
+      (title) => {
+        if (title.harness !== lastHarness) {
+          lastHarness = title.harness;
+          lastSet = counted.get(lastHarness);
+        }
+        return lastSet?.has(title.id) ?? false;
+      },
     );
   }
 
@@ -707,16 +820,56 @@ export interface ThreadTotal {
   tokens: number;
 }
 
-type Weight = Pick<ThreadTotal, "harness" | "id" | "requests" | "tokens">;
+export type ThreadWeight = Pick<ThreadTotal, "harness" | "id" | "requests" | "tokens">;
 
-const byWeight = (a: Weight, b: Weight) =>
+const byWeight = (a: ThreadWeight, b: ThreadWeight) =>
   b.tokens - a.tokens ||
   b.requests - a.requests ||
   compare(a.harness, b.harness) ||
   compare(a.id, b.id);
 
+/**
+ * Selects the `limit` heaviest threads in O(N log limit) using a bounded heap whose root is the
+ * worst kept entry under `byWeight` (matching `entries.sort(byWeight).slice(0, limit)`).
+ */
+export const topWeights = (
+  totals: Map<string, Map<string, ThreadWeight>>,
+  limit: number,
+): ThreadWeight[] => {
+  const heap: ThreadWeight[] = [];
+  if (limit <= 0) return heap;
+  const half = limit >> 1;
+  for (const ids of totals.values()) {
+    for (const entry of ids.values()) {
+      if (heap.length < limit) {
+        let i = heap.length;
+        heap.push(entry);
+        while (i > 0) {
+          const parent = (i - 1) >> 1;
+          if (byWeight(entry, heap[parent]!) <= 0) break;
+          heap[i] = heap[parent]!;
+          i = parent;
+        }
+        heap[i] = entry;
+      } else if (byWeight(entry, heap[0]!) < 0) {
+        let i = 0;
+        while (i < half) {
+          let child = (i << 1) + 1;
+          const right = child + 1;
+          if (right < limit && byWeight(heap[right]!, heap[child]!) > 0) child = right;
+          if (byWeight(heap[child]!, entry) <= 0) break;
+          heap[i] = heap[child]!;
+          i = child;
+        }
+        heap[i] = entry;
+      }
+    }
+  }
+  return heap;
+};
+
 export const threadIds = (
-  group: Pick<Weight, "harness" | "id">[],
+  group: Pick<ThreadWeight, "harness" | "id">[],
   counted = new Map<string, Set<string>>(),
 ) => {
   let last: string | undefined;
@@ -788,52 +941,3 @@ export const threadTotals = (usage: Usage | undefined): ThreadTotal[] => {
 
 /** The most threads a Report keeps, heaviest first: enough for any table, small to inline. */
 export const REPORT_THREADS = 500;
-
-/** `usage` with the cells and titles of only its `limit` heaviest threads. */
-export const heaviestThreads = (usage: Usage, limit = REPORT_THREADS): Usage => {
-  if (!usage.threads) return usage;
-  const { threads, titles, ...rest } = usage;
-  const totals = new Map<string, Map<string, Weight>>();
-  const entries: Weight[] = [];
-  for (const cell of threads) {
-    let ids = totals.get(cell.harness);
-    if (!ids) {
-      ids = new Map();
-      totals.set(cell.harness, ids);
-    }
-    let entry = ids.get(cell.id);
-    if (!entry) {
-      entry = { harness: cell.harness, id: cell.id, requests: 0, tokens: 0 };
-      ids.set(cell.id, entry);
-      entries.push(entry);
-    }
-    entry.requests += cell.requests;
-    entry.tokens += cell.tokens;
-  }
-  const all = entries.length <= limit;
-  const top = all ? entries : entries.sort(byWeight).slice(0, limit);
-  const kept = threadIds(top);
-  const cells = all
-    ? threads.slice()
-    : threads.filter((cell) => kept.get(cell.harness)?.has(cell.id));
-  // Activity keeps titles even when its thread cells did not make the cut.
-  if (usage.activity && titles?.length) threadIds(usage.activity, kept);
-  const keptTitles = titles?.filter((each) => kept.get(each.harness)?.has(each.id));
-  return {
-    ...rest,
-    threads: cells,
-    ...(keptTitles?.length ? { titles: keptTitles } : {}),
-  };
-};
-
-/**
- * `usage` without the parts a Scan carries for the rules alone: subagents by type, wakes by thread
- * and the spend after each pull request's link. A Report's usage is the history view's, and the
- * rules read these through `sheet.usageOn`.
- */
-export const withoutRuleParts = ({
-  subagents: _subagents,
-  wakes: _wakes,
-  pullSpend: _pullSpend,
-  ...usage
-}: Usage): Usage => usage;

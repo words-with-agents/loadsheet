@@ -11,30 +11,45 @@ export const memoryWeight = defineQuery({
   when: "Before trimming memory, to find the index that grew into a notebook and the folder that kept dated state.",
   related: ["first-turn-context"],
   run: (tables) => {
-    const indexes = tables.items
-      .filter((item) => item.kind === "memory" && item.memoryBytes !== null)
-      .sort(
+    const indexes = [];
+    for (let i = 0; i < tables.items.length; i++) {
+      const item = tables.items[i]!;
+      if (item.kind === "memory" && item.memoryBytes !== null) indexes.push(item);
+    }
+    if (indexes.length > 1) {
+      indexes.sort(
         (a, b) =>
           (b.memoryBytes ?? 0) - (a.memoryBytes ?? 0) ||
           (a.harness < b.harness ? -1 : +(a.harness > b.harness)) ||
           (a.name < b.name ? -1 : +(a.name > b.name)),
       );
-    const rows: QueryRow[] = indexes.map((item) => ({
-      project: item.name,
-      files: item.memoryFiles,
-      lines: item.memoryLines,
-      bytes: item.memoryBytes,
-      stale: item.memoryStale,
-    }));
-    const total = (key: "memoryFiles" | "memoryLines" | "memoryBytes" | "memoryStale") =>
-      indexes.reduce((sum, item) => sum + (item[key] ?? 0), 0);
-    const whole = indexes.filter(
-      (item) =>
-        item.memoryLines !== null &&
-        item.memoryLines <= LOADED_LINES &&
-        item.memoryBytes! <= LOADED_BYTES,
-    ).length;
-    const unmeasured = indexes.length - indexes.filter((item) => item.memoryLines !== null).length;
+    }
+    const rows: QueryRow[] = [];
+    let totalFiles = 0;
+    let totalLines = 0;
+    let totalBytes = 0;
+    let totalStale = 0;
+    let whole = 0;
+    let unmeasured = 0;
+    for (let i = 0; i < indexes.length; i++) {
+      const item = indexes[i]!;
+      rows.push({
+        project: item.name,
+        files: item.memoryFiles,
+        lines: item.memoryLines,
+        bytes: item.memoryBytes,
+        stale: item.memoryStale,
+      });
+      totalFiles += item.memoryFiles ?? 0;
+      totalBytes += item.memoryBytes!;
+      totalStale += item.memoryStale ?? 0;
+      if (item.memoryLines === null) {
+        unmeasured += 1;
+      } else {
+        totalLines += item.memoryLines;
+        if (item.memoryLines <= LOADED_LINES && item.memoryBytes! <= LOADED_BYTES) whole += 1;
+      }
+    }
     return {
       sections: [
         {
@@ -60,10 +75,10 @@ export const memoryWeight = defineQuery({
           rows: [
             {
               indexes: `${indexes.length} ${indexes.length === 1 ? "index" : "indexes"}`,
-              files: total("memoryFiles"),
-              lines: total("memoryLines"),
-              bytes: total("memoryBytes"),
-              stale: total("memoryStale"),
+              files: totalFiles,
+              lines: totalLines,
+              bytes: totalBytes,
+              stale: totalStale,
             },
           ],
         },

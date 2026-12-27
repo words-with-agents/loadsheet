@@ -1,4 +1,5 @@
 import type { Finding, Id } from "@loadsheet/schema";
+import { installsOf } from "../fixes.ts";
 import { byId, defineRule, effectiveSkillInstalls, type RuleSheet } from "./rule.ts";
 
 interface Heavy {
@@ -18,16 +19,32 @@ export const heavySkill = defineRule({
   needs: ["modelUse"],
   run: ({ mode, sheets, options }) => {
     const hits = new Map<Id, Heavy[]>();
+    const maxChars = options.maxChars;
     for (const sheet of sheets) {
       for (const line of sheet.lines) {
         if (line.ref.kind !== "skill") continue;
-        for (const { item, machine } of effectiveSkillInstalls(sheet, line)) {
+        const all = installsOf(sheet, line);
+        let anyHeavy = false;
+        for (let i = 0; i < all.length; i++) {
+          if (all[i]!.item.chars.body > maxChars) {
+            anyHeavy = true;
+            break;
+          }
+        }
+        if (!anyHeavy) continue;
+        const effective = effectiveSkillInstalls(sheet, line, all);
+        for (let i = 0; i < effective.length; i++) {
+          const { item, machine } = effective[i]!;
           const chars = item.chars.body;
+          if (chars <= maxChars) continue;
           const loads = sheet.loadsOn(machine, line.item);
-          if (chars <= options.maxChars || loads === 0) continue;
-          const group = hits.get(line.item) ?? [];
+          if (loads === 0) continue;
+          let group = hits.get(line.item);
+          if (!group) {
+            group = [];
+            hits.set(line.item, group);
+          }
           group.push({ sheet, machine, chars, loads });
-          hits.set(line.item, group);
         }
       }
     }

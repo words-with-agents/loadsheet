@@ -1,4 +1,27 @@
-import { defineQuery, periods, titled, type QueryRow } from "./query.ts";
+import { defineQuery, titled, type QueryRow } from "./query.ts";
+
+interface ThreadAcc {
+  pulls: number;
+  tokens: number;
+  hasRuns: boolean;
+}
+
+interface PullGroup {
+  project: string;
+  model: string;
+  pulls: number;
+  merged: number;
+  joined: number;
+  /** Merged pull requests whose thread has tokens: the denominator for per merged. */
+  mergedJoined: number;
+  tokens: number;
+}
+
+interface PeriodBucket {
+  name: string;
+  byProject: Map<string, Map<string, PullGroup>>;
+  groups: PullGroup[];
+}
 
 export const costPerMergedPull = defineQuery({
   id: "cost-per-merged-pull",
@@ -7,84 +30,117 @@ export const costPerMergedPull = defineQuery({
   when: "After changing models or workflows, with --split-at the day of the change.",
   related: ["spend-after-pull", "spend-share"],
   run: (tables, options) => {
-    const pullsByHarness = new Map<string, Map<string, number>>();
-    for (const pull of tables.pulls) {
-      if (pull.thread === null) continue;
-      let byId = pullsByHarness.get(pull.harness);
-      if (!byId) {
-        byId = new Map();
-        pullsByHarness.set(pull.harness, byId);
+    const threadsByHarness = new Map<string, Map<string, ThreadAcc>>();
+    const pulls = tables.pulls;
+    {
+      let lastHarness: string | undefined;
+      let lastById: Map<string, ThreadAcc> | undefined;
+      for (let i = 0; i < pulls.length; i++) {
+        const pull = pulls[i]!;
+        if (pull.thread === null) continue;
+        if (pull.harness !== lastHarness) {
+          lastHarness = pull.harness;
+          lastById = threadsByHarness.get(lastHarness);
+          if (!lastById) {
+            lastById = new Map();
+            threadsByHarness.set(lastHarness, lastById);
+          }
+        }
+        const acc = lastById!.get(pull.thread);
+        if (acc) acc.pulls += 1;
+        else lastById!.set(pull.thread, { pulls: 1, tokens: 0, hasRuns: false });
       }
-      byId.set(pull.thread, (byId.get(pull.thread) ?? 0) + 1);
     }
-    const tokensByHarness = new Map<string, Map<string, number>>();
-    if (pullsByHarness.size > 0) {
-      let lastHarness = "";
-      let lastPulls: Map<string, number> | undefined;
-      let lastTokens: Map<string, number> | undefined;
-      for (const row of tables.runs) {
+    if (threadsByHarness.size > 0) {
+      let lastHarness: string | undefined;
+      let lastMap: Map<string, ThreadAcc> | undefined;
+      let lastId: string | undefined;
+      let lastAcc: ThreadAcc | undefined;
+      const runs = tables.runs;
+      for (let i = 0; i < runs.length; i++) {
+        const row = runs[i]!;
         if (row.harness !== lastHarness) {
           lastHarness = row.harness;
-          lastPulls = pullsByHarness.get(lastHarness);
-          lastTokens = tokensByHarness.get(lastHarness);
+          lastMap = threadsByHarness.get(lastHarness);
+          lastId = undefined;
+          lastAcc = undefined;
         }
-        if (lastPulls === undefined || !lastPulls.has(row.id)) continue;
-        if (lastTokens === undefined) {
-          lastTokens = new Map();
-          tokensByHarness.set(lastHarness, lastTokens);
+        if (lastMap === undefined) continue;
+        if (row.id !== lastId) {
+          lastId = row.id;
+          lastAcc = lastMap.get(lastId);
         }
-        lastTokens.set(row.id, (lastTokens.get(row.id) ?? 0) + row.tokens);
+        if (lastAcc !== undefined) {
+          lastAcc.tokens += row.tokens;
+          lastAcc.hasRuns = true;
+        }
       }
     }
+    const splitAt = options.splitAt;
+    const buckets: PeriodBucket[] = splitAt
+      ? [
+          { name: `before ${splitAt}`, byProject: new Map(), groups: [] },
+          { name: `from ${splitAt}`, byProject: new Map(), groups: [] },
+        ]
+      : [{ name: "", byProject: new Map(), groups: [] }];
     let joined = 0;
-    const sections = periods(options.splitAt).map(({ name, has }) => {
-      const groups = new Map<
-        string,
-        {
-          project: string;
-          model: string;
-          pulls: number;
-          merged: number;
-          joined: number;
-          /** Merged pull requests whose thread has tokens: the denominator for per merged. */
-          mergedJoined: number;
-          tokens: number;
+    {
+      let lastHarness: string | undefined;
+      let lastById: Map<string, ThreadAcc> | undefined;
+      for (let i = 0; i < pulls.length; i++) {
+        const pull = pulls[i]!;
+        const bucket = splitAt !== undefined && pull.day >= splitAt ? buckets[1]! : buckets[0]!;
+        let byModel = bucket.byProject.get(pull.project);
+        if (!byModel) {
+          byModel = new Map();
+          bucket.byProject.set(pull.project, byModel);
         }
-      >();
-      for (const pull of tables.pulls) {
-        if (!has(pull.day)) continue;
-        const key = `${pull.project}\u0000${pull.model}`;
-        const group = groups.get(key) ?? {
-          project: pull.project,
-          model: pull.model,
-          pulls: 0,
-          merged: 0,
-          joined: 0,
-          mergedJoined: 0,
-          tokens: 0,
-        };
+        let group = byModel.get(pull.model);
+        if (!group) {
+          group = {
+            project: pull.project,
+            model: pull.model,
+            pulls: 0,
+            merged: 0,
+            joined: 0,
+            mergedJoined: 0,
+            tokens: 0,
+          };
+          byModel.set(pull.model, group);
+          bucket.groups.push(group);
+        }
         group.pulls += 1;
         if (pull.state === "merged") group.merged += 1;
         if (pull.thread !== null) {
-          const tokens = tokensByHarness.get(pull.harness)?.get(pull.thread);
-          if (tokens !== undefined) {
+          if (pull.harness !== lastHarness) {
+            lastHarness = pull.harness;
+            lastById = threadsByHarness.get(lastHarness);
+          }
+          const acc = lastById?.get(pull.thread);
+          if (acc !== undefined && acc.hasRuns) {
             group.joined += 1;
             if (pull.state === "merged") group.mergedJoined += 1;
             joined += 1;
             // A thread's tokens are split evenly among the pull requests it linked.
-            group.tokens += tokens / pullsByHarness.get(pull.harness)!.get(pull.thread)!;
+            group.tokens += acc.tokens / acc.pulls;
           }
         }
-        groups.set(key, group);
       }
-      const rows: QueryRow[] = [...groups.values()]
-        .sort(
+    }
+    const sections = buckets.map((bucket) => {
+      const groups = bucket.groups;
+      if (groups.length > 1) {
+        groups.sort(
           (a, b) =>
             b.tokens - a.tokens ||
             b.pulls - a.pulls ||
             (a.project < b.project ? -1 : +(a.project > b.project)),
-        )
-        .map((group) => ({
+        );
+      }
+      const rows: QueryRow[] = [];
+      for (let i = 0; i < groups.length; i++) {
+        const group = groups[i]!;
+        rows.push({
           project: group.project,
           model: group.model,
           pulls: group.pulls,
@@ -94,9 +150,10 @@ export const costPerMergedPull = defineQuery({
           tokens: group.joined ? Math.round(group.tokens) : null,
           perMerged: group.mergedJoined ? Math.round(group.tokens / group.mergedJoined) : null,
           covered: group.joined === 0 ? "none" : group.joined < group.pulls ? "partial" : "full",
-        }));
+        });
+      }
       return {
-        title: titled("Pull requests by project and model", name),
+        title: titled("Pull requests by project and model", bucket.name),
         columns: [
           { key: "project", label: "project" },
           { key: "model", label: "model" },

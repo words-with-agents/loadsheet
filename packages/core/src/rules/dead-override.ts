@@ -1,5 +1,5 @@
 import type { Finding, Id, Where } from "@loadsheet/schema";
-import { defineRule, type Unfiltered } from "./rule.ts";
+import { defineRule } from "./rule.ts";
 
 /**
  * Claude Code's bundled skills and built-in commands that `skillOverrides` can set, as 2.1.340
@@ -53,23 +53,6 @@ const BUILT_IN = new Set([
 ]);
 
 /**
- * The skill names a machine shows: every skill Item of every harness there, a plugin's under its
- * own name too, and every skill a session listed or invoked, such as a project's or a bundled one.
- */
-const liveSkills = (unfiltered: Unfiltered, machine: string) => {
-  const live = new Set(BUILT_IN);
-  for (const item of unfiltered.items(machine)) {
-    if (item.ref.kind !== "skill") continue;
-    live.add(item.ref.name);
-    live.add(item.ref.name.slice(item.ref.name.lastIndexOf(":") + 1));
-  }
-  for (const cell of unfiltered.cells(machine)) {
-    if (cell.item.startsWith("skill:")) live.add(cell.item.slice("skill:".length));
-  }
-  return live;
-};
-
-/**
  * Claude Code `skillOverrides` entries that name no observed skill. Missing inventory or usage
  * cannot distinguish a removed skill from a project skill that an override turns off.
  */
@@ -80,27 +63,68 @@ export const deadOverride = defineRule({
     sheets.flatMap((sheet): Finding[] => {
       if (sheet.harness !== "claude-code") return [];
       const candidates = new Map<Id, Where[]>();
-      const ignored = new Set(config.ignore);
+      const ignored = config.ignore.length > 0 ? new Set(config.ignore) : null;
       for (const machine of sheet.machines) {
         const overrides = sheet.settingsOn(machine)?.skillOverrides;
         if (!overrides?.length) continue;
-        const live = liveSkills(unfiltered, machine);
-        for (const name of overrides) {
-          const item: Id = `skill:${name}`;
-          if (live.has(name) || ignored.has(item)) continue;
-          const where = candidates.get(item) ?? [];
+        let pending: Set<string> | undefined;
+        let ordered: string[] | undefined;
+        for (let i = 0; i < overrides.length; i++) {
+          const name = overrides[i]!;
+          if (BUILT_IN.has(name)) continue;
+          if (ignored !== null && ignored.has(`skill:${name}`)) continue;
+          if (pending === undefined) {
+            pending = new Set();
+            ordered = [];
+          }
+          pending.add(name);
+          ordered!.push(name);
+        }
+        if (pending === undefined) continue;
+
+        const items = unfiltered.items(machine);
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i]!;
+          if (item.ref.kind !== "skill") continue;
+          const name = item.ref.name;
+          pending.delete(name);
+          const colon = name.lastIndexOf(":");
+          if (colon !== -1) pending.delete(name.slice(colon + 1));
+          if (pending.size === 0) break;
+        }
+        if (pending.size === 0) continue;
+
+        const pendingIds = new Set<string>();
+        for (const name of pending) pendingIds.add(`skill:${name}`);
+        const cells = unfiltered.cells(machine);
+        for (let i = 0; i < cells.length; i++) {
+          if (pendingIds.delete(cells[i]!.item) && pendingIds.size === 0) break;
+        }
+        if (pendingIds.size === 0) continue;
+
+        for (let i = 0; i < ordered!.length; i++) {
+          const item: Id = `skill:${ordered![i]!}`;
+          if (!pendingIds.has(item)) continue;
+          let where = candidates.get(item);
+          if (!where) {
+            where = [];
+            candidates.set(item, where);
+          }
           where.push({ machine, harness: sheet.harness });
-          candidates.set(item, where);
         }
       }
-      return [...candidates].map(([item, where]) => ({
-        id: `dead-override:${item}`,
-        rule: "dead-override",
-        level: "info",
-        item,
-        where,
-        evidence: { overrides: where.length },
-        fixes: [],
-      }));
+      const findings: Finding[] = [];
+      for (const [item, where] of candidates) {
+        findings.push({
+          id: `dead-override:${item}`,
+          rule: "dead-override",
+          level: "info",
+          item,
+          where,
+          evidence: { overrides: where.length },
+          fixes: [],
+        });
+      }
+      return findings;
     }),
 });

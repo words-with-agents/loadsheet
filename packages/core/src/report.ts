@@ -41,11 +41,11 @@ import {
   cmpTool,
   cmpTurn,
   cmpWake,
-  heaviestThreads,
   REPORT_THREADS,
   sumUsage,
+  topWeights,
   withoutPullSpend,
-  withoutRuleParts,
+  type ThreadWeight,
 } from "./usage.ts";
 import { byTokens, compare, daysBetween } from "./common.ts";
 
@@ -507,19 +507,6 @@ interface SingleUsageFilter {
   copyCells: boolean;
 }
 
-interface ThreadWeight {
-  harness: string;
-  id: string;
-  requests: number;
-  tokens: number;
-}
-
-const cmpThreadWeight = (a: ThreadWeight, b: ThreadWeight) =>
-  b.tokens - a.tokens ||
-  b.requests - a.requests ||
-  compare(a.harness, b.harness) ||
-  compare(a.id, b.id);
-
 const cloneTurnCell = (cell: UsageTurnCell): UsageTurnCell =>
   cell.longer ? { ...cell, longer: [...cell.longer] } : { ...cell };
 
@@ -674,7 +661,7 @@ const filterSingleUsage = (
       threads = [];
     } else {
       const totals = new Map<string, Map<string, ThreadWeight>>();
-      const entries: ThreadWeight[] = [];
+      let distinct = 0;
       const matched: UsageThreadCell[] | undefined = unfiltered ? undefined : [];
       let prev: UsageThreadCell | undefined;
       let lastHarness: string | undefined;
@@ -694,18 +681,17 @@ const filterSingleUsage = (
         if (!entry) {
           entry = { harness: cell.harness, id: cell.id, requests: 0, tokens: 0 };
           lastIds!.set(cell.id, entry);
-          entries.push(entry);
+          distinct += 1;
         }
         entry.requests += cell.requests;
         entry.tokens += cell.tokens;
       }
       const source = matched ?? rawThreads;
-      if (entries.length <= maxThreads) {
+      if (distinct <= maxThreads) {
         threads = copyCells ? source.map((cell) => ({ ...cell })) : source.slice();
         allThreadWeights = totals;
       } else {
-        const top = entries.sort(cmpThreadWeight).slice(0, maxThreads);
-        keptThreadIds = threadIds(top);
+        keptThreadIds = threadIds(topWeights(totals, maxThreads));
         threads = [];
         let keepHarness: string | undefined;
         let keepSet: Set<string> | undefined;
@@ -1345,18 +1331,19 @@ export const buildReport = ({
       maxThreads: REPORT_THREADS,
       copyCells: true,
     });
-    if (fast !== null) {
-      usage = fast;
-    } else {
-      const summed = sumUsage([onlyUsage], usagePredicate);
-      usage = summed ? heaviestThreads(withoutRuleParts(summed)) : undefined;
-    }
+    usage =
+      fast !== null
+        ? fast
+        : sumUsage([onlyUsage], usagePredicate, {
+            maxThreads: REPORT_THREADS,
+            omitRuleParts: true,
+          });
   } else {
-    const summed = sumUsage(
+    usage = sumUsage(
       scans.map((scan) => scan.usage),
       usagePredicate,
+      { maxThreads: REPORT_THREADS, omitRuleParts: true },
     );
-    usage = summed ? heaviestThreads(withoutRuleParts(summed)) : undefined;
   }
 
   return {
