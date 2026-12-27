@@ -294,7 +294,7 @@ describe("a read of part of a file, encoded", () => {
     ]);
     expect(tally.usage?.turns?.[0]?.longer?.slice(0, 3)).toEqual([0, 1, 1]);
     const table = new StringTable();
-    const opened = openTally(encodeTally(tally, table), table.strings);
+    const opened = openTally(encodeTally(tally, table));
     expect(decodeTally(opened, table.strings)).toEqual(tally);
   });
 });

@@ -8,6 +8,21 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts, instructionName, type ClaudeState } from "../src/index.ts";
 import { momentOf, skillEntries } from "../src/claude-code-transcripts/records.ts";
 
+it("recognizes sidecars only for Claude subagent files", () => {
+  const sidecar = claudeTranscripts.sidecar!;
+  for (const name of [
+    "session.jsonl",
+    "session/agent-a.jsonl",
+    "session/subagents-other/agent-a.jsonl",
+  ])
+    expect(sidecar.path(name)).toBeUndefined();
+  for (const separator of ["/", "\\"]) {
+    const stem = ["session", "subagents", "agent-a"].join(separator);
+    for (const suffix of [".jsonl", ".jsonl.zst"])
+      expect(sidecar.path(stem + suffix)).toBe(stem + ".meta.json");
+  }
+});
+
 it("keeps Claude timestamps in their UTC hour across offsets, invalid dates and rollovers", () => {
   for (const timestamp of [
     "1969-12-31T23:59:59.999Z",

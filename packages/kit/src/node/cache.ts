@@ -8,7 +8,7 @@
 // The file is append-only text, one record per line and tab-separated (JSON escapes both tab and
 // newline, so no field holds one): a save appends the entries that changed, and rewrites the file
 // only when dead lines pass half of it.
-import { createHash, randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -51,6 +51,8 @@ export interface SidecarEntry {
 
 /** Paths belonging to a hit rollup tier whose cache entries stay untouched during a whole save. */
 export interface PreserveEntries {
+  /** A verified whole save containing every preserved file, including its cache stamp. */
+  readonly stamp?: string;
   readonly files?: readonly string[];
   readonly parents?: readonly string[];
   readonly sidecars?: readonly string[];
@@ -58,6 +60,8 @@ export interface PreserveEntries {
 
 /** One harness's cache: its files by key, valid for the code its `key` stands for. */
 export interface HarnessCache {
+  /** Stamp of the cache this instance last read or wrote successfully. */
+  readonly stamp: string | undefined;
   /** Hashes a transcript's absolute path into its key. */
   key(path: string): string;
   /** A lookup for folding checks the payload on use. A resume checks it before handing it to a worker. */
@@ -86,7 +90,7 @@ export interface HarnessCache {
     sidecars?: ReadonlyMap<string, SidecarEntry>,
     whole?: boolean,
     preserve?: PreserveEntries,
-  ): Promise<void>;
+  ): Promise<boolean>;
   /**
    * Saves what a run has read so far, so a run that is interrupted resumes from it; `save` then
    * appends only the rest. Does nothing once a write failed or another process wrote the file.
@@ -105,7 +109,7 @@ export const defaultCacheDir = (place: {
   env: Readonly<Record<string, string | undefined>>;
 }): string => join(place.env.XDG_CACHE_HOME || join(place.home, ".cache"), "loadsheet");
 
-const sha256 = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
+const sha256 = (text: string | Uint8Array) => hash("sha256", text, "hex");
 
 // A cache file is lines of tab-separated fields, the last one a checksum: the header's
 // (`loadsheet-cache`, {code, salt, generation, stale}) hashes its own text with SHA-256, every other
@@ -356,7 +360,7 @@ const stateOf = (bytes: Buffer, { stateStart, tallyStart }: Held, decoder: Decod
 
 const tallyOf = (bytes: Buffer, { tallyStart, tallyEnd, hasSessions }: Held, decoder: Decoder) => {
   const tally = checkTally(parseJson(bytes.toString("utf8", tallyStart, tallyEnd)), decoder);
-  if (hasSessions !== tally.sessions.flat.length > 0) throw new Malformed();
+  if (hasSessions !== tally[0].length > 0) throw new Malformed();
   return tally;
 };
 
@@ -391,6 +395,40 @@ const parseSidecar = (raw: unknown): SidecarEntry | undefined => {
   return undefined;
 };
 
+/** Keep just one number per file in the index. Only lookups materialize a range. */
+class FileRanges {
+  readonly index = new Map<string, number>();
+  #bounds = new Int32Array(512);
+  #next = 0;
+
+  set(key: string, start: number, end: number): number {
+    let at = this.index.get(key);
+    let replaced = 0;
+    if (at === undefined) {
+      at = this.#next;
+      this.#next += 2;
+      if (at === this.#bounds.length) {
+        const grown = new Int32Array(at * 2);
+        grown.set(this.#bounds);
+        this.#bounds = grown;
+      }
+      this.index.set(key, at);
+    } else replaced = (this.#bounds[at + 1]! >>> 0) - (this.#bounds[at]! >>> 0) + 1;
+    this.#bounds[at] = start;
+    this.#bounds[at + 1] = end;
+    return replaced;
+  }
+
+  get(key: string): Range | undefined {
+    const at = this.index.get(key);
+    return at === undefined ? undefined : [this.#bounds[at]! >>> 0, this.#bounds[at + 1]! >>> 0];
+  }
+
+  delete(key: string) {
+    this.index.delete(key);
+  }
+}
+
 /** What a cache file holds, read as far as its lines hold up. */
 interface Stored {
   /** The file's bytes, which entries' tallies are read from for as long as the cache is open. */
@@ -400,8 +438,9 @@ interface Stored {
   size: number | undefined;
   salt: string | undefined;
   seed: number;
-  readonly strings: string[];
-  readonly ranges: Record<Kind, Map<string, Range>>;
+  mtimeMs?: number;
+  strings: string[];
+  readonly ranges: { F: FileRanges; P: Map<string, Range>; C: Map<string, Range> };
   readonly parents: Map<string, ParentContext>;
   readonly sidecars: Map<string, SidecarEntry>;
   /** Bytes of the header, the `S` lines and the lines that are not superseded or deleted. */
@@ -420,7 +459,7 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
     salt: undefined,
     seed: 0,
     strings: [],
-    ranges: { F: new Map(), P: new Map(), C: new Map() },
+    ranges: { F: new FileRanges(), P: new Map(), C: new Map() },
     parents: new Map(),
     sidecars: new Map(),
     live: 0,
@@ -431,8 +470,8 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
   try {
     const handle = await open(file, "r");
     try {
-      const { ino, size } = await handle.stat();
-      Object.assign(stored, { ino, size });
+      const { ino, size, mtimeMs } = await handle.stat();
+      Object.assign(stored, { ino, size, mtimeMs });
       bytes = await handle.readFile();
     } finally {
       await handle.close();
@@ -469,6 +508,10 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
   stored.live = headerEnd + 1;
   stored.fileBytes = header.stale;
   let at = headerEnd + 1;
+  const replace = (kind: Kind, key: string) => {
+    const prior = stored.ranges[kind].get(key);
+    if (prior) stored.live -= prior[1] - prior[0] + 1;
+  };
   walk: while (at < bytes.length) {
     const end = bytes.indexOf(10, at);
     const sumAt = end - SUM_BYTES;
@@ -480,14 +523,15 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
     ) {
       break;
     }
-    const kind = String.fromCharCode(bytes[at]!);
-    const range: Range = [at, end];
-    if (kind === "F") {
+    const kind = bytes[at];
+    if (kind === 70) {
+      // F
       // Nothing but the key is read: `get` parses the rest.
       const keyEnd = bytes.indexOf(9, at + 2);
       if (keyEnd < 0 || keyEnd > sumAt) break;
       stored.fileBytes += end - at + 1;
-      stored.ranges.F.set(bytes.toString("utf8", at + 2, keyEnd), range);
+      stored.live +=
+        end - at + 1 - stored.ranges.F.set(bytes.toString("utf8", at + 2, keyEnd), at, end);
       at = end + 1;
       continue;
     }
@@ -496,29 +540,39 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
     const first = text.slice(0, split);
     const rest = text.slice(split + 1);
     switch (kind) {
-      case "S": {
+      case 83: {
+        // S
         const items = first === String(stored.strings.length) ? parseJson(rest) : undefined;
         if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) break walk;
-        for (const item of items) stored.strings.push(item);
-        stored.live += end - range[0] + 1;
+        if (!stored.strings.length) stored.strings = items;
+        else for (const item of items) stored.strings.push(item);
+        stored.live += end - at + 1;
         break;
       }
-      case "P": {
+      case 80: {
+        // P
         const value = parseParent(parseJson(rest));
         if (value === undefined) break;
-        stored.ranges.P.set(first, range);
+        replace("P", first);
+        stored.ranges.P.set(first, [at, end]);
+        stored.live += end - at + 1;
         stored.parents.set(first, value);
         break;
       }
-      case "C": {
+      case 67: {
+        // C
         const value = parseSidecar(parseJson(rest));
         if (value === undefined) break;
-        stored.ranges.C.set(first, range);
+        replace("C", first);
+        stored.ranges.C.set(first, [at, end]);
+        stored.live += end - at + 1;
         stored.sidecars.set(first, value);
         break;
       }
-      case "D": {
+      case 68: {
+        // D
         if (first !== "F" && first !== "P" && first !== "C") break walk;
+        replace(first, rest);
         stored.ranges[first].delete(rest);
         if (first === "P") stored.parents.delete(rest);
         if (first === "C") stored.sidecars.delete(rest);
@@ -531,8 +585,6 @@ const readStored = async (file: string, code: string): Promise<Stored> => {
   }
   // Reading stopped before the end of the file.
   stored.mustCompact = at < bytes.length;
-  for (const ranges of Object.values(stored.ranges))
-    for (const [from, to] of ranges.values()) stored.live += to - from + 1;
   return stored;
 };
 
@@ -566,6 +618,7 @@ export const openCache = async (
   /** The cache file as this run last read or wrote it. */
   let disk = {
     ino: stored.ino,
+    mtimeMs: stored.mtimeMs,
     size: stored.size ?? 0,
     seed: stored.seed,
     mustCompact: stored.mustCompact,
@@ -575,6 +628,10 @@ export const openCache = async (
     /** Bytes of lines superseded or deleted. */
     dead: bytes.length - stored.live,
   };
+  const stamp = () =>
+    disk.ino === undefined ? undefined : `${disk.ino}:${disk.size}:${disk.mtimeMs}`;
+  const originalStamp = stamp();
+
   /** The entries, parents and sidecars this run has written. */
   const written = new Set<object>();
   let checkpoints = true;
@@ -598,7 +655,7 @@ export const openCache = async (
       tally: raw
         ? target === table
           ? raw
-          : retableTally(openTally(raw, table.strings), table.strings, target, remap)
+          : retableTally(openTally(raw), table.strings, target, remap)
         : encodeTally(entry.tally, target),
     };
   };
@@ -658,21 +715,21 @@ export const openCache = async (
     readonly sidecars: ReadonlySet<string> | undefined;
   }
 
-  const preserveKeys = (preserve: PreserveEntries | undefined): PreservedKeys => {
+  const preserveKeys = (
+    preserve: PreserveEntries | undefined,
+    skipFiles = false,
+  ): PreservedKeys => {
     if (!preserve) return { files: undefined, parents: undefined, sidecars: undefined };
-    const hashed = new Map<string, string>();
-    const hash = (path: string): string => {
-      let key = hashed.get(path);
-      if (key === undefined) {
-        key = keyOf(path);
-        hashed.set(path, key);
-      }
-      return key;
+    const keys = (paths?: readonly string[]) => {
+      if (!paths?.length) return undefined;
+      const result = new Set<string>();
+      for (const path of paths) result.add(keyOf(path));
+      return result;
     };
     return {
-      files: preserve.files ? new Set(preserve.files.map(hash)) : undefined,
-      parents: preserve.parents ? new Set(preserve.parents.map(hash)) : undefined,
-      sidecars: preserve.sidecars ? new Set(preserve.sidecars.map(hash)) : undefined,
+      files: skipFiles ? undefined : keys(preserve.files),
+      parents: keys(preserve.parents),
+      sidecars: keys(preserve.sidecars),
     };
   };
 
@@ -698,15 +755,16 @@ export const openCache = async (
     // Estimate unused strings by the share of replaced file bytes. Carry the estimate
     // across rewrites so repeated small changes eventually rebuild the table too.
     let stale = stored.fileBytes;
-    for (const [key, [start, end]] of ranges.F) {
+    for (const key of ranges.F.index.keys()) {
+      const [start, end] = ranges.F.get(key)!;
       if (next.has(key) ? opened.get(key) === next.get(key) : !whole || keepF?.has(key))
         stale -= end - start + 1;
     }
-    // On a cold cache (`ranges.F.size === 0` and no prior strings on disk), reuse `table` so
+    // On a cold cache (`ranges.F.index.size === 0` and no prior strings on disk), reuse `table` so
     // checkpoint #1 keeps the same string table that `keep` already encoded into.
     const reuse =
       disk.table === table &&
-      (ranges.F.size === 0 ? stored.strings.length === 0 : stale * 10 <= stored.fileBytes);
+      (ranges.F.index.size === 0 ? stored.strings.length === 0 : stale * 10 <= stored.fileBytes);
     const target = reuse ? table : new StringTable();
     const remap = reuse ? undefined : new Int32Array(table.strings.length).fill(-1);
     const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
@@ -718,6 +776,7 @@ export const openCache = async (
       const added: object[] = [];
       let ino: number;
       let bytesWritten: number;
+      let mtimeMs: number;
       let strings = 0;
       try {
         let pending = header(generation, reuse ? stale : 0);
@@ -764,11 +823,11 @@ export const openCache = async (
         for (const [key, entry] of nextSidecars)
           if (add(sidecarBody(key, entry), entry)) await flush();
         if (!whole || keepF) {
-          for (const [key, range] of ranges.F) {
+          for (const key of ranges.F.index.keys()) {
             if (next.has(key) || (whole && !keepF?.has(key))) continue;
             if (reuse) {
               const entry = opened.get(key);
-              if (entry !== null && add(original(range), entry)) await flush();
+              if (entry !== null && add(original(ranges.F.get(key)!), entry)) await flush();
               continue;
             }
             const entry = get(key, "lazy");
@@ -798,7 +857,7 @@ export const openCache = async (
           }
         }
         await flush();
-        ({ ino, size: bytesWritten } = await handle.stat());
+        ({ ino, size: bytesWritten, mtimeMs } = await handle.stat());
       } finally {
         await handle.close();
       }
@@ -806,6 +865,7 @@ export const openCache = async (
       disk = {
         ino,
         size: bytesWritten,
+        mtimeMs,
         seed,
         mustCompact: false,
         table: target,
@@ -870,9 +930,26 @@ export const openCache = async (
             put("C", key, entry, sidecarBody(key, entry));
         }
         if (whole) {
-          preserved = preserveKeys(preserve);
+          // A whole rollup proves P is a subset of the stored keys R and disjoint
+          // from this scan's uncovered keys N. If N is also in R and the counts
+          // exhaust R, there is nothing to delete. An add paired with a deletion
+          // has the same counts, so verify membership as well.
+          let covered =
+            preserve?.stamp !== undefined &&
+            preserve.stamp === originalStamp &&
+            ranges.F.index.size - next.size === preserve.files?.length;
+          if (covered)
+            for (const key of next.keys())
+              if (!ranges.F.index.has(key)) {
+                covered = false;
+                break;
+              }
+          preserved = preserveKeys(preserve, covered);
           const { files: keepF, parents: keepP, sidecars: keepC } = preserved;
-          for (const key of ranges.F.keys()) if (!next.has(key) && !keepF?.has(key)) drop("F", key);
+          if (!covered)
+            for (const key of ranges.F.index.keys())
+              if (!next.has(key) && !keepF?.has(key)) drop("F", key);
+          if (covered) preserved = undefined; // A compaction still needs the actual keys.
           for (const key of ranges.P.keys())
             if (!nextParents.has(key) && !keepP?.has(key)) drop("P", key);
           for (const key of ranges.C.keys())
@@ -892,8 +969,10 @@ export const openCache = async (
             if (ino === disk.ino && size === disk.size) {
               // One write on an O_APPEND descriptor, so another process's lines stay whole. A
               // short write leaves a torn last line, which the next open compacts.
-              await handle.write(batch);
-              disk = { ...disk, size: size + batch.length, strings, dead };
+              if ((await handle.write(batch)).bytesWritten !== batch.length) return false;
+              const after = await handle.stat();
+              if (after.size !== size + batch.length) return false;
+              disk = { ...disk, size: after.size, mtimeMs: after.mtimeMs, strings, dead };
               for (const entry of added) written.add(entry);
               return true;
             }
@@ -914,6 +993,9 @@ export const openCache = async (
   };
 
   return {
+    get stamp() {
+      return stamp();
+    },
     key: keyOf,
     getParent: (key) => parents.get(key),
     getSidecar: (key) => sidecars.get(key),
@@ -922,9 +1004,9 @@ export const openCache = async (
       let decoded: Tally | undefined;
       const entry: CachedFile = {
         ...file,
-        hasSessions: tally.sessions.flat.length > 0,
+        hasSessions: tally[0].length > 0,
         get tally() {
-          decoded ??= decodeTally(openTally(raw, table.strings), table.strings);
+          decoded ??= decodeTally(openTally(raw), table.strings);
           return decoded;
         },
       };
@@ -938,7 +1020,7 @@ export const openCache = async (
       else sum.tally(entry.tally, old);
     },
     async save(next, nextParents = new Map(), nextSidecars = new Map(), whole = true, preserve) {
-      await write(next, nextParents, nextSidecars, whole, true, preserve);
+      return write(next, nextParents, nextSidecars, whole, true, preserve);
     },
     async checkpoint(next, nextParents, nextSidecars) {
       checkpoints &&= await write(next, nextParents, nextSidecars, false, false);

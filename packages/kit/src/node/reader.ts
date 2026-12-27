@@ -120,6 +120,8 @@ export interface ReadResult<Entry> {
 }
 
 export interface ReadOptions {
+  /** Plain file size already known from the directory walk. */
+  readonly size?: number;
   /** Longest line decoded, in bytes without its newline. Default 8 MB. */
   readonly maxLineBytes?: number;
   /** Bytes read from disk at a time. Default 256 KB. */
@@ -231,7 +233,10 @@ export async function listTranscriptFiles(
         } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
           const path = child(name);
           const beside = sidecar?.(path);
-          if (beside !== undefined) names ??= new Set(entries.map((entry) => entry.name));
+          if (beside !== undefined && !names) {
+            names = new Set();
+            for (const entry of entries) names.add(entry.name);
+          }
           queueFile(listing, path, beside !== undefined && names!.has(NodePath.basename(beside)));
         }
       }
@@ -641,11 +646,24 @@ export async function readTranscript<State, Entry>(
     asParent,
   };
   const resetAsked = () => asked.clear();
-  const result = path.endsWith(".jsonl.zst")
-    ? await readCompressed(path, splitting)
-    : options?.sync
-      ? readPlainSync(path, splitting, resume, resetAsked)
-      : await readPlain(path, splitting, resume, resetAsked);
+  let result: ReadResult<Entry> | null;
+  if (path.endsWith(".jsonl.zst")) result = await readCompressed(path, splitting);
+  else {
+    let size = options?.size;
+    if (!resumeFrom && !options?.chunkBytes && size === undefined) {
+      try {
+        size = (options?.sync ? NodeFS.statSync(path) : await NodeFSP.stat(path)).size;
+      } catch {
+        return null;
+      }
+    }
+    result =
+      !resumeFrom && !options?.chunkBytes && size !== undefined && size <= CHUNK_BYTES
+        ? await readSmall(path, splitting, options?.sync)
+        : options?.sync
+          ? readPlainSync(path, splitting, resume, resetAsked)
+          : await readPlain(path, splitting, resume, resetAsked);
+  }
   if (!result || !names) return result;
   const parentAnswers = new Set(result.resumed ? resume?.parentAnswers : undefined);
   for (const [name, given] of asked) parentAnswers.add(nameHash(name) + (given ? "+" : "-"));
@@ -738,7 +756,10 @@ export const collectParent = async (
     },
   };
   if (!found) return { names };
-  const read = await readTranscript(found.file.path, collector, undefined, options);
+  const read = await readTranscript(found.file.path, collector, undefined, {
+    ...options,
+    size: found.file.size,
+  });
   return read ? { names, stamp: found.stamp } : { names: new Set() };
 };
 
@@ -784,6 +805,30 @@ const resultOf = <State, Entry>(
   };
 };
 
+/** A fresh transcript that fits in one chunk needs no EOF or guard read. */
+async function readSmall<State, Entry>(
+  path: string,
+  splitting: Splitting<State, Entry>,
+  sync = false,
+): Promise<ReadResult<Entry> | null> {
+  let bytes: Buffer | undefined;
+  let lines: LineSplitter<State, Entry> | undefined;
+  try {
+    bytes = sync ? NodeFS.readFileSync(path) : await NodeFSP.readFile(path);
+    lines = new LineSplitter(splitting);
+    lines.push(bytes);
+    const { offset } = lines;
+    const guardLength = Math.min(offset, GUARD_LENGTH);
+    const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
+    return resultOf(lines, false, { offset, guardLength, guardHash });
+  } catch {
+    return null;
+  } finally {
+    lines?.close();
+    if (splitting.wipe) bytes?.fill(0);
+  }
+}
+
 /** `length` bytes into `buffer` at `offset`, from `at` in the file; answered with the bytes read. */
 type FileRead = [buffer: Buffer, offset: number, length: number, at: number];
 
@@ -795,35 +840,61 @@ function* plainRead<State, Entry>(
   splitting: Splitting<State, Entry>,
   resumeFrom: ReadPosition | undefined,
 ): Generator<FileRead, ReadResult<Entry> | null, number> {
-  let from: ReadPosition | undefined;
-  if (resumeFrom) {
-    const { offset, guardLength, guardHash } = resumeFrom;
-    if (
-      Number.isSafeInteger(offset) &&
-      offset > 0 &&
-      guardLength === Math.min(GUARD_LENGTH, offset)
-    ) {
-      const window = Buffer.alloc(guardLength);
-      const bytesRead = yield [window, 0, guardLength, offset - guardLength];
-      if (bytesRead === guardLength && fnv1a(window) === guardHash) from = resumeFrom;
-    }
-  }
-  const lines = new LineSplitter(splitting, from);
+  const guard = Buffer.alloc(GUARD_LENGTH);
+  let lines: LineSplitter<State, Entry> | undefined;
   try {
+    let from: ReadPosition | undefined;
+    if (resumeFrom) {
+      const { offset, guardLength, guardHash } = resumeFrom;
+      if (
+        Number.isSafeInteger(offset) &&
+        offset > 0 &&
+        guardLength === Math.min(GUARD_LENGTH, offset)
+      ) {
+        const bytesRead = yield [
+          guard,
+          GUARD_LENGTH - guardLength,
+          guardLength,
+          offset - guardLength,
+        ];
+        if (
+          bytesRead === guardLength &&
+          fnv1a(guard.subarray(GUARD_LENGTH - guardLength)) === guardHash
+        )
+          from = resumeFrom;
+      }
+    }
+    // Keep the last 64 bytes right-aligned, including any unfinished line. Only
+    // commit a hash at a newline, even when the tail spans several chunks.
+    const remember = (bytes: Buffer, start: number, end: number) => {
+      const count = Math.min(end - start, GUARD_LENGTH);
+      if (count < GUARD_LENGTH) guard.copyWithin(0, count);
+      bytes.copy(guard, GUARD_LENGTH - count, end - count, end);
+    };
+    lines = new LineSplitter(splitting, from);
+    let guardHash = from?.guardHash ?? 0;
     for (let at = lines.offset; ;) {
       const [buffer, offset, length] = lines.room(splitting.chunkBytes);
       const bytesRead = yield [buffer, offset, length, at];
       if (bytesRead === 0) break;
-      at += bytesRead;
       lines.added(bytesRead);
+      const committed = Math.max(0, lines.offset - at);
+      if (committed) {
+        remember(buffer, offset, offset + committed);
+        guardHash = fnv1a(guard.subarray(Math.max(0, GUARD_LENGTH - lines.offset)));
+      }
+      if (committed < bytesRead) remember(buffer, offset + committed, offset + bytesRead);
+      at += bytesRead;
     }
     const { offset } = lines;
-    const guard = Buffer.alloc(Math.min(GUARD_LENGTH, offset));
-    if (guard.length > 0) yield [guard, 0, guard.length, offset - guard.length];
-    const guardHash = guard.length > 0 ? fnv1a(guard) : 0;
-    return resultOf(lines, from !== undefined, { offset, guardLength: guard.length, guardHash });
+    return resultOf(lines, from !== undefined, {
+      offset,
+      guardLength: Math.min(GUARD_LENGTH, offset),
+      guardHash,
+    });
   } finally {
-    lines.close();
+    lines?.close();
+    if (splitting.wipe) guard.fill(0);
   }
 }
 

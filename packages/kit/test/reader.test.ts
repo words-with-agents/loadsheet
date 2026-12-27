@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -819,7 +820,48 @@ describe("readTranscript", () => {
   });
 });
 
+it.each([true, false])(
+  "matches streamed reads and guards across partial and oversized tails (sync %s)",
+  async (sync) => {
+    const path = NodePath.join(dir, "read.jsonl");
+    const line = JSON.stringify({ k: "rec", n: 1, text: "🦊" });
+    for (const length of [0, 64, 256 * 1024 + 3]) {
+      const bytes = Buffer.from(line + "\n" + "x".repeat(length) + "\n" + line.slice(0, 8));
+      await NodeFSP.writeFile(path, bytes);
+      const options = { sync, wipe: true, maxLineBytes: 100 };
+      const initial = await read(path, undefined, { ...options, size: bytes.length });
+      deepStrictEqual(initial, await read(path, undefined, { ...options, chunkBytes: 257 }));
+      await NodeFSP.appendFile(path, line.slice(8) + "\n" + "z".repeat(165));
+      const resumed = await read(path, initial.position, options);
+      expect(resumed.resumed).toBe(true);
+      deepStrictEqual(resumed, await read(path, initial.position, { ...options, chunkBytes: 3 }));
+      deepStrictEqual(resumed.position, (await read(path, undefined, options)).position);
+    }
+  },
+);
+
 describe("listTranscriptFiles", () => {
+  it("returns depth-first order across concurrent three-level subtrees", async () => {
+    const paths = [
+      "a/1/subagents/a.jsonl",
+      "a/1/subagents/z.jsonl.zst",
+      "a/z.jsonl",
+      "b.jsonl",
+      "c/2/subagents/a.jsonl",
+      "c/3/subagents/z.jsonl",
+    ];
+    for (const name of paths) {
+      const path = NodePath.join(dir, name);
+      await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+      await NodeFSP.writeFile(path, "");
+    }
+    const listed = await listTranscriptFiles(dir, 0, undefined, (_name, depth) => depth < 3);
+    deepStrictEqual(
+      listed.files.map((f) => NodePath.relative(dir, f.path)),
+      paths.map((p) => NodePath.normalize(p)),
+    );
+  });
+
   it("finds nested .jsonl and .jsonl.zst files modified since the cutoff", async () => {
     const nested = NodePath.join(dir, "nested");
     await NodeFSP.mkdir(nested);

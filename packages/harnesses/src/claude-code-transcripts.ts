@@ -132,7 +132,9 @@ export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   parent,
   sidecar: {
     path: (path) =>
-      AGENT_SIDECAR.test(path) ? path.replace(/\.jsonl(?:\.zst)?$/u, ".meta.json") : undefined,
+      path.includes("subagents") && AGENT_SIDECAR.test(path)
+        ? path.replace(/\.jsonl(?:\.zst)?$/u, ".meta.json")
+        : undefined,
     fact(path, text) {
       const identity = AGENT_SIDECAR.exec(path);
       if (!identity) return undefined;
