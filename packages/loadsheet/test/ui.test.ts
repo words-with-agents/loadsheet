@@ -17,6 +17,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { parseReport, type Report } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
@@ -444,17 +445,21 @@ const get = (
     const req = request(
       { host: "127.0.0.1", port, path, headers: { ...headers, host } },
       (response) => {
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => (body += chunk));
-        response.on("end", () =>
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () => {
+          const raw = Buffer.concat(chunks);
+          const body =
+            raw.length && response.headers["content-encoding"] === "gzip"
+              ? gunzipSync(raw).toString()
+              : raw.toString();
           done({
             headers: response.headers,
             status: response.statusCode ?? 0,
             type: response.headers["content-type"] ?? "",
             body,
-          }),
-        );
+          });
+        });
       },
     );
     req.on("error", failed);
@@ -487,7 +492,7 @@ const startUi = (
 };
 
 describe("loadsheet --ui", () => {
-  it("revalidates only the report and sends no body for a matching tag", async () => {
+  it("compresses the report on demand and sends no body for a matching tag", async () => {
     const { child, port, exited } = startUi(["pack"], root);
     try {
       const bound = await port;
@@ -505,12 +510,21 @@ describe("loadsheet --ui", () => {
         });
       }
       expect(await reload("/", '"old"')).toMatchObject({ status: 200, body: page.body });
-      for (const path of ["/assets/app.js", "/skill-files.json"]) {
-        expect(await reload(path, tag)).toMatchObject({
+      const gzip = { "accept-encoding": "br, GZip;q=0.5" };
+      for (const path of ["/", "/index.html"]) {
+        expect(await get(bound, path, undefined, gzip)).toMatchObject({
           status: 200,
-          headers: { "cache-control": "no-store" },
+          body: page.body,
+          headers: { "content-encoding": "gzip", vary: "accept-encoding" },
         });
       }
+      const plain = await get(bound, "/", undefined, { "accept-encoding": "gzip;q=0, *" });
+      expect(plain.headers["content-encoding"]).toBeUndefined();
+      expect(plain.headers.vary).toBe("accept-encoding");
+      const asset = await get(bound, "/assets/app.js", undefined, gzip);
+      expect(asset.headers["content-encoding"]).toBeUndefined();
+      expect(asset.headers["cache-control"]).toBe("no-store");
+      expect((await reload("/skill-files.json", tag)).status).toBe(200);
     } finally {
       child.kill("SIGINT");
       await exited;
@@ -604,8 +618,16 @@ describe("loadsheet --ui", () => {
     const at = Object.keys(mains).find((path) => path.endsWith("/brew-kit"))!;
     expect(mains[at]).toContain("See [steeping]");
     expect(index.body).not.toContain(body);
+    expect(index.headers["cache-control"]).toBe("private, no-cache");
+    const reload = (tag: string) =>
+      get(port, "/skill-files.json", undefined, {
+        "if-none-match": tag,
+        "accept-encoding": "gzip",
+      });
+    expect(await reload(index.headers.etag!)).toMatchObject({ status: 304, body: "" });
     const sent = await get(port, `/skill-files.json?path=${encodeURIComponent(at)}`);
     expect(sent).toMatchObject({ status: 200, type: "application/json; charset=utf-8" });
+    expect(sent.headers["cache-control"]).toBe("no-store");
     type Sent = { path: string; size: number; text?: string; binary?: true };
     const folder = JSON.parse(sent.body) as { files: Sent[]; more: number };
     // Only a path the Report lists as a skill is read.
@@ -638,11 +660,16 @@ describe("loadsheet --ui", () => {
         site,
       ).toMatchObject({ status: 403, body: "Forbidden\n" });
     const main = join(skill, "SKILL.md");
-    writeFileSync(main, "Edited.\n");
-    expect(JSON.parse((await get(port, "/skill-files.json")).body)).toEqual({ [at]: "Edited.\n" });
+    const edit = "Edited.\n".repeat(256);
+    writeFileSync(main, edit);
+    const fresh = await reload(index.headers.etag!);
+    expect(fresh.headers["content-encoding"]).toBe("gzip");
+    expect(JSON.parse(fresh.body)).toEqual({ [at]: edit });
+    expect(await reload(fresh.headers.etag!)).toMatchObject({ status: 304, body: "" });
+    expect((await get(port, "/skill-files.json")).body).toBe(fresh.body);
     rmSync(main);
     symlinkSync(join(home, "outside.md"), main);
-    expect((await get(port, "/skill-files.json")).body).toBe("{}");
+    expect(await reload(fresh.headers.etag!)).toMatchObject({ status: 200, body: "{}" });
     expect(
       (await get(port, `/skill-files.json?path=${encodeURIComponent(at)}`)).body,
     ).not.toContain("outside");

@@ -120,6 +120,76 @@ describe("dirFiles", () => {
     }
   });
 
+  it("skips caches and virtual environments but keeps skill folders and explicit roots", async () => {
+    const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-markers-"));
+    try {
+      const put = async (dir: string, file: string) => {
+        await mkdir(join(work, dir), { recursive: true });
+        await writeFile(join(work, dir, file), "body");
+      };
+      for (const dir of [
+        "__pycache__",
+        ".venv",
+        ".nuxt",
+        ".output",
+        ".next",
+        ".turbo",
+        ".cache",
+        ".gradle",
+        ".svelte-kit",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".terraform",
+        ".parcel-cache",
+        ".vite",
+        ".angular",
+        ".zig-cache",
+        ".pnpm-store",
+        "bower_components",
+      ])
+        await put(dir, "skip.txt");
+      const skills = ["target", "venv", "build", "dist", "vendor", "coverage"];
+      for (const name of skills) await put(`skills/${name}`, "SKILL.md");
+      for (const [dir, marker] of [
+        ["target", "CACHEDIR.TAG"],
+        ["venv", "pyvenv.cfg"],
+      ] as const) {
+        await put(dir, marker);
+        await put(`${dir}/nested`, "SKILL.md");
+        await put(`skills/${dir}`, marker);
+        expect((await dirFiles(join(work, dir))).paths).toContain("nested/SKILL.md");
+      }
+      expect((await dirFiles(work)).paths).toEqual(
+        [
+          ...skills.map((name) => `skills/${name}/SKILL.md`),
+          "skills/target/CACHEDIR.TAG",
+          "skills/venv/pyvenv.cfg",
+        ].sort(),
+      );
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds repeated symlink diamonds without charging the direct path", async () => {
+    const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-diamonds-"));
+    try {
+      for (let i = 0; i <= 15; i++) await mkdir(join(work, String(i)));
+      for (let i = 0; i < 15; i++)
+        for (const link of ["a", "b"])
+          await symlink(join(work, String(i + 1)), join(work, String(i), link));
+      await writeFile(join(work, "15/SKILL.md"), "leaf");
+      const files = await dirFiles(work);
+      expect(files.paths).toHaveLength(33);
+      expect(await files.isDirect("15/SKILL.md")).toBe(true);
+      expect(await files.text(`0/${"a/".repeat(15)}SKILL.md`)).toBe("leaf");
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
   it("caches metadata but enforces maxBytes on the current contents", async () => {
     const work = await mkdtemp(join(tmpdir(), "loadsheet-kit-stat-"));
     try {

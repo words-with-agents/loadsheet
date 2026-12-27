@@ -7,11 +7,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { gzipSync } from "node:zlib";
 import type { Report } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import { answer, exit, fieldsOf, messageOf, reader, usageError } from "./common.ts";
 import { injectReport, tildify, webDir, writeInjectedReport } from "./page.ts";
-import type { LocalSkills } from "./skill-files.ts";
+import type { LocalSkills, SkillMains } from "./skill-files.ts";
 
 /** @internal */
 export { injectReport };
@@ -98,12 +99,12 @@ const parse = (argv: string[]) => {
 };
 
 /** The Report the default command builds for these flags, in-process. */
-const buildReport = async (forward: string[]): Promise<Report> => {
+const buildReport = async (forward: string[], installed: Set<string>): Promise<Report> => {
   const { createReport } = await import("./main.ts");
   const note = (message: string) => {
     process.stderr.write(`${message}\n`);
   };
-  return createReport(forward, { log: note, warn: note });
+  return createReport(forward, { log: note, warn: note, installed });
 };
 
 /**
@@ -250,6 +251,31 @@ const TYPES: Record<string, string> = {
  */
 const SKILL_FILES = "skill-files.json";
 
+interface CachedBody {
+  body: Buffer;
+  etag: string;
+  gzip?: Buffer;
+}
+
+const cacheBody = (text: string): CachedBody => {
+  const body = Buffer.from(text);
+  return { body, etag: `"${createHash("sha256").update(body).digest("hex")}"` };
+};
+
+const acceptsGzip = (header: string | undefined) => {
+  let wildcard = false;
+  for (const part of header?.split(",") ?? []) {
+    const [encoding, quality] = part
+      .trim()
+      .toLowerCase()
+      .split(/\s*;\s*q\s*=\s*/u);
+    const allowed = quality === undefined || Number(quality) > 0;
+    if (encoding === "gzip") return allowed;
+    if (encoding === "*") wildcard = allowed;
+  }
+  return wildcard;
+};
+
 /**
  * Serves the page and the UI's files from memory on 127.0.0.1 until the process is stopped, and the
  * files of the skills `local` holds at SKILL_FILES, read from disk on each request so an edited
@@ -264,34 +290,47 @@ const serve = (
   port: number,
   hash = "",
 ) => {
-  const page = Buffer.from(html);
-  const etag = `"${createHash("sha256").update(page).digest("hex")}"`;
+  const page = cacheBody(html);
+  let index: (CachedBody & { mains: SkillMains }) | undefined;
   // Only these paths are served, so no request reaches a file outside the UI's folder.
   const files = new Map<string, Buffer>(
     distFiles(web).map((file) => [
       file,
-      file === "index.html" ? page : readFileSync(join(web, file)),
+      file === "index.html" ? page.body : readFileSync(join(web, file)),
     ]),
   );
   // The port it listens on, once it does: no request comes before.
   let bound = port;
   const server = createServer(async (request, response) => {
-    const send = (status: number, body: string | Buffer, type = "text/plain; charset=utf-8") => {
-      const report = body === page;
+    const send = (
+      status: number,
+      body: string | Buffer,
+      type = "text/plain; charset=utf-8",
+      cached?: CachedBody,
+    ) => {
+      const etag = cached?.etag;
       const matches =
-        report &&
+        etag &&
         request.headers["if-none-match"]?.split(",").some((value) => {
           const tag = value.trim();
           return tag === "*" || tag === etag || tag === `W/${etag}`;
         });
+      const compress =
+        Buffer.byteLength(body) >= 1024 && acceptsGzip(request.headers["accept-encoding"]);
       response.writeHead(matches ? 304 : status, {
         "content-type": type,
-        ...(report
-          ? { etag, "cache-control": "private, no-cache" }
+        vary: "accept-encoding",
+        ...(compress && { "content-encoding": "gzip" }),
+        ...(etag
+          ? { etag: compress ? `W/${etag}` : etag, "cache-control": "private, no-cache" }
           : { "cache-control": "no-store" }),
         "x-content-type-options": "nosniff",
       });
-      response.end(matches || request.method === "HEAD" ? undefined : body);
+      if (matches || request.method === "HEAD") return response.end();
+      if (!compress) return response.end(body);
+      const gzip = cached?.gzip ?? gzipSync(body, { level: 1 });
+      if (cached) cached.gzip = gzip;
+      response.end(gzip);
     };
     // A page on another site that resolves its name to 127.0.0.1 sends its own Host. One Host only:
     // of two, `headers.host` holds the first and a proxy may route on the second.
@@ -320,15 +359,23 @@ const serve = (
       // Without `path`, every skill's SKILL.md; with it, the whole folder of the skill the Report
       // lists at that path, and nothing for a path it does not list or this machine has no skill at.
       const at = url.searchParams.get("path");
-      if (at === null)
-        return send(200, JSON.stringify(await readSkillMains(local)), TYPES[".json"]);
+      if (at === null) {
+        const mains = await readSkillMains(local, index?.mains);
+        if (!index || mains !== index.mains) index = { mains, ...cacheBody(JSON.stringify(mains)) };
+        return send(200, index.body, TYPES[".json"], index);
+      }
       const folder = await readSkillFolder(local, at);
       if (!folder) return send(404, "Not found\n");
       return send(200, JSON.stringify(folder), TYPES[".json"]);
     }
     const body = files.get(path === "" ? "index.html" : path);
     if (body === undefined) return send(404, "Not found\n");
-    send(200, body, TYPES[extname(path || "index.html")] ?? "application/octet-stream");
+    send(
+      200,
+      body,
+      TYPES[extname(path || "index.html")] ?? "application/octet-stream",
+      body === page.body ? page : undefined,
+    );
   });
   server.on("error", (error: NodeJS.ErrnoException) =>
     exit(
@@ -376,7 +423,8 @@ export async function run(argv: string[]): Promise<void> {
   if (web === undefined)
     exit("This build of loadsheet has no web UI, so it cannot run build or --ui.", 1);
 
-  const report = await buildReport(forward);
+  const installed = new Set<string>();
+  const report = await buildReport(forward, installed);
   const template = readFileSync(join(web, "index.html"), "utf8");
   if (build) {
     const dir = out ?? "loadsheet-report";
@@ -390,7 +438,7 @@ export async function run(argv: string[]): Promise<void> {
   } else {
     const html = injectReport(template, report);
     const { localSkills, readSkillFolder, readSkillMains } = await import("./skill-files.ts");
-    const local = await localSkills(report);
+    const local = await localSkills(report, undefined, installed);
     serve(
       web,
       html,

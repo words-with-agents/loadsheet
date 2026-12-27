@@ -1,7 +1,8 @@
 // The files a harness names as its sources, as one Files, and whether the harness is installed.
-import type { Dirent, Stats } from "node:fs";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstatSync, type Dirent, type Stats } from "node:fs";
+import { readdir, realpath } from "node:fs/promises";
 import { join, posix } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { Files, MachineReader, Place } from "../index.ts";
 import { diskReads, MAX_FILE_BYTES } from "./files.ts";
 import { limiter } from "./limit.ts";
@@ -44,6 +45,14 @@ type ExpandedSource =
         parentReal: string | undefined;
       };
     };
+
+const linkInfo = (path: string) => {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+};
 
 const isNonTraversable = (entry: Dirent) =>
   !entry.isDirectory() &&
@@ -120,7 +129,7 @@ const sourceFiles = async (
   const { home } = place;
   const { sources } = machine;
   const readers = new Map<string, SourceFile>();
-  const load = async ({ source, glob }: ExpandedSource, stopAtSkillMd?: boolean) => {
+  const load = async ({ source, glob }: ExpandedSource, stopAtSkillMd?: boolean | "plugin") => {
     const key = homeKey(source, home);
     let info: Stats | undefined;
     let prefixDirect = false;
@@ -129,23 +138,21 @@ const sourceFiles = async (
     if (!glob) {
       info = reads.info(source);
     } else {
-      const linfo = await fsLimit(() => lstat(source)).catch(() => undefined);
+      const linfo = linkInfo(source);
       if (!linfo) return;
       const isLink = linfo.isSymbolicLink();
       info = isLink ? reads.info(source) : linfo;
       if (!info) return;
       prefixDirect = !isLink && glob.entryDirect !== false;
       if (prefixDirect && glob.entryDirect === undefined) {
-        const entryInfo = await fsLimit(() => lstat(`${glob.root}/${glob.entryName}`)).catch(
-          () => undefined,
-        );
+        const entryInfo = linkInfo(`${glob.root}/${glob.entryName}`);
         if (!entryInfo?.isDirectory()) prefixDirect = false;
       }
       if (prefixDirect && glob.restSegments.length > 1) {
         let at = `${glob.root}/${glob.entryName}`;
         for (const segment of glob.restSegments.slice(0, -1)) {
           at += `/${segment}`;
-          const segInfo = await fsLimit(() => lstat(at)).catch(() => undefined);
+          const segInfo = linkInfo(at);
           if (!segInfo?.isDirectory()) {
             prefixDirect = false;
             break;
@@ -190,17 +197,22 @@ const sourceFiles = async (
   };
 
   const expanded = (await Promise.all(machine.sources(place).map(expandSource))).flat();
-  const found = await Promise.all(
-    expanded.map((entry) =>
-      load(
-        entry,
-        !entry.glob && entry.source.endsWith("/skills")
-          ? (sources.stopAtSkillMd ?? true)
-          : undefined,
-      ),
-    ),
-  );
-  for (const entry of found) add(entry);
+  for (let i = 0; i < expanded.length; i += 128) {
+    if (i) await setImmediate();
+    const found = await Promise.all(
+      expanded
+        .slice(i, i + 128)
+        .map((entry) =>
+          load(
+            entry,
+            !entry.glob && entry.source.endsWith("/skills")
+              ? (sources.stopAtSkillMd ?? true)
+              : undefined,
+          ),
+        ),
+    );
+    for (const entry of found) add(entry);
+  }
 
   const metadata = (path: string) => {
     const file = readers.get(path);
@@ -227,7 +239,8 @@ const sourceFiles = async (
   const extra = await Promise.all(
     groups.map(async (group) => {
       for (const source of group) {
-        const root = await load({ source });
+        // Claude and Codex both install nested plugin skills, even below another SKILL.md.
+        const root = await load({ source }, "plugin");
         if (root?.entries) return root;
       }
     }),

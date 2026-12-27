@@ -516,6 +516,7 @@ const execute = async (
     log: (message: string) => void;
     warn: (message: string) => void;
     showProgress: boolean;
+    installed?: Set<string>;
   },
 ): Promise<RunOutcome> => {
   const { values, positionals, usageView, fleetList, fleetFlag } = await parseMainArgs(rawArgv);
@@ -667,9 +668,14 @@ const execute = async (
     if (values.scan) return { kind: "scan", scan };
     const results = await fleet;
     const { scans, machines } = results
-      ? (await import("./fleet.ts")).fleetScans(scan, results)
+      ? await (await import("./fleet.ts")).fleetScans(scan, results)
       : { scans: [scan], machines: [] };
     if (results) {
+      if (options.installed) {
+        for (const item of scan.items) {
+          if (item.ref.kind === "skill") options.installed.add(item.path);
+        }
+      }
       const total = scans.length + machines.length;
       options.log(
         `Read ${scans.length} of ${total} machines${scans.length === 1 ? "; no other machine could be read" : ""}`,
@@ -706,7 +712,11 @@ const execute = async (
 /** Builds the Report in-process for commands such as `build`, `--ui` and `wrapped`. */
 export async function createReport(
   argv: readonly string[],
-  options: { log: (message: string) => void; warn: (message: string) => void },
+  options: {
+    log: (message: string) => void;
+    warn: (message: string) => void;
+    installed?: Set<string>;
+  },
 ): Promise<Report> {
   const outcome = await execute(argv, { ...options, showProgress: false });
   if (outcome.kind === "scan") fail("--scan prints a Scan, not a Report to show");

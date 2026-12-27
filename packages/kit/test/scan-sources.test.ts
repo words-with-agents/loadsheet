@@ -16,6 +16,7 @@ vi.mock("node:fs", async (original) => {
     openSync: vi.fn(actual.openSync),
     readdirSync: vi.fn(actual.readdirSync),
     statSync: vi.fn(actual.statSync),
+    lstatSync: vi.fn(actual.lstatSync),
   };
 });
 
@@ -117,6 +118,7 @@ beforeEach(async () => {
   vi.mocked(NodeFS.openSync).mockClear();
   vi.mocked(NodeFS.readdirSync).mockClear();
   vi.mocked(NodeFS.statSync).mockClear();
+  vi.mocked(NodeFS.lstatSync).mockClear();
   vi.mocked(NodeFSP.stat).mockClear();
   vi.mocked(NodeFSP.lstat).mockClear();
   vi.mocked(NodeFSP.realpath).mockClear();
@@ -176,6 +178,21 @@ it.skipIf(process.getuid?.() === 0)(
     expect(calls(NodeFS.openSync, home)).toBe(SKILLS.length);
   },
 );
+
+it("keeps wildcard matches across batches of missing folders", async () => {
+  const projects = `${home}/projects`;
+  await NodeFSP.mkdir(projects);
+  for (let i = 0; i < 260; i++) NodeFS.mkdirSync(`${projects}/p${i}`);
+  for (const name of ["p0", "p99"]) await NodeFSP.writeFile(`${projects}/${name}/note`, name);
+  const { files } = await harnessFiles(
+    sharing("notes", "projects/*/note").machine!,
+    { home, env: {} },
+    scanReads(),
+  );
+  expect(files!.paths).toEqual(["~/projects/p0/note", "~/projects/p99/note"]);
+  expect(calls(NodeFS.lstatSync, projects)).toBe(260);
+  expect(calls(NodeFSP.lstat, projects)).toBe(0);
+});
 
 it("skips non-dirs in wildcard sources and matches directFrom for every symlink layout", async () => {
   const projects = `${home}/.claude/projects`;
@@ -253,9 +270,9 @@ it("skips non-dirs in wildcard sources and matches directFrom for every symlink 
   };
 
   // Capture call counts before running the reference check.
-  const strayLstats = calls(NodeFSP.lstat, `${projects}/stray.txt`);
+  const strayLstats = calls(NodeFS.lstatSync, `${projects}/stray.txt`);
   const strayStats = calls(NodeFSP.stat, `${projects}/stray.txt`);
-  const fileLstats = calls(NodeFSP.lstat, `${projects}/direct/memory/`);
+  const fileLstats = calls(NodeFS.lstatSync, `${projects}/direct/memory/`);
   const directReaddir = calls(NodeFSP.readdir, `${projects}/direct/memory`);
 
   // Non-directory entries in `projects/` were skipped without probing `<file>/memory`.
