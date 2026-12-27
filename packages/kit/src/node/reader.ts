@@ -932,7 +932,8 @@ function readCompressedSync<State, Entry>(
   if (classifyZstdBuffer(raw) !== "single") return undefined;
   let decompressed: Buffer;
   try {
-    decompressed = NodeZlib.zstdDecompressSync(raw);
+    // Bound expansion to one read chunk. Larger outputs fall back to streaming.
+    decompressed = NodeZlib.zstdDecompressSync(raw, { maxOutputLength: CHUNK_BYTES });
   } catch {
     return undefined;
   }

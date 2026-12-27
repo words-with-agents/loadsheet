@@ -1240,6 +1240,13 @@ describe("zstd classification and synchronous single-frame fast path", () => {
 
     const cases: Array<[string, Buffer, boolean]> = [
       ["single.jsonl.zst", NodeZlib.zstdCompressSync(Buffer.from(line1 + line2 + tail)), true],
+      [
+        "high-expansion.jsonl.zst",
+        NodeZlib.zstdCompressSync(
+          Buffer.from("A".repeat(1024 * 1024) + "\n" + line1 + line2 + tail),
+        ),
+        true,
+      ],
       ["multi.jsonl.zst", Buffer.concat([f1, f2]), true],
       ["skippable.jsonl.zst", Buffer.concat([skip, f1, f2]), true],
       ["empty.jsonl.zst", Buffer.alloc(0), false],

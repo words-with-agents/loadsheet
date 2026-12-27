@@ -516,6 +516,10 @@ export interface PlanOptions {
   activityFloor?: number;
 }
 
+// Match the reader's plain-first selection before testing tier membership.
+const parentPathInListing = (source: string, listed: ReadonlyMap<string, TranscriptFile>) =>
+  listed.has(source) ? source : `${source}.zst`;
+
 /**
  * Resolves external parents of `candidates` (parents not in `candidatePaths`), returning their
  * sorted `[path, stamp]` pairs and paths outside `allPaths`.
@@ -533,11 +537,7 @@ const resolveExternalParents = async (
   const external = new Set<string>();
   for (const file of candidates) {
     const source = parentPathOf(file.path);
-    if (
-      source !== undefined &&
-      !candidatePaths.has(source) &&
-      !candidatePaths.has(`${source}.zst`)
-    ) {
+    if (source !== undefined && !candidatePaths.has(parentPathInListing(source, byPath()))) {
       external.add(source);
     }
   }
@@ -706,17 +706,15 @@ export const planTranscripts = async (
     let order = 0;
     for (const file of files) {
       order++;
-      const p = parent ? parentPathOf(file.path) : undefined;
-      if (
-        file.mtimeMs >= hotMs ||
-        (p !== undefined && (hotPaths.has(p) || hotPaths.has(`${p}.zst`)))
-      ) {
+      const source = parent ? parentPathOf(file.path) : undefined;
+      const p = source === undefined ? undefined : parentPathInListing(source, byPath());
+      if (file.mtimeMs >= hotMs || (p !== undefined && hotPaths.has(p))) {
         hotOrders[baseTier3.length] = order;
         baseTier3.push(file);
       } else if (
         readRecentOnly ||
         file.mtimeMs >= since.windowMs ||
-        (p !== undefined && (recentPaths.has(p) || recentPaths.has(`${p}.zst`)))
+        (p !== undefined && recentPaths.has(p))
       ) {
         recentOrders[baseTier2.length] = order;
         baseTier2.push(file);
@@ -1107,12 +1105,8 @@ export const planTranscripts = async (
     for (const file of uncoveredFiles) {
       const source = parentPathOf(file.path);
       if (source === undefined || contexts.has(source) || alone.has(source)) continue;
-      const actual = uncoveredPaths.has(source)
-        ? source
-        : !listedByPath.has(source) && uncoveredPaths.has(`${source}.zst`)
-          ? `${source}.zst`
-          : undefined;
-      if (actual === undefined) {
+      const actual = parentPathInListing(source, listedByPath);
+      if (!uncoveredPaths.has(actual)) {
         alone.add(source);
         continue;
       }
@@ -1376,8 +1370,7 @@ export const planTranscripts = async (
         const source = parentPathOf(file.path);
         if (
           source === undefined ||
-          candidatePaths.has(source) ||
-          candidatePaths.has(`${source}.zst`) ||
+          candidatePaths.has(parentPathInListing(source, listedByPath)) ||
           seen.has(source)
         ) {
           continue;

@@ -684,6 +684,16 @@ describe("compressed .jsonl.zst parent resolution and rollup hits", () => {
       ]);
       // Only Tier 3's 2 files were uncovered; Tiers 1 & 2 (4 files) hit rollups.
       expect(updatedWarm.planned.cachedCount).toBe(4);
+
+      // A hot compressed sibling must not hide changes to the preferred old plain parent.
+      const plain = `${sessions}/hot-parent.jsonl`;
+      await NodeFSP.utimes(`${sessions}/hot-parent/subagents/agent-3.jsonl`, hotTime, hotTime);
+      await NodeFSP.writeFile(plain, '{"t":"mcp","text":"gamma"}\n');
+      await NodeFSP.utimes(plain, oldTime, oldTime);
+      expect((await run(cache)).tally).toEqual((await run(false)).tally);
+      await NodeFSP.writeFile(plain, '{"t":"mcp","text":"changed"}\n');
+      await NodeFSP.utimes(plain, oldTime, oldTime);
+      expect((await run(cache)).tally).toEqual((await run(false)).tally);
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
