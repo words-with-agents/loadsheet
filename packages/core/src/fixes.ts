@@ -248,7 +248,18 @@ const encodeOpt = (text: string | undefined) =>
  * once does its work, so the same command again would fail. The first of each is kept.
  */
 export const uniqueFixes = (fixes: Fix[]) => {
-  if (fixes.length <= 1) return fixes.slice();
+  const len = fixes.length;
+  if (len <= 1) return fixes.slice();
+  let prev = fixes[0]!.machine;
+  if (prev !== undefined) {
+    let i = 1;
+    for (; i < len; i++) {
+      const machine = fixes[i]!.machine;
+      if (machine === undefined || machine <= prev) break;
+      prev = machine;
+    }
+    if (i === len) return fixes.slice();
+  }
   const seenAction = new Set<string>();
   let seenRun: Set<string> | undefined;
   const out: Fix[] = [];
@@ -286,9 +297,11 @@ const fleetrcKey = (name: string) =>
     .toLowerCase()
     .replace(/[. ]+$/u, "");
 
+type ItemEntry = Item | Item[];
+
 interface MachineItemsIndex {
-  byPath: Map<string, Item[]>;
-  byId: Map<Item["id"], Item[]>;
+  byPath: Map<string, ItemEntry>;
+  byId: Map<Item["id"], ItemEntry>;
   fleetrcByKey: Map<string, Item[]>;
   fleetrcPacks: Set<string>;
 }
@@ -303,22 +316,18 @@ const indexMachineItems = (unfiltered: Unfiltered, machine?: string): MachineIte
   }
   const cached = indexes.get(machine);
   if (cached) return cached;
-  const byPath = new Map<string, Item[]>();
-  const byId = new Map<Item["id"], Item[]>();
+  const byPath = new Map<string, ItemEntry>();
+  const byId = new Map<Item["id"], ItemEntry>();
   const items = unfiltered.items(machine);
   for (const item of items) {
-    let atPath = byPath.get(item.path);
-    if (!atPath) {
-      atPath = [];
-      byPath.set(item.path, atPath);
-    }
-    atPath.push(item);
-    let withId = byId.get(item.id);
-    if (!withId) {
-      withId = [];
-      byId.set(item.id, withId);
-    }
-    withId.push(item);
+    const atPath = byPath.get(item.path);
+    if (atPath === undefined) byPath.set(item.path, item);
+    else if (Array.isArray(atPath)) atPath.push(item);
+    else byPath.set(item.path, [atPath, item]);
+    const withId = byId.get(item.id);
+    if (withId === undefined) byId.set(item.id, item);
+    else if (Array.isArray(withId)) withId.push(item);
+    else byId.set(item.id, [withId, item]);
   }
   let fleetrcByKey: Map<string, Item[]> | undefined;
   let fleetrcPacks: Set<string> | undefined;
@@ -358,24 +367,35 @@ const indexMachineItems = (unfiltered: Unfiltered, machine?: string): MachineIte
  * cannot be placed on one copy. Undefined when the Scan does not say what it reaches, or names a
  * path none of its Items is at: then nothing is known, and nothing is removed.
  */
-const reachOf = (index: MachineItemsIndex, item: Item) => {
-  if (!item.reaches) return undefined;
-  for (const path of item.reaches) {
+const reachOf = (index: MachineItemsIndex, item: Item): ItemEntry | undefined => {
+  const reaches = item.reaches;
+  if (!reaches) return undefined;
+  const atPath = index.byPath.get(item.path);
+  const withId = index.byId.get(item.id);
+  if (reaches.length === 0 && atPath === item && withId === item) return item;
+  for (const path of reaches) {
     if (!index.byPath.has(path)) return undefined;
   }
   const seen = new Set<Item>();
   const out: Item[] = [];
-  const addAll = (list: Item[] | undefined) => {
-    if (!list) return;
-    for (const other of list) {
+  const addEntry = (entry: ItemEntry | undefined) => {
+    if (!entry) return;
+    if (!Array.isArray(entry)) {
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        out.push(entry);
+      }
+      return;
+    }
+    for (const other of entry) {
       if (seen.has(other)) continue;
       seen.add(other);
       out.push(other);
     }
   };
-  addAll(index.byPath.get(item.path));
-  for (const path of item.reaches) addAll(index.byPath.get(path));
-  addAll(index.byId.get(item.id));
+  addEntry(atPath);
+  for (const path of reaches) addEntry(index.byPath.get(path));
+  addEntry(withId);
   return out;
 };
 
@@ -403,13 +423,13 @@ const checkFleetrc = (unfiltered: Unfiltered, key: string, scope: RemovalScope) 
   if (cached) return cached;
   const inUse = unfiltered.machines.some((machine) => {
     const index = indexMachineItems(unfiltered, machine);
-    return index.fleetrcByKey
-      .get(key)
-      ?.some(
-        (start) =>
-          reachOf(index, start)?.some((item) => mustKeep(item, scope, unfiltered, machine)) !==
-          false,
-      );
+    return index.fleetrcByKey.get(key)?.some((start) => {
+      const reach = reachOf(index, start);
+      if (reach === undefined) return true;
+      return Array.isArray(reach)
+        ? reach.some((item) => mustKeep(item, scope, unfiltered, machine))
+        : mustKeep(reach, scope, unfiltered, machine);
+    });
   });
   const source = unfiltered.machines.length
     ? unfiltered.machines.some((machine) =>
@@ -436,11 +456,13 @@ const removeOne = (
   const index = indexMachineItems(unfiltered, machine);
   // This harness used it in sessions the filters left out, under this id or another one its file
   // had, so nothing about it is dead there.
+  const atPath = index.byPath.get(item.path);
   if (
     unfiltered.usedBy(item.id).includes(sheet.harness) ||
-    index.byPath
-      .get(item.path)
-      ?.some((other) => unfiltered.usedBy(other.id).includes(sheet.harness))
+    (atPath !== undefined &&
+      (Array.isArray(atPath)
+        ? atPath.some((other) => unfiltered.usedBy(other.id).includes(sheet.harness))
+        : atPath !== item && unfiltered.usedBy(atPath.id).includes(sheet.harness)))
   ) {
     return undefined;
   }
@@ -453,23 +475,26 @@ const removeOne = (
   // A remove is offered only when what it reaches is known and none of it is in use or out of
   // sight; everything else is hidden or turned off.
   const reach = reachOf(index, item);
+  if (reach === undefined) return hide();
   // Some harness uses something the removal reaches, whether or not the Scan lists a copy for
   // it: a harness can read a skill it does not load. Or one that loads it cannot tell use on this
   // machine. Hide the skill from this harness, or turn it off here.
-  const kept = reach?.some((other) => mustKeep(other, scope, unfiltered, machine));
-  if (kept !== false) return hide();
+  const kept = Array.isArray(reach)
+    ? reach.some((other) => mustKeep(other, scope, unfiltered, machine))
+    : mustKeep(reach, scope, unfiltered, machine);
+  if (kept) return hide();
+  // A plugin's skills come and go with the plugin, and an update replaces its files.
+  if (item.managedBy === "plugin") return undefined;
   const remove: Fix = { machine, action: "remove", path: item.path };
   // A harness loadsheet has no table for gets the path and no command, once its installer's
   // checks below have passed.
-  const command = (run: string): Fix => (table ? { ...remove, run } : remove);
-  const name = quote(baseName(item.path));
   switch (item.managedBy) {
     case "skills": {
       if (!table?.skillsAgent) return remove;
-      const scope = item.scope === "user" ? " --global" : "";
+      const scopeFlag = item.scope === "user" ? " --global" : "";
       return {
         ...remove,
-        run: `npx skills remove ${name}${scope} --agent ${table.skillsAgent} --yes`,
+        run: `npx skills remove ${quote(baseName(item.path))}${scopeFlag} --agent ${table.skillsAgent} --yes`,
       };
     }
     // `fleetrc remove` adds the skill to its source's `exclude` in the manifest and syncs, which
@@ -482,22 +507,30 @@ const removeOne = (
     // like a source any machine links from gets no command.
     case "fleetrc": {
       if (!unfiltered.wholeFleet) return hide();
-      const { inUse, source } = checkFleetrc(unfiltered, fleetrcKey(baseName(item.path)), scope);
+      const base = baseName(item.path);
+      const { inUse, source } = checkFleetrc(unfiltered, fleetrcKey(base), scope);
       if (inUse) return hide();
-      return source ? undefined : command(`fleetrc remove ${name}`);
+      return source
+        ? undefined
+        : table
+          ? { ...remove, run: `fleetrc remove ${quote(base)}` }
+          : remove;
     }
-    // A plugin's skills come and go with the plugin, and an update replaces its files.
-    case "plugin":
-      return undefined;
     // `rm -r` would take whatever else is at its path or the Scan says it reaches, so such a
     // folder is hidden instead; a copy under its id elsewhere on the disk stays where it is. The
     // path goes without a trailing slash: with one, `rm -r` of a link empties the folder it leads to.
-    case "hand":
-      return reach!.some((other) =>
-        other.path === item.path ? other.id !== item.id : item.reaches!.includes(other.path),
+    case "hand": {
+      if (
+        Array.isArray(reach) &&
+        reach.some((other) =>
+          other.path === item.path ? other.id !== item.id : item.reaches!.includes(other.path),
+        )
       )
-        ? hide()
-        : command(`rm -r ${shellPath(item.path.replace(/\/+$/u, ""))}`);
+        return hide();
+      if (!table) return remove;
+      const trimmed = item.path.endsWith("/") ? item.path.replace(/\/+$/u, "") : item.path;
+      return { ...remove, run: `rm -r ${shellPath(trimmed)}` };
+    }
   }
 };
 

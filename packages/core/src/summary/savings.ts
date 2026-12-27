@@ -27,7 +27,11 @@ for (let rank = 0; rank < HARNESS_NAMES.length; rank++) {
   }
 }
 
+let lastOwnerPath: string | undefined;
+let lastOwnerResult: string | undefined;
+
 const ownerOf = (path: string) => {
+  if (path === lastOwnerPath) return lastOwnerResult;
   let best = HARNESS_NAMES.length;
   let start = 0;
   while (start <= path.length) {
@@ -43,7 +47,9 @@ const ownerOf = (path: string) => {
     if (slash === -1) break;
     start = slash + 1;
   }
-  return best < HARNESS_NAMES.length ? HARNESS_NAMES[best] : undefined;
+  lastOwnerPath = path;
+  lastOwnerResult = best < HARNESS_NAMES.length ? HARNESS_NAMES[best] : undefined;
+  return lastOwnerResult;
 };
 
 const EMPTY_FIXES: Fix[] = [];
@@ -60,12 +66,17 @@ export const fixesFor = (finding: Finding, harness: string): Fix[] => {
   let filtered = entry.byHarness.get(harness);
   if (filtered !== undefined) return filtered;
   filtered = [];
+  let lastPath = lastOwnerPath;
+  let lastOwner = lastOwnerResult;
   for (const fix of all) {
     if (fix.harnesses !== undefined) {
       if (fix.harnesses.includes(harness)) filtered.push(fix);
     } else {
-      const owner = ownerOf(fix.path);
-      if (owner === undefined || owner === harness) filtered.push(fix);
+      if (fix.path !== lastPath) {
+        lastPath = fix.path;
+        lastOwner = ownerOf(lastPath);
+      }
+      if (lastOwner === undefined || lastOwner === harness) filtered.push(fix);
     }
   }
   entry.byHarness.set(harness, filtered);
@@ -182,12 +193,52 @@ export const tally = (findings: Finding[], sheet: Sheet) => {
   return { count: items.size, saves };
 };
 
+const fastAlignedRemoved = (finding: Finding, line: Line, harness: string): boolean | undefined => {
+  const { listings } = line;
+  if (!listings || listings.length === 0) return undefined;
+  const fixes = fixesFor(finding, harness);
+  if (fixes.length !== listings.length) return undefined;
+  const { where } = finding;
+  const isSkill = line.ref.kind === "skill";
+  let wi = 0;
+  let removed = true;
+  for (let i = 0; i < listings.length; i++) {
+    const listing = listings[i]!;
+    const fix = fixes[i]!;
+    if (fix.machine !== listing.machine || (i > 0 && listing.machine <= listings[i - 1]!.machine))
+      return undefined;
+    while (
+      wi < where.length &&
+      (where[wi]!.harness !== harness || where[wi]!.machine < listing.machine)
+    )
+      wi++;
+    if (wi >= where.length || where[wi]!.machine !== listing.machine) return undefined;
+    if (
+      removed &&
+      !fixRemovesTarget(fix, isSkill ? skillFile(listing.path) : listing.path, line.item)
+    )
+      removed = false;
+  }
+  return removed;
+};
+
 /** Items a set of findings would save from a harness's chats, each once at the most any saves. */
 export const unionSavings = (findings: Finding[], sheet: Sheet, { exactRemovals = false } = {}) => {
   const items = new Map<string, number>();
   for (const finding of findings) {
     const lines = linesOf(finding, sheet);
     if (REMOVES.has(finding.rule) && lines.length) {
+      if (exactRemovals && lines.length === 1) {
+        const line = lines[0]!;
+        const fast = fastAlignedRemoved(finding, line, sheet.harness);
+        if (fast !== undefined) {
+          if (fast) {
+            const saves = removedPerChat(line);
+            items.set(line.item, Math.max(items.get(line.item) ?? 0, saves));
+          }
+          continue;
+        }
+      }
       let edits: EditIndex | undefined;
       if (exactRemovals) {
         const whereMachines = new Set<string>();
@@ -218,6 +269,7 @@ const CODEX_DISABLED_MIN = CODEX_DISABLED_PREFIX.length + CODEX_DISABLED_SUFFIX.
 
 interface MultipleEdits {
   removePaths?: Set<string>;
+  removeSlashMask?: number;
   hidePaths?: Set<string>;
   openaiDirs?: Set<string>;
   claudeOverrides?: Map<string, Set<string>>;
@@ -227,9 +279,17 @@ interface MultipleEdits {
 export type MachineEditIndex = { single: Fix } | MultipleEdits;
 type EditIndex = Map<string | undefined, MachineEditIndex>;
 
+const countSlashes = (path: string) => {
+  let count = 0;
+  for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) count++;
+  return count;
+};
+
 const addToIndex = (idx: MultipleEdits, edit: Fix) => {
   if (edit.action === "remove") {
     (idx.removePaths ??= new Set()).add(edit.path);
+    const slashes = countSlashes(edit.path);
+    idx.removeSlashMask = (idx.removeSlashMask ?? 0) | (1 << (slashes < 30 ? slashes : 30));
   } else if (edit.action === "hide-from-model") {
     (idx.hidePaths ??= new Set()).add(edit.path);
     const key = edit.set?.key;
@@ -314,11 +374,16 @@ export const fixRemovesTarget = (edit: Fix, path: string, item: string | undefin
   );
 };
 
-const hasRemovePrefix = (removePaths: Set<string>, path: string) => {
+const hasRemovePrefix = (removePaths: Set<string>, slashMask: number, path: string) => {
   if (removePaths.has(path)) return true;
+  let depth = 0;
   let slash = path.indexOf("/");
   while (slash !== -1) {
-    if (removePaths.has(path.slice(0, slash))) return true;
+    const bit = depth < 30 ? depth : 30;
+    const shifted = slashMask >>> bit;
+    if (shifted === 0) return false;
+    if ((shifted & 1) !== 0 && removePaths.has(path.slice(0, slash))) return true;
+    depth++;
     slash = path.indexOf("/", slash + 1);
   }
   return false;
@@ -331,7 +396,8 @@ export const removesTarget = (
 ) => {
   if (!idx) return false;
   if ("single" in idx) return fixRemovesTarget(idx.single, path, item);
-  if (idx.removePaths && hasRemovePrefix(idx.removePaths, path)) return true;
+  if (idx.removePaths && hasRemovePrefix(idx.removePaths, idx.removeSlashMask ?? 0, path))
+    return true;
   if (idx.hidePaths?.has(path)) return true;
   if (idx.openaiDirs?.has(path.slice(0, path.lastIndexOf("/")))) return true;
   if (
