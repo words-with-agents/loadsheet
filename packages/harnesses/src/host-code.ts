@@ -19,6 +19,8 @@ import {
   type SqliteStore,
   type StoreFact,
   type StoreRow,
+  type UsageTokensFact,
+  type UsageTurnFact,
 } from "@loadsheet/kit";
 import type { Host } from "whohosts";
 import { adapters, type Adapter, type HostSessions } from "whohosts/adapters";
@@ -66,145 +68,137 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
   const harnessOf = (provider: unknown): string | undefined =>
     providerHarness(provider, sessions.providers);
 
-  /** A row's thread, hashed, for its tokens to count in. */
-  const threadOf = (row: StoreRow, hash: (id: string) => string): { threadId?: string } =>
-    typeof row.threadId === "string" && row.threadId ? { threadId: hash(row.threadId) } : {};
+  // Fill optional fields only when present, without copying the fact for each one.
+  type HostFact<T> = { -readonly [K in keyof T]: T[K] } & { harness: string };
 
-  const rowFacts = (row: StoreRow, place: Place, hash: (id: string) => string): StoreFact[] => {
-    const harness = harnessOf(row.provider);
-    const at = instantOf(row.at);
-    if (!harness || !at) return [];
-    const { day } = at;
-    const base = {
-      harness,
-      day,
-      via: count(row.driven) ? host.id : "unknown",
-      project: projectOfCwd(row.cwd, place),
-      thread: count(row.subagent) ? "subagent" : "main",
-    } as const;
-    if (row.kind === "thread") {
-      const facts: StoreFact[] = [{ type: "usage-session", ...base }];
-      const compactions = count(row.compactions);
-      for (let index = 0; index < compactions; index += 1) {
-        facts.push({ type: "compaction", ...base, manual: false, first: index === 0 });
+  const usageWriter = (place: Place) => {
+    const hash = threadHashes();
+    const providers = new Map<string, string>();
+    return (row: StoreRow, out: StoreFact[]) => {
+      const provider = row.provider;
+      if (typeof provider !== "string") return;
+      let harness = providers.get(provider);
+      if (!harness) {
+        harness = harnessOf(provider);
+        if (!harness) return;
+        providers.set(provider, harness);
       }
-      return facts;
-    }
-    if (row.kind === "hour") {
-      const hour = row.hour;
-      if (typeof hour !== "number" || !Number.isInteger(hour) || hour < 0 || hour > 23) return [];
-      return [
-        {
-          type: "usage-hour",
+      const at = instantOf(row.at);
+      if (!at) return;
+      const { day } = at;
+      const thread = count(row.subagent) ? "subagent" : "main";
+      if (row.kind === "hour") {
+        const hour = row.hour;
+        if (typeof hour !== "number" || !Number.isInteger(hour) || hour < 0 || hour > 23) return;
+        out.push({ type: "usage-hour", harness, day, hour, thread, requests: count(row.requests) });
+        return;
+      }
+      const via = count(row.driven) ? host.id : "unknown";
+      const project = projectOfCwd(row.cwd, place);
+      if (row.kind === "thread") {
+        out.push({ type: "usage-session", harness, day, via, project, thread });
+        const compactions = count(row.compactions);
+        for (let index = 0; index < compactions; index += 1) {
+          out.push({
+            type: "compaction",
+            harness,
+            day,
+            via,
+            project,
+            thread,
+            manual: false,
+            first: index === 0,
+          });
+        }
+        return;
+      }
+      const cached = row.kind === "cached";
+      if (!cached) {
+        const started = instantOf(row.startedAt);
+        const ended = row.completedAt === row.at ? at : instantOf(row.completedAt);
+        const turn: HostFact<UsageTurnFact> = {
+          type: "usage-turn",
           harness,
-          day,
-          hour,
-          thread: base.thread,
-          requests: count(row.requests),
-        },
-      ];
-    }
-    if (row.kind === "cached") {
-      // The cache's own split: input without the cache, the write's hour part and rewrites apart.
-      const cacheWrite = count(row.cacheWrite);
-      const cacheWrite1h = Math.min(count(row.cacheWrite1h), cacheWrite);
-      const output = count(row.output);
-      const tokens = {
-        input: count(row.input),
-        output,
-        reasoning: Math.min(count(row.reasoning), output),
-        cacheRead: count(row.cacheRead),
-        cacheWrite,
-        cacheWrite5m: cacheWrite - cacheWrite1h,
-        cacheWrite1h,
-        cacheRewrite: Math.min(count(row.cacheRewrite), cacheWrite - cacheWrite1h),
-      };
-      const requests = count(row.requests);
-      if (!requests && noTokens(tokens)) return [];
-      const activeSeconds = count(row.active);
-      return [
-        {
-          type: "usage-tokens",
-          ...base,
-          model: modelName(row.model),
-          requests,
-          ...tokens,
-          ...(activeSeconds ? { activeSeconds } : {}),
-          ...threadOf(row, hash),
-        },
-      ];
-    }
-    const facts = turnFacts(row, base);
-    // A turn the host has no usage for, such as one that failed before the provider answered.
-    if (row.kind === "activity" || (row.input === null && row.output === null)) return facts;
-    const tokens = tokensOf({
-      input: count(row.input),
-      cacheRead: count(row.cacheRead),
-      cacheWrite: count(row.cacheWrite),
-      output: count(row.output),
-      reasoning: count(row.reasoning),
-    });
-    if (noTokens(tokens)) return facts;
-    facts.push({
-      type: "usage-tokens",
-      ...base,
-      model: modelName(row.model),
-      requests: 1,
-      ...tokens,
-      ...threadOf(row, hash),
-    });
-    facts.push({
-      type: "usage-hour",
-      harness,
-      day,
-      hour: at.hour,
-      thread: base.thread,
-      requests: 1,
-    });
-    return facts;
-  };
+          day: started?.day ?? day,
+          via,
+          project,
+          thread,
+          turns: 1,
+        };
+        if (row.status === "interrupted") turn.interrupted = 1;
+        if (started && ended && ended.ms >= started.ms) {
+          turn.timed = 1;
+          turn.durationMs = Math.round(ended.ms - started.ms);
+        }
+        out.push(turn);
+        if (started) {
+          out.push({
+            type: "usage-hour",
+            harness,
+            day: started.day,
+            hour: started.hour,
+            thread,
+            turns: 1,
+          });
+        }
+        // A failed turn can have timing but no provider usage.
+        if (row.kind === "activity" || (row.input === null && row.output === null)) return;
+      }
 
-  /** A provider turn as a turn: started, timed when it says when it ended, maybe interrupted. */
-  const turnFacts = (
-    row: StoreRow,
-    base: {
-      harness: string;
-      day: string;
-      via: string;
-      project: string;
-      thread: "main" | "subagent";
-    },
-  ): StoreFact[] => {
-    const started = instantOf(row.startedAt);
-    const ended = instantOf(row.completedAt);
-    const ms =
-      started && ended && ended.ms >= started.ms ? Math.round(ended.ms - started.ms) : undefined;
-    const facts: StoreFact[] = [
-      {
-        type: "usage-turn",
-        ...base,
-        day: started?.day ?? base.day,
-        turns: 1,
-        ...(row.status === "interrupted" ? { interrupted: 1 } : {}),
-        ...(ms === undefined ? {} : { timed: 1, durationMs: ms }),
-      },
-    ];
-    if (started) {
-      facts.push({
-        type: "usage-hour",
-        harness: base.harness,
-        day: started.day,
-        hour: started.hour,
-        thread: base.thread,
-        turns: 1,
-      });
-    }
-    return facts;
+      const input = count(row.input);
+      const output = count(row.output);
+      const reasoning = count(row.reasoning);
+      const cacheRead = count(row.cacheRead);
+      const cacheWrite = count(row.cacheWrite);
+      const requests = cached ? count(row.requests) : 1;
+      // The cache already excludes reads and writes from input, and splits writes by lifetime.
+      const cacheWrite1h = cached ? Math.min(count(row.cacheWrite1h), cacheWrite) : 0;
+      const cacheWrite5m = cached ? cacheWrite - cacheWrite1h : 0;
+      const tokens = cached
+        ? {
+            input,
+            output,
+            reasoning: Math.min(reasoning, output),
+            cacheRead,
+            cacheWrite,
+            cacheWrite5m,
+            cacheWrite1h,
+            cacheRewrite: Math.min(count(row.cacheRewrite), cacheWrite5m),
+          }
+        : tokensOf({ input, output, reasoning, cacheRead, cacheWrite });
+      if ((!cached || !requests) && noTokens(tokens)) return;
+      const fact: HostFact<UsageTokensFact> = {
+        type: "usage-tokens",
+        harness,
+        day,
+        via,
+        project,
+        thread,
+        model: modelName(row.model),
+        requests,
+        input: tokens.input,
+        output: tokens.output,
+        reasoning: tokens.reasoning,
+        cacheRead,
+        cacheWrite,
+        cacheWrite5m,
+        cacheWrite1h,
+        cacheRewrite: tokens.cacheRewrite,
+      };
+      const activeSeconds = cached ? count(row.active) : 0;
+      if (activeSeconds) fact.activeSeconds = activeSeconds;
+      if (typeof row.threadId === "string" && row.threadId) fact.threadId = hash(row.threadId);
+      out.push(fact);
+      if (!cached)
+        out.push({ type: "usage-hour", harness, day, hour: at.hour, thread, requests: 1 });
+    };
   };
 
   const usageFacts = (rows: readonly StoreRow[], place: Place) => {
-    const hash = threadHashes();
-    return rows.flatMap((row) => rowFacts(row, place, hash));
+    const write = usageWriter(place);
+    const out: StoreFact[] = [];
+    for (const row of rows) write(row, out);
+    return out;
   };
 
   /**
@@ -251,7 +245,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     path: statePath,
     query: sessions.queries.piSessions,
     readRows(rows, place) {
-      const hash = threadHashes();
+      const write = usageWriter(place);
       const sessions = new Map<string, DrivenSession & { facts: StoreFact[] }>();
       const counted = new Set<string>();
       for (const row of rows) {
@@ -284,12 +278,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
           if (counted.has(key)) continue;
           counted.add(key);
         }
-        session.facts.push(
-          ...rowFacts(
-            { ...row, at: at ?? null, provider: "pi", driven: 1, threadId: id ?? row.app },
-            place,
-            hash,
-          ),
+        write(
+          { ...row, at: at ?? null, provider: "pi", driven: 1, threadId: id ?? row.app },
+          session.facts,
         );
       }
       return [...sessions.values()];

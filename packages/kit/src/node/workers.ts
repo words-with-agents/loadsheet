@@ -1,4 +1,4 @@
-import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { isMainThread, parentPort, threadId, Worker } from "node:worker_threads";
 import {
   foldFacts,
   type Fact,
@@ -124,18 +124,32 @@ export type StoreRequest =
   | { readonly stores: StoresRequest };
 type StoreResponse = { readonly id: number; readonly read: DriversRead | StoresRead } | Response;
 
-const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
+const serveStores = async (
+  request: StoreRequest,
+  lookup: StoreLookup,
+  sessions: Map<string, DriversRead["sessions"]>,
+  id: number,
+) => {
   if ("drivers" in request) {
-    const { names, place, sinceMs } = request.drivers;
+    const { names, place, sinceMs, cache } = request.drivers;
     // In the order the scan names them: the Facts of a harness do not depend on the listing.
     const drivers = names.map((name) => {
       const driver = lookup.drivers.find((each) => each.name === name);
       if (!driver) throw new Error(`the store reader has no driver ${name}`);
       return driver;
     });
-    return readDrivers(drivers, place, sinceMs, { sync: true });
+    const read = await readDrivers(drivers, place, sinceMs, { sync: true, cache });
+    if (!read.sessions.length) return read;
+    // Planning needs the ids. Only this worker folds the sessions, once, in the stores read.
+    const driverHandle = `${threadId}:${id}`;
+    sessions.set(driverHandle, read.sessions);
+    return { ...read, sessions: [], driverHandle };
   }
   const { machines, extra, place, usage, listed, withSessions, driven } = request.stores;
+  const { driverHandle } = driven;
+  const records = driverHandle ? sessions.get(driverHandle) : driven.sessions;
+  if (!records) throw new Error("Missing or already consumed driver sessions");
+  if (driverHandle) sessions.delete(driverHandle);
   const owned = machines.flatMap((id) => {
     const harness = lookup.harness(id);
     if (!harness) throw new Error(`the store reader has no harness ${id}`);
@@ -161,7 +175,7 @@ const serveStores = async (request: StoreRequest, lookup: StoreLookup) => {
     usage,
     listed,
     withSessions,
-    driven,
+    { ...driven, sessions: records },
     request.stores.cache,
     { titlesOnly: request.stores.titlesOnly },
   );
@@ -180,12 +194,16 @@ export const serveTranscripts = (
 ): void => {
   if (isMainThread || !parentPort) throw new Error("serveTranscripts runs in a worker thread");
   const port = parentPort;
+  const sessions = new Map<string, DriversRead["sessions"]>();
   port.on("message", async (message: Request | { id: number; store: StoreRequest }) => {
     let response: StoreResponse;
     try {
       if ("store" in message) {
         if (!lookup) throw new Error("This worker reads no stores");
-        response = { id: message.id, read: await serveStores(message.store, lookup) };
+        response = {
+          id: message.id,
+          read: await serveStores(message.store, lookup, sessions, message.id),
+        };
       } else {
         const { harness } = "job" in message ? message.job : message.parent;
         const format = formatOf(harness);
@@ -374,6 +392,7 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
 
 /** One worker thread that reads the drivers' records and the session stores, as `serveTranscripts` serves them. */
 export interface StoreReader {
+  /** Pass the result to this reader's stores once. The worker keeps the sessions until then or close. */
   drivers(request: DriversRequest): Promise<DriversRead>;
   stores(request: StoresRequest): Promise<StoresRead>;
   close(): Promise<void>;
