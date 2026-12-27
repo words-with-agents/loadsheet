@@ -244,6 +244,13 @@ describe("readHistory", () => {
       entrypoint: "cli",
     };
     const screenshot = "A".repeat(2 * 1024 * 1024);
+    const ansi = "\x1b[31mred\x1b[0m".repeat(4096);
+    const tool = {
+      type: "tool_use",
+      id: "tu-agent",
+      name: "Agent",
+      input: { prompt: ansi, nested: [{ quoted: '"}]\\' }] },
+    };
     const claudeLines = [
       // Prompt containing tricky literal tokens that must NOT be skipped
       JSON.stringify({
@@ -290,6 +297,38 @@ describe("readHistory", () => {
         uuid: "c-3",
         timestamp: "2026-01-10T10:00:02.000Z",
       }),
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        uuid: "ansi-a",
+        timestamp: "2026-01-10T10:00:02.100Z",
+        message: { role: "assistant", content: [tool, { ...tool, name: "Task" }] },
+      }),
+      JSON.stringify({
+        ...base,
+        type: "user",
+        uuid: "ansi-u",
+        timestamp: "2026-01-10T10:00:02.200Z",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: tool.id, content: ansi }],
+        },
+        toolUseResult: { agentId: "example" },
+      }),
+      JSON.stringify({
+        ...base,
+        type: "user",
+        uuid: "ansi-command",
+        timestamp: "2026-01-10T10:00:02.300Z",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", content: ansi },
+            { type: "text", text: "<command-name>/test</command-name>" },
+          ],
+        },
+        isMeta: true,
+      }),
       // Meta slash command with tool_result block (isMeta takes precedence -> user command!)
       JSON.stringify({
         ...base,
@@ -322,8 +361,18 @@ describe("readHistory", () => {
         uuid: "c-5",
         timestamp: "2026-01-10T10:00:05.000Z",
       }),
-      // Assistant reply with unicode-escaped "text" type
-      '{"parentUuid":null,"isSidechain":false,"cwd":"/home/user/site","sessionId":"5e55a000-0000-4000-8000-000000000099","type":"assistant","message":{"role":"assistant","model":"claude-opus-4-6","content":[{"type":"\\u0074ext","text":"Escaped reply."}]},"uuid":"c-6","timestamp":"2026-01-10T10:00:06.000Z","entrypoint":"cli"}',
+      // No literal "text" anywhere, including the key after a large nested input.
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        uuid: "c-6",
+        timestamp: "2026-01-10T10:00:06.000Z",
+        message: {
+          role: "assistant",
+          model: "claude-opus-4-6",
+          content: [tool, { type: "text", text: "Escaped reply." }],
+        },
+      }).replaceAll('"text"', '"\\u0074ext"'),
     ];
     await NodeFS.writeFile(
       NodePath.join(claudeProj, `${base.sessionId}.jsonl`),
@@ -498,6 +547,7 @@ describe("readHistory", () => {
     expect(fast.map((row) => [row.harness, row.kind, row.text])).toEqual([
       ["claude-code", "prompt", 'fix "type":"queue-operation" and "tool_result" edge'],
       ["codex", "prompt", "Own fork prompt"],
+      ["claude-code", "command", "/test"],
       ["claude-code", "command", "/deploy"],
       ["pi", "prompt", "Pi prompt"],
       ["codex", "reply", "Own fork reply."],

@@ -316,6 +316,7 @@ const CODEX_PAYLOAD_TYPES = [
 ] as const;
 const CODEX_ROLES = ["user", "assistant"] as const;
 const CODEX_NAMES = [SPAWN_AGENT] as const;
+const decoder = new TextDecoder();
 const CODEX_HEAD_BYTES = 512;
 
 interface CodexMessageHead {
@@ -582,7 +583,7 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
     timestamp(bytes) {
       const { at } = readCodexHead(bytes.subarray(0, CODEX_HEAD_BYTES));
       if (at !== undefined) return { at };
-      const stamp = jsonRecord(new TextDecoder().decode(bytes))?.timestamp;
+      const stamp = jsonRecord(decoder.decode(bytes))?.timestamp;
       const parsed = typeof stamp === "string" ? Date.parse(stamp) : NaN;
       return Number.isNaN(parsed) ? undefined : { at: parsed };
     },

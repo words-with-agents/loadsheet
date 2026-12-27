@@ -1197,6 +1197,7 @@ registerHooks({
         expect(loaded.some((u) => u.includes("/packages/core/"))).toBe(false);
         expect(loaded.some((u) => u.includes("/packages/harnesses/"))).toBe(false);
         expect(loaded.some((u) => u.includes("/packages/schema/"))).toBe(false);
+        expect(loaded.some((u) => u.endsWith("/readerly/dist/index.mjs"))).toBe(false);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

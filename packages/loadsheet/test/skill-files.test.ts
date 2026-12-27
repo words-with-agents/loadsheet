@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,4 +111,31 @@ it("keeps a linked folder in path order and counts only listed files after the c
   expect(folder?.files.at(-1)?.path).toBe("b/198");
   expect(folder?.more).toBe(3);
   expect(readFile).toHaveBeenCalledTimes(MAX_FILES);
+});
+
+it("charges text in path order across siblings and ignores links outside the skill", async () => {
+  const path = join(root, "kit");
+  mkdirSync(path);
+  const local = new Map([["kit", { path, folder: true }]]);
+  const source = join(root, "source");
+  writeFileSync(source, "x".repeat(256 * 1024));
+  for (let i = 129; i >= 0; i--) {
+    const dir = join(path, String(i).padStart(3, "0"));
+    mkdirSync(dir);
+    linkSync(source, join(dir, "file"));
+  }
+  symlinkSync("..", join(path, "001", "loop"));
+  symlinkSync("../source", join(path, "outside"));
+  symlinkSync("..", join(path, "escape"));
+  symlinkSync("129", join(path, "000-link"));
+  const folder = await readSkillFolder(local, "kit");
+  expect(folder?.files).toHaveLength(130);
+  expect(folder?.files[1]?.path).toBe("000-link/file");
+  expect(folder?.files[127]?.text?.length).toBe(256 * 1024);
+  expect(folder?.files.slice(128)).toEqual([
+    { path: "127/file", size: 256 * 1024 },
+    { path: "128/file", size: 256 * 1024 },
+  ]);
+  expect(folder?.more).toBe(0);
+  expect(readFile).toHaveBeenCalledTimes(128);
 });

@@ -277,3 +277,24 @@ it("produces byte-identical stdout and --out output for 0 rows, small rows, and 
   });
   expect(epipeExit).toBe(0);
 });
+
+it("prints formatted help with only readerly subpaths available", () => {
+  const hook = `import { registerHooks } from "node:module";
+    registerHooks({ resolve(name, context, next) {
+      if (name === "readerly") throw new Error("loaded readerly root");
+      return next(name, context);
+    } });`;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(hook),
+      CLI,
+      "--help",
+      "--format=text",
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Usage: loadsheet-history");
+});

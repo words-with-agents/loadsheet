@@ -129,6 +129,40 @@ const hasSkippedSegment = (path: string) => {
   return false;
 };
 
+const matches = (bytes: Uint8Array, start: number, text: string) => {
+  for (let i = 0; i < text.length; i++) {
+    if (bytes[start + i] !== text.charCodeAt(i)) return false;
+  }
+  return true;
+};
+
+// Standard tar names occupy at most 100 bytes. Leave non-ASCII names to the
+// decoder so that BOMs and malformed UTF-8 have the same treatment as long names.
+const asciiNameEnd = (header: Uint8Array) => {
+  for (let i = 0; i < 100; i++) {
+    if (header[i] === 0) return i;
+    if (header[i]! >= 128) return -1;
+  }
+  return 100;
+};
+
+const relativeStart = (header: Uint8Array, end: number, prefix: string) => {
+  let start = header.indexOf(0x2f);
+  start = start < 0 || start >= end ? 0 : start + 1;
+  const relative = start + prefix.length;
+  if (relative > end || !matches(header, start, prefix)) return -1;
+  for (let i = start; i <= end; i++) {
+    if (i !== end && header[i] !== 0x2f) continue;
+    if (
+      (i - start === 4 && matches(header, start, ".git")) ||
+      (i - start === 12 && matches(header, start, "node_modules"))
+    )
+      return -1;
+    start = i + 1;
+  }
+  return relative;
+};
+
 // Keep the UTF-8 bytes and offsets, not a string per file skipped by the archive filter.
 class PathIndex {
   private bytes = new Uint8Array(4096);
@@ -137,8 +171,8 @@ class PathIndex {
   private sorted = false;
   size = 0;
 
-  add(path: string): void {
-    const required = this.pos + path.length * 3 + 1;
+  private reserve(length: number): void {
+    const required = this.pos + length + 1;
     if (required > this.bytes.length) {
       const bytes = new Uint8Array(Math.max(required, this.bytes.length * 2));
       bytes.set(this.bytes);
@@ -151,6 +185,17 @@ class PathIndex {
     }
     this.sorted = false;
     this.offsets[this.size++] = this.pos;
+  }
+
+  addBytes(header: Uint8Array, start: number, end: number): void {
+    this.reserve(end - start);
+    this.bytes.set(header.subarray(start, end), this.pos);
+    this.pos += end - start;
+    this.bytes[this.pos++] = 0;
+  }
+
+  add(path: string): void {
+    this.reserve(path.length * 3);
     this.pos += encoder.encodeInto(path, this.bytes.subarray(this.pos)).written;
     this.bytes[this.pos++] = 0;
   }
@@ -166,11 +211,45 @@ class PathIndex {
     };
     for (let i = 1; i < size; i++) {
       if (compare(offsets[i - 1]!, offsets[i]!) > 0) {
-        offsets.subarray(0, size).sort(compare);
+        this.radixSort();
         break;
       }
     }
     this.sorted = true;
+  }
+
+  // Partition offsets by the next byte. Only the equal partition advances a
+  // byte. Use an explicit stack because long names can share an arbitrary prefix.
+  private radixSort(): void {
+    const { bytes, offsets } = this;
+    const pending = [0, this.size, 0];
+    while (pending.length) {
+      let depth = pending.pop()!;
+      let hi = pending.pop()!;
+      let lo = pending.pop()!;
+      while (hi - lo > 1) {
+        const pivot = bytes[offsets[(lo + hi) >>> 1]! + depth]!;
+        let lt = lo;
+        let gt = hi;
+        for (let i = lo; i < gt;) {
+          const offset = offsets[i]!;
+          const byte = bytes[offset + depth]!;
+          if (byte < pivot) {
+            offsets[i++] = offsets[lt]!;
+            offsets[lt++] = offset;
+          } else if (byte > pivot) {
+            offsets[i] = offsets[--gt]!;
+            offsets[gt] = offset;
+          } else i++;
+        }
+        if (lt - lo > 1) pending.push(lo, lt, depth);
+        if (hi - gt > 1) pending.push(gt, hi, depth);
+        if (pivot === 0) break;
+        lo = lt;
+        hi = gt;
+        depth++;
+      }
+    }
   }
 
   has(path: string): boolean {
@@ -207,6 +286,12 @@ const concatChunks = (chunks: readonly Uint8Array[], total: number): Uint8Array 
   return out;
 };
 
+const headerPath = (header: Uint8Array) => {
+  const prefix = field(header, 345, 155);
+  const name = field(header, 0, 100);
+  return prefix ? `${prefix}/${name}` : name;
+};
+
 /**
  * The regular files in an uncompressed tar archive (ustar, pax or GNU long names), as path to bytes.
  * Directories, links and pax global headers are skipped.
@@ -226,9 +311,7 @@ export const readTar = (archive: Uint8Array): Map<string, Uint8Array> => {
     if (type === "x") longPath = paxPath(data) ?? longPath;
     else if (type === "L") longPath = field(data, 0, data.length);
     else if (type !== "g") {
-      const prefix = field(header, 345, 155);
-      const name = field(header, 0, 100);
-      const path = longPath ?? (prefix ? `${prefix}/${name}` : name);
+      const path = longPath ?? headerPath(header);
       longPath = undefined;
       if (type === "0" || type === "\0" || type === "7") files.set(path, data);
     }
@@ -321,30 +404,34 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
       return pos;
     }
 
-    let path: string;
-    if (longPath !== undefined) {
-      path = longPath;
-      longPath = undefined;
-    } else {
-      const ustarPrefix = field(header, 345, 155);
-      const name = field(header, 0, 100);
-      path = ustarPrefix ? `${ustarPrefix}/${name}` : name;
-    }
-
+    const extended = longPath;
+    longPath = undefined;
     if (type !== 0x30 && type !== 0x00 && type !== 0x37) {
       afterBody(size + padding);
       return pos;
     }
 
     // codeload puts everything under one `<repo>-<sha>/` folder.
-    const inRepo = path.slice(path.indexOf("/") + 1);
-    if (!inRepo.startsWith(prefix) || hasSkippedSegment(inRepo)) {
-      afterBody(size + padding);
-      return pos;
+    let relative: string;
+    const end = extended === undefined && header[345] === 0 ? asciiNameEnd(header) : -1;
+    if (end !== -1) {
+      const start = relativeStart(header, end, prefix);
+      if (start === -1) {
+        afterBody(size + padding);
+        return pos;
+      }
+      present.addBytes(header, start, end);
+      relative = decoder.decode(header.subarray(start, end));
+    } else {
+      const path = extended ?? headerPath(header);
+      const inRepo = path.slice(path.indexOf("/") + 1);
+      if (!inRepo.startsWith(prefix) || hasSkippedSegment(inRepo)) {
+        afterBody(size + padding);
+        return pos;
+      }
+      relative = inRepo.slice(prefix.length);
+      present.add(relative);
     }
-    const relative = prefix ? inRepo.slice(prefix.length) : inRepo;
-
-    present.add(relative);
     const keepFile = size <= maxBytes && size <= maxArchiveBytes && (!keep || keep(relative));
     if (!keepFile) {
       if (files.size > 0) files.delete(relative);

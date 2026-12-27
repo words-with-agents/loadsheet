@@ -223,6 +223,35 @@ describe("githubFiles", () => {
     }
   });
 
+  it("indexes full-width ASCII names alongside GNU, PAX, Unicode and prefixed names", async () => {
+    const root = "repo-sha/skills/";
+    const exact = "a".repeat(100 - root.length);
+    const shared = "x".repeat(12000);
+    const names = ["z", exact, ".github/a", "a/node_modules-x/b", "é", "a", "a"];
+    const body = gzipSync(
+      tar([
+        ...names.map((name) => ({ name: root + name })),
+        { name: "repo-sha/skills-other/wrong" },
+        { name: root + "a/.git/x" },
+        { name: root + "node_modules/x" },
+        { name: "file", prefix: "repo-sha/skills/dir" },
+        { name: "././@LongLink", type: "L", text: root + shared + "z\0" },
+        { name: "short" },
+        { name: "PaxHeader", type: "x", text: paxRecord("path", root + shared + "a") },
+        { name: "short" },
+      ]),
+    );
+    const files = await githubFiles("https://github.com/o/r/tree/v1/skills", {
+      fetch: serve(200, body).get,
+      keep: (name) => name === exact,
+    });
+    expect(files.paths).toEqual([exact]);
+    for (const name of [...names, "dir/file", shared + "a", shared + "z"])
+      expect(await files.exists(name)).toBe(true);
+    for (const name of ["wrong", "a/.git", "node_modules", shared + "b", exact + "x"])
+      expect(await files.exists(name)).toBe(false);
+  });
+
   it("narrows to a folder at a ref", async () => {
     const { get, requests } = serve(200, gzipSync(archive));
     const files = await githubFiles("https://github.com/o/r/tree/v1/skills/a", { fetch: get });

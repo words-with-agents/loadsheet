@@ -40,9 +40,12 @@ export { ConfigSchema, parseReport, ReportSchema, ScanSchema, SchemaError, type 
 
 const scan = /* @__PURE__ */ direct(readScan, parser(getScanSchema, "Scan"));
 
-/** Validates a Scan; keeps unknown keys by default, or strips them when `strip` is true. */
-export const parseScan = (input: unknown, options?: { strip?: boolean }): Scan =>
-  scan(input, options?.strip === true);
+/**
+ * Validates a Scan and keeps unknown keys unless `strip` is true. With `strip`,
+ * `inPlace` lets the reader mutate an unshared JSON.parse result, even on failure.
+ */
+export const parseScan = (input: unknown, options?: { strip?: boolean; inPlace?: boolean }): Scan =>
+  scan(input, options?.strip === true ? (options.inPlace === true ? "inPlace" : true) : false);
 
 /** Validates a config file; a key it does not know is an error. */
 export const parseConfig: (input: unknown) => Config = /* @__PURE__ */ parser(

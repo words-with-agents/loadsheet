@@ -281,7 +281,10 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
     const gzipped = loadsheet(args, { LOADSHEET_SCAN_GZIP: "1" });
     expect(gzipped.status, gzipped.stderr).toBe(0);
     expect(gzipped.stdout).toMatch(/^[A-Za-z0-9+/]+=*\n$/u);
-    const unzipped = JSON.parse(gunzipSync(Buffer.from(gzipped.stdout, "base64")).toString());
+    const wire = Buffer.from(gzipped.stdout, "base64");
+    const decoded = gunzipSync(wire);
+    expect(wire.equals(gzipSync(decoded, { level: 3 }))).toBe(true);
+    const unzipped = JSON.parse(decoded.toString());
     expect({ ...unzipped, scannedAt: 0 }).toEqual({ ...plain, scannedAt: 0 });
   });
 
