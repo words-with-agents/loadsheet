@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { codeKey, codePackages } from "../src/node/cache-key.ts";
+import { codeKey, codePackages, loadedCodeKey } from "../src/node/cache-key.ts";
 
 let root: string;
 let count = 0;
@@ -92,6 +92,19 @@ describe("codeKey", () => {
     expect(changed).not.toBe(edited);
     writeFileSync(join(dep, "package.json"), JSON.stringify({ name: "dep", type: "module" }));
     expect(read()).not.toBe(changed);
+  });
+
+  it("isolates live readers from the disk key after a rebuild", () => {
+    const { dir, module } = install();
+    const cache = join(dir, "cache");
+    const read = () => loadedCodeKey([module], [], cache);
+    const original = read();
+    expect(read()).toBe(original);
+    writeFileSync(join(dir, "node_modules", "adapters", "index.mjs"), "export const read = 2;");
+    const isolated = read();
+    expect(isolated).not.toBe(original);
+    expect(isolated).not.toBe(codeKey([module], [], cache));
+    expect(read()).not.toBe(isolated);
   });
 
   it("follows a relinked dependency even when the previous package is unchanged", () => {

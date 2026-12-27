@@ -259,3 +259,19 @@ export const codeKey = (
     return randomUUID();
   }
 };
+
+// A rebuild changes the files on disk, but the caller still holds the imported readers.
+// Once they differ, keep this process's results out of the rebuilt readers' cache.
+const loaded = new Map<string, string>();
+export const loadedCodeKey = (
+  modules: readonly string[],
+  files: readonly string[],
+  cacheDir: string,
+) => {
+  const id = JSON.stringify([modules, files]);
+  const key = codeKey(modules, files, cacheDir);
+  const first = loaded.get(id);
+  if (first === undefined) loaded.set(id, key);
+  else if (first !== key) return randomUUID();
+  return key;
+};

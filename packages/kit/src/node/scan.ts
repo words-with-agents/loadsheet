@@ -19,7 +19,7 @@ import {
   type Tally,
 } from "../index.ts";
 import { Accumulator, type QueryMode } from "../sum.ts";
-import { codeKey } from "./cache-key.ts";
+import { loadedCodeKey } from "./cache-key.ts";
 import { defaultCacheDir } from "./cache.ts";
 import { createProjectResolver } from "./projects.ts";
 import { reachesOf, withReach } from "./reach.ts";
@@ -350,12 +350,12 @@ const cacheCode = (
   cacheDir: string,
 ) =>
   adapterModules
-    ? codeKey(
+    ? loadedCodeKey(
         adapterModules,
         [worker, storeWorker].filter((module) => module !== undefined).map(String),
         cacheDir,
       )
-    : `${codeKey([], [], cacheDir)} ${tool}`;
+    : `${loadedCodeKey([], [], cacheDir)} ${tool}`;
 
 /**
  * Lists every harness's transcripts at once and calls `planned` with each plan. All settle before
