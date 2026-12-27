@@ -297,8 +297,7 @@ const arcs = computed(() => {
   const b = focus.value;
   const isMoving = moving.value;
   // Keep a separate target if it is wide enough at either end of a zoom (1.65px at the rim).
-  const keepInner = b.children.length <= 24;
-  const individual = (c: Arc) => shows(c) && ((keepInner && c.y0 === 1) || c.x1 - c.x0 >= 0.0055);
+  const individual = (c: Arc) => shows(c) && (c.y0 === 1 || c.x1 - c.x0 >= 0.0055);
   const out: Entry[] = [];
   // Depth-first traversal interleaves adjacent arcs with their children.
   const tails = new Map<string, Entry>();
@@ -308,7 +307,7 @@ const arcs = computed(() => {
     if (!shows(c) && !shows(end)) continue;
     const fill = fillClass(n);
     const tail = !individual(c) && !individual(end);
-    const key = tail ? `${n.depth}:${c.y0 < 3 ? fill : "leaf"}` : "";
+    const key = tail ? `${n.depth}:${fill}` : "";
     const prev = tail && tails.get(key);
     if (prev && Math.abs(prev.n.x1 - n.x0) < 1e-6) {
       // Extend both the displayed arc and the source geometry used by the zoom tween.

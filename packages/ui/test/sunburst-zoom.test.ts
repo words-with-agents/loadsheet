@@ -242,3 +242,34 @@ it("combines adjacent tiny projects across rings and expands them on zoom", asyn
     app.unmount();
   }
 });
+
+it("keeps tiny skills keyboard accessible and separates harness colors in Skill first", async () => {
+  const skill = usage.skills![0]!;
+  const small = Array.from({ length: 25 }, (_, i) => ({
+    ...skill,
+    item: `skill:tiny${i}`,
+    calls: 1,
+  }));
+  const skills = [{ ...skill, calls: 5000 }, ...small, { ...small[0]!, harness: "codex" }];
+  const host = document.createElement("div");
+  const app = createApp({
+    render: () => h(SkillSunburst, { usage: { ...usage, skills }, sheets: [] }),
+  });
+  app.mount(host);
+  try {
+    await nextTick();
+    Array.from(host.querySelectorAll("button"))
+      .find((b) => b.textContent?.trim() === "Skill first")!
+      .click();
+    await nextTick();
+    expect.soft(host.querySelectorAll('.sb-arcs .sb-fa[tabindex="0"]')).toHaveLength(26);
+    expect(host.querySelectorAll(".sb-arcs .sb-tail.sb-f1")).toHaveLength(1);
+    host
+      .querySelector('.sb-arcs [aria-label^="tiny0,"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await nextTick();
+    expect(host.querySelector('.sb-arcs [aria-label^="Codex,"]')).toBeTruthy();
+  } finally {
+    app.unmount();
+  }
+});
