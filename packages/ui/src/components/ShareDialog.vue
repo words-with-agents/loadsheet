@@ -30,6 +30,13 @@ async function show() {
 }
 const input = useTemplateRef<HTMLInputElement>("input");
 const selectAll = () => input.value?.select();
+function copySelection(event: ClipboardEvent) {
+  const field = input.value;
+  if (!field || field.selectionStart !== 0 || field.selectionEnd !== field.value.length) return;
+  if (!event.clipboardData) return;
+  event.clipboardData.setData("text/plain", url.value);
+  event.preventDefault();
+}
 </script>
 
 <template>
@@ -86,7 +93,7 @@ const selectAll = () => input.value?.select();
           class="inp"
           readonly
           :value="url.length > 256 ? url.slice(0, 256) + '…' : url"
-          @copy.prevent="$event.clipboardData?.setData('text/plain', url)"
+          @copy="copySelection"
           aria-label="Share link"
           spellcheck="false"
           @focus="selectAll"

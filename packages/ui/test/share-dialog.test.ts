@@ -32,6 +32,16 @@ describe("the share dialog", () => {
 
     // happy-dom has no top layer, so the content moves to <body>; a browser renders it in place
     const input = document.querySelector<HTMLInputElement>(".sh-link input")!;
+    input.setSelectionRange(0, "https://loadsheet.dev/".length);
+    const partial = new ClipboardEvent("copy", {
+      cancelable: true,
+      clipboardData: new DataTransfer(),
+    });
+    input.dispatchEvent(partial);
+    expect(partial.defaultPrevented).toBe(false);
+    expect(partial.clipboardData!.getData("text/plain")).toBe("");
+
+    input.select();
     const event = new ClipboardEvent("copy", {
       cancelable: true,
       clipboardData: new DataTransfer(),
