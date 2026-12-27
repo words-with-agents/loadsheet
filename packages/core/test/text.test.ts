@@ -11,7 +11,31 @@ import {
   type Signal,
 } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
+import { num } from "../src/common.ts";
 import { PROMPT_DOC, renderText } from "../src/index.ts";
+
+it("formats counts and exceptional numbers like en-US", () => {
+  const values = [
+    -0,
+    0,
+    999,
+    -999,
+    1000,
+    -1000,
+    -123456,
+    1234567,
+    -1234567890,
+    1000.23456,
+    -0.5,
+    Number.MAX_SAFE_INTEGER,
+    Number.MIN_SAFE_INTEGER,
+    2 ** 53,
+    NaN,
+    Infinity,
+    -Infinity,
+  ];
+  expect(values.map(num)).toStrictEqual(values.map((value) => value.toLocaleString("en-US")));
+});
 
 const example = (name: string) =>
   parseReport(

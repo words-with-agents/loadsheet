@@ -38,9 +38,12 @@ export const invisibleSkill = defineRule({
           byModel: sum(group, ({ line }) => line.use.byModel),
           byUser: sum(group, ({ line }) => line.use.byUser),
         },
-        fixes: uniqueFixes(
-          group.flatMap(({ sheet, line }) => listingBudgetFixes(sheet, line, unfiltered)),
-        ),
+        fixes:
+          group.length === 1
+            ? listingBudgetFixes(group[0]!.sheet, group[0]!.line, unfiltered)
+            : uniqueFixes(
+                group.flatMap(({ sheet, line }) => listingBudgetFixes(sheet, line, unfiltered)),
+              ),
       });
     }
     return findings.sort(byWaste);

@@ -200,6 +200,29 @@ describe("githubFiles", () => {
     }
   });
 
+  it("finds skipped paths and their ancestors across punctuation in an unsorted archive", async () => {
+    const paths = [
+      "a/b/é/📄.md",
+      "a/b.txt",
+      "a/b-c",
+      "a/b/éclair",
+      "a/b/é/📄.md",
+      ...Array.from({ length: 300 }, (_, i) => `extra/folder-${i}/file`),
+    ];
+    const body = gzipSync(tar(paths.map((path) => ({ name: `repo-sha/${path}` }))));
+    const files = await githubFiles("https://github.com/o/r", {
+      fetch: serve(200, body).get,
+      keep: () => false,
+    });
+    expect(files.paths).toEqual([]);
+    for (const path of [...paths, "a", "a/b", "a/b/é", "extra/folder-299"]) {
+      expect(await files.exists(path), path).toBe(true);
+    }
+    for (const path of ["a/b-", "a/b.", "a/b/", "a/b/é/📄", "a/b\0", "b/é", "extra/folder-300"]) {
+      expect(await files.exists(path), path).toBe(false);
+    }
+  });
+
   it("narrows to a folder at a ref", async () => {
     const { get, requests } = serve(200, gzipSync(archive));
     const files = await githubFiles("https://github.com/o/r/tree/v1/skills/a", { fetch: get });

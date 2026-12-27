@@ -121,16 +121,18 @@ export const modelKey = (id: string) =>
 export const priceOf = (model: string, prices: PriceTable): ModelPrice | undefined =>
   prices.models[model] ?? prices.models[modelKey(model)];
 
+type PricedCell = Pick<
+  UsageTokenCell,
+  "model" | "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite5m" | "cacheWrite1h"
+>;
+
 /** A cell's tokens at list prices, unsplit cache writes at the 5-minute rate; undefined with no price. */
-export const cellUsd = (
-  cell: Pick<
-    UsageTokenCell,
-    "model" | "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite5m" | "cacheWrite1h"
-  >,
-  prices: PriceTable = PRICES,
-): number | undefined => {
+export const cellUsd = (cell: PricedCell, prices: PriceTable = PRICES): number | undefined => {
   const price = priceOf(cell.model, prices);
-  if (!price) return undefined;
+  return price ? priceCost(cell, price) : undefined;
+};
+
+export const priceCost = (cell: PricedCell, price: ModelPrice): number => {
   const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
   return (
     (cell.input * price.input +
@@ -478,29 +480,61 @@ export const limitsOf = (
   );
   // `unsure`: the highest reset-day peak that could be this window's.
   const weeks = new Map<number, { peakPct: number; usd: number; exact: boolean; unsure: number }>();
-  // Readings of one window can name its reset seconds apart, and so can a window and the next.
-  const near = (at: number) => [...weeks.keys()].find((key) => Math.abs(key - at) < 3600);
-  const resetOf = (cell: UsageLimitCell) => near(cell.resetsAt!) ?? cell.resetsAt!;
+  // Distinct resets are at least an hour apart. If two match, keep the first one seen.
+  const buckets = new Map<number, { key: number; order: number }>();
+  const near = (at: number) => {
+    const bucket = Math.floor(at / 3600);
+    let first: { key: number; order: number } | undefined;
+    for (let offset = -1; offset <= 1; offset++) {
+      const entry = buckets.get(bucket + offset);
+      if (entry && Math.abs(entry.key - at) < 3600 && (!first || entry.order < first.order)) {
+        first = entry;
+      }
+    }
+    return first?.key;
+  };
   const weekNear = (at: number) => {
     const key = near(at);
     return key === undefined ? undefined : weeks.get(key);
   };
-  for (const cell of readings)
-    if (near(cell.resetsAt!) === undefined)
-      weeks.set(cell.resetsAt!, { peakPct: 0, usd: 0, exact: true, unsure: 0 });
-  const usdOn = new Map<Day, number>();
-  for (const cell of cells)
-    if (cell.harness === "codex") add(usdOn, cell.day, cellUsd(cell, prices) ?? 0);
-  const requestsAt = new Map<string, number>();
-  for (const cell of hours)
-    if (cell.harness === "codex") add(requestsAt, `${cell.day} ${cell.hour}`, cell.requests);
   for (const cell of readings) {
-    const resetsAt = resetOf(cell);
+    const key = cell.resetsAt!;
+    if (near(key) !== undefined) continue;
+    buckets.set(Math.floor(key / 3600), { key, order: weeks.size });
+    weeks.set(key, { peakPct: 0, usd: 0, exact: true, unsure: 0 });
+  }
+  if (weeks.size < LIMIT_WEEKS) return undefined;
+  const usdOn = new Map<Day, number>();
+  const byModel = new Map<string, ModelPrice | null>();
+  for (const cell of cells) {
+    if (cell.harness !== "codex") continue;
+    let price = byModel.get(cell.model);
+    if (price === undefined) {
+      price = priceOf(cell.model, prices) ?? null;
+      byModel.set(cell.model, price);
+    }
+    if (price) add(usdOn, cell.day, priceCost(cell, price));
+  }
+  const requestsAt = new Map<Day, Float64Array>();
+  for (const cell of hours) {
+    if (cell.harness !== "codex") continue;
+    let counts = requestsAt.get(cell.day);
+    if (!counts) requestsAt.set(cell.day, (counts = new Float64Array(24)));
+    counts[cell.hour]! += cell.requests;
+  }
+  const starts = new Map<Day, number>();
+  for (const cell of readings) {
+    const resetsAt = near(cell.resetsAt!)!;
     const week = weeks.get(resetsAt)!;
     const usd = usdOn.get(cell.day) ?? 0;
     const latest = cell.usedPercent ?? 0;
     const peak = cell.peakUsedPercent ?? latest;
-    const dayStart = Date.parse(`${cell.day}T00:00:00Z`) / 1000;
+    const counts = requestsAt.get(cell.day);
+    let dayStart = starts.get(cell.day);
+    if (dayStart === undefined) {
+      dayStart = Date.parse(`${cell.day}T00:00:00Z`) / 1000;
+      starts.set(cell.day, dayStart);
+    }
     const started = resetsAt - WEEK_MINUTES * 60;
     // Where the old window ended to the second; the hour counters can't split the hour it fell in.
     const ended = cell.resetsAt! - WEEK_MINUTES * 60;
@@ -510,7 +544,7 @@ export const limitsOf = (
       let past = 0;
       for (let hour = 0; hour < 24; hour += 1) {
         if (dayStart + (hour + 1) * 3600 > cell.resetsAt!) {
-          past += requestsAt.get(`${cell.day} ${hour}`) ?? 0;
+          past += counts?.[hour] ?? 0;
         }
       }
       if (!past) week.usd += usd;
@@ -529,7 +563,7 @@ export const limitsOf = (
     let earlier = 0;
     let after = 0;
     for (let hour = 0; hour < 24; hour += 1) {
-      const requests = requestsAt.get(`${cell.day} ${hour}`) ?? 0;
+      const requests = counts?.[hour] ?? 0;
       const from = dayStart + hour * 3600;
       if (from + 3600 > ended) after += requests;
       if (from < ended) earlier += requests;

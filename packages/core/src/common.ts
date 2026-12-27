@@ -23,7 +23,18 @@ export const plain: Style = (_format, text) => text;
 /** A count as two digits: `05`. */
 export const pad = (n: number) => String(n).padStart(2, "0");
 
-export const num = (n: number) => n.toLocaleString("en-US");
+export const num = (n: number) => {
+  if (!Number.isSafeInteger(n) || Object.is(n, -0)) return n.toLocaleString("en-US");
+  const text = String(n);
+  if (Math.abs(n) < 1000) return text;
+  let end = text.length;
+  let suffix = "";
+  while (end > (n < 0 ? 4 : 3)) {
+    suffix = "," + text.slice(end - 3, end) + suffix;
+    end -= 3;
+  }
+  return text.slice(0, end) + suffix;
+};
 
 export const plural = (n: number, one: string, many = `${one}s`) =>
   `${num(n)} ${n === 1 ? one : many}`;

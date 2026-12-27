@@ -166,6 +166,54 @@ describe("named queries", () => {
     expect(answer.coverage[0]).toMatchObject({ matched: 3_000_000, total: 3_000_500 });
   });
 
+  it("includes the split day in the second period and keeps unpriced tokens in mixed threads", () => {
+    const answer = findQuery("spend-share")!.run(tables, { splitAt: "2026-11-21" });
+    expect(answer.sections[1]!.rows).toStrictEqual([
+      { name: "main", requests: 1, tokens: 1_000_000, usd: 20, share: 100 },
+    ]);
+    expect(answer.sections[3]!.rows).toStrictEqual([
+      { name: "subagent", requests: 2, tokens: 2_000_000, usd: 20.5, share: 100 },
+      { name: "main", requests: 1, tokens: 500, usd: null, share: null },
+    ]);
+    const whole = findQuery("spend-share")!.run(tables, {});
+    expect(whole.sections[1]!.rows[1]).toStrictEqual({
+      name: "main",
+      requests: 2,
+      tokens: 1_000_500,
+      usd: 20,
+      share: 49.4,
+    });
+  });
+
+  it("weighs split loads with the first matching harness body, then any installed body", () => {
+    const item = tables.items[0]!;
+    const call = tables.skillCalls[1]!;
+    const result = findQuery("skill-weight")!.run(
+      {
+        ...tables,
+        items: [
+          item,
+          { ...item, harness: "codex", bodyChars: 800 },
+          { ...item, harness: "codex", bodyChars: 1 },
+        ],
+        skillCalls: [
+          ...tables.skillCalls,
+          { ...call, harness: "codex" },
+          { ...call, harness: "other" },
+        ],
+      },
+      { splitAt: "2026-11-21" },
+    );
+    expect(result.sections.map(({ rows }) => rows)).toStrictEqual([
+      [{ skill: "brew-notes", loads: 2, body: 4000, loaded: 2000, share: 100 }],
+      [
+        { skill: "brew-notes", loads: 3, body: 4000, loaded: 2200, share: 100 },
+        { skill: "listed-only", loads: 1, body: null, loaded: null, share: null },
+      ],
+    ]);
+    expect(result.coverage[0]).toMatchObject({ matched: 5, total: 6 });
+  });
+
   it("skill-weight multiplies loads by the installed body", () => {
     const answer = findQuery("skill-weight")!.run(tables, {});
     expect(answer.sections[0]!.rows[0]).toMatchObject({

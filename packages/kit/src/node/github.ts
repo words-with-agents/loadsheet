@@ -129,52 +129,69 @@ const hasSkippedSegment = (path: string) => {
   return false;
 };
 
-const containsPath = (buf: Uint8Array, len: number, needle: Uint8Array): boolean => {
-  const m = needle.length;
-  const view = Buffer.from(buf.buffer, buf.byteOffset, len);
-  const limit = len - m;
-  for (let at = 0; at < limit;) {
-    const hit = view.indexOf(needle, at);
-    if (hit === -1 || hit >= limit) return false;
-    const after = buf[hit + m];
-    if (after === 0 || after === 0x2f) return true;
-    at = hit + 1;
-  }
-  return false;
-};
-
-// Stores every seen file path as `\0<utf8>\0` in 64 KB slabs so `exists()` answers both file and
-// ancestor-directory checks without holding a Set of strings for tens of thousands of skipped files.
+// Keep the UTF-8 bytes and offsets, not a string per file skipped by the archive filter.
 class PathIndex {
-  private readonly chunks: Uint8Array[] = [];
-  private current: Uint8Array | undefined;
+  private bytes = new Uint8Array(4096);
+  private offsets = new Uint32Array(256);
   private pos = 0;
+  private sorted = false;
   size = 0;
 
   add(path: string): void {
-    const worst = path.length * 3 + 2;
-    if (!this.current || this.current.length - this.pos < worst) {
-      if (this.current) this.chunks.push(this.current.subarray(0, this.pos));
-      const cap = Math.max(this.chunks.length === 0 ? 4096 : 65_536, worst);
-      this.current = new Uint8Array(cap);
-      this.current[0] = 0;
-      this.pos = 1;
+    const required = this.pos + path.length * 3 + 1;
+    if (required > this.bytes.length) {
+      const bytes = new Uint8Array(Math.max(required, this.bytes.length * 2));
+      bytes.set(this.bytes);
+      this.bytes = bytes;
     }
-    const { written } = encoder.encodeInto(path, this.current.subarray(this.pos));
-    this.pos += written;
-    this.current[this.pos++] = 0;
-    this.size++;
+    if (this.size === this.offsets.length) {
+      const offsets = new Uint32Array(this.size * 2);
+      offsets.set(this.offsets);
+      this.offsets = offsets;
+    }
+    this.sorted = false;
+    this.offsets[this.size++] = this.pos;
+    this.pos += encoder.encodeInto(path, this.bytes.subarray(this.pos)).written;
+    this.bytes[this.pos++] = 0;
+  }
+
+  private sort(): void {
+    const { bytes, offsets, size } = this;
+    const compare = (a: number, b: number) => {
+      while (bytes[a] === bytes[b] && bytes[a] !== 0) {
+        a++;
+        b++;
+      }
+      return bytes[a]! - bytes[b]!;
+    };
+    for (let i = 1; i < size; i++) {
+      if (compare(offsets[i - 1]!, offsets[i]!) > 0) {
+        offsets.subarray(0, size).sort(compare);
+        break;
+      }
+    }
+    this.sorted = true;
   }
 
   has(path: string): boolean {
     if (this.size === 0 || path.includes("\0")) return false;
-    const encoded = encoder.encode(path);
-    const needle = new Uint8Array(encoded.byteLength + 1);
-    needle[0] = 0;
-    needle.set(encoded, 1);
-    if (this.current && containsPath(this.current, this.pos, needle)) return true;
-    for (const chunk of this.chunks) {
-      if (containsPath(chunk, chunk.length, needle)) return true;
+    if (!this.sorted) this.sort();
+    const needle = encoder.encode(path);
+    const { bytes, offsets, size } = this;
+    let low = 0;
+    // A name like a/b-c sorts between the exact file a/b and children under a/b/.
+    for (const end of [0, 0x2f]) {
+      let high = size;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        const start = offsets[mid]!;
+        let i = 0;
+        while (i < needle.length && bytes[start + i] === needle[i]) i++;
+        const diff = bytes[start + i]! - (needle[i] ?? end);
+        if (diff === 0) return true;
+        if (diff < 0) low = mid + 1;
+        else high = mid;
+      }
     }
     return false;
   }
