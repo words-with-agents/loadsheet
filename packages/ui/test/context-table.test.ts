@@ -51,6 +51,31 @@ describe("ContextTable DOM and progressive chunking", () => {
     }
   });
 
+  it("focuses a map target beyond the first two batches on mount", async () => {
+    const context = makeSkills(300);
+    const st = reactive(freshView());
+    st.src.add("skill:personal");
+    st.more.add("skill:personal");
+    st.flash = `item:skill:${context.segments.find((s) => s.id === "skill")!.items.at(-1)!.id}`;
+    st.revealPending = true;
+    const root = document.body.appendChild(document.createElement("div"));
+    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+      st,
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    });
+    app.mount(root);
+    try {
+      await nextTick();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(document.activeElement?.matches(".ctable tr.flash")).toBe(true);
+    } finally {
+      app.unmount();
+      root.remove();
+    }
+  });
+
   it("renders <=120 rows synchronously and chunks >120 rows across animation frames with clean cancellation", async () => {
     const pending = new Map<number, FrameRequestCallback>();
     let nextId = 1;

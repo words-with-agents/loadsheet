@@ -192,6 +192,7 @@ watch(
 // Hydrate every server row in place. A fresh client mount can paint the first screen immediately.
 onBeforeMount(() => {
   if (
+    !room.value &&
     cap.value > CHUNK_THRESHOLD &&
     typeof requestAnimationFrame === "function" &&
     typeof document !== "undefined" &&
