@@ -436,7 +436,6 @@ describe("Claude Code machine places", () => {
       "/home/jo/.claude/agents",
       "/home/jo/.claude/settings.json",
       "/home/jo/.claude/plugins/installed_plugins.json",
-      "/home/jo/.claude/plugins/cache",
       "/home/jo/.claude/projects/*/memory",
       "/home/jo/.claude.json",
       "/home/jo/.agents/.skill-lock.json",

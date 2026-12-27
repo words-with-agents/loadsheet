@@ -5,12 +5,18 @@ import * as NodePath from "node:path";
 import type { Item } from "@loadsheet/schema";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { defineHarness, once, type Harness } from "../src/index.ts";
+import { harnessFiles, scanReads } from "../src/node/scan-sources.ts";
 import { machineItems, scanMachine } from "../src/node/index.ts";
 
 // The disk calls a scan makes are counted, not timed: the real ones still run.
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof NodeFS>();
-  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+  return {
+    ...actual,
+    openSync: vi.fn(actual.openSync),
+    readdirSync: vi.fn(actual.readdirSync),
+    statSync: vi.fn(actual.statSync),
+  };
 });
 
 vi.mock("node:fs/promises", async (original) => {
@@ -108,7 +114,9 @@ beforeEach(async () => {
   await NodeFSP.mkdir(`${home}/.linked`);
   await NodeFSP.symlink(`${home}/.agents/skills`, `${home}/.linked/skills`);
   vi.mocked(NodeFSP.readdir).mockClear();
-  vi.mocked(NodeFS.createReadStream).mockClear();
+  vi.mocked(NodeFS.openSync).mockClear();
+  vi.mocked(NodeFS.readdirSync).mockClear();
+  vi.mocked(NodeFS.statSync).mockClear();
   vi.mocked(NodeFSP.stat).mockClear();
   vi.mocked(NodeFSP.lstat).mockClear();
   vi.mocked(NodeFSP.realpath).mockClear();
@@ -124,9 +132,10 @@ it("walks a folder several harnesses name once, and reads and works out each fil
     expect(digests(items, id)).toEqual(["alpha v1", "beta v1", "gamma v1"]);
   }
   // The folder and its three skill folders are listed once, not once per harness.
-  expect(calls(NodeFSP.readdir, `${home}/.agents/skills`)).toBe(1 + SKILLS.length);
+  expect(calls(NodeFSP.readdir, `${home}/.agents/skills`)).toBe(1);
+  expect(calls(NodeFS.readdirSync, `${home}/.agents/skills`)).toBe(SKILLS.length);
   expect(calls(NodeFSP.readdir, `${home}/.linked`)).toBe(0);
-  expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
+  expect(calls(NodeFS.openSync, home)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -142,7 +151,7 @@ it("reads the folder once in a scan too", async () => {
   for (const { id } of harnesses)
     expect(digests(scan.items, id)).toEqual(digests(scan.items, "one"));
   expect(digests(scan.items, "one")).toEqual(["alpha v1", "beta v1", "gamma v1"]);
-  expect(calls(NodeFS.createReadStream, `${home}/.agents/skills`)).toBe(SKILLS.length);
+  expect(calls(NodeFS.openSync, `${home}/.agents/skills`)).toBe(SKILLS.length);
   expect(parsed).toBe(SKILLS.length);
 });
 
@@ -155,7 +164,7 @@ it("reads the disk again on the next call, so an edit shows", async () => {
   for (const { id } of harnesses) {
     expect(digests(items, id)).toEqual(["alpha v1", "beta v2", "delta v1", "gamma v1"]);
   }
-  expect(calls(NodeFS.createReadStream, home)).toBe(2 * SKILLS.length + 1);
+  expect(calls(NodeFS.openSync, home)).toBe(2 * SKILLS.length + 1);
 });
 
 it.skipIf(process.getuid?.() === 0)(
@@ -164,16 +173,16 @@ it.skipIf(process.getuid?.() === 0)(
     await NodeFSP.chmod(skillFile("beta"), 0o000);
     const items = await machineItems(harnesses, { home, env: {} });
     for (const { id } of harnesses) expect(digests(items, id)).toEqual(["alpha v1", "gamma v1"]);
-    expect(calls(NodeFS.createReadStream, home)).toBe(SKILLS.length);
+    expect(calls(NodeFS.openSync, home)).toBe(SKILLS.length);
   },
 );
 
 it("skips non-dirs in wildcard sources and matches directFrom for every symlink layout", async () => {
-  const { harnessFiles, scanReads } = await import("../src/node/scan-sources.ts");
   const projects = `${home}/.claude/projects`;
   const external = `${home}/external`;
   await NodeFSP.mkdir(`${projects}/direct/memory/sub`, { recursive: true });
   await NodeFSP.writeFile(`${projects}/direct/memory/MEMORY.md`, "direct");
+  await NodeFSP.writeFile(`${projects}/direct/memory/SKILL.md`, "memory");
   await NodeFSP.writeFile(`${projects}/direct/memory/sub/note.md`, "nested");
 
   // Symlinked leaf file and symlinked nested dir inside a direct memory folder.
@@ -255,7 +264,9 @@ it("skips non-dirs in wildcard sources and matches directFrom for every symlink 
   // No per-file lstat inside `memory/`.
   expect(fileLstats).toBe(0);
   // Shared real `direct/memory` walked once even though reached via `direct`, `sym-mem`, and `projects-link`.
-  expect(directReaddir).toBe(3); // memory/, memory/sub/, memory/sym-sub/
+  expect(directReaddir).toBe(1);
+  expect(calls(NodeFS.readdirSync, `${projects}/direct/memory/sub`)).toBe(1);
+  expect(calls(NodeFS.readdirSync, `${external}/sub-target`)).toBe(1);
 
   // Verify exact isDirect values and parity with reference directFrom.
   expect(await files!.isDirect?.("~/.claude/projects/direct/memory/MEMORY.md")).toBe(true);
@@ -278,8 +289,40 @@ it("skips non-dirs in wildcard sources and matches directFrom for every symlink 
   }
 });
 
+it("shares reads and missing asset probes across links below different roots", async () => {
+  const reads = scanReads();
+  for (const name of ["one", "two"]) {
+    await NodeFSP.mkdir(`${home}/${name}/skills`, { recursive: true });
+    await NodeFSP.symlink("../../.agents/skills/alpha", `${home}/${name}/skills/link`);
+    const { files } = await harnessFiles(
+      sharing(name, `${name}/skills`).machine!,
+      { home, env: {} },
+      reads,
+    );
+    const prefix = `~/${name}/skills/link`;
+    expect(await files!.text(`${prefix}/SKILL.md`)).toContain("alpha");
+    expect(await files!.exists(`${prefix}/assets/missing`)).toBe(false);
+  }
+  expect(calls(NodeFS.openSync, skillFile("alpha"))).toBe(1);
+  expect(calls(NodeFS.statSync, `${home}/.agents/skills/alpha/assets/missing`)).toBe(1);
+});
+
+it("keeps separate limits for a named source and a directory entry pointing to it", async () => {
+  const text = "a".repeat(1024 * 1024 + 1);
+  await NodeFSP.writeFile(skillFile("alpha"), text);
+  await NodeFSP.symlink(skillFile("alpha"), `${home}/config.json`);
+  const reads = scanReads();
+  const named = await harnessFiles(
+    sharing("config", "config.json").machine!,
+    { home, env: {} },
+    reads,
+  );
+  const dir = await harnessFiles(harnesses[0]!.machine!, { home, env: {} }, reads);
+  expect(await named.files!.text("~/config.json")).toBe(text);
+  expect(await dir.files!.text("~/.agents/skills/alpha/SKILL.md")).toBeUndefined();
+});
+
 it("shares nested directory listings across sources reached through relative links for one scan", async () => {
-  const { harnessFiles, scanReads } = await import("../src/node/scan-sources.ts");
   const place = { home, env: {} };
   const shared = sharing("shared", ".agents/skills").machine!;
   const linked = sharing("linked", ".linked").machine!;
@@ -294,4 +337,17 @@ it("shares nested directory listings across sources reached through relative lin
   expect((await harnessFiles(linked, place, scanReads())).files?.paths).toContain(
     "~/.linked/alpha/new.md",
   );
+});
+
+it("keeps the policy and probes references without walking a skill's assets", async () => {
+  const skill = `${home}/.agents/skills/alpha`;
+  await NodeFSP.mkdir(`${skill}/agents`);
+  await NodeFSP.mkdir(`${skill}/assets`);
+  await NodeFSP.writeFile(`${skill}/agents/openai.yaml`, "policy");
+  await NodeFSP.writeFile(`${skill}/assets/guide.md`, "guide");
+  const { files } = await harnessFiles(harnesses[0]!.machine!, { home, env: {} }, scanReads());
+  expect(await files!.text("~/.agents/skills/alpha/agents/openai.yaml")).toBe("policy");
+  expect(await files!.exists("~/.agents/skills/alpha/assets/guide.md")).toBe(true);
+  expect(calls(NodeFSP.readdir, `${skill}/assets`)).toBe(0);
+  expect(calls(NodeFS.readdirSync, `${skill}/assets`)).toBe(0);
 });

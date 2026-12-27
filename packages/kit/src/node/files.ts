@@ -1,7 +1,18 @@
-import { createReadStream, type Dirent, type Stats } from "node:fs";
-import { readdir, readlink, realpath, stat } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
-import { buffer } from "node:stream/consumers";
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  type Dirent,
+  type Stats,
+} from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { MAX_FILE_BYTES } from "@loadsheet/schema";
 import type { Files } from "../index.ts";
 import { limiter } from "./limit.ts";
@@ -9,9 +20,7 @@ import { limiter } from "./limit.ts";
 export { MAX_FILE_BYTES };
 
 const SKIPPED_DIRS = new Set([".git", "node_modules"]);
-const FS_CONCURRENCY = 64;
-const fsLimit = limiter(FS_CONCURRENCY);
-
+const fsLimit = limiter(64);
 const joinChild = (dir: string, name: string) =>
   dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
 
@@ -21,6 +30,186 @@ export const onDisk = (path: string) =>
     () => true,
     () => false,
   );
+
+// Reads never overlap on this thread. Keep one extra byte to detect growth past the limit.
+const small = Buffer.allocUnsafe(64 * 1024);
+const bounded = (path: string, max: number, stats: Map<string, Stats | undefined>) => {
+  const fd = openSync(path, "r");
+  try {
+    const info = fstatSync(fd);
+    if (!stats.has(path)) stats.set(path, info);
+    if (!info.isFile() || info.size > max) return undefined;
+    let bytes = info.size < small.length ? small : Buffer.allocUnsafe(info.size + 1);
+    let offset = 0;
+    while (offset <= max) {
+      if (offset === bytes.length) {
+        const larger = Buffer.allocUnsafe(Math.min(max + 1, bytes.length * 2));
+        bytes.copy(larger);
+        bytes = larger;
+      }
+      const n = readSync(fd, bytes, offset, Math.min(bytes.length, max + 1) - offset, offset);
+      offset += n;
+      if (!n || (offset === info.size && offset < bytes.length)) {
+        return bytes.toString("utf8", 0, offset);
+      }
+    }
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+};
+
+/** @internal Disk state shared only within one inventory. */
+export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
+  const stats = new Map<string, Stats | undefined>();
+  const texts = new Map<string, string | undefined>();
+  const links = new Map<string, string>();
+  const targets = new Map<string, string>();
+  let reads = 0;
+  let folders = 0;
+
+  const info = (path: string) => {
+    if (!stats.has(path)) {
+      try {
+        stats.set(path, statSync(path, { throwIfNoEntry: false }));
+      } catch {
+        stats.set(path, undefined);
+      }
+    }
+    return stats.get(path);
+  };
+
+  const exists = (path: string) => {
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const real = links.get(path.slice(0, i));
+      if (real) return !!info(real + path.slice(i));
+    }
+    return !!info(path);
+  };
+
+  const targetOf = (path: string) => {
+    try {
+      const raw = readlinkSync(path);
+      // Resolve .. on disk when it follows a component that could itself be a link.
+      const target = isAbsolute(raw)
+        ? raw
+        : raw.replace(/^(?:\.\.\/)+/u, "").includes("..")
+          ? path
+          : resolve(dirname(path), raw);
+      if (dirCache.has(target)) return target;
+      let real = targets.get(target);
+      if (!real) {
+        real = realpathSync.native(path);
+        targets.set(target, real);
+      }
+      return real;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const walkFolder = async (real: string, stopAtSkillMd?: boolean) => {
+    const aliases = new Map<string, string>();
+    let cycle = false;
+    const files = new Map<string, { real: string; direct: boolean }>();
+    const ancestors = new Set<string>();
+    const walk = async (dir: string, prefix: string, direct: boolean): Promise<void> => {
+      if (ancestors.has(dir)) {
+        cycle = true;
+        return;
+      }
+      ancestors.add(dir);
+      let listing = dirCache.get(dir);
+      if (!listing) {
+        listing =
+          prefix && ++folders % 128 !== 0
+            ? Promise.resolve(readdirSync(dir, { withFileTypes: true }))
+            : fsLimit(() => readdir(dir, { withFileTypes: true }));
+        dirCache.set(dir, listing);
+      }
+      const entries = await listing;
+      if (!prefix) {
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const path = joinChild(dir, entry.name);
+          targets.set(path, path);
+        }
+      }
+      const skill =
+        stopAtSkillMd && prefix && entries.some((e) => e.name === "SKILL.md" && e.isFile());
+      for (const entry of entries) {
+        const { name } = entry;
+        if (SKIPPED_DIRS.has(name)) continue;
+        if (skill && name !== "SKILL.md" && name !== "agents") continue;
+        // A recursive skills reader still needs nested definitions and policies. Asset references
+        // use exists() directly, so avoid indexing the bodies of all the other files under a skill.
+        if (
+          stopAtSkillMd === false &&
+          prefix &&
+          entry.isFile() &&
+          name !== "SKILL.md" &&
+          name !== "openai.yaml" &&
+          !name.startsWith(".")
+        )
+          continue;
+        const path = prefix + name;
+        const child = joinChild(dir, name);
+        const link = entry.isSymbolicLink();
+        const target = link ? targetOf(child) : child;
+        if (!target) continue;
+        const kind = link ? info(target) : entry;
+        if (kind?.isDirectory()) {
+          if (link) aliases.set(path, target);
+          if (skill) {
+            const policy = join(target, "openai.yaml");
+            if (!ancestors.has(target) && info(policy)?.isFile()) {
+              files.set(`${path}/openai.yaml`, { real: policy, direct: direct && !link });
+            }
+          } else {
+            await walk(target, `${path}/`, direct && !link);
+          }
+        } else if (kind?.isFile()) {
+          files.set(path, { real: target, direct: direct && !link });
+        }
+      }
+      ancestors.delete(dir);
+    };
+    await walk(real, "", true);
+    return { files, aliases, cycle };
+  };
+
+  // A cut at a cycle depends on the ancestors. Share complete roots, and only listings below them.
+  const roots = new Map<string, ReturnType<typeof walkFolder>>();
+  const folder = async (source: string, real: string, stopAtSkillMd?: boolean) => {
+    const key = `${stopAtSkillMd}:${real}`;
+    let pending = roots.get(key);
+    if (!pending) {
+      pending = walkFolder(real, stopAtSkillMd);
+      roots.set(key, pending);
+    }
+    const { files, aliases, cycle } = await pending;
+    if (cycle) roots.delete(key);
+    if (source !== real) links.set(source, real);
+    for (const [path, target] of aliases) links.set(joinChild(source, path), target);
+    return files;
+  };
+
+  const text = async (path: string, max: number) => {
+    const key = max === MAX_FILE_BYTES ? path : `${max}:${path}`;
+    if (!texts.has(key)) {
+      try {
+        texts.set(key, bounded(path, max, stats));
+      } catch {
+        texts.set(key, undefined);
+      }
+      // Let concurrent transcript planning make progress during large inventories.
+      if (++reads % 128 === 0) await setImmediate();
+    }
+    return texts.get(key);
+  };
+
+  return { folder, info, exists, text, stats };
+};
 
 /**
  * A directory as Files, named after the directory. Paths are listed up front; text is read on demand.
@@ -32,133 +221,30 @@ export const dirFiles = async (
     maxBytes = MAX_FILE_BYTES,
     real: knownReal,
     dirCache,
-  }: {
-    maxBytes?: number;
-    real?: string;
-    dirCache?: Map<string, Promise<Dirent[]>>;
-  } = {},
+  }: { maxBytes?: number; real?: string; dirCache?: Map<string, Promise<Dirent[]>> } = {},
 ): Promise<Files & Required<Pick<Files, "size" | "modified" | "isDirect">>> => {
   const root = resolve(dir);
-  let rootReal = knownReal;
-  if (rootReal === undefined) {
-    if (!(await fsLimit(() => stat(root))).isDirectory())
-      throw new Error(`${dir} is not a directory`);
-    rootReal = await fsLimit(() => realpath(root));
-  }
-
-  const paths: string[] = [];
-  const indirect = new Set<string>();
-  const stats = new Map<string, Promise<Stats>>();
-
-  const walk = async (
-    absolute: string,
-    relative: string,
-    real: string,
-    ancestors: ReadonlySet<string>,
-    direct: boolean,
-  ): Promise<void> => {
-    if (ancestors.has(real)) return;
-    // Only share directory listings. A subtree's cycles and direct paths depend on its ancestors.
-    let listing = dirCache?.get(real);
-    if (!listing) {
-      listing = fsLimit(() => readdir(absolute, { withFileTypes: true }));
-      dirCache?.set(real, listing);
-    }
-    const entries = await listing;
-    let childAncestors: Set<string> | undefined;
-    const nextAncestors = () => {
-      if (!childAncestors) {
-        childAncestors = new Set(ancestors);
-        childAncestors.add(real);
-      }
-      return childAncestors;
-    };
-    let pending: Promise<void>[] | undefined;
-    const prefix = relative ? `${relative}/` : "";
-    for (const entry of entries) {
-      const { name } = entry;
-      if (SKIPPED_DIRS.has(name)) continue;
-      const path = `${prefix}${name}`;
-      if (entry.isFile()) {
-        paths.push(path);
-        if (!direct) indirect.add(path);
-        continue;
-      }
-      if (entry.isDirectory()) {
-        const task = walk(
-          joinChild(absolute, name),
-          path,
-          joinChild(real, name),
-          nextAncestors(),
-          direct,
-        );
-        if (pending) pending.push(task);
-        else pending = [task];
-        continue;
-      }
-      if (entry.isSymbolicLink()) {
-        const child = joinChild(absolute, name);
-        const task = (async () => {
-          if (dirCache) {
-            const raw = await fsLimit(() => readlink(child)).catch(() => undefined);
-            // After a symlink component, ".." can lead somewhere other than resolve() predicts.
-            if (raw && !raw.replace(/^(?:\.\.\/)+/u, "").includes("..")) {
-              const resolved = resolve(real, raw);
-              if (dirCache.has(resolved)) {
-                await walk(child, path, resolved, nextAncestors(), false);
-                return;
-              }
-            }
-          }
-          const target = await fsLimit(() => stat(child)).catch(() => undefined);
-          if (target?.isDirectory()) {
-            const targetReal = await fsLimit(() => realpath(child));
-            await walk(child, path, targetReal, nextAncestors(), false);
-          } else if (target?.isFile()) {
-            paths.push(path);
-            indirect.add(path);
-            stats.set(path, Promise.resolve(target));
-          }
-        })();
-        if (pending) pending.push(task);
-        else pending = [task];
-      }
-    }
-    if (pending) await Promise.all(pending);
+  if (knownReal === undefined && !(await fsLimit(() => stat(root))).isDirectory())
+    throw new Error(`${dir} is not a directory`);
+  const reads = diskReads(dirCache);
+  const files = await reads.folder(root, knownReal ?? (await fsLimit(() => realpath(root))));
+  const metadata = (path: string) => {
+    const file = files.get(path);
+    return file && reads.info(file.real);
   };
-
-  await walk(root, "", rootReal, new Set(), true);
-  paths.sort();
-  const known = new Set(paths);
-
-  const statOf = (path: string) => {
-    let pending = stats.get(path);
-    if (!pending) {
-      pending = fsLimit(() => stat(join(root, path)));
-      stats.set(path, pending);
-    }
-    return pending;
-  };
-
   return {
     name: basename(root),
-    paths,
+    paths: [...files.keys()].sort(),
     text: async (path) => {
-      if (!known.has(path)) return undefined;
-      if ((await statOf(path)).size > maxBytes) return undefined;
-      return fsLimit(async () => {
-        // The file may have grown since stat. The inclusive end allows one overflow byte.
-        const bytes = await buffer(createReadStream(join(root, path), { end: maxBytes }));
-        return bytes.length > maxBytes ? undefined : bytes.toString("utf8");
-      });
+      const file = files.get(path);
+      return file && bounded(file.real, maxBytes, reads.stats);
     },
-    modified: async (path) => (known.has(path) ? (await statOf(path)).mtimeMs : undefined),
+    modified: async (path) => metadata(path)?.mtimeMs,
     exists: (path) => onDisk(join(root, path)),
     size: async (path) => {
-      if (!known.has(path)) return undefined;
-      const info = await statOf(path);
-      return info.isFile() ? info.size : undefined;
+      const info = metadata(path);
+      return info?.isFile() ? info.size : undefined;
     },
-    isDirect: async (path) => (known.has(path) ? !indirect.has(path) : undefined),
+    isDirect: async (path) => files.get(path)?.direct,
   };
 };

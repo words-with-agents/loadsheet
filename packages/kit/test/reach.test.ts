@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -586,15 +587,54 @@ describe("reaches, by hand", () => {
     });
   });
 
-  it("a folder over the cap is unknown and every other Item lists it", () => {
-    const ops: Op[] = [...skill("real/s/a"), ...skill("real/s/b")];
-    for (let index = 0; index < MAX_REACH_ENTRIES; index += 1) {
-      ops.push({ file: `real/s/a/many/${index}`, text: "" });
+  it("counts even unprobed regular files against the exact entry budget", () => {
+    const home = join(tmp, "budget");
+    const dir = join(home, "a/assets");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(dir, "node_modules"));
+    for (let index = 1; index < MAX_REACH_ENTRIES; index += 1) {
+      writeFileSync(join(dir, String(index)), "");
     }
-    expect(reachesIn("cap", ops, ["~/s/a", "~/s/b"])).toEqual({
-      "~/s/a": undefined,
-      "~/s/b": ["~/s/a"],
+    const items = ["~/a", "~/b"];
+    expect(reachesOf(items, home).get("~/a")).toEqual([]);
+    writeFileSync(join(dir, "extra"), "");
+    expect(Object.fromEntries(reachesOf(items, home))).toEqual({
+      "~/a": undefined,
+      "~/b": ["~/a"],
     });
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "keeps a readable directory without search permission unknown",
+    () => {
+      const home = join(tmp, "permissions");
+      const dir = join(home, "a/assets");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "file"), "");
+      chmodSync(dir, 0o400);
+      try {
+        expect(reachesOf(["~/a"], home).get("~/a")).toBeUndefined();
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+    },
+  );
+
+  it("retains a file item hard linked inside an unrelated assets directory", () => {
+    const home = join(tmp, "hardlink");
+    mkdirSync(join(home, "a/assets"), { recursive: true });
+    writeFileSync(join(home, "file"), "");
+    linkSync(join(home, "file"), join(home, "a/assets/link"));
+    expect(reachesOf(["~/a", "~/file"], home).get("~/file")).toEqual(["~/a"]);
+  });
+
+  it("keeps absolute link prefixes and resolves .. from the link destination", () => {
+    const home = join(tmp, "parents");
+    mkdirSync(join(home, "a/sub"), { recursive: true });
+    writeFileSync(join(home, "a/file"), "");
+    symlinkSync(join(home, "a/sub"), join(home, "link"));
+    const paths = ["~/a", "~/a/file", "~/link/../file"];
+    expect(reachesOf(paths, home).get("~/link/../file")).toEqual(["~/a", "~/a/file"]);
   });
 
   it("a link loop is unknown", () => {
