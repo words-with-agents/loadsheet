@@ -590,6 +590,7 @@ export async function* readMessages(
       const lineFormat: LineFormat<unknown, MessageLine> = {
         markers: format.markers,
         initial: () => format.initial(),
+        ...(format.freshInitialState ? { freshInitialState: true } : {}),
         ...(format.quick ? { quick: (line, state) => format.quick!(line, state, context) } : {}),
         ...(format.skip ? { skip: (line, state) => format.skip!(line, state, window) } : {}),
         parse: (line, state, _place, _parentNames, lineIndex = 0) => {
@@ -624,10 +625,10 @@ export async function* readMessages(
           ? { records: sought, tail: [], skippedLines: 0, skippedTail: false }
           : await readTranscript(path, lineFormat, undefined, {
               wipe: true,
-              // Small plain files need a smaller window to wipe after the full read.
-              chunkBytes: path.endsWith(".jsonl")
-                ? Math.max(4096, Math.min(size, HEADER_BYTES))
-                : undefined,
+              size,
+              ...(path.endsWith(".jsonl") && size > HEADER_BYTES
+                ? { chunkBytes: HEADER_BYTES }
+                : {}),
               maxLineBytes,
               sync: true,
             });

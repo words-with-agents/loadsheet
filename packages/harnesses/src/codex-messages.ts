@@ -565,6 +565,7 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
     `"${SPAWN_AGENT}"`,
     `"${ACTIVITY}"`,
   ],
+  freshInitialState: true,
   initial: () => ({ started: false, copying: false }),
   seek: {
     prepare(state) {

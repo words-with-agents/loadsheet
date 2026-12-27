@@ -6,6 +6,7 @@ import type { Fact, ListedFact, TranscriptFormat } from "@loadsheet/kit";
 import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts, instructionName, type ClaudeState } from "../src/index.ts";
+import { AGENT_SIDECAR } from "../src/claude-code-transcripts/agents.ts";
 import { momentOf, skillEntries } from "../src/claude-code-transcripts/records.ts";
 
 it("recognizes sidecars only for Claude subagent files", () => {
@@ -790,4 +791,40 @@ it("matches successive listing entries in order across missing and duplicate nam
     { name: "one-more", chars: 11, bare: true },
     { name: "one", chars: 6, bare: true },
   ]);
+});
+
+it("matches AGENT_SIDECAR regex parity across POSIX, Windows, edge and invalid paths", () => {
+  const regexPath = (path: string) =>
+    path.includes("subagents") && AGENT_SIDECAR.test(path)
+      ? path.replace(/\.jsonl(?:\.zst)?$/u, ".meta.json")
+      : undefined;
+  const cases = [
+    "/home/user/.claude/projects/p/sess-1/subagents/agent-abc123.jsonl",
+    "/home/user/.claude/projects/p/sess-1/subagents/agent-abc_123-XYZ.jsonl.zst",
+    "x/subagents/agent-1.jsonl",
+    "x/subagents/agent-1.jsonl.zst",
+    `x/subagents/agent-${"a".repeat(64)}.jsonl`,
+    `x/subagents/agent-${"a".repeat(65)}.jsonl`,
+    "x/subagents/agent-.jsonl",
+    "x/subagents/agent-a.b.jsonl",
+    "x/subagents/agent-a b.jsonl",
+    "x/subagents/agent-é.jsonl",
+    "/subagents/agent-1.jsonl",
+    "a//subagents/agent-1.jsonl",
+    "a\\/subagents/agent-1.jsonl",
+    "C:\\Users\\me\\proj\\sess1\\subagents\\agent-abc_123-XYZ.jsonl",
+    "C:\\Users\\me\\proj\\sess1\\subagents\\agent-abc_123-XYZ.jsonl.zst",
+    "a/sess\\subagents/agent-1.jsonl",
+    "a/sess/subagents\\agent-1.jsonl",
+    "sess/subagents/nested/agent-1.jsonl",
+    "/home/user/.claude/projects/p/sess-1.jsonl",
+    "/home/user/.claude/projects/p/sess-1.jsonl.zst",
+    "/home/user/.claude/projects/p/sess-1/subagents/agent-1.meta.json",
+    "/home/user/.claude/projects/p/sess-1/subagents/other-1.jsonl",
+    "subagents/agent-1.jsonl",
+    "",
+  ];
+  for (const candidate of cases) {
+    expect(claudeTranscripts.sidecar!.path(candidate), candidate).toBe(regexPath(candidate));
+  }
 });

@@ -8,7 +8,7 @@ import { readMessages, type Message, type SessionMessages } from "@loadsheet/kit
 import { readTranscript } from "@loadsheet/kit/node";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts } from "../src/index.ts";
-import { claudeMessages } from "../src/messages.ts";
+import { claudeMessages, codexMessages, piMessages } from "../src/messages.ts";
 
 // An invented session, written by hand: one line of each kind in a main transcript, the subagent
 // it started, a second session T3 Code drove, and a third with Claude Code's queue records. No
@@ -1363,5 +1363,15 @@ describe("@loadsheet/harnesses/messages", () => {
     expect(entry).toContain("codexMessages");
     expect(entry).toContain("piMessages");
     expect(entry).toContain("hostThreads");
+  });
+
+  it("marks built-in message formats freshInitialState with fresh unshared initial states", () => {
+    for (const fmt of [claudeMessages, codexMessages, piMessages]) {
+      expect(fmt.freshInitialState, fmt.harness).toBe(true);
+      const a = fmt.initial();
+      const b = fmt.initial();
+      expect(a).toEqual(b);
+      expect(a).not.toBe(b);
+    }
   });
 });

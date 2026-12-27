@@ -711,6 +711,7 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
   },
   // The usage reader's own gate, so both read the same lines, and the queue's records beside.
   markers: ['"entrypoint"', `"${QUEUE}"`],
+  freshInitialState: true,
   initial: () => ({}),
   seek: {
     prepare(state) {

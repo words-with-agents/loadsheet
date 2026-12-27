@@ -14,6 +14,7 @@ import {
   type ReadOptions,
   type ReadPosition,
 } from "../src/node/index.ts";
+import { classifyZstdBuffer } from "../src/node/zstd.ts";
 
 interface Entry {
   n: number;
@@ -1127,7 +1128,8 @@ describe("readSmallSync reusable buffer and growth fallback", () => {
     expect(
       await readTranscript(small, counting, undefined, { sync: true, size: actualSize + 100 }),
     ).toEqual(baseline);
-    // Wipe mode skips reusable buffer and returns identical records.
+    // Wipe mode uses reusable buffer and zeroes the read slice in finally.
+    vi.mocked(NodeFS.readSync).mockClear();
     expect(
       await readTranscript(small, counting, undefined, {
         sync: true,
@@ -1135,6 +1137,22 @@ describe("readSmallSync reusable buffer and growth fallback", () => {
         wipe: true,
       }),
     ).toEqual(baseline);
+    const wipeCall = vi.mocked(NodeFS.readSync).mock.calls[0];
+    expect(wipeCall).toBeDefined();
+    const wipeBuf = wipeCall![1] as Buffer;
+    expect(wipeBuf.subarray(0, actualSize).every((byte) => byte === 0)).toBe(true);
+
+    // Wipe mode also zeroes the reusable buffer before falling back on concurrent growth.
+    vi.mocked(NodeFS.readSync).mockClear();
+    expect(
+      await readTranscript(small, counting, undefined, {
+        sync: true,
+        size: 10,
+        wipe: true,
+      }),
+    ).toEqual(baseline);
+    const grownWipeBuf = vi.mocked(NodeFS.readSync).mock.calls[0]![1] as Buffer;
+    expect(grownWipeBuf.subarray(0, 11).every((byte) => byte === 0)).toBe(true);
 
     // Growth past CHUNK_BYTES (256 KB) also falls back cleanly to readPlainSync.
     const grown = NodePath.join(dir, "grown.jsonl");
@@ -1144,6 +1162,127 @@ describe("readSmallSync reusable buffer and growth fallback", () => {
     const bigBaseline = await readTranscript(grown, counting, undefined, { sync: false });
     expect(await readTranscript(grown, counting, undefined, { sync: true, size: 1024 })).toEqual(
       bigBaseline,
+    );
+  });
+});
+
+describe("overlapped sidecar lstat in listTranscriptFiles", () => {
+  it("resolves regular sidecars during the walk while ignoring symlinks and old transcripts", async () => {
+    const sidecarPath = (path: string) => path.replace(/\.jsonl(?:\.zst)?$/u, ".meta.json");
+    const keep = NodePath.join(dir, "keep.jsonl");
+    const linked = NodePath.join(dir, "linked.jsonl");
+    const old = NodePath.join(dir, "old.jsonl");
+    await NodeFSP.writeFile(keep, "{}\n");
+    await NodeFSP.writeFile(sidecarPath(keep), '{"parentAgentId":"a"}');
+    await NodeFSP.writeFile(linked, "{}\n");
+    await NodeFSP.symlink(sidecarPath(keep), sidecarPath(linked));
+    await NodeFSP.writeFile(old, "{}\n");
+    await NodeFSP.writeFile(sidecarPath(old), '{"parentAgentId":"b"}');
+    await NodeFSP.utimes(old, 1, 1);
+
+    const listed = await listTranscriptFiles(dir, Date.parse("2026-01-01T00:00:00Z"), sidecarPath);
+    expect(listed.files.map((f) => f.path).sort()).toEqual([keep, linked].sort());
+    expect([...listed.sidecars.keys()]).toEqual([keep]);
+    expect(listed.sidecars.get(keep)?.source).toBe(sidecarPath(keep));
+    expect(listed.sidecars.get(keep)?.size).toBe(21);
+  });
+});
+
+describe("zstd classification and synchronous single-frame fast path", () => {
+  const skippableFrame = (payload: Buffer): Buffer => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(0x184d2a55, 0);
+    header.writeUInt32LE(payload.length, 4);
+    return Buffer.concat([header, payload]);
+  };
+
+  it("classifies single, multi, skippable, empty, truncated and corrupt zstd buffers", () => {
+    const one = NodeZlib.zstdCompressSync(Buffer.from('{"k":"rec","n":1,"text":"a"}\n'));
+    const two = NodeZlib.zstdCompressSync(Buffer.from('{"k":"rec","n":2,"text":"b"}\n'));
+    const emptyContent = NodeZlib.zstdCompressSync(Buffer.alloc(0));
+    const withChecksum = NodeZlib.zstdCompressSync(Buffer.from("hello\n"), {
+      params: { [NodeZlib.constants.ZSTD_c_checksumFlag]: 1 },
+    });
+    const skip = skippableFrame(Buffer.from("skip-meta"));
+
+    expect(classifyZstdBuffer(one)).toBe("single");
+    expect(classifyZstdBuffer(emptyContent)).toBe("single");
+    expect(classifyZstdBuffer(withChecksum)).toBe("single");
+
+    expect(classifyZstdBuffer(Buffer.concat([one, two]))).toBe("multi");
+    expect(classifyZstdBuffer(skip)).toBe("multi");
+    expect(classifyZstdBuffer(Buffer.concat([skip, one]))).toBe("multi");
+    expect(classifyZstdBuffer(Buffer.concat([one, skip]))).toBe("multi");
+
+    expect(classifyZstdBuffer(Buffer.alloc(0))).toBe("invalid");
+    expect(classifyZstdBuffer(one.subarray(0, 3))).toBe("invalid");
+    expect(classifyZstdBuffer(one.subarray(0, one.length - 1))).toBe("invalid");
+    expect(classifyZstdBuffer(Buffer.from('{"not":"zstd"}\n'))).toBe("invalid");
+    expect(classifyZstdBuffer(Buffer.concat([one, Buffer.from([0x00])]))).toBe("invalid");
+    expect(classifyZstdBuffer(Buffer.concat([one, Buffer.from("junk")]))).toBe("invalid");
+    expect(classifyZstdBuffer(Buffer.concat([one, two.subarray(0, two.length - 1)]))).toBe(
+      "invalid",
+    );
+    expect(classifyZstdBuffer(skip.subarray(0, skip.length - 1))).toBe("invalid");
+    // Reserved descriptor bit (bit 3) must be rejected.
+    const badDescriptor = Buffer.from(one);
+    badDescriptor[4] = badDescriptor[4]! | 0x08;
+    expect(classifyZstdBuffer(badDescriptor)).toBe("invalid");
+  });
+
+  it("matches streaming reads across single, multi-frame, skippable, truncated, empty and large .jsonl.zst files", async () => {
+    const line1 = `${JSON.stringify({ k: "rec", n: 1, text: "first" })}\n`;
+    const line2 = `${JSON.stringify({ k: "rec", n: 2, text: "second" })}\n`;
+    const tail = JSON.stringify({ k: "rec", n: 3, text: "unterminated" });
+    const f1 = NodeZlib.zstdCompressSync(Buffer.from(line1));
+    const f2 = NodeZlib.zstdCompressSync(Buffer.from(line2 + tail));
+    const skip = skippableFrame(Buffer.from("metadata"));
+
+    const cases: Array<[string, Buffer, boolean]> = [
+      ["single.jsonl.zst", NodeZlib.zstdCompressSync(Buffer.from(line1 + line2 + tail)), true],
+      [
+        "high-expansion.jsonl.zst",
+        NodeZlib.zstdCompressSync(
+          Buffer.from("A".repeat(1024 * 1024) + "\n" + line1 + line2 + tail),
+        ),
+        true,
+      ],
+      ["multi.jsonl.zst", Buffer.concat([f1, f2]), true],
+      ["skippable.jsonl.zst", Buffer.concat([skip, f1, f2]), true],
+      ["empty.jsonl.zst", Buffer.alloc(0), false],
+      ["truncated.jsonl.zst", f1.subarray(0, f1.length - 2), false],
+      ["corrupt.jsonl.zst", Buffer.from("not zstd bytes\n"), false],
+    ];
+
+    for (const [name, payload, shouldSucceed] of cases) {
+      const path = NodePath.join(dir, name);
+      await NodeFSP.writeFile(path, payload);
+      const streamed = await readTranscript(path, counting, undefined, { sync: false });
+      const fast = await readTranscript(path, counting, undefined, {
+        sync: true,
+        size: payload.length,
+      });
+      const wiped = await readTranscript(path, counting, undefined, {
+        sync: true,
+        size: payload.length,
+        wipe: true,
+      });
+      if (shouldSucceed) {
+        expect(streamed, name).not.toBeNull();
+        expect(streamed!.records.length + streamed!.tail.length, name).toBe(3);
+      } else {
+        expect(streamed, name).toBeNull();
+      }
+      deepStrictEqual(fast, streamed);
+      deepStrictEqual(wiped, streamed);
+    }
+
+    // Stale knownSize (grown file) falls back cleanly to streaming.
+    const singlePath = NodePath.join(dir, "single.jsonl.zst");
+    const singleExpected = await readTranscript(singlePath, counting, undefined, { sync: false });
+    deepStrictEqual(
+      await readTranscript(singlePath, counting, undefined, { sync: true, size: 4 }),
+      singleExpected,
     );
   });
 });

@@ -225,6 +225,8 @@ export interface MessageFormat<State = unknown> {
   };
   /** Plain JSON data, with no text of a message in it. */
   initial(): State;
+  /** Skip the copy only when each initial() call owns all mutable state, including nested objects. */
+  readonly freshInitialState?: boolean;
   /**
    * True only when `parse` would return no records inside `[window.since, window.until)` and leave
    * all state needed for later in-window lines unchanged. Called before the marker test and before

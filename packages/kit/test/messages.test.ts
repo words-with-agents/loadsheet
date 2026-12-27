@@ -857,3 +857,40 @@ it("exposes context.file lazily and returns exact threadHash(path) on both full 
   expect(hashes.get("small")).toBe(threadHash(file("small.jsonl")));
   expect(hashes.get("large")).toBe(threadHash(file("large.jsonl")));
 });
+
+it("forwards freshInitialState and uses small-file sync fast path with exact parity", async () => {
+  const f1 = file("s1.jsonl");
+  const f2 = file("s2.jsonl");
+  await NodeFSP.writeFile(
+    f1,
+    `${row({ n: 1, thread: "t1" })}\n${row({ n: 2, by: "reply", thread: "t1" })}\n`,
+  );
+  await NodeFSP.writeFile(f2, `${row({ n: 3, thread: "t2" })}\n`);
+
+  const created: { lines: number }[] = [];
+  const seen: { lines: number }[] = [];
+  const base = format();
+  const freshFormat: MessageFormat<{ lines: number }> = {
+    ...base,
+    freshInitialState: true,
+    initial() {
+      const state = { lines: 0 };
+      created.push(state);
+      return state;
+    },
+    parse(line, state, context) {
+      seen.push(state);
+      return base.parse(line, state, context);
+    },
+  };
+
+  const withFresh = await drain({ since: t0, until: t0 + 10, format: freshFormat });
+  const withClone = await drain({ since: t0, until: t0 + 10, format: base });
+  expect(withFresh.found).toEqual(withClone.found);
+  expect(withFresh.summary).toEqual(withClone.summary);
+  expect(created).toHaveLength(2);
+  // Each file's initial state object was used directly without structuredClone.
+  expect(seen[0]).toBe(created[0]);
+  expect(seen[1]).toBe(created[0]);
+  expect(seen[2]).toBe(created[1]);
+});

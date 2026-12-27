@@ -285,30 +285,39 @@ export const coverageOf = (
     backfill?: readonly Backfill[];
   },
 ): Coverage => {
-  const sessions = tally.sessions.filter(
-    (cell) => cell.harness === base.harness && cell.sessions > 0,
-  );
-  const days = sessions.map((cell) => cell.day).sort();
-  const versions = new Set(
-    tally.versions.filter((seen) => seen.harness === base.harness).map((seen) => seen.version),
-  );
+  let sessionCount = 0;
+  let firstDay: Day | undefined;
+  let lastDay: Day | undefined;
+  for (const cell of tally.sessions) {
+    if (cell.harness !== base.harness || cell.sessions <= 0) continue;
+    sessionCount += cell.sessions;
+    if (firstDay === undefined || cell.day < firstDay) firstDay = cell.day;
+    if (lastDay === undefined || cell.day > lastDay) lastDay = cell.day;
+  }
+  const versions = new Set<string>();
+  for (const seen of tally.versions) {
+    if (seen.harness === base.harness) versions.add(seen.version);
+  }
   // The latest day's largest: the model the user runs now.
-  const windows = (tally.windows ?? []).filter((seen) => seen.harness === base.harness);
-  const latest = windows.reduce<WindowSeen | undefined>(
-    (best, seen) =>
-      !best || seen.day > best.day || (seen.day === best.day && seen.tokens > best.tokens)
-        ? seen
-        : best,
-    undefined,
-  );
+  let latest: WindowSeen | undefined;
+  for (const seen of tally.windows ?? []) {
+    if (seen.harness !== base.harness) continue;
+    if (
+      !latest ||
+      seen.day > latest.day ||
+      (seen.day === latest.day && seen.tokens > latest.tokens)
+    ) {
+      latest = seen;
+    }
+  }
   const contextWindow = latest?.tokens ?? base.contextWindow;
   return {
     machine: base.machine,
     harness: base.harness,
     installed: base.installed,
-    sessions: sessions.reduce((sum, cell) => sum + cell.sessions, 0),
+    sessions: sessionCount,
     versions: [...versions].sort(),
-    ...(days.length ? { firstDay: days[0]!, lastDay: days.at(-1)! } : {}),
+    ...(firstDay !== undefined ? { firstDay, lastDay: lastDay! } : {}),
     signals: { ...base.signals },
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(base.settings === undefined ? {} : { settings: { ...base.settings } }),
@@ -438,11 +447,7 @@ const mergeRows = <T>(
     nonEmpty.push(rows);
   }
   if (nonEmpty.length === 0) return [];
-  if (nonEmpty.length <= 12) {
-    let total: T[] = [];
-    for (const rows of nonEmpty) total = mergePair(total, true, rows, order, add);
-    return total;
-  }
+  if (nonEmpty.length === 1) return nonEmpty[0]!.map((row) => add(row));
   let queue: { rows: readonly T[]; owned: boolean }[] = nonEmpty.map((rows) => ({
     rows,
     owned: false,
@@ -621,18 +626,34 @@ export const buildScan = (input: {
       part.tally.usage ? { ...tally, usage: part.tally.usage } : tally,
     ),
   );
-  const rejectedSkills = input.harnesses.flatMap(({ harness, rejectedSkills }) =>
-    (rejectedSkills ?? []).map((skill) => ({ harness, ...skill })),
-  );
+  const rejectedSkills: NonNullable<Scan["rejectedSkills"]> = [];
+  for (const { harness, rejectedSkills: rejected } of input.harnesses) {
+    if (!rejected) continue;
+    for (const skill of rejected) rejectedSkills.push({ harness, ...skill });
+  }
   // A name reaches a Scan from installed files or a harness's own listing, never from a use alone:
   // a use's name comes from transcript text, so a cell no Item and no listing names is dropped.
   // Only a listing in the window counts, so a Scan depends on its window's sessions alone.
-  const named = new Set(
-    windowed.flatMap(({ part, tally }) => [
-      ...part.items.map((item) => item.id),
-      ...tally.cells.filter((cell) => cell.sessions > 0).map((cell) => cell.item),
-    ]),
-  );
+  const named = new Set<string>();
+  for (const { part, tally } of windowed) {
+    for (const item of part.items) named.add(item.id);
+    for (const cell of tally.cells) if (cell.sessions > 0) named.add(cell.item);
+  }
+  let usage: Usage | undefined;
+  if (total.usage) {
+    const closed = closeAgentTree(total.usage);
+    if (closed.skills) {
+      const usageNamed = new Set(named);
+      for (const part of input.harnesses) {
+        const listedSkills = part.tally.listedSkills;
+        if (!listedSkills) continue;
+        for (const listed of listedSkills) usageNamed.add(listed.item);
+      }
+      usage = namedUsage(closed, usageNamed);
+    } else {
+      usage = closed;
+    }
+  }
   return {
     schema: 1,
     tool: input.tool,
@@ -652,19 +673,7 @@ export const buildScan = (input: {
     ...(rejectedSkills.length ? { rejectedSkills } : {}),
     sessions: total.sessions,
     cells: total.cells.filter((cell) => named.has(cell.item)),
-    ...(total.usage
-      ? {
-          usage: namedUsage(
-            closeAgentTree(total.usage),
-            new Set([
-              ...named,
-              ...input.harnesses.flatMap((part) =>
-                (part.tally.listedSkills ?? []).map((listed) => listed.item),
-              ),
-            ]),
-          ),
-        }
-      : {}),
+    ...(usage ? { usage } : {}),
   };
 };
 
