@@ -122,16 +122,24 @@ const maskNames = (finding: Finding, sheet: Sheet) => {
   if (names.length <= 2 || names.some((name) => "<name>".includes(name) || /[<>]/u.test(name)))
     return sequential;
   const unique = [...new Set(names)];
+  const rank = new Map(unique.map((name, i) => [name, i]));
   const pattern = unique.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
   const matcher = new RegExp(pattern, "g");
   return (text: string) => {
     let end = 0;
+    let prevRank = 0;
     let masked = "";
     matcher.lastIndex = 0;
     for (let match = matcher.exec(text); match; match = matcher.exec(text)) {
-      if (match.index < end) return sequential(text);
-      masked += text.slice(end, match.index) + "<name>";
-      end = matcher.lastIndex;
+      const priority = rank.get(match[0])!;
+      if (match.index < end) {
+        // A shorter alias such as "skill" in "pack:skill" was already replaced.
+        if (priority < prevRank) return sequential(text);
+      } else {
+        masked += text.slice(end, match.index) + "<name>";
+        end = matcher.lastIndex;
+        prevRank = priority;
+      }
       // Check for a higher-priority name starting inside this match.
       matcher.lastIndex = match.index + 1;
     }

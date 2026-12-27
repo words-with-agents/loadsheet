@@ -136,6 +136,40 @@ describe("pull requests", () => {
     expect(pullTotals({ sessions: [], tokens: [] })).toBeUndefined();
   });
 
+  it("sums every counter and orders tied models and their harnesses by name", () => {
+    const counts = {
+      pulls: 10,
+      merged: 6,
+      closed: 3,
+      open: 1,
+      stale: 1,
+      mergeSeconds: 700,
+      mergedIn1h: 2,
+      mergedIn1d: 4,
+      checked: 9,
+      checkedMerged: 5,
+      commits: 12,
+      commitsAfterOpen: 3,
+      oneShot: 2,
+    };
+    const cells = ["z", "a"].flatMap((model) => [
+      pulls(model, counts, "codex"),
+      pulls(model, counts),
+    ]);
+    const totals = pullTotals({ ...usage, pulls: cells })!;
+    const expected = (name: string, n: number, harnesses = ["claude-code", "codex"]) => ({
+      name,
+      harnesses,
+      ...Object.fromEntries(Object.entries(counts).map(([key, value]) => [key, value * n])),
+    });
+    expect(totals).toEqual({
+      all: expected("all", 4),
+      models: [expected("a", 2), expected("z", 2)],
+      harnesses: [expected("claude-code", 2, ["claude-code"]), expected("codex", 2, ["codex"])],
+    });
+    expect(pullTotals({ ...usage, pulls: [pulls("a", {})] })).toBeUndefined();
+  });
+
   it("list each model's merges, follow-up commits and one-shot share, and how to check stale ones", () => {
     const text = renderUsage(withUsage(usage));
     const block = text.slice(text.indexOf("Pull requests"), text.indexOf("Settings"));

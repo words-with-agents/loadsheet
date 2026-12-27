@@ -66,24 +66,30 @@ const blank = (name: string): PullRow => ({
   oneShot: 0,
 });
 
-const rowsBy = (cells: readonly UsagePullCell[], key: (cell: UsagePullCell) => string) => {
-  const rows = new Map<string, PullRow>();
-  for (const cell of cells) {
-    const name = key(cell);
-    let row = rows.get(name);
-    if (!row) rows.set(name, (row = blank(name)));
-    for (const counter of PULL_COUNTS) row[counter] += cell[counter];
-    if (!row.harnesses.includes(cell.harness)) row.harnesses.push(cell.harness);
-  }
-  for (const row of rows.values()) row.harnesses.sort();
-  return [...rows.values()].sort((a, b) => b.pulls - a.pulls || (a.name < b.name ? -1 : 1));
+const addCounts = (row: PullRow, cell: UsagePullCell | PullRow) => {
+  row.pulls += cell.pulls;
+  row.merged += cell.merged;
+  row.closed += cell.closed;
+  row.open += cell.open;
+  row.stale += cell.stale;
+  row.mergeSeconds += cell.mergeSeconds;
+  row.mergedIn1h += cell.mergedIn1h;
+  row.mergedIn1d += cell.mergedIn1d;
+  row.checked += cell.checked;
+  row.checkedMerged += cell.checkedMerged;
+  row.commits += cell.commits;
+  row.commitsAfterOpen += cell.commitsAfterOpen;
+  row.oneShot += cell.oneShot;
 };
+
+const sorted = (rows: Map<string, PullRow>) =>
+  [...rows.values()].sort((a, b) => b.pulls - a.pulls || (a.name < b.name ? -1 : 1));
 
 /** `rows` summed into one row named `name`. */
 export const sumPullRows = (rows: readonly PullRow[], name: string): PullRow => {
   const sum = blank(name);
   for (const row of rows) {
-    for (const counter of PULL_COUNTS) sum[counter] += row[counter];
+    addCounts(sum, row);
     for (const harness of row.harnesses)
       if (!sum.harnesses.includes(harness)) sum.harnesses.push(harness);
   }
@@ -93,11 +99,28 @@ export const sumPullRows = (rows: readonly PullRow[], name: string): PullRow => 
 
 /** A usage's pull requests summed, by model and by harness; undefined when it holds none. */
 export const pullTotals = (usage: Usage | undefined): PullTotals | undefined => {
-  const cells = usage?.pulls ?? [];
-  if (!cells.some((cell) => cell.pulls > 0)) return undefined;
-  return {
-    all: rowsBy(cells, () => "all")[0]!,
-    models: rowsBy(cells, (cell) => cell.model),
-    harnesses: rowsBy(cells, (cell) => cell.harness),
-  };
+  if (!usage?.pulls?.length) return undefined;
+  const all = blank("all");
+  const models = new Map<string, PullRow>();
+  const harnesses = new Map<string, PullRow>();
+  let hasPulls = false;
+  for (const cell of usage.pulls) {
+    if (cell.pulls > 0) hasPulls = true;
+    let model = models.get(cell.model);
+    if (!model) models.set(cell.model, (model = blank(cell.model)));
+    if (!model.harnesses.includes(cell.harness)) model.harnesses.push(cell.harness);
+    let harness = harnesses.get(cell.harness);
+    if (!harness) {
+      harnesses.set(cell.harness, (harness = blank(cell.harness)));
+      harness.harnesses.push(cell.harness);
+      all.harnesses.push(cell.harness);
+    }
+    addCounts(all, cell);
+    addCounts(model, cell);
+    addCounts(harness, cell);
+  }
+  if (!hasPulls) return undefined;
+  all.harnesses.sort();
+  for (const model of models.values()) model.harnesses.sort();
+  return { all, models: sorted(models), harnesses: sorted(harnesses) };
 };

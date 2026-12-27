@@ -251,6 +251,33 @@ describe("resolvePack", () => {
     }
   });
 
+  it("discovers fenced descriptions and weighs the full bodies, including horizontal rules", async () => {
+    const body = "Section one\n---\nSection two\n";
+    const pack = archiveOf({
+      "skills/lf/SKILL.md": skill("lf") + body,
+      "skills/crlf/SKILL.md": skill("crlf").replaceAll("\n", "\r\n") + body,
+      "skills/bom/SKILL.md": "\uFEFF" + skill("bom") + body,
+      "skills/literal/SKILL.md":
+        "---\nname: literal\ndescription: |\n  One --- two\n  Three\n---\n" + body,
+      "skills/folded/SKILL.md": "---\nname: folded\ndescription: >\n  One\n  Two\n---\n" + body,
+      "skills/end/SKILL.md": skill("end").trimEnd(),
+      "skills/spaces/SKILL.md": skill("spaces").trimEnd() + "   \n" + body,
+      "skills/missing/SKILL.md": body,
+      "skills/unclosed/SKILL.md": "---\nname: unclosed\ndescription: No closing fence\n",
+      "skills/invalid/SKILL.md": "---\nname: [broken: yaml: :\n---\n" + body,
+      "skills/internal/SKILL.md":
+        "---\nname: internal\ndescription: Private.\nmetadata:\n  internal: true\n---\n" + body,
+    });
+    const { get } = serve(pack);
+    const report = await resolvePack("acme/pack", { fetch: get });
+    const names = ["bom", "crlf", "end", "folded", "lf", "literal", "spaces"];
+    expect(skillNames(report)).toEqual(names);
+    for (const line of report.sheet[0]!.lines)
+      expect(line.chars.body).toBe(line.ref.name === "end" ? 0 : body.length);
+    const internal = await resolvePack("acme/pack@internal", { fetch: get });
+    expect(skillNames(internal)).toEqual([...names, "internal"].sort());
+  });
+
   it("finds the skills resolveSource finds in the same folder", async () => {
     const expected = await resolveSource(fixtureDir, { config: SKILLS_CONFIG });
     await expected.dispose();

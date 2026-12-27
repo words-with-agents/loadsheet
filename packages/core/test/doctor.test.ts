@@ -271,6 +271,30 @@ describe("doctorSummary", () => {
     expect(summary.fixes.distinct).toBe(1);
   });
 
+  it("distinguishes commands and typed settings even on a crowded target", () => {
+    const target: Fix = { action: "set", path: "settings.json" };
+    const edits: Fix[] = [
+      target,
+      { ...target, run: "" },
+      ...[true, "true", false, "false", 0, "0", "", "a|b"].map((value) => ({
+        ...target,
+        set: { key: "key", value },
+      })),
+      { ...target, run: "x|y", set: { key: "z", value: 1 } },
+      { ...target, run: "x", set: { key: "y|z", value: 1 } },
+      { ...target, machine: "" },
+      { ...target, machine: "box|set", path: "file" },
+      { ...target, machine: "box", path: "set|file" },
+    ];
+    const fixes = edits.flatMap((edit) => [edit, { ...edit }]).concat(edits);
+    const summary = doctorSummary({ findings: [finding("cache-off", "skill:a", fixes)] });
+    expect(summary.fixes).toMatchObject({
+      references: fixes.length,
+      distinct: edits.length,
+      byAction: { set: edits.length },
+    });
+  });
+
   it("counts a finding with no fixes without claiming savings", () => {
     const input = report();
     input.findings = input.findings.filter((f) => f.fixes.length === 0);

@@ -68,6 +68,41 @@ const bump = (counts: Partial<Record<string, number>>, key: string) => {
   counts[key] = (counts[key] ?? 0) + 1;
 };
 
+const field = (text: string | undefined) => (text === undefined ? "-" : `${text.length}:${text}`);
+
+const editKey = ({ run, set }: Fix) => {
+  const value = set?.value;
+  return `${field(run)}${field(set?.key)}${typeof value === "string" ? field(value) : value}`;
+};
+
+// Most paths have one fix. Compare long commands only when another fix targets the same file.
+type Edits = Fix | Fix[] | Set<string>;
+
+const addEdit = (edits: Map<string, Edits>, fix: Fix) => {
+  const target = `${field(fix.machine)}${field(fix.action)}${fix.path}`;
+  const previous = edits.get(target);
+  if (!previous) {
+    edits.set(target, fix);
+    return true;
+  }
+  if (previous instanceof Set) {
+    const size = previous.size;
+    return previous.add(editKey(fix)).size !== size;
+  }
+  const same = (other: Fix) =>
+    fix.run === other.run && fix.set?.key === other.set?.key && fix.set?.value === other.set?.value;
+  if (!Array.isArray(previous)) {
+    if (same(previous)) return false;
+    edits.set(target, [previous, fix]);
+  } else {
+    if (previous.some(same)) return false;
+    previous.push(fix);
+    // A settings file can have many independent edits. Bound the linear search.
+    if (previous.length > 8) edits.set(target, new Set(previous.map(editKey)));
+  }
+  return true;
+};
+
 /**
  * A Report reduced to counts that are safe to share with a person other than its owner: unlike
  * `shareableReport`, which keeps fix paths and commands, it carries only numbers keyed by the
@@ -88,22 +123,15 @@ export const doctorSummary = (
   }
 
   const byAction = zeros(ACTIONS);
-  const edits = new Set<string>();
+  const edits = new Map<string, Edits>();
   let references = 0;
+  let distinct = 0;
   let unknownActions = 0;
   for (const finding of findings)
     for (const fix of finding.fixes) {
       references++;
-      const key = JSON.stringify([
-        fix.machine,
-        fix.action,
-        fix.path,
-        fix.run,
-        fix.set?.key,
-        fix.set?.value,
-      ]);
-      if (edits.has(key)) continue;
-      edits.add(key);
+      if (!addEdit(edits, fix)) continue;
+      distinct++;
       if (isKnown(ACTIONS, fix.action)) byAction[fix.action]++;
       else unknownActions++;
     }
@@ -142,7 +170,7 @@ export const doctorSummary = (
 
   return {
     findings: { total: findings.length, byLevel, byRule, unknownRules },
-    fixes: { references, distinct: edits.size, byAction, unknownActions },
+    fixes: { references, distinct, byAction, unknownActions },
     savings: { tokensPerChat },
     coverage: {
       machines: {
