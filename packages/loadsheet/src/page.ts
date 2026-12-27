@@ -3,32 +3,195 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Style } from "@loadsheet/core";
 import type { Report } from "@loadsheet/schema";
 
+const HTML_JSON_ESCAPE = /[<\u2028\u2029]/gu;
+const HTML_JSON_REPLACEMENTS: Record<string, string> = {
+  "<": String.raw`\u003c`,
+  "\u2028": String.raw`\u2028`,
+  "\u2029": String.raw`\u2029`,
+};
+
 /**
- * The Report as the body of `<script type="application/json" id="report">`. A name comes from the
- * user's disk, so every `<` is escaped: no `</script` or `<!--` in it can end the element. U+2028
- * and U+2029 are escaped too, for any reader that takes the text as JavaScript.
+ * Escapes `<`, U+2028, and U+2029 in a JSON string in a single pass. A name comes from the user's
+ * disk, so every `<` is escaped: no `</script` or `<!--` in it can end the element. U+2028 and
+ * U+2029 are escaped too, for any reader that takes the text as JavaScript.
  */
-const reportJson = (report: Report): string =>
-  JSON.stringify(report)
-    .replaceAll("<", String.raw`\u003c`)
-    .replaceAll("\u2028", String.raw`\u2028`)
-    .replaceAll("\u2029", String.raw`\u2029`);
+const escapeReportJson = (json: string): string =>
+  json.includes("<") || json.includes("\u2028") || json.includes("\u2029")
+    ? json.replace(HTML_JSON_ESCAPE, (ch) => HTML_JSON_REPLACEMENTS[ch]!)
+    : json;
+
+const LARGE_ARRAY_THRESHOLD = 512;
+const LARGE_ARRAY_SLICE = 1024;
+const OBJECT_BREAK = /\},\{(?="\w)/gu;
+const OBJECT_START = /^\{"\w/u;
+const WRITEV_FLUSH_BYTES = 512 * 1024;
+const WRITEV_MAX_BUFFERS = 128;
+
+const hasLargeArray = (value: Record<string, unknown>, depth: number): boolean => {
+  if (depth <= 0) return false;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (Array.isArray(entry) && entry.length > LARGE_ARRAY_THRESHOLD) return true;
+    if (
+      entry !== null &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      typeof (entry as { toJSON?: unknown }).toJSON !== "function" &&
+      hasLargeArray(entry as Record<string, unknown>, depth - 1)
+    )
+      return true;
+  }
+  return false;
+};
+
+/**
+ * Serializes a JSON value in chunks by slicing large arrays (`>512` items) into batches of 1024,
+ * avoiding a monolithic multi-megabyte string and full-string regex/replace passes.
+ */
+export const streamReportJson = async (
+  value: unknown,
+  emit: (chunk: string) => void | Promise<void>,
+  options: { htmlEscape?: boolean; newlineObjects?: boolean } = {},
+): Promise<void> => {
+  const { htmlEscape = false, newlineObjects = false } = options;
+  const transform = (text: string): string =>
+    htmlEscape
+      ? escapeReportJson(text)
+      : newlineObjects
+        ? text.replace(OBJECT_BREAK, "},\n{")
+        : text;
+
+  const writeValue = async (current: unknown, depth: number): Promise<void> => {
+    if (Array.isArray(current) && current.length > LARGE_ARRAY_THRESHOLD) {
+      await emit("[");
+      let prevEndedWithBrace = false;
+      for (let index = 0; index < current.length; index += LARGE_ARRAY_SLICE) {
+        const slice = current.slice(index, index + LARGE_ARRAY_SLICE);
+        const body = transform(JSON.stringify(slice).slice(1, -1));
+        if (index > 0) {
+          const separator =
+            newlineObjects && prevEndedWithBrace && OBJECT_START.test(body) ? ",\n" : ",";
+          await emit(separator + body);
+        } else {
+          await emit(body);
+        }
+        prevEndedWithBrace = body.endsWith("}");
+      }
+      await emit("]");
+      return;
+    }
+    if (
+      depth > 0 &&
+      current !== null &&
+      typeof current === "object" &&
+      !Array.isArray(current) &&
+      typeof (current as { toJSON?: unknown }).toJSON !== "function" &&
+      hasLargeArray(current as Record<string, unknown>, depth)
+    ) {
+      const record = current as Record<string, unknown>;
+      await emit("{");
+      let first = true;
+      for (const key of Object.keys(record)) {
+        const entry = record[key];
+        if (entry === undefined) continue;
+        const keyJson = htmlEscape ? escapeReportJson(JSON.stringify(key)) : JSON.stringify(key);
+        await emit(`${first ? "" : ","}${keyJson}:`);
+        first = false;
+        await writeValue(entry, depth - 1);
+      }
+      await emit("}");
+      return;
+    }
+    await emit(transform(JSON.stringify(current)));
+  };
+
+  await writeValue(value, 2);
+};
+
+const reportParts = (html: string, route?: string): readonly [string, string] => {
+  const initial = route === undefined ? "" : ` data-route="${encodeURIComponent(route)}"`;
+  const openTag = `<script type="application/json" id="report"${initial}>`;
+  const closeTag = "</script>";
+  const at = html.search(/<script/iu);
+  if (at !== -1) return [html.slice(0, at) + openTag, closeTag + html.slice(at)];
+  const end = html.search(/<\/body/iu);
+  if (end !== -1) return [html.slice(0, end) + openTag, closeTag + html.slice(end)];
+  return [html + openTag, closeTag];
+};
+
+const writevAll = async (handle: FileHandle, buffers: Buffer[]): Promise<void> => {
+  let index = 0;
+  let offset = 0;
+  while (index < buffers.length) {
+    const pending =
+      index === 0 && offset === 0
+        ? buffers
+        : offset === 0
+          ? buffers.slice(index)
+          : [buffers[index]!.subarray(offset), ...buffers.slice(index + 1)];
+    const { bytesWritten } = await handle.writev(pending);
+    if (bytesWritten === 0) throw new Error("Short write");
+    let remaining = bytesWritten;
+    while (index < buffers.length && remaining > 0) {
+      const available = buffers[index]!.length - offset;
+      if (remaining >= available) {
+        remaining -= available;
+        index += 1;
+        offset = 0;
+      } else {
+        offset += remaining;
+        remaining = 0;
+      }
+    }
+  }
+};
+
+/** Streams the page template with the escaped Report directly to `path` via `writev`. */
+export const writeInjectedReport = async (
+  path: string,
+  template: string,
+  report: Report,
+  options: { route?: string; flag?: string; mode?: number } = {},
+): Promise<void> => {
+  const [before, after] = reportParts(template, options.route);
+  const handle = await open(path, options.flag ?? "w", options.mode);
+  try {
+    const buffers: Buffer[] = [];
+    let bufferedBytes = 0;
+    const flush = async () => {
+      if (buffers.length === 0) return;
+      await writevAll(handle, buffers);
+      buffers.length = 0;
+      bufferedBytes = 0;
+    };
+    const push = async (chunk: string) => {
+      if (!chunk) return;
+      const buffer = Buffer.from(chunk, "utf8");
+      buffers.push(buffer);
+      bufferedBytes += buffer.length;
+      if (bufferedBytes >= WRITEV_FLUSH_BYTES || buffers.length >= WRITEV_MAX_BUFFERS)
+        await flush();
+    };
+    await push(before);
+    await streamReportJson(report, push, { htmlEscape: true });
+    await push(after);
+    await flush();
+  } finally {
+    await handle.close();
+  }
+};
 
 /** The page with the Report element before its first script, so the app finds it when it runs. */
 export const injectReport = (html: string, report: Report, route?: string): string => {
-  const initial = route === undefined ? "" : ` data-route="${encodeURIComponent(route)}"`;
-  const element = `<script type="application/json" id="report"${initial}>${reportJson(report)}</script>`;
-  const at = html.search(/<script/iu);
-  if (at !== -1) return html.slice(0, at) + element + html.slice(at);
-  const end = html.search(/<\/body/iu);
-  return end === -1 ? html + element : html.slice(0, end) + element + html.slice(end);
+  const [before, after] = reportParts(html, route);
+  return before + escapeReportJson(JSON.stringify(report)) + after;
 };
 
 /**
@@ -78,21 +241,23 @@ export const writePage = async (
 ): Promise<WrittenPage | undefined> => {
   const web = webDir();
   if (web === undefined) return undefined;
-  const htmlPromise = readFile(join(web, "index.html"), "utf8").then((template) =>
-    injectReport(template, report, route),
-  );
+  const templatePromise = readFile(join(web, "index.html"), "utf8");
   const dirPromise = import("@loadsheet/kit/node").then(async ({ defaultCacheDir }) => {
     const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
     await mkdir(dir, { recursive: true, mode: 0o700 });
     return dir;
   });
-  const [html, dir] = await Promise.all([htmlPromise, dirPromise]);
+  const [template, dir] = await Promise.all([templatePromise, dirPromise]);
   // Through a temporary file, so a browser that opens the page never reads half of it.
   const id = randomBytes(13).toString("hex");
   const temporary = join(dir, `${id}.tmp`);
   const file = join(dir, `${Date.now()}-${id}.html`);
   try {
-    await writeFile(temporary, html, { flag: "wx", mode: 0o600 });
+    await writeInjectedReport(temporary, template, report, {
+      route,
+      flag: "wx",
+      mode: 0o600,
+    });
     await rename(temporary, file);
   } catch (error) {
     // The write's error is the one to report; a temporary file left behind is only litter.

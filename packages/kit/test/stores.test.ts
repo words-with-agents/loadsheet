@@ -1075,3 +1075,50 @@ describe("folded SQLite cache", () => {
     }
   });
 });
+
+describe("readDriver async readSmall pooling and edge cases", () => {
+  it("reads concurrent small, empty, and >64 KiB JSON records without buffer corruption", async () => {
+    const dir = `${home}/.paseo/sessions`;
+    await NodeFSP.mkdir(dir, { recursive: true });
+    // More than FOLDER_CONCURRENCY (32) small records to exercise pooled 64 KiB buffer reuse,
+    // plus an empty file, a >64 KiB file, and a subdirectory named *.json.
+    for (let i = 0; i < 64; i += 1) {
+      await NodeFSP.writeFile(
+        `${dir}/s-${String(i).padStart(3, "0")}.json`,
+        JSON.stringify({ id: `small-${i}`, pad: String(i).repeat(50) }),
+      );
+    }
+    await NodeFSP.writeFile(`${dir}/empty.json`, "");
+    const bigPad = "z".repeat(80 * 1024);
+    await NodeFSP.writeFile(`${dir}/large.json`, JSON.stringify({ id: "large-file", pad: bigPad }));
+    await NodeFSP.mkdir(`${dir}/not-a-file.json`);
+
+    const driver = {
+      name: "paseo-test",
+      harness: "paseo",
+      root: (at: { home: string }) => `${at.home}/.paseo/sessions`,
+      depth: 0,
+      read: (text: string) => {
+        if (text === "")
+          return { harness: "claude-code", ids: ["was-empty"], via: "paseo", facts: [] };
+        const parsed = JSON.parse(text) as { id: string; pad: string };
+        return {
+          harness: "claude-code",
+          ids: [`${parsed.id}:${parsed.pad.length}`],
+          via: "paseo",
+          facts: [],
+        };
+      },
+    };
+
+    const result = await readDriver(driver, place(), 0);
+    if (!result || !("sessions" in result)) throw new Error("expected driver sessions");
+    const ids = result.sessions.flatMap((s) => s.ids);
+    expect(ids).toHaveLength(66);
+    expect(ids).toContain("was-empty");
+    expect(ids).toContain(`large-file:${bigPad.length}`);
+    for (let i = 0; i < 64; i += 1) {
+      expect(ids).toContain(`small-${i}:${String(i).length * 50}`);
+    }
+  });
+});

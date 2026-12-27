@@ -379,6 +379,56 @@ describe("createProjectResolver", () => {
     expect(resolve(deep)).toBe(deep);
     expect(seen).toHaveLength(12);
   });
+
+  it("keeps live repos, /tmp repos, symlinks, and unreadable parents accurate past the listing threshold", () => {
+    const resolve = resolver();
+    // Trigger parent listing past LIST_THRESHOLD under ~/code, ~, and /tmp.
+    for (let i = 0; i < 6; i += 1) {
+      expect(resolve(`~/code/missing-${i}/nested/src`)).toBe(`~/code/missing-${i}/nested/src`);
+      expect(resolve(`~/missing-top-${i}/sub`)).toBe(`~/missing-top-${i}/sub`);
+      expect(resolve(`/tmp/loadsheet-missing-${i}/sub`)).toBe("/tmp");
+    }
+    expect(resolve("~/code/plain/packages/kit/src")).toBe("acme/plain");
+    expect(resolve("~/linked/packages/deleted/nested/src")).toBe("acme/plain");
+    expect(resolve(join(outside, "repo"))).toBe("far/away");
+
+    // An execute-only parent rejects readdir (EACCES) while still allowing stat of its children.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const parent = join(home, "xonly");
+      write(
+        join(parent, "secret-repo/.git/config"),
+        remotes({ origin: "https://github.com/acme/secret.git" }),
+      );
+      chmodSync(parent, 0o111);
+      try {
+        const res = resolver();
+        for (let i = 0; i < 6; i += 1) {
+          expect(res(`~/xonly/gone-${i}`)).toBe(`~/xonly/gone-${i}`);
+        }
+        expect(res("~/xonly/secret-repo")).toBe("acme/secret");
+      } finally {
+        chmodSync(parent, 0o755);
+      }
+    }
+  });
+
+  it("handles CRLF, quoted URLs, duplicate remote urls, and local origin fallback in .git/config", () => {
+    write(
+      join(home, "code/local-origin-fallback/.git/config"),
+      '[remote "origin"]\r\n\turl = "/local/path/repo.git"\r\n\turl = "https://github.com/wrong/second.git"\r\n[remote "upstream"]\r\n\turl = "https://github.com/acme/fallback.git"\r\n',
+    );
+    const tailBranches = Array.from(
+      { length: 2500 },
+      (_, i) => `[branch "b${i}"]\n\tremote = origin\n`,
+    ).join("");
+    write(
+      join(home, "code/big-tail/.git/config"),
+      `${tailBranches}${remotes({ origin: "https://github.com/acme/big-tail.git" })}`,
+    );
+    const resolve = resolver();
+    expect(resolve("~/code/local-origin-fallback")).toBe("acme/fallback");
+    expect(resolve("~/code/big-tail")).toBe("acme/big-tail");
+  });
 });
 
 describe("orgOf", () => {

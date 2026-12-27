@@ -16,7 +16,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseReport, resolveConfig, type Report } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { openPage, pruneSnapshots, shouldOpen, writePage } from "../src/page.ts";
+import { injectReport, openPage, pruneSnapshots, shouldOpen, writePage } from "../src/page.ts";
+import { writeReportJson } from "../src/main.ts";
 
 const person = { reader: "terminal", format: "text", env: {} };
 
@@ -223,5 +224,78 @@ describe("writePage and pruneSnapshots", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("streams large reports in writePage and writeReportJson with exact byte-for-byte parity", async () => {
+    const count = 1300;
+    const threads: NonNullable<NonNullable<Report["usage"]>["threads"]> = [];
+    const titles: NonNullable<NonNullable<Report["usage"]>["titles"]> = [];
+    const activity: NonNullable<NonNullable<Report["usage"]>["activity"]> = [];
+    for (let i = 0; i < count; i += 1) {
+      const id = `t${i.toString(16).padStart(8, "0")}`;
+      threads.push({
+        day: "2026-12-26",
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/app",
+        id,
+        requests: 2,
+        tokens: 6300 + i,
+      });
+      titles.push({
+        harness: "claude-code",
+        id,
+        title:
+          i === 1023 || i === 1024
+            ? `Edge </script><!-- ${i} },{"k":1}\u2028\u2029`
+            : `Task ${i} <tag>`,
+      });
+      activity.push({
+        harness: "claude-code",
+        via: "cli",
+        project: "acme/app",
+        id,
+        model: "claude-sonnet-4-6",
+        runs: [1_798_000_000 + i, 1_798_000_060 + i, 2],
+      });
+    }
+    const largeReport: Report = {
+      ...sampleReport,
+      mode: "local",
+      source: undefined,
+      usage: { sessions: [], tokens: [], threads, titles, activity },
+    };
+
+    const root = mkdtempSync(join(tmpdir(), "loadsheet-stream-parity-"));
+    const prevCache = process.env.XDG_CACHE_HOME;
+    const prevWeb = process.env.LOADSHEET_WEB_DIR;
+    process.env.XDG_CACHE_HOME = root;
+    process.env.LOADSHEET_WEB_DIR = join(fixtures, "web");
+    try {
+      const template = readFileSync(join(fixtures, "web", "index.html"), "utf8");
+      const written = await writePage(largeReport, "/report/usage");
+      expect(written).toBeDefined();
+      const streamedHtml = readFileSync(written!.file, "utf8");
+      const expectedHtml = injectReport(template, largeReport, "/report/usage");
+      expect(streamedHtml).toBe(expectedHtml);
+      await written!.pruned;
+    } finally {
+      if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prevCache;
+      if (prevWeb === undefined) delete process.env.LOADSHEET_WEB_DIR;
+      else process.env.LOADSHEET_WEB_DIR = prevWeb;
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    const chunks: string[] = [];
+    await writeReportJson(largeReport, (chunk) => {
+      chunks.push(chunk);
+    });
+    const { schema, skipped, findings, ...rest } = largeReport;
+    const expectedJson = `${JSON.stringify({ schema, skipped, findings, ...rest }).replace(
+      /\},\{(?="\w)/gu,
+      "},\n{",
+    )}\n`;
+    expect(chunks.join("")).toBe(expectedJson);
   });
 });
