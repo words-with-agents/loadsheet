@@ -16,6 +16,22 @@ const prunedKitCssPath = join(
   import.meta.dirname,
   "node_modules/.cache/loadsheet-kit/default.pruned.css",
 );
+const lazyMarkdownMiddlewarePath = join(
+  import.meta.dirname,
+  "node_modules/.cache/loadsheet-nitro/docs-markdown-middleware.mjs",
+);
+
+/** Non-page paths that never render HTML or Markdown copies, so docs Markdown negotiation can skip them. */
+const NON_PAGE_MARKDOWN_PREFIXES = [
+  "/api/",
+  "/_vitehub/",
+  "/_nuxt/",
+  "/_og/",
+  "/_docs/",
+  "/fonts/",
+  "/schema/",
+  "/.well-known/",
+];
 
 /** Kit `data-slot` families used by `@loadsheet/ui` and `apps/site/app/`. */
 const LOADSHEET_KIT_SLOTS = [
@@ -502,6 +518,50 @@ export default defineNuxtPlugin(async (nuxtApp) => {
           join(dir, name),
         );
       (config.publicAssets ??= []).push({ dir, baseURL: "/schema", maxAge: 300 });
+    },
+    // Lazy-load non-middleware route handlers (docs API, sitemap, llms, MCP, health, page tools, icon,
+    // agent-discovery) and gate the docs Markdown middleware so cold Worker starts on `/api/resolve`
+    // or `/_vitehub/health` do not eagerly parse or dynamically load docs/Comark code.
+    "nitro:build:before"(nitro) {
+      for (const handler of nitro.options.handlers) {
+        if (!handler.middleware && handler.route) {
+          handler.lazy = true;
+          continue;
+        }
+        if (
+          handler.middleware &&
+          typeof handler.handler === "string" &&
+          handler.handler
+            .replace(/\\/g, "/")
+            .endsWith("/@vite-hub/docs/dist/runtime/server/markdown.js")
+        ) {
+          mkdirSync(dirname(lazyMarkdownMiddlewarePath), { recursive: true });
+          writeFileSync(
+            lazyMarkdownMiddlewarePath,
+            `const skipPrefixes = ${JSON.stringify(NON_PAGE_MARKDOWN_PREFIXES)};
+let loaded;
+let pending;
+export default (event, next) => {
+  const method = event.req.method;
+  if (method !== "GET" && method !== "HEAD") return;
+  const path = event.url?.pathname ?? new URL(event.req.url).pathname;
+  if (
+    path === "/robots.txt" ||
+    path === "/_vitehub" ||
+    skipPrefixes.some((prefix) => path.startsWith(prefix))
+  ) {
+    return;
+  }
+  if (loaded) return loaded(event, next);
+  return (pending ??= import(${JSON.stringify(handler.handler)}).then((mod) => (loaded = mod.default))).then(
+    (fn) => fn(event, next),
+  );
+};
+`,
+          );
+          handler.handler = lazyMarkdownMiddlewarePath;
+        }
+      }
     },
   },
 });
