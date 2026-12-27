@@ -92,7 +92,7 @@ function copySelection(event: ClipboardEvent) {
           ref="input"
           class="inp"
           readonly
-          :value="url.length > 256 ? url.slice(0, 256) + '…' : url"
+          :value="url"
           @copy="copySelection"
           aria-label="Share link"
           spellcheck="false"
