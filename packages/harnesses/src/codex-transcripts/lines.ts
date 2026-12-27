@@ -89,11 +89,24 @@ const readInstructions = (read: LineRead, parts: Instructions | undefined) => {
     });
   }
 };
+const turnSets = new WeakMap<string[], Set<string>>();
+
+const turnSetOf = (turn: string[]): Set<string> => {
+  let set = turnSets.get(turn);
+  if (set === undefined || set.size !== turn.length) {
+    set = new Set(turn);
+    turnSets.set(turn, set);
+  }
+  return set;
+};
+
 const readServers = (read: LineRead, servers: [name: string, chars: number][]) => {
   if (read.state.mcp) return;
   read.state.mcp = true;
+  const seen = new Set(read.state.servers);
   for (const [name, chars] of servers) {
-    if (read.state.servers.includes(name)) continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
     read.state.servers.push(name);
     listed(read, { item: `mcp:${name}`, chars, bare: false });
   }
@@ -318,9 +331,13 @@ export const responseMessage = (
       if (request !== undefined)
         facts.push(...promptFacts(request, state, Date.parse(String(timestamp))));
       const name = USER_SKILL.exec(text)?.[1];
-      if (name !== undefined && SKILL_NAME.test(name) && !state.turn.includes(name)) {
-        state.turn.push(name);
-        usedSkill(read, name, "user");
+      if (name !== undefined && SKILL_NAME.test(name)) {
+        const seen = turnSetOf(state.turn);
+        if (!seen.has(name)) {
+          seen.add(name);
+          state.turn.push(name);
+          usedSkill(read, name, "user");
+        }
       }
     }
   }
@@ -383,12 +400,16 @@ export const toolCall = (
     payload.name === "read_file"
       ? [...text.matchAll(SKILL_REF)].map((match) => match[0])
       : skillReadPaths(text);
-  for (const reference of references) {
-    for (const path of expandBraces(reference)) {
-      const name = skillAt(path, state);
-      if (name === undefined || state.turn.includes(name)) continue;
-      state.turn.push(name);
-      usedSkill(read, name, "model");
+  if (references.length > 0) {
+    const seen = turnSetOf(state.turn);
+    for (const reference of references) {
+      for (const path of expandBraces(reference)) {
+        const name = skillAt(path, state);
+        if (name === undefined || seen.has(name)) continue;
+        seen.add(name);
+        state.turn.push(name);
+        usedSkill(read, name, "model");
+      }
     }
   }
   const servers = new Set<string>();

@@ -159,3 +159,41 @@ it("skips long spacing before an unrelated mention of no bullets", () => {
   const text = `Next.${" \t".repeat(10_000)}discuss no bullets.\t No headers.`;
   expect(datedPrompt(text, text)).toEqual({ dated: { pressure: 0, scaffolds: 0, fossils: 1 } });
 });
+
+it("matches no-format fossils with exact parity and without quadratic backtracking", () => {
+  const cases: [string, number][] = [
+    ["no bullets.", 1],
+    ["  - no bullets.", 1],
+    ["1. no headers", 1],
+    ["foo 1. no bullets.", 1],
+    ["Use prose. No bullets in replies.", 1],
+    ["Use prose; - no headers, please", 1],
+    ["a. 1) - + * > no bullet points.", 1],
+    ["foo bar no bullets.", 0],
+    ["1) no headers and no bullets.", 1],
+    ["no bullets. no headers.", 2],
+    ["no bullets.no headers.", 1],
+    ["no bullets no headers.", 0],
+    ["a.  no bullets", 1],
+    ["1.  2.  no headers.", 1],
+    ["foo 1) no bullets.", 0],
+    ["foo. 1) no bullets.", 1],
+    ["foo. - no bullets.", 1],
+    ["foo - no bullets.", 0],
+    ["- - - no bullets in output", 1],
+    ["Use no bullets.", 0],
+    ["foo. no bullet points or headers", 1],
+    ["line1\rno bullets.\r\n1) no headers:", 2],
+  ];
+  for (const [text, expected] of cases) {
+    const actual = datedPrompt(text, text).dated?.fossils ?? 0;
+    expect(actual, text).toBe(expected);
+  }
+
+  const adversarial = `${"1. ".repeat(33_333)}x\nno bullets.`;
+  const t0 = performance.now();
+  expect(datedPrompt(adversarial, adversarial)).toEqual({
+    dated: { pressure: 0, scaffolds: 0, fossils: 1 },
+  });
+  expect(performance.now() - t0).toBeLessThan(100);
+});

@@ -85,6 +85,10 @@ const thread = (event: Record<string, unknown>): Thread =>
 const conversation = (event: Record<string, unknown>) =>
   thread(event) === "main" ? "main" : threadHash(String(event.agentId));
 
+const SKILL_OPEN = "<skill>\n  <name>";
+const SKILL_NAME_CLOSE = "</name>\n";
+const SKILL_CLOSE = "</skill>\n";
+
 /**
  * The skills `<available_skills>` lists, each with the characters it takes: a whole `<skill>`
  * entry and its newline, or, past the listing's budget, the name and the `, ` after it.
@@ -96,10 +100,26 @@ const skillListing = (text: string): { name: string; chars: number; bare: boolea
   if (end === -1) return [];
   const body = text.slice(start + SKILLS_OPEN.length, end);
   const found: { name: string; chars: number; bare: boolean }[] = [];
-  for (const match of body.matchAll(
-    /<skill>\n {2}<name>([^<\n]*)<\/name>\n[\s\S]*?<\/skill>\n/gu,
-  )) {
-    found.push({ name: match[1]!, chars: match[0].length, bare: false });
+  let pos = 0;
+  while (pos < body.length) {
+    const open = body.indexOf(SKILL_OPEN, pos);
+    if (open === -1) break;
+    const nameStart = open + SKILL_OPEN.length;
+    let i = nameStart;
+    while (i < body.length) {
+      const ch = body.charCodeAt(i);
+      if (ch === 60 || ch === 10) break;
+      i += 1;
+    }
+    if (!body.startsWith(SKILL_NAME_CLOSE, i)) {
+      pos = i;
+      continue;
+    }
+    const close = body.indexOf(SKILL_CLOSE, i + SKILL_NAME_CLOSE.length);
+    if (close === -1) break;
+    const blockEnd = close + SKILL_CLOSE.length;
+    found.push({ name: body.slice(nameStart, i), chars: blockEnd - open, bare: false });
+    pos = blockEnd;
   }
   const tail = body.split("\n").find((line) => line.startsWith(BY_NAME));
   if (tail !== undefined) {

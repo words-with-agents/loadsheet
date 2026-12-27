@@ -855,4 +855,21 @@ describe("Claude Code auto memory", () => {
       Array.from({ length: 40 }, (_, i) => (i % 2 === 0 ? 1 : 0)),
     );
   });
+
+  it("guards folder-prefix discovery against repeated /commands/ paths without backtracking", async () => {
+    const repeatedNoMd = `${"/commands/".repeat(5000)}a`;
+    const repeatedNlMd = `${"/commands/".repeat(5000)}\n.md`;
+    const sample = { "~/.claude/commands/git/push.md": "---\ndescription: Pushes.\n---\nSteps." };
+    await machine.inventory(memoryFiles(sample));
+    const t0 = performance.now();
+    const items = await machine.inventory(
+      memoryFiles({
+        [repeatedNoMd]: "x",
+        [repeatedNlMd]: "x",
+        ...sample,
+      }),
+    );
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(items.map((item) => item.id)).toEqual(["skill:git:push"]);
+  });
 });

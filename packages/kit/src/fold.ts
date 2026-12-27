@@ -397,29 +397,66 @@ const sorted = <T>(rows: readonly T[], order: Order<T>): boolean => {
   return true;
 };
 
+const mergePair = <T>(
+  a: readonly T[],
+  aOwned: boolean,
+  b: readonly T[],
+  order: Order<T>,
+  add: (from: T, into?: T) => T,
+): T[] => {
+  const merged: T[] = [];
+  let left = 0;
+  let right = 0;
+  while (left < a.length && right < b.length) {
+    const result = order(a[left]!, b[right]!);
+    if (result < 0) merged.push(aOwned ? a[left++]! : add(a[left++]!));
+    else {
+      const base = result === 0 ? (aOwned ? a[left++]! : add(a[left++]!)) : undefined;
+      merged.push(add(b[right++]!, base));
+    }
+  }
+  while (left < a.length) merged.push(aOwned ? a[left++]! : add(a[left++]!));
+  while (right < b.length) merged.push(add(b[right++]!));
+  return merged;
+};
+
 /** Only the running total owns its cells. A new key gets a fresh cell, a match adds to it. */
 const mergeRows = <T>(
   lists: (readonly T[] | undefined)[],
   order: Order<T>,
   add: (from: T, into?: T) => T,
 ): T[] | undefined => {
-  let total: T[] = [];
+  const nonEmpty: (readonly T[])[] = [];
   for (const rows of lists) {
     if (!rows?.length) continue;
     if (!sorted(rows, order)) return;
-    const merged: T[] = [];
-    let left = 0;
-    let right = 0;
-    while (left < total.length && right < rows.length) {
-      const result = order(total[left]!, rows[right]!);
-      if (result < 0) merged.push(total[left++]!);
-      else merged.push(add(rows[right++]!, result === 0 ? total[left++] : undefined));
-    }
-    while (left < total.length) merged.push(total[left++]!);
-    while (right < rows.length) merged.push(add(rows[right++]!));
-    total = merged;
+    nonEmpty.push(rows);
   }
-  return total;
+  if (nonEmpty.length === 0) return [];
+  if (nonEmpty.length <= 12) {
+    let total: T[] = [];
+    for (const rows of nonEmpty) total = mergePair(total, true, rows, order, add);
+    return total;
+  }
+  let queue: { rows: readonly T[]; owned: boolean }[] = nonEmpty.map((rows) => ({
+    rows,
+    owned: false,
+  }));
+  while (queue.length > 1) {
+    const next: { rows: readonly T[]; owned: boolean }[] = [];
+    for (let i = 0; i < queue.length; i += 2) {
+      if (i + 1 < queue.length) {
+        next.push({
+          rows: mergePair(queue[i]!.rows, queue[i]!.owned, queue[i + 1]!.rows, order, add),
+          owned: true,
+        });
+      } else {
+        next.push(queue[i]!);
+      }
+    }
+    queue = next;
+  }
+  return queue[0]!.owned ? (queue[0]!.rows as T[]) : queue[0]!.rows.map((row) => add(row));
 };
 
 type ScanCounters = Pick<Tally, "sessions" | "cells" | "usage">;

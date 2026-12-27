@@ -91,3 +91,39 @@ it("handles reference and shortcut links with and without definitions", () => {
     "Only   and   here.",
   );
 });
+
+it("scans large tables, unclosed HTML comments, and distinct backtick runs linearly", () => {
+  // Multi-line table with thousands of inline code spans (addCodeRange monotone cursor).
+  const table = Array.from({ length: 5000 }, (_, i) => `| \`k${i}\` | \`v${i}\` |`).join("\n");
+  const tTable = performance.now();
+  const tableRes = scanMarkdown(table, true);
+  expect(performance.now() - tTable).toBeLessThan(200);
+  expect(tableRes.prose.split("\n")[0]).toBe("|   |   |");
+  expect(tableRes.prose.split("\n").at(-1)).toBe("|   |   |");
+
+  // Multi-line code spans crossing segments keep exact prose boundaries.
+  expect(scanMarkdown("a\n`b\nc`\n`d`\ne\n`f\ng\nh`", true).prose).toBe("a\n \n\n \ne\n \n\n");
+
+  // Unclosed HTML comments do not rescan to EOF per comment.
+  const comments = `\`x\` ${"<!-- ".repeat(10_000)}`;
+  const tComments = performance.now();
+  const commentRes = scanMarkdown(comments, true);
+  expect(performance.now() - tComments).toBeLessThan(200);
+  expect(commentRes.prose).toBe(`  ${"<!-- ".repeat(10_000)}`);
+  expect(scanMarkdown("x <!-- ok --> `a` <!-- unclosed <!-- again", true).prose).toBe(
+    "x <!-- ok -->   <!-- unclosed <!-- again",
+  );
+
+  // Distinct unmatched backtick runs build the lazy tick index once.
+  const ticks = Array.from({ length: 400 }, (_, i) => `${"`".repeat(i + 1)}a`).join(" ");
+  const tTicks = performance.now();
+  const tickRes = scanMarkdown(ticks, false);
+  expect(performance.now() - tTicks).toBeLessThan(200);
+  expect(tickRes.prose).toBe(ticks);
+
+  // Mixed unmatched, matched, and escaped backticks after tick index is built.
+  expect(scanMarkdown("`unmatched ``matched`` ```unmatched ````matched```` `", true).prose).toBe(
+    " ",
+  );
+  expect(scanMarkdown("`unmatched \\```x``", true).prose).toBe("`unmatched \\` ");
+});

@@ -47,6 +47,21 @@ const list = (value: unknown) => {
 // A top-level `key: value` line that starts with a plain value rather than a comment or quoted value.
 const PLAIN_VALUE_LINE = /^([A-Za-z0-9_-]+:[ \t]+)([^\s#"'|>[{].*)$/gmu;
 
+const findCommentStart = (rest: string): number => {
+  let wsStart = -1;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest.charCodeAt(i);
+    if (ch === 32 || ch === 9) {
+      if (wsStart === -1) wsStart = i;
+    } else if (ch === 35 && wsStart !== -1) {
+      return wsStart;
+    } else {
+      wsStart = -1;
+    }
+  }
+  return -1;
+};
+
 /**
  * The frontmatter with each top-level plain value that holds `: ` quoted. Claude Code (2.1.340) and
  * Codex (0.174.0) both retry a frontmatter that is not valid YAML this way, so
@@ -55,7 +70,7 @@ const PLAIN_VALUE_LINE = /^([A-Za-z0-9_-]+:[ \t]+)([^\s#"'|>[{].*)$/gmu;
  */
 const quoteColonValues = (yaml: string) =>
   yaml.replace(PLAIN_VALUE_LINE, (line, prefix: string, rest: string) => {
-    const commentStart = rest.search(/[ \t]+#/u);
+    const commentStart = findCommentStart(rest);
     const value = (commentStart === -1 ? rest : rest.slice(0, commentStart)).trimEnd();
     if (!value.includes(": ")) return line;
     const comment = commentStart === -1 ? "" : rest.slice(commentStart);

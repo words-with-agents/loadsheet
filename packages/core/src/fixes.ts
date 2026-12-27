@@ -129,6 +129,19 @@ const codexConfigPath = (sheet: RuleSheet, machine: string) => {
   return result;
 };
 
+const isClaudeCommandPath = (path: string): boolean => {
+  if (!path.endsWith(".md")) return false;
+  const end = path.length - 3;
+  let lineStart = end;
+  while (lineStart > 0) {
+    const ch = path.charCodeAt(lineStart - 1);
+    if (ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029) break;
+    lineStart -= 1;
+  }
+  const idx = path.indexOf("/commands/", lineStart);
+  return idx !== -1 && idx + 10 < end;
+};
+
 const HARNESSES: Record<string, HarnessFixes> = {
   "claude-code": {
     // An installer rewrites the skill's files, so its skills are hidden in settings.json, where
@@ -158,7 +171,7 @@ const HARNESSES: Record<string, HarnessFixes> = {
       const skills = copies.filter((item) => /\/skills\/[^/]+$/u.test(item.path));
       return copies.filter(
         (item) =>
-          /\/commands\/.+\.md$/u.test(item.path) &&
+          isClaudeCommandPath(item.path) &&
           skills.some((skill) => claudeSettingsPath(skill.path) === claudeSettingsPath(item.path)),
       );
     },

@@ -345,6 +345,39 @@ const tryParseDefinition = (
   return null;
 };
 
+const buildTickIndex = (text: string, from: number): Map<number, number[]> => {
+  const byLen = new Map<number, number[]>();
+  let i = from;
+  while (i < text.length) {
+    const found = text.indexOf("`", i);
+    if (found === -1) break;
+    let end = found;
+    while (end < text.length && text.charCodeAt(end) === 96) end += 1;
+    const len = end - found;
+    let list = byLen.get(len);
+    if (!list) {
+      list = [];
+      byLen.set(len, list);
+    }
+    list.push(found);
+    i = end;
+  }
+  return byLen;
+};
+
+const findInTickIndex = (byLen: Map<number, number[]>, ticks: number, openEnd: number): number => {
+  const list = byLen.get(ticks);
+  if (!list || list[list.length - 1]! < openEnd) return -1;
+  let lo = 0;
+  let hi = list.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid]! < openEnd) lo = mid + 1;
+    else hi = mid;
+  }
+  return list[lo]! + ticks;
+};
+
 /** Returns exclusive end index of a matching N-backtick inline code span, or -1 if unmatched. */
 const matchCodeSpan = (text: string, pos: number): number => {
   let openEnd = pos;
@@ -399,18 +432,29 @@ const scanInlineBlock = (
   const activeDestinations = destinations !== null && text.includes("[") ? destinations : null;
   if (!hasTick && activeDestinations === null) return;
 
+  let segIdx = 0;
+  let segCur = 0;
   const addCodeRange = (a: number, b: number) => {
     if (segments.length === 1) {
       const base = segments[0]!.start;
       codeRanges.push({ start: base + a, end: base + b, replacement: " " });
       return;
     }
-    let cur = 0;
+    while (segIdx < segments.length) {
+      const seg = segments[segIdx]!;
+      const segEnd = segCur + (seg.end - seg.start);
+      if (segEnd > a) break;
+      segCur = segEnd + 1;
+      segIdx += 1;
+    }
+    let idx = segIdx;
+    let cur = segCur;
     let first = true;
-    for (const seg of segments) {
-      const len = seg.end - seg.start;
+    while (idx < segments.length) {
+      const seg = segments[idx]!;
       const segStart = cur;
-      const segEnd = cur + len;
+      const segEnd = cur + (seg.end - seg.start);
+      if (segStart >= b) break;
       if (b > segStart && a < segEnd) {
         codeRanges.push({
           start: seg.start + Math.max(a, segStart) - segStart,
@@ -420,7 +464,24 @@ const scanInlineBlock = (
         first = false;
       }
       cur = segEnd + 1;
+      idx += 1;
     }
+  };
+
+  let tickIndex: Map<number, number[]> | null = null;
+  const matchTick = (pos: number): number => {
+    if (tickIndex !== null) {
+      let openEnd = pos;
+      while (openEnd < text.length && text.charCodeAt(openEnd) === 96) openEnd += 1;
+      return findInTickIndex(tickIndex, openEnd - pos, openEnd);
+    }
+    const end = matchCodeSpan(text, pos);
+    if (end === -1) {
+      let openEnd = pos;
+      while (openEnd < text.length && text.charCodeAt(openEnd) === 96) openEnd += 1;
+      tickIndex = buildTickIndex(text, openEnd);
+    }
+    return end;
   };
 
   // Fast path: plain prose with inline code spans only (no links, HTML or backslash escapes).
@@ -429,7 +490,7 @@ const scanInlineBlock = (
     while (i < text.length) {
       const tick = text.indexOf("`", i);
       if (tick === -1) break;
-      const end = matchCodeSpan(text, tick);
+      const end = matchTick(tick);
       if (end !== -1) {
         addCodeRange(tick, end);
         i = end;
@@ -443,6 +504,7 @@ const scanInlineBlock = (
 
   const stack: BracketOpener[] = [];
   let activeLinks = 0;
+  let noHtmlCommentClose = false;
   const special = activeDestinations !== null ? INLINE_WITH_LINKS : INLINE_CODE_ONLY;
   let i = 0;
   while (i < text.length) {
@@ -456,7 +518,7 @@ const scanInlineBlock = (
       continue;
     }
     if (ch === 96) {
-      const end = matchCodeSpan(text, i);
+      const end = matchTick(i);
       if (end !== -1) {
         addCodeRange(i, end);
         i = end;
@@ -466,12 +528,13 @@ const scanInlineBlock = (
       continue;
     }
     if (ch === 60) {
-      if (text.startsWith("<!--", i)) {
+      if (!noHtmlCommentClose && text.startsWith("<!--", i)) {
         const end = text.indexOf("-->", i + 4);
         if (end !== -1) {
           i = end + 3;
           continue;
         }
+        noHtmlCommentClose = true;
       }
       const auto = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>/u.exec(text.slice(i, i + 256));
       if (auto) {

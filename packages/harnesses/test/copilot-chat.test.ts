@@ -783,3 +783,18 @@ it("counts only new calls and subagents on a response rewrite, including after r
   expect(copilotChatTranscripts.parse(next, resumed)).toEqual([]);
   expect(JSON.stringify(resumed)).toBe(JSON.stringify(state));
 });
+
+it("handles 70k+ tool invocations in a single request without stack overflow", () => {
+  const response = Array.from({ length: 70_000 }, (_, i) => ({
+    kind: "toolInvocationSerialized",
+    toolCallId: `t${i}`,
+    toolId: "read_file",
+  }));
+  const state = copilotChatTranscripts.initial();
+  const facts = copilotChatTranscripts.parse(
+    opening({ requests: [request("r1", T0, { response })] }),
+    state,
+    place,
+  );
+  expect(ofType(facts, "usage-tool")).toHaveLength(70_000);
+});

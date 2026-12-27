@@ -4714,4 +4714,32 @@ describe("rules over the usage queries", () => {
       },
     ]);
   });
+
+  it("guards /commands/ path matching in rule attribution and shadowed fixes against backtracking", () => {
+    const repeatedNoMd = `${"/commands/".repeat(5000)}a`;
+    const repeatedNlMd = `${"/commands/".repeat(5000)}\n.md`;
+    const items = [
+      skill("dup", { path: repeatedNoMd }),
+      skill("dup", { path: repeatedNlMd }),
+      skill("dup", { path: "~/.claude/commands/dup.md" }),
+      skill("dup", { path: "~/.claude/skills/dup" }),
+    ];
+    const t0 = performance.now();
+    const { findings } = findingsOf([scan("desk", { items })], "duplicate");
+    const built = report([
+      scan("desk", {
+        items,
+        sessions: sessions(50),
+        cells: [cell("dup", 50, { byUser: 10 })],
+      }),
+    ]);
+    expect(performance.now() - t0).toBeLessThan(250);
+    expect(findings).toEqual([
+      expect.objectContaining({
+        id: "duplicate:skill:dup",
+        fixes: [expect.objectContaining({ action: "dedupe", path: "~/.claude/commands/dup.md" })],
+      }),
+    ]);
+    expect(built.findings.some((finding) => finding.id === "duplicate:skill:dup")).toBe(true);
+  });
 });
