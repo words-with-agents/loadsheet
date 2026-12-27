@@ -250,7 +250,7 @@ The Vue views (`Landing`, `ReportShell`, `Report`, `Fixes`, `Pack`) and their co
 
 ## Adding a rule
 
-1. Add its id to `RULES`, its options to the standalone `ConfigSchema`, its types in `types.ts`, and its defaults in `DEFAULT_RULES`. In `schema/src/schemas.ts`, add its entry to `ResolvedConfigSchema`, which validates the resolved config embedded in a Report. Run `vp test schema -u` to regenerate `packages/schema/schema/*.json`.
+1. Add its id to `RULES`, its options to the standalone `ConfigSchema`, its types in `types.ts`, and its defaults in `DEFAULT_RULES`. In `schema/src/report-schema.ts`, add its entry to `ResolvedConfigSchema`, which validates the resolved config embedded in a Report. Run `vp test schema -u` to regenerate `packages/schema/schema/*.json`.
 2. Write `core/src/rules/<id>.ts` with `defineRule` and add it to `rules/index.ts`.
 3. Give it its words in `core/src/text.ts`, `core/src/summary.ts` and `ui/src/lib/report.ts`.
 4. Document it in `apps/site/content/docs/reference/rules.md` and in `examples/loadsheet.config.example.json`.

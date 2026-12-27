@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { toJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { parser } from "../src/compile.ts";
 import {
-  parseReport as rootParseReport,
   ReportSchema as rootReportSchema,
   SchemaError as RootSchemaError,
   type Report,
@@ -21,6 +21,7 @@ import {
   TURN_LENGTH_SECONDS,
 } from "../src/report.ts";
 
+const parseDescribedReport = parser(() => rootReportSchema, "Report");
 const read = (path: string): unknown =>
   JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const example = (name: string) => read(`../../../examples/${name}`);
@@ -50,22 +51,21 @@ const hasDescriptionKey = (node: unknown): boolean => {
 };
 
 describe("@loadsheet/schema/report subpath", () => {
-  it("matches root parseReport on valid local, fleet, and pack reports and retains unknown keys", () => {
+  it("matches the described schema on valid reports and retains unknown keys", () => {
     for (const file of ["report.example.json", "report.pack.example.json"]) {
       const raw = example(file) as Record<string, unknown>;
       const withExtra = { ...clone(raw), futureField: { ok: true } };
       const parsed = parseReport(withExtra);
-      expect(parsed).toStrictEqual(rootParseReport(withExtra));
       expect(parsed).toStrictEqual(v.parse(ReportSchema, withExtra));
       expect(parsed).toStrictEqual(v.parse(rootReportSchema, withExtra));
     }
   });
 
-  it("matches root parseReport diagnostics on invalid reports and newer schema versions", () => {
+  it("matches the described schema diagnostics on invalid reports and newer schema versions", () => {
     const fleet = clone(example("report.example.json")) as Report;
 
     const newer = { ...clone(fleet), schema: 2, sheet: "changed shape" };
-    expect(issuesOf(() => parseReport(newer))).toEqual(issuesOf(() => rootParseReport(newer)));
+    expect(issuesOf(() => parseReport(newer))).toEqual(issuesOf(() => parseDescribedReport(newer)));
     expect(issuesOf(() => parseReport(newer))).toEqual([
       {
         path: "$.schema",
@@ -75,22 +75,28 @@ describe("@loadsheet/schema/report subpath", () => {
 
     const badPath = clone(fleet);
     badPath.findings[0]!.fixes[0]!.path = "/home/ada/.claude/skills/x";
-    expect(issuesOf(() => parseReport(badPath))).toEqual(issuesOf(() => rootParseReport(badPath)));
+    expect(issuesOf(() => parseReport(badPath))).toEqual(
+      issuesOf(() => parseDescribedReport(badPath)),
+    );
 
     const badExposure = clone(fleet);
     badExposure.sheet[0]!.lines[0]!.exposure.bare =
       badExposure.sheet[0]!.lines[0]!.exposure.sessions + 1;
     expect(issuesOf(() => parseReport(badExposure))).toEqual(
-      issuesOf(() => rootParseReport(badExposure)),
+      issuesOf(() => parseDescribedReport(badExposure)),
     );
 
     const badDate = clone(fleet);
     badDate.sheet[0]!.lines[0]!.use.lastUsed = "2026-02-31";
-    expect(issuesOf(() => parseReport(badDate))).toEqual(issuesOf(() => rootParseReport(badDate)));
+    expect(issuesOf(() => parseReport(badDate))).toEqual(
+      issuesOf(() => parseDescribedReport(badDate)),
+    );
 
     const badPack = clone(example("report.pack.example.json")) as Report;
     badPack.machines = [{ name: "laptop", reachable: true }];
-    expect(issuesOf(() => parseReport(badPack))).toEqual(issuesOf(() => rootParseReport(badPack)));
+    expect(issuesOf(() => parseReport(badPack))).toEqual(
+      issuesOf(() => parseDescribedReport(badPack)),
+    );
   });
 
   it("strips JSON Schema descriptions from report ReportSchema while preserving them on root", () => {
