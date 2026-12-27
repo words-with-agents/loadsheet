@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { availableParallelism, homedir, hostname } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
   ACTIVITY_SECONDS,
@@ -14,7 +15,11 @@ import {
   type Scan,
   type Signal,
   type Usage,
+  type UsageActivityCell,
+  type UsageSkillCell,
+  type UsageThreadCell,
   type UsageTitle,
+  type UsageTokenCell,
 } from "@loadsheet/schema";
 import {
   buildScan,
@@ -175,13 +180,17 @@ export const scanWindow = (now: Date, days: number): { window: [Day, Day]; since
 
 /** Less than this to read is read on this thread: starting a worker would cost more than it saves. */
 export const MIN_POOLED_BYTES = 32 * 1024 * 1024;
+/** Minimum work equivalent credited per file for open, stat, read and parse overhead. */
+const PER_FILE_POOLED_BYTES = 16 * 1024;
 
 /**
  * The worker threads worth starting for `files` files holding `bytes` bytes, at most `max`. Each
  * thread costs a start and a share of the cores and memory it runs beside, so the best count grows
- * far slower than the bytes: measured on 100 MB, 300 MB, 1.35 GB, 2.6 GB and 8 GB of transcripts
- * it was about 4, 6, 7, 6 to 11 and 11 to 15 threads, the fourth root of the MB, times 1.25. One
- * thread per 32 MB ran 10 to 20% slower from 300 MB up, using up to 30% more CPU.
+ * far slower than the work: measured on 100 MB, 300 MB, 1.35 GB, 2.6 GB and 8 GB of transcripts it
+ * was about 4, 6, 7, 6 to 11 and 11 to 15 threads, the fourth root of the MB, times 1.25. One
+ * thread per 32 MB ran 10 to 20% slower from 300 MB up, using up to 30% more CPU. Many tiny files
+ * pay per-file open/read/parse overhead even when total bytes are small, so each file counts as at
+ * least `PER_FILE_POOLED_BYTES`.
  */
 export const workersFor = (
   files: number,
@@ -189,8 +198,10 @@ export const workersFor = (
   max: number,
   minPooledBytes = MIN_POOLED_BYTES,
 ): number => {
-  if (bytes < minPooledBytes || files < 1 || max < 1) return 0;
-  const best = Math.floor(1.25 * (bytes / (1024 * 1024)) ** 0.25);
+  if (files < 1 || max < 1) return 0;
+  const effectiveBytes = Math.max(bytes, files * PER_FILE_POOLED_BYTES);
+  if (effectiveBytes < minPooledBytes) return 0;
+  const best = Math.floor(1.25 * (effectiveBytes / (1024 * 1024)) ** 0.25);
   return Math.max(1, Math.min(max, files, best));
 };
 
@@ -203,41 +214,53 @@ const herePlace = (): Place => ({
 
 const git = promisify(execFile);
 
+const GIT_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
+
+/** Synchronously resolve git worktree roots when no git env overrides are set. */
+const gitRootsSync = (place: Place): Place | undefined => {
+  if (!place.cwd || place.gitWorktree) return place;
+  if (GIT_OVERRIDES.some((key) => place.env[key] !== undefined || process.env[key] !== undefined)) {
+    return undefined;
+  }
+  try {
+    let dir = realpathSync.native(place.cwd);
+    for (;;) {
+      const dot = join(dir, ".git");
+      const info = statSync(dot, { throwIfNoEntry: false });
+      if (info?.isDirectory() && existsSync(join(dot, "HEAD"))) {
+        return { ...place, gitWorktree: dir, gitMainWorktree: dir };
+      }
+      if (info?.isFile()) {
+        if (info.size > 4096) return place;
+        const target = /^gitdir: (.+?)\s*$/u.exec(readFileSync(dot, "utf8"))?.[1];
+        if (!target) return place;
+        const gitDir = resolve(dir, target);
+        if (!existsSync(join(gitDir, "HEAD"))) return place;
+        const pointer = join(gitDir, "commondir");
+        const file = statSync(pointer, { throwIfNoEntry: false });
+        if (file && (!file.isFile() || file.size > 4096)) return place;
+        const common = realpathSync.native(
+          file ? resolve(gitDir, readFileSync(pointer, "utf8").trimEnd()) : gitDir,
+        );
+        const gitMainWorktree = basename(common) === ".git" ? dirname(common) : dir;
+        return { ...place, gitWorktree: dir, gitMainWorktree };
+      }
+      const parent = dirname(dir);
+      if (parent === dir) return place;
+      dir = parent;
+    }
+  } catch {
+    return place;
+  }
+};
+
 /** Resolve the launch folder once, including a linked checkout’s main worktree. */
 const withGitRoots = async (place: Place): Promise<Place> => {
-  if (!place.cwd || place.gitWorktree) return place;
+  const direct = gitRootsSync(place);
+  if (direct) return direct;
   try {
-    const overrides = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"];
-    if (!overrides.some((key) => place.env[key] !== undefined || process.env[key] !== undefined)) {
-      let dir = realpathSync.native(place.cwd);
-      for (;;) {
-        const dot = join(dir, ".git");
-        const info = statSync(dot, { throwIfNoEntry: false });
-        if (info?.isDirectory() && existsSync(join(dot, "HEAD"))) {
-          return { ...place, gitWorktree: dir, gitMainWorktree: dir };
-        }
-        if (info?.isFile()) {
-          if (info.size > 4096) return place;
-          const target = /^gitdir: (.+?)\s*$/u.exec(readFileSync(dot, "utf8"))?.[1];
-          if (!target) return place;
-          const gitDir = resolve(dir, target);
-          if (!existsSync(join(gitDir, "HEAD"))) return place;
-          const pointer = join(gitDir, "commondir");
-          const file = statSync(pointer, { throwIfNoEntry: false });
-          if (file && (!file.isFile() || file.size > 4096)) return place;
-          const common = realpathSync.native(
-            file ? resolve(gitDir, readFileSync(pointer, "utf8").trimEnd()) : gitDir,
-          );
-          const gitMainWorktree = basename(common) === ".git" ? dirname(common) : dir;
-          return { ...place, gitWorktree: dir, gitMainWorktree };
-        }
-        const parent = dirname(dir);
-        if (parent === dir) return place;
-        dir = parent;
-      }
-    }
     const env = { ...process.env };
-    for (const key of overrides) if (place.env[key] !== undefined) env[key] = place.env[key];
+    for (const key of GIT_OVERRIDES) if (place.env[key] !== undefined) env[key] = place.env[key];
     const { stdout } = await git(
       "git",
       ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
@@ -264,7 +287,7 @@ export const machineItems = async (
 };
 
 const itemsByHarness = async (harnesses: readonly Harness[], place: Place) => {
-  const projectPlace = await withGitRoots(place);
+  const projectPlace = gitRootsSync(place) ?? (await withGitRoots(place));
   const reads = scanReads();
   return Promise.all(
     harnesses.map(async ({ machine }) => {
@@ -468,7 +491,6 @@ export async function scanMachine(
   let stored: StoresRead = { unread: new Map(), backfill: new Map() };
   let reaches = new Map<string, string[] | undefined>();
   let resolve: ((key: string) => string) | undefined;
-  const cache = { cacheDir, code: cacheDir === false ? "" : cacheCode(options) } as const;
   const drivers = only && !only.transcripts ? [] : (options.drivers ?? []);
   const worker = options.storeWorker;
   let reader: StoreReader | undefined;
@@ -482,13 +504,22 @@ export async function scanMachine(
   }
   try {
     // What is installed for every harness is read at once, beside the listing and the reads: it
-    // waits on the disk, and once the stores are being read this thread is seldom free.
+    // waits on the disk, and once the stores are being read this thread is seldom free. Start
+    // this async work (and the store worker above) before synchronous `cacheCode` hashing so I/O
+    // and worker boot overlap with it.
     const inventoried = only
       ? Promise.resolve([])
-      : withGitRoots(place).then((project) => {
-          const reads = scanReads();
-          return Promise.all(machines.map((machine) => inventoryOf(machine, project, reads)));
-        });
+      : (() => {
+          const direct = gitRootsSync(place);
+          if (direct) {
+            const reads = scanReads();
+            return Promise.all(machines.map((machine) => inventoryOf(machine, direct, reads)));
+          }
+          return withGitRoots(place).then((project) => {
+            const reads = scanReads();
+            return Promise.all(machines.map((machine) => inventoryOf(machine, project, reads)));
+          });
+        })();
     const items = only?.items
       ? itemsByHarness(
           machines.map(({ harness }) => harness),
@@ -498,6 +529,16 @@ export async function scanMachine(
     // Awaited below; this only keeps a rejection before then from going unhandled.
     items.catch(() => {});
     inventoried.catch(() => {});
+    const needsCache =
+      cacheDir !== false &&
+      (drivers.length > 0 ||
+        (options.stores?.length ?? 0) > 0 ||
+        machines.some(({ machine }) => {
+          if (machine.transcripts && machine.roots) return true;
+          return !!machine.stores;
+        }));
+    if (needsCache && (!only || only.items || reader)) await setImmediate();
+    const cache = { cacheDir, code: needsCache ? cacheCode(options) : "" } as const;
     // The drivers' records are read on the store reader's thread, while the plans list the files;
     // a plan waits for them only when it sorts its files.
     const driven = reader
@@ -684,21 +725,113 @@ const NO_SIGNALS = Object.fromEntries(SIGNALS.map((signal) => [signal, "none"]))
 >;
 const EMPTY: Tally = { sessions: [], cells: [], versions: [] };
 
-const projectChanged = (
+const inspectProjects = (
   cells: readonly { project: string }[] | undefined,
   resolve: (key: string) => string,
-  unchanged: Set<string>,
+  mapped: Map<string, string>,
+  targets: Set<string>,
+  collision: { hit: boolean },
 ): boolean => {
-  if (!cells) return false;
+  if (!cells?.length) return false;
+  let changed = false;
   let last: string | undefined;
   for (let i = 0; i < cells.length; i += 1) {
     const project = cells[i]!.project;
-    if (project === last || unchanged.has(project)) continue;
-    if (resolve(project) !== project) return true;
-    unchanged.add(project);
+    if (project === last) continue;
     last = project;
+    let to = mapped.get(project);
+    if (to === undefined) {
+      to = resolve(project);
+      mapped.set(project, to);
+      if (targets.has(to)) collision.hit = true;
+      else targets.add(to);
+    }
+    if (to !== project) changed = true;
   }
-  return false;
+  return changed;
+};
+
+const cmpString = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
+
+type DayProjectCell = {
+  readonly day: string;
+  readonly harness: string;
+  readonly via: string;
+  readonly project: string;
+};
+
+type ThreadProjectCell = DayProjectCell & { readonly thread: string };
+
+const cmpDayProject = (a: DayProjectCell, b: DayProjectCell): number =>
+  cmpString(a.day, b.day) ||
+  cmpString(a.harness, b.harness) ||
+  cmpString(a.via, b.via) ||
+  cmpString(a.project, b.project);
+
+const cmpSessionOrTurn = (a: ThreadProjectCell, b: ThreadProjectCell): number =>
+  cmpDayProject(a, b) || cmpString(a.thread, b.thread);
+
+const cmpToken = (a: UsageTokenCell, b: UsageTokenCell): number =>
+  cmpSessionOrTurn(a, b) || cmpString(a.model, b.model);
+
+const cmpSkill = (a: UsageSkillCell, b: UsageSkillCell): number =>
+  cmpSessionOrTurn(a, b) || cmpString(a.item, b.item);
+
+const cmpThread = (a: UsageThreadCell, b: UsageThreadCell): number =>
+  cmpDayProject(a, b) || cmpString(a.id, b.id);
+
+const cmpActivity = (a: UsageActivityCell, b: UsageActivityCell): number =>
+  cmpString(a.harness, b.harness) ||
+  cmpString(a.id, b.id) ||
+  cmpString(a.via, b.via) ||
+  cmpString(a.agent ?? "", b.agent ?? "") ||
+  cmpString(a.project, b.project) ||
+  cmpString(a.model, b.model);
+
+const remapCells = <T extends { readonly project: string }>(
+  cells: readonly T[],
+  mapped: ReadonlyMap<string, string>,
+): T[] => {
+  const out: T[] = [];
+  let lastIn: string | undefined;
+  let lastOut: string | undefined;
+  for (let i = 0; i < cells.length; i += 1) {
+    const cell = cells[i]!;
+    const from = cell.project;
+    const to = from === lastIn ? lastOut! : mapped.get(from)!;
+    lastIn = from;
+    lastOut = to;
+    out.push(to === from ? cell : { ...cell, project: to });
+  }
+  return out;
+};
+
+/**
+ * Remaps `project` directly when the project mapping is injective. Returns `undefined` if two
+ * cells share an identical key, so the caller falls back to `Accumulator` to merge them.
+ */
+const remapInjective = <T extends { readonly project: string }>(
+  cells: readonly T[],
+  mapped: ReadonlyMap<string, string>,
+  cmp: (a: T, b: T) => number,
+): T[] | undefined => {
+  const out = remapCells(cells, mapped);
+  let sorted = true;
+  for (let i = 1; i < out.length; i += 1) {
+    const order = cmp(out[i - 1]!, out[i]!);
+    if (order === 0) return undefined;
+    if (order > 0) {
+      sorted = false;
+      break;
+    }
+  }
+  if (!sorted) {
+    out.sort(cmp);
+    for (let i = 1; i < out.length; i += 1) {
+      if (cmp(out[i - 1]!, out[i]!) === 0) return undefined;
+    }
+  }
+  return out;
 };
 
 /**
@@ -715,13 +848,15 @@ export const resolveProjects = (
 ): Scan => {
   if (!scan.usage) return scan;
   const { sessions, tokens, turns, skills, threads, activity, titles, ...rest } = scan.usage;
-  const unchanged = new Set<string>();
-  const sessionsChanged = projectChanged(sessions, resolve, unchanged);
-  const tokensChanged = projectChanged(tokens, resolve, unchanged);
-  const turnsChanged = projectChanged(turns, resolve, unchanged);
-  const skillsChanged = projectChanged(skills, resolve, unchanged);
-  const threadsChanged = projectChanged(threads, resolve, unchanged);
-  const activityChanged = projectChanged(activity, resolve, unchanged);
+  const mapped = new Map<string, string>();
+  const targets = new Set<string>();
+  const collision = { hit: false };
+  const sessionsChanged = inspectProjects(sessions, resolve, mapped, targets, collision);
+  const tokensChanged = inspectProjects(tokens, resolve, mapped, targets, collision);
+  const turnsChanged = inspectProjects(turns, resolve, mapped, targets, collision);
+  const skillsChanged = inspectProjects(skills, resolve, mapped, targets, collision);
+  const threadsChanged = inspectProjects(threads, resolve, mapped, targets, collision);
+  const activityChanged = inspectProjects(activity, resolve, mapped, targets, collision);
 
   // A store names every thread it has, read or not: only the titles of counted threads stay.
   let keptTitles = titles;
@@ -781,27 +916,50 @@ export const resolveProjects = (
     return { ...scan, usage };
   }
 
-  // Only re-fold the project-bearing arrays whose keys actually changed.
+  // When no two distinct input projects map to the same output project, cells cannot merge: remap
+  // and re-sort directly without building an Accumulator.
+  if (!collision.hit) {
+    const nextSessions = sessionsChanged
+      ? remapInjective(sessions, mapped, cmpSessionOrTurn)
+      : sessions;
+    const nextTokens = tokensChanged ? remapInjective(tokens, mapped, cmpToken) : tokens;
+    const nextTurns = turnsChanged ? remapInjective(turns!, mapped, cmpSessionOrTurn) : turns;
+    const nextSkills = skillsChanged ? remapInjective(skills!, mapped, cmpSkill) : skills;
+    const nextThreads = threadsChanged ? remapInjective(threads!, mapped, cmpThread) : threads;
+    const nextActivity = activityChanged
+      ? remapInjective(activity!, mapped, cmpActivity)
+      : activity;
+    if (
+      nextSessions &&
+      nextTokens &&
+      (!turnsChanged || nextTurns) &&
+      (!skillsChanged || nextSkills) &&
+      (!threadsChanged || nextThreads) &&
+      (!activityChanged || nextActivity)
+    ) {
+      const usage: Usage = {
+        sessions: nextSessions,
+        tokens: nextTokens,
+        ...(nextTurns ? { turns: nextTurns } : {}),
+        ...(nextSkills ? { skills: nextSkills } : {}),
+        ...(nextThreads ? { threads: nextThreads } : {}),
+        ...(nextActivity ? { activity: nextActivity } : {}),
+        ...rest,
+        ...(keptTitles ? { titles: keptTitles } : {}),
+      };
+      return { ...scan, usage };
+    }
+  }
+
+  // Colliding projects (such as worktrees of one repository) merge through Accumulator.
   const counters = new Accumulator(undefined, undefined, undefined, "none");
   counters.usage({
-    sessions: sessionsChanged
-      ? sessions.map((cell) => ({ ...cell, project: resolve(cell.project) }))
-      : [],
-    tokens: tokensChanged
-      ? tokens.map((cell) => ({ ...cell, project: resolve(cell.project) }))
-      : [],
-    ...(turnsChanged
-      ? { turns: turns!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
-      : {}),
-    ...(skillsChanged
-      ? { skills: skills!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
-      : {}),
-    ...(threadsChanged
-      ? { threads: threads!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
-      : {}),
-    ...(activityChanged
-      ? { activity: activity!.map((cell) => ({ ...cell, project: resolve(cell.project) })) }
-      : {}),
+    sessions: sessionsChanged ? remapCells(sessions, mapped) : [],
+    tokens: tokensChanged ? remapCells(tokens, mapped) : [],
+    ...(turnsChanged ? { turns: remapCells(turns!, mapped) } : {}),
+    ...(skillsChanged ? { skills: remapCells(skills!, mapped) } : {}),
+    ...(threadsChanged ? { threads: remapCells(threads!, mapped) } : {}),
+    ...(activityChanged ? { activity: remapCells(activity!, mapped) } : {}),
   });
   const merged = counters.usageResult();
   const nextSessions = sessionsChanged ? (merged?.sessions ?? []) : sessions;
