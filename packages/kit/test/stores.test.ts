@@ -12,10 +12,11 @@ import {
   type Harness,
   type SqliteStore,
   type StoreFact,
+  type StoreRow,
 } from "../src/index.ts";
 import { StoreBatch } from "../src/node/stores.ts";
 import { readStores } from "../src/node/scan-stores.ts";
-import { databaseStamp } from "../src/node/store-cache.ts";
+import { databaseStamp, probeSqlite } from "../src/node/store-cache.ts";
 import { readDriver, readStore, scanMachine } from "../src/node/index.ts";
 
 const NOW = new Date("2026-11-24T15:00:00.000Z");
@@ -106,6 +107,24 @@ const scanStores = (...stores: SqliteStore[]) =>
   );
 
 describe("SQLite handles in one scan", () => {
+  it("binds the cutoff, native ids and cache presence without serializing joined inputs", async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+    makeDb(false).close();
+    await NodeFSP.writeFile(`${home}/cache.json`, "[]");
+    const store = {
+      ...sqliteStore({
+        native: "test",
+        query: `SELECT * FROM sessions WHERE at >= $since AND $hasCache = 1
+          AND cwd NOT IN (SELECT value FROM json_each($native))`,
+        inputs: [{ param: "$input", path: () => `${home}/cache.json`, read: () => [1n] }],
+      }),
+      join: (rows: readonly StoreRow[]) => rows,
+    };
+    const result = await readStore(store, place(), SINCE, ["~/other"]);
+    expect(result && "facts" in result && result.facts).toHaveLength(4);
+    expect(await readStore(store, place(), SINCE, ["~/code/app"])).toEqual({ facts: [] });
+  });
+
   it.each([true, false])(
     "shares a handle across queries, even if one fails (WAL: %s)",
     async (wal) => {
@@ -882,6 +901,25 @@ describe("folded SQLite cache", () => {
 
   beforeEach(async () => {
     await NodeFSP.mkdir(`${home}/.db`);
+  });
+
+  it("reuses only unwindowed titles across days", async () => {
+    makeDb(false).close();
+    const cache = { cacheDir: `${tmp}/cache`, code: "one" };
+    const first = { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE } as const;
+    const later = { window: ["2026-11-20", "2026-11-25"], sinceMs: IN } as const;
+    const listed = new Map([["test", new Set<string>()]]);
+    for (const store of [
+      sqliteStore({ name: "titles", since: "none", titles: true }),
+      sqliteStore({ name: "backfill", since: "none", supplies: ["test"] }),
+      sqliteStore({ name: "usage", since: "ms" }),
+    ]) {
+      const probe = (usage: typeof first | typeof later) =>
+        probeSqlite(store, "test", place(), usage, listed, [], [], cache);
+      const initial = await probe(first);
+      await initial.save!({});
+      expect((await probe(later)).hit).toEqual(store.titles ? {} : undefined);
+    }
   });
 
   it("isolates a WAL insert, truncate and recycled frames from another store", async () => {

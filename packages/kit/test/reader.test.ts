@@ -7,6 +7,7 @@ import {
   lineGate,
   listTranscriptFiles,
   readTranscript,
+  statSidecars,
   type LineFormat,
   type ReadOptions,
   type ReadPosition,
@@ -776,6 +777,57 @@ describe("listTranscriptFiles", () => {
       [link, 5, undefined],
     ]);
   });
+
+  it("prunes by parent depth and counts only failures in visited directories", async () => {
+    const project = NodePath.join(dir, "project");
+    const kept = NodePath.join(project, "kept", "nested", "a.jsonl");
+    await NodeFSP.mkdir(NodePath.dirname(kept), { recursive: true });
+    await NodeFSP.writeFile(kept, "{}");
+    await NodeFSP.mkdir(NodePath.join(project, "skip"));
+    await NodeFSP.writeFile(NodePath.join(project, "skip", "hidden.jsonl"), "{}");
+    await NodeFSP.symlink("loop.jsonl", NodePath.join(project, "loop.jsonl"));
+    const listed = await listTranscriptFiles(
+      dir,
+      0,
+      undefined,
+      (name, depth) => depth !== 1 || name !== "skip",
+    );
+    expect(listed.files.map((file) => file.path)).toEqual([kept]);
+    expect(listed.failedPaths).toBe(1);
+  });
+
+  it("ignores linked and vanished sidecars even across multiple stat batches", async () => {
+    const sidecar = { path: (path: string) => path + ".meta", fact: () => undefined };
+    const files = Array.from({ length: 70 }, (_, i) => NodePath.join(dir, i + ".jsonl"));
+    for (const path of files) {
+      await NodeFSP.writeFile(path, "");
+      await NodeFSP.writeFile(sidecar.path(path), "{}");
+    }
+    const listed = await listTranscriptFiles(dir, 0, sidecar.path);
+    await NodeFSP.unlink(sidecar.path(files[0]!));
+    await NodeFSP.unlink(sidecar.path(files[1]!));
+    await NodeFSP.symlink(sidecar.path(files[2]!), sidecar.path(files[1]!));
+    const infos = await statSidecars(listed.files, sidecar);
+    expect([...infos.keys()].sort()).toEqual(files.slice(2).sort());
+    expect(infos.get(files[2]!)?.size).toBe(2);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "counts an unreadable directory and keeps its siblings",
+    async () => {
+      const locked = NodePath.join(dir, "locked");
+      const sibling = NodePath.join(dir, "session.jsonl");
+      await NodeFSP.mkdir(locked, { mode: 0 });
+      try {
+        await NodeFSP.writeFile(sibling, "{}");
+        const listed = await listTranscriptFiles(dir, 0);
+        expect(listed.failedPaths).toBe(1);
+        expect(listed.files.map((file) => file.path)).toEqual([sibling]);
+      } finally {
+        await NodeFSP.chmod(locked, 0o700);
+      }
+    },
+  );
 
   it("counts a missing root as failed", async () => {
     expect((await listTranscriptFiles(NodePath.join(dir, "none"), 0)).failedPaths).toBe(1);

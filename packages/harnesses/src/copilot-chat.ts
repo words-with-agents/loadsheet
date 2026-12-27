@@ -267,6 +267,9 @@ export const copilotChat = defineHarness({
         `${dir}/User/workspaceStorage`,
         `${dir}/User/globalStorage/emptyWindowChatSessions`,
       ]),
-    transcripts: copilotChatTranscripts,
+    transcripts: {
+      ...copilotChatTranscripts,
+      shouldDescend: (name, depth) => depth !== 1 || name === "chatSessions",
+    },
   },
 });

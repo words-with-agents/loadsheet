@@ -2341,6 +2341,21 @@ describe("Codex's state database", () => {
     ]);
   });
 
+  it("only sends current state rows to the join when no usage cache needs old parents", async () => {
+    const { db, row } = await makeCodexState("state_4.sqlite");
+    row("before", new Date(IN.getTime() - 1), plain, 0, null);
+    row("exact", IN, plain, 0, null);
+    row("seconds", IN, plain, 0, null);
+    db.exec("UPDATE threads SET created_at_ms=NULL WHERE id='seconds'");
+    db.close();
+
+    const store = codexStateDb(() => `${home}/.codex`);
+    const join = vi.spyOn(store, "join");
+    const result = await readStore(store, { home, env: {} }, IN.getTime());
+    expect(join.mock.calls[0]?.[0].map((row) => row.id)).toEqual(["exact", "seconds"]);
+    expect(result && "facts" in result && result.facts).toHaveLength(2);
+  });
+
   it("uses the millisecond start boundary and the UTC day for cached requests", async () => {
     const { db, row } = await makeCodexState();
     row("before", new Date(IN.getTime() - 1), plain, 0, null);

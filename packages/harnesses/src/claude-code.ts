@@ -59,7 +59,11 @@ export const claudeCode = defineHarness({
     settings: claudeSettings,
     projects: claudeProjects,
     roots: claudeRoots,
-    transcripts: claudeTranscripts,
+    transcripts: {
+      ...claudeTranscripts,
+      shouldDescend: (name, depth) =>
+        (depth !== 1 || name !== "memory") && (depth !== 2 || name === "subagents"),
+    },
     sessionId: claudeSessionId,
   },
 });

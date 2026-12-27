@@ -277,3 +277,21 @@ it("skips non-dirs in wildcard sources and matches directFrom for every symlink 
     expect(await files!.isDirect?.(path), path).toBe(await directFrom(root, disk));
   }
 });
+
+it("shares nested directory listings across sources reached through relative links for one scan", async () => {
+  const { harnessFiles, scanReads } = await import("../src/node/scan-sources.ts");
+  const place = { home, env: {} };
+  const shared = sharing("shared", ".agents/skills").machine!;
+  const linked = sharing("linked", ".linked").machine!;
+  await NodeFSP.symlink("../.agents/skills/alpha", `${home}/.linked/alpha`);
+  const reads = scanReads();
+  await harnessFiles(shared, place, reads);
+  const { files } = await harnessFiles(linked, place, reads);
+  expect(files?.paths).toContain("~/.linked/alpha/SKILL.md");
+  for (const fn of [NodeFSP.readdir, NodeFSP.stat, NodeFSP.realpath])
+    expect(calls(fn, `${home}/.linked/`)).toBe(0);
+  await NodeFSP.writeFile(`${home}/.agents/skills/alpha/new.md`, "new");
+  expect((await harnessFiles(linked, place, scanReads())).files?.paths).toContain(
+    "~/.linked/alpha/new.md",
+  );
+});

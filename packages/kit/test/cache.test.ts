@@ -447,6 +447,32 @@ describe("the scan cache file", () => {
     expect(reopened.files).toEqual(entries);
   });
 
+  it.each([1, 100])(
+    "repairs multiple batches with %i replacements and an unread corrupt entry",
+    async (count) => {
+      const original = new Map<string, CachedFile>();
+      for (let i = 1; i <= 620; i++) original.set(`f${i}`, cachedFile(i % 50));
+      await (await open()).save(original);
+      const before = await lines();
+      before[findLine(before, "f511")]![3] = "invalid";
+      await writeLines(before);
+      await NodeFSP.appendFile(cacheFile(), "torn");
+      const cache = await open();
+      const next = new Map<string, CachedFile>();
+      for (let i = 1; i <= count; i++) {
+        const file = cachedFile(i % 50);
+        next.set(`f${i}`, { ...file, position: { ...file.position, state: "prueba 🐙" } });
+      }
+      await cache.save(next, undefined, undefined, false);
+      const after = await open();
+      expect(generationOf(await lines())).not.toBe(generationOf(before));
+      expect(after.get("f511")).toBeUndefined();
+      for (const key of ["f1", "f500", "f501", "f620"]) {
+        expect(after.get(key)).toEqual(next.get(key) ?? original.get(key));
+      }
+    },
+  );
+
   it("retains live records through small repairs and eventually drops stale strings", async () => {
     await fill(20);
     const before = await lines();

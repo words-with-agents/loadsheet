@@ -104,21 +104,26 @@ type Folder = Awaited<ReturnType<typeof dirFiles>>;
  * out once for all of them. The next scan starts empty, so it sees what changed on disk.
  */
 export interface ScanReads {
+  dirCache: Map<string, Promise<Dirent[]>>;
   folders: Map<string, Promise<Folder>>;
   worked: Map<(text: string) => unknown, Map<string, unknown>>;
 }
 
-export const scanReads = (): ScanReads => ({ folders: new Map(), worked: new Map() });
+export const scanReads = (): ScanReads => ({
+  dirCache: new Map(),
+  folders: new Map(),
+  worked: new Map(),
+});
 
 const folderOnce = async (
   source: string,
-  { folders }: ScanReads,
+  { folders, dirCache }: ScanReads,
   knownReal?: string,
 ): Promise<Folder> => {
   const real = knownReal ?? (await fsLimit(() => realpath(source)));
   let folder = folders.get(real);
   if (!folder) {
-    folder = dirFiles(real, { real }).then((files) => {
+    folder = dirFiles(real, { real, dirCache }).then((files) => {
       const texts = new Map<string, Promise<string | undefined>>();
       const text = (path: string) => {
         let read = texts.get(path);

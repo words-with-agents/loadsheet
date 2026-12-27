@@ -36,7 +36,8 @@ const QUERY = `SELECT id, COALESCE(created_at_ms, created_at * 1000) AS at, orig
   CASE WHEN json_valid(source) THEN NULL ELSE source END AS source,
   CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NOT NULL ELSE 0 END AS spawned,
   thread_source = 'subagent' AS subagentSource,
-  git_origin_url AS remote, cwd FROM threads`;
+  git_origin_url AS remote, cwd FROM threads
+  WHERE $hasCache = 1 OR COALESCE(created_at_ms, created_at * 1000) >= $since`;
 
 const MAX_DEPTH = 16;
 // The first host that keeps such a cache; whohosts lists one.
@@ -49,7 +50,7 @@ const codexCacheFile = (path: string) => {
   return id ? { id, session: id, subagent: false, dir: "" } : undefined;
 };
 
-// Keep every parent link, even when a rollout already counts that thread or it predates the
+// With cached usage keep every parent link, even when a rollout counts that thread or it predates the
 // window. A cycle, like a deeper tree, stops at exactly the sixteenth parent.
 const joinState = (
   rows: readonly StoreRow[],
