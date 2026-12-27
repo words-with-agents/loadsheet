@@ -105,7 +105,7 @@ export const generate = () => {
       return "if(!" + predicateName(action) + "(out as never)) read.fail();";
     };
     const finish = (body: string, result = "out", extraActions = actions) => {
-      const args = strip ? "value:unknown, strip:boolean" : "value:unknown";
+      const args = strip ? "value:unknown, strip:read.Strip" : "value:unknown";
       return declare(
         name,
         `(${args}) => {
@@ -139,13 +139,16 @@ export const generate = () => {
 
     if (node.type === "loose_object" || node.type === "object") {
       const loose = node.type === "loose_object";
+      const validateFields: string[] = [];
       const required: string[] = [];
       const optional: string[] = [];
       for (const [key, entry] of Object.entries(node.entries!)) {
         const field = "row" + access(key);
         const child = path + title(key);
         if (entry.type !== "optional") {
-          required.push(`${propKey(key)}: ${invoke(entry, child, field)}`);
+          const parse = invoke(entry, child, field);
+          required.push(`${propKey(key)}: ${parse}`);
+          validateFields.push(parse + ";");
           continue;
         }
         if (entry.default !== undefined || entry.pipe) return unsupported(entry);
@@ -159,15 +162,26 @@ export const generate = () => {
         );
       }
       const count = loose && optional.length > 0;
+      const init = loose
+        ? `let out:read.Row;
+           if(strip==="inPlace"){ ${validateFields.join("\n")} out=row; }
+           else out={${required.join(",")}};`
+        : `const out:read.Row={${required.join(",")}};`;
       const body = `const row=read.object(value);
-        const out:read.Row={${required.join(",")}};
+        ${init}
         ${count ? `let size=${required.length};` : ""}
         ${optional.join("\n")}`;
       const tail = loose
-        ? `if(!strip){let k=0;for(const _ in row)k++;if(k!==${count ? "size" : required.length})read.copyExtra(row,out);}
+        ? `if(strip!==true){
+           let k=0;for(const _ in row)k++;
+           if(k!==${count ? "size" : required.length}){
+             if(strip==="inPlace")read.stripExtra(row,${quote(Object.keys(node.entries!))});
+             else read.copyExtra(row,out);
+           }
+         }
         return out;`
         : "return out;";
-      const args = strip ? "value:unknown, strip:boolean" : "value:unknown";
+      const args = strip ? "value:unknown, strip:read.Strip" : "value:unknown";
       return declare(
         name,
         `(${args}) => {
@@ -182,7 +196,6 @@ export const generate = () => {
       const itemNode = node.item!.pipe?.[0] ?? node.item!;
       const itemActions = node.item!.pipe?.slice(1) ?? [];
       if (itemNode.type === "number" && !itemNode.pipe) {
-        strip = false;
         const lengthChecks: string[] = ["!Array.isArray(value)"];
         const remaining: Node[] = [];
         let descending = false;
@@ -211,12 +224,12 @@ export const generate = () => {
         const lenExpr = fixedLength !== undefined ? quote(fixedLength) : "len";
         const body = `if(${lengthChecks.join("||")}) return read.fail();
           ${fixedLength !== undefined ? "" : "const len=value.length;"}
-          const out:number[]=Array<number>(${lenExpr});
+          const out:number[]=strip==="inPlace"?value:Array<number>(${lenExpr});
           ${descending ? "let prev=Infinity;" : ""}
           for(let i=0;i<${lenExpr};i++){
             const n:unknown=value[i];
             if(${bad.join("||")}) return read.fail();
-            out[i]=n;
+            if(strip!=="inPlace")out[i]=n;
             ${descending ? "prev=n;" : ""}
           }`;
         return finish(body, "out", remaining);
@@ -225,9 +238,11 @@ export const generate = () => {
       return finish(`const out=read.array(value,${item},strip);`);
     }
     if (node.type === "strict_tuple") {
+      strip = true;
       const items = node.items!.map((n, i) => invoke(n, path + i, `value[${i}]`));
       return finish(`if(!Array.isArray(value)||value.length!==${items.length}) return read.fail();
-        const out=[${items.join(",")}];`);
+        const out=strip==="inPlace"?value:[];
+        ${items.map((item, i) => `out[${i}]=${item};`).join("\n")}`);
     }
     if (
       node.type === "record" &&

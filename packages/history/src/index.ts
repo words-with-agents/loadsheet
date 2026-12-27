@@ -75,10 +75,10 @@ const plainStringEnd = (bytes: Uint8Array, at: number): number => {
 /** End quote index of any JSON string (handling `\"` escapes), or -1 if cut off. */
 const jsonStringEnd = (bytes: Uint8Array, at: number): number => {
   if (bytes[at] !== QUOTE) return -1;
-  for (let i = at + 1; i < bytes.length; i += 1) {
-    const c = bytes[i]!;
-    if (c === QUOTE) return i;
-    if (c === BACKSLASH) i += 1;
+  for (let i = bytes.indexOf(QUOTE, at + 1); i !== -1; i = bytes.indexOf(QUOTE, i + 1)) {
+    let before = i - 1;
+    while (bytes[before] === BACKSLASH) before--;
+    if ((i - before) % 2 === 1) return i;
   }
   return -1;
 };
@@ -150,82 +150,147 @@ const firstBlockType = (bytes: Uint8Array, bracketAt: number): "tool_result" | u
   }
 };
 
-/** Checks whether a Claude `message` object has an array `content` (and if its first block is `tool_result`). */
-const scanClaudeMessage = (
-  bytes: Uint8Array,
-  openAt: number,
-): { contentArray: boolean; firstToolResult: boolean } => {
+/** Opening bracket of Claude's message content, or -1 when it isn't in the head. */
+const scanClaudeMessage = (bytes: Uint8Array, openAt: number): number => {
   let at = openAt;
   for (;;) {
     at = skipSpace(bytes, at + 1);
     const keyEnd = plainStringEnd(bytes, at);
-    if (keyEnd === -1) return { contentArray: false, firstToolResult: false };
+    if (keyEnd === -1) return -1;
     const keyAt = at;
     at = skipSpace(bytes, keyEnd + 1);
-    if (bytes[at] !== COLON) return { contentArray: false, firstToolResult: false };
+    if (bytes[at] !== COLON) return -1;
     at = skipSpace(bytes, at + 1);
     const first = bytes[at];
     if (tokenEquals(bytes, keyAt, keyEnd, "content")) {
-      if (first !== BRACKET) return { contentArray: false, firstToolResult: false };
-      return { contentArray: true, firstToolResult: firstBlockType(bytes, at) === "tool_result" };
+      return first === BRACKET ? at : -1;
     }
     if (first === QUOTE) {
       const end = jsonStringEnd(bytes, at);
-      if (end === -1) return { contentArray: false, firstToolResult: false };
+      if (end === -1) return -1;
       at = end + 1;
     } else if (first === OPEN || first === BRACKET || at >= bytes.length) {
-      return { contentArray: false, firstToolResult: false };
+      return -1;
     } else {
       at = scalarEnd(bytes, at);
-      if (at === bytes.length) return { contentArray: false, firstToolResult: false };
+      if (at === bytes.length) return -1;
     }
     at = skipSpace(bytes, at);
-    if (bytes[at] !== COMMA) return { contentArray: false, firstToolResult: false };
+    if (bytes[at] !== COMMA) return -1;
   }
+};
+
+// Move past a block field without decoding its strings or recursing into tool inputs.
+const skipJsonValue = (bytes: Uint8Array, at: number): number => {
+  if (bytes[at] === QUOTE) return jsonStringEnd(bytes, at) + 1;
+  if (bytes[at] !== OPEN && bytes[at] !== BRACKET) return scalarEnd(bytes, at);
+  let depth = 1;
+  while (++at < bytes.length) {
+    const byte = bytes[at];
+    if (byte === QUOTE) {
+      at = jsonStringEnd(bytes, at);
+      if (at === -1) return -1;
+    } else if (byte === OPEN || byte === BRACKET) depth++;
+    else if ((byte === 0x7d || byte === 0x5d) && --depth === 0) return at + 1;
+  }
+  return -1;
+};
+
+// Unicode escapes in a tool input are common. Only an unambiguous non-text type
+// on every content block lets us discard the whole reply.
+const onlyNonTextBlocks = (bytes: Uint8Array, contentAt: number): boolean => {
+  let at = skipSpace(bytes, contentAt + 1);
+  while (bytes[at] === OPEN) {
+    let typed = false;
+    do {
+      const key = skipSpace(bytes, at + 1);
+      const end = plainStringEnd(bytes, key);
+      if (end === -1) return false;
+      at = skipSpace(bytes, end + 1);
+      if (bytes[at] !== COLON) return false;
+      at = skipSpace(bytes, at + 1);
+      if (tokenEquals(bytes, key, end, "type")) {
+        const close = plainStringEnd(bytes, at);
+        if (close === -1 || tokenEquals(bytes, at, close, "text")) return false;
+        typed = true;
+        at = close + 1;
+      } else {
+        const next = skipJsonValue(bytes, at);
+        if (next <= at) return false;
+        at = next;
+      }
+      at = skipSpace(bytes, at);
+    } while (bytes[at] === COMMA);
+    if (!typed || bytes[at] !== 0x7d) return false;
+    at = skipSpace(bytes, at + 1);
+    if (bytes[at] === 0x5d) return true;
+    if (bytes[at] !== COMMA) return false;
+    at = skipSpace(bytes, at + 1);
+  }
+  return false;
 };
 
 interface TopLevelScan {
   typeStart: number;
   typeEnd: number;
   messageAt: number;
+  payloadAt: number;
+  hasOrdinal: boolean;
+  isMeta: boolean;
+  isSidechain: boolean;
+  at?: number;
 }
 
-/** Walks top-level scalar fields of a JSON object up to the first nested `{` or `[`. */
-const scanTopLevel = (bytes: Uint8Array, trackMessage: boolean): TopLevelScan => {
-  const out: TopLevelScan = { typeStart: -1, typeEnd: -1, messageAt: -1 };
+/** One pass over Claude and Codex headers up to the first nested object. */
+const scanTopLevel = (line: LineBytes, bytes: Uint8Array): TopLevelScan => {
+  const out: TopLevelScan = {
+    typeStart: -1,
+    typeEnd: -1,
+    messageAt: -1,
+    payloadAt: -1,
+    hasOrdinal: false,
+    isMeta: false,
+    isSidechain: false,
+  };
   let at = skipSpace(bytes, 0);
   if (bytes[at] !== OPEN) return out;
   for (;;) {
-    at = skipSpace(bytes, at + 1);
-    const keyEnd = plainStringEnd(bytes, at);
+    const key = skipSpace(bytes, at + 1);
+    const keyEnd = plainStringEnd(bytes, key);
     if (keyEnd === -1) return out;
-    const keyAt = at;
     at = skipSpace(bytes, keyEnd + 1);
     if (bytes[at] !== COLON) return out;
     at = skipSpace(bytes, at + 1);
     const first = bytes[at];
-    if (first === OPEN || first === BRACKET) {
-      if (trackMessage && first === OPEN && tokenEquals(bytes, keyAt, keyEnd, "message")) {
-        out.messageAt = at;
-      }
+    if (first === OPEN) {
+      if (tokenEquals(bytes, key, keyEnd, "message")) out.messageAt = at;
+      if (tokenEquals(bytes, key, keyEnd, "payload")) out.payloadAt = at;
       return out;
     }
-    if (at >= bytes.length) return out;
+    if (first === BRACKET || first === undefined) return out;
     if (first === QUOTE) {
       const close = plainStringEnd(bytes, at);
-      if (tokenEquals(bytes, keyAt, keyEnd, "type")) {
-        if (close === -1) return out;
-        out.typeStart = at;
-        out.typeEnd = close;
-        at = close + 1;
-      } else {
-        const end = close === -1 ? jsonStringEnd(bytes, at) : close;
+      if (close === -1) {
+        const end = jsonStringEnd(bytes, at);
         if (end === -1) return out;
         at = end + 1;
+      } else {
+        if (tokenEquals(bytes, key, keyEnd, "type")) {
+          out.typeStart = at;
+          out.typeEnd = close;
+        } else if (tokenEquals(bytes, key, keyEnd, "timestamp")) {
+          out.at = Date.parse(line.slice(at + 1, close));
+        }
+        at = close + 1;
       }
     } else {
+      if (first === 0x74) {
+        if (tokenEquals(bytes, key, keyEnd, "isMeta")) out.isMeta = true;
+        if (tokenEquals(bytes, key, keyEnd, "isSidechain")) out.isSidechain = true;
+      } else if (tokenEquals(bytes, key, keyEnd, "ordinal")) {
+        out.hasOrdinal = (first >= 0x30 && first <= 0x39) || first === 0x2d;
+      }
       at = scalarEnd(bytes, at);
-      if (at === bytes.length) return out;
     }
     at = skipSpace(bytes, at);
     if (bytes[at] !== COMMA) return out;
@@ -242,33 +307,34 @@ const historyClaude: MessageFormat<ClaudeMessagesState> = {
   skip(line: LineBytes, state: ClaudeMessagesState, window) {
     if (state.via !== undefined) {
       const head = line.bytes.subarray(0, HEAD_SCAN_BYTES);
-      const top = scanTopLevel(head, true);
+      const top = scanTopLevel(line, head);
       if (top.typeStart !== -1) {
         const isUser = tokenEquals(head, top.typeStart, top.typeEnd, "user");
         const isAssistant = !isUser && tokenEquals(head, top.typeStart, top.typeEnd, "assistant");
         if (!isUser && !isAssistant && !tokenEquals(head, top.typeStart, top.typeEnd, "attachment"))
           return true;
-        if (top.messageAt !== -1) {
-          if (isAssistant) {
-            const msg = scanClaudeMessage(head, top.messageAt);
-            if (
-              msg.contentArray &&
-              !line.includes('"text"') &&
-              !line.includes('"Agent"') &&
-              !line.includes('"Task"') &&
-              !line.includes("\\u")
-            ) {
-              return true;
-            }
-          } else if (
+        if (top.messageAt !== -1 && (isAssistant || isUser)) {
+          const contentAt = scanClaudeMessage(head, top.messageAt);
+          if (
             isUser &&
-            !line.includes('"isMeta"') &&
-            !line.includes('"agentId"') &&
-            !line.includes("\\u")
-          ) {
-            const msg = scanClaudeMessage(head, top.messageAt);
-            if (msg.firstToolResult) return true;
-          }
+            contentAt !== -1 &&
+            !top.isMeta &&
+            firstBlockType(head, contentAt) === "tool_result" &&
+            !line.includes('"isMeta"')
+          )
+            return true;
+          if (
+            isAssistant &&
+            contentAt !== -1 &&
+            !line.includes('"text"') &&
+            (!line.includes("\\u") || onlyNonTextBlocks(line.bytes, contentAt))
+          )
+            return true;
+        }
+        if ((isAssistant || isUser) && top.at !== undefined) {
+          if (top.at >= window.since && top.at < window.until) return false;
+          // A plain command immediately before the window can suppress its meta copy.
+          return isAssistant || top.isSidechain || !line.includes("<command-");
         }
       }
     }
@@ -277,58 +343,6 @@ const historyClaude: MessageFormat<ClaudeMessagesState> = {
 };
 
 const CODEX_HEAD_BYTES = 512;
-
-interface CodexTopScan {
-  typeStart: number;
-  typeEnd: number;
-  payloadAt: number;
-  hasOrdinal: boolean;
-}
-
-/** Walks top-level scalar fields of a Codex rollout line up to `payload: {`. */
-const scanCodexTop = (bytes: Uint8Array): CodexTopScan => {
-  const out: CodexTopScan = { typeStart: -1, typeEnd: -1, payloadAt: -1, hasOrdinal: false };
-  let at = skipSpace(bytes, 0);
-  if (bytes[at] !== OPEN) return out;
-  for (;;) {
-    at = skipSpace(bytes, at + 1);
-    const keyEnd = plainStringEnd(bytes, at);
-    if (keyEnd === -1) return out;
-    const keyAt = at;
-    at = skipSpace(bytes, keyEnd + 1);
-    if (bytes[at] !== COLON) return out;
-    at = skipSpace(bytes, at + 1);
-    const first = bytes[at];
-    if (first === OPEN || first === BRACKET) {
-      if (first === OPEN && tokenEquals(bytes, keyAt, keyEnd, "payload")) out.payloadAt = at;
-      return out;
-    }
-    if (at >= bytes.length) return out;
-    if (first === QUOTE) {
-      const close = plainStringEnd(bytes, at);
-      if (tokenEquals(bytes, keyAt, keyEnd, "type")) {
-        if (close === -1) return out;
-        out.typeStart = at;
-        out.typeEnd = close;
-        at = close + 1;
-      } else {
-        const end = close === -1 ? jsonStringEnd(bytes, at) : close;
-        if (end === -1) return out;
-        at = end + 1;
-      }
-    } else {
-      const start = at;
-      at = scalarEnd(bytes, at);
-      if (at === bytes.length) return out;
-      if (tokenEquals(bytes, keyAt, keyEnd, "ordinal")) {
-        const b = bytes[start];
-        if (b !== undefined && ((b >= 0x30 && b <= 0x39) || b === 0x2d)) out.hasOrdinal = true;
-      }
-    }
-    at = skipSpace(bytes, at);
-    if (bytes[at] !== COMMA) return out;
-  }
-};
 
 /**
  * Checks whether a Codex `response_item` payload cannot emit any user prompt or assistant reply
@@ -339,6 +353,7 @@ const skipCodexResponsePayload = (
   openAt: number,
   hasOrdinal: boolean,
   canSkipAgentItems: boolean,
+  outside: boolean,
 ): boolean => {
   let at = openAt;
   let kind: "function_call" | "agent_message" | "message" | undefined;
@@ -374,7 +389,7 @@ const skipCodexResponsePayload = (
           if (canSkipAgentItems && hasId) return true;
           kind = "agent_message";
         } else if (tokenEquals(bytes, at, close, "message")) {
-          if (nonMessageRole) return true;
+          if (nonMessageRole || (outside && hasId)) return true;
           kind = "message";
         } else {
           return false;
@@ -415,6 +430,7 @@ const skipCodexResponsePayload = (
         if (end === -1) return false;
         if (end > at + 1) {
           hasId = true;
+          if (outside && kind === "message") return true;
           if (canSkipAgentItems && (kind === "function_call" || kind === "agent_message")) {
             return true;
           }
@@ -438,7 +454,7 @@ const historyCodex: MessageFormat<CodexMessagesState> = {
   ...codexMessages,
   skip(line: LineBytes, state: CodexMessagesState, window) {
     const head = line.bytes.subarray(0, CODEX_HEAD_BYTES);
-    const top = scanCodexTop(head);
+    const top = scanTopLevel(line, head);
     if (top.typeStart !== -1) {
       if (
         tokenEquals(head, top.typeStart, top.typeEnd, "turn_context") ||
@@ -452,17 +468,15 @@ const historyCodex: MessageFormat<CodexMessagesState> = {
           return true;
         }
       }
-      if (
-        top.payloadAt !== -1 &&
-        tokenEquals(head, top.typeStart, top.typeEnd, "response_item") &&
-        skipCodexResponsePayload(
+      if (top.payloadAt !== -1 && tokenEquals(head, top.typeStart, top.typeEnd, "response_item")) {
+        const outside = top.at !== undefined && (top.at < window.since || top.at >= window.until);
+        return skipCodexResponsePayload(
           head,
           top.payloadAt,
           top.hasOrdinal,
           state.started && !state.copying,
-        )
-      ) {
-        return true;
+          outside,
+        );
       }
     }
     return codexMessages.skip!(line, state, window);
@@ -472,9 +486,10 @@ const historyCodex: MessageFormat<CodexMessagesState> = {
 const historyPi: MessageFormat<PiMessagesState> = {
   ...piMessages,
   skip(line: LineBytes, state: PiMessagesState, window) {
-    if (state.started) {
+    if (piMessages.skip!(line, state, window)) return true;
+    if (state.started && line.slice(0, 17) !== '{"type":"message"') {
       const head = line.bytes.subarray(0, 256);
-      const top = scanTopLevel(head, false);
+      const top = scanTopLevel(line, head);
       if (
         top.typeStart !== -1 &&
         (tokenEquals(head, top.typeStart, top.typeEnd, "compaction") ||
@@ -484,7 +499,7 @@ const historyPi: MessageFormat<PiMessagesState> = {
         return true;
       }
     }
-    return piMessages.skip!(line, state, window);
+    return false;
   },
 };
 

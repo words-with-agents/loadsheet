@@ -70,6 +70,17 @@ const compare = async (
 };
 
 const readers = [claudeMessages, codexMessages, piMessages];
+it("reads successive escaped timestamps beyond the seek header after a malformed line", () => {
+  for (const reader of readers) {
+    const seek = reader.seek!;
+    expect(seek.timestamp(Buffer.from("{"))).toBeUndefined();
+    for (const i of [1, 2]) {
+      const row = JSON.stringify({ padding: "é".repeat(4096), timestamp: iso(i) });
+      expect(seek.timestamp(Buffer.from(row.replace("T", "\\u0054")))?.at).toBe(time(i));
+    }
+  }
+});
+
 const header = (reader: MessageFormat, fork = false, legacy = false) => {
   const base = { id: "session", cwd: "/project", timestamp: iso(0) };
   if (reader === piMessages)

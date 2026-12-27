@@ -30,7 +30,11 @@ if (argv.length === 1 && process.env.LOADSHEET_HISTORY_FORMAT === undefined) {
   }
 }
 
-const { createOut, failure, FailureError, resolveProfile } = await import("readerly");
+const [{ createOut }, { failure, FailureError }, { resolveProfile }] = await Promise.all([
+  import("readerly/out"),
+  import("readerly/envelope"),
+  import("readerly/profile"),
+]);
 
 /** stdout is the JSONL, so readerly says everything else on stderr. */
 const reader = createOut({

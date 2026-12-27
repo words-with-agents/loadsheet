@@ -169,6 +169,7 @@ const parsePiRecord = (
 
 const PI_TYPES = ["session", "message", "compaction", "branch_summary", "custom_message"] as const;
 const PI_ROLES = ["user", "assistant", "bashExecution", "custom"] as const;
+const decoder = new TextDecoder();
 const PI_HEAD_BYTES = 512;
 
 interface PiHead {
@@ -369,7 +370,7 @@ export const piMessages: RecordMessageFormat<PiMessagesState> = {
     prepare: (state) => (state.started ? "ready" : "more"),
     timestamp(bytes) {
       const head = readPiHead(bytes.subarray(0, PI_HEAD_BYTES));
-      const at = head.at ?? instantOf(jsonRecord(new TextDecoder().decode(bytes))?.timestamp)?.ms;
+      const at = head.at ?? instantOf(jsonRecord(decoder.decode(bytes))?.timestamp)?.ms;
       return at === undefined ? undefined : { at, unordered: head.type === "session" };
     },
   },

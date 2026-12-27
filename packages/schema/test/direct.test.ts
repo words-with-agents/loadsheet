@@ -78,6 +78,36 @@ it("copies large scans and strips only unknown and undefined fields on the fleet
   assertCopies(clean, stripped);
 });
 
+it("strips a freshly decoded fleet scan in place only when both options are set", () => {
+  const scan = example("scan") as Scan;
+  const { items, window, usage, sessions } = scan;
+  const token = usage!.tokens[0]!;
+  Object.assign(scan, { extra: true });
+  Object.assign(items[0]!, { extra: true, reaches: undefined });
+  Object.assign(sessions[0]!, { extra: true });
+  Object.defineProperty(token, "__proto__", {
+    value: "private",
+    enumerable: true,
+    configurable: true,
+  });
+  const clean = parseScan(scan, { strip: true });
+  expect(parseScan(scan, { inPlace: true })).not.toBe(scan);
+  expect(scan).toHaveProperty("extra");
+  const parsed = parseScan(scan, { strip: true, inPlace: true });
+  deepStrictEqual(parsed, clean);
+  expect(parsed).toBe(scan);
+  expect(parsed.items).toBe(items);
+  expect(parsed.window).toBe(window);
+  expect(parsed.usage!.tokens[0]).toBe(token);
+  expect(Object.hasOwn(token, "__proto__")).toBe(false);
+});
+
+it("only caches pattern matches that passed validation", () => {
+  const match = read.pattern(/^[a-z]+$/u, 2);
+  for (const value of ["aa", "aa", "bb", "aa"]) expect(match(value)).toBe(value);
+  for (const value of ["a", "a", "!!", "!!"]) expect(() => match(value)).toThrow();
+});
+
 it("keeps explicit undefined and loose keys but strips unknown listing keys", () => {
   const report = example("report") as Report;
   const sheet = report.sheet[0]!;
@@ -125,12 +155,20 @@ it("returns Valibot's full paths and messages, including the newer writer hint",
     findings: [{ ...report.findings[0], evidence: { "bad key": false }, fixes: [{}] }],
     sheet: [null],
   };
-  for (const input of [null, {}, newer, badScan]) {
+  const badPredicate = { ...scan, sessions: [{ ...scan.sessions[0], sessions: 1, measured: 2 }] };
+  for (const input of [null, {}, newer, badScan, badPredicate]) {
     const expected = diagnostics(
       parser(() => ScanSchema, "Scan"),
       input,
     );
     deepStrictEqual(diagnostics(parseScan, input), expected);
+    deepStrictEqual(
+      diagnostics(
+        (value) => parseScan(value, { strip: true, inPlace: true }),
+        structuredClone(input),
+      ),
+      expected,
+    );
     deepStrictEqual(
       diagnostics((value) => parseScan(value, { strip: true }), input),
       expected,
@@ -175,6 +213,25 @@ describe("inlined array loops, day MRU cache, and compact looseObj parity", () =
     project: "acme/web",
     model: "gpt-5.4",
   };
+
+  it("validates owned run and duration arrays without copying them", () => {
+    const longer = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    const runs = [100, 200, 3];
+    const scan = scanBase();
+    scan.usage = {
+      sessions: [],
+      tokens: [],
+      turns: [{ ...baseTurn, longer }],
+      activity: [{ ...baseActivity, runs }],
+    };
+    const owned = (value: unknown) => parseScan(value, { strip: true, inPlace: true });
+    const parsed = owned(scan);
+    expect(parsed.usage!.turns![0]!.longer).toBe(longer);
+    expect(parsed.usage!.activity![0]!.runs).toBe(runs);
+    longer[1] = 11;
+    runs.pop();
+    deepStrictEqual(diagnostics(owned, scan), diagnostics(valibotScan, scan));
+  });
 
   it("matches Valibot on UsageTurnCell.longer valid and invalid cases", () => {
     for (const longer of [
@@ -369,6 +426,10 @@ describe("inlined array loops, day MRU cache, and compact looseObj parity", () =
     expect(kept.usage!.pullSpend![0]).toHaveProperty("extraSpend", true);
 
     const stripped = parseScan(dirtyScan, { strip: true });
+    deepStrictEqual(
+      parseScan(structuredClone(dirtyScan), { strip: true, inPlace: true }),
+      stripped,
+    );
     expect(stripped).not.toHaveProperty("extraRoot");
     expect(stripped.coverage[0]).not.toHaveProperty("extraCov");
     expect(stripped.coverage[0]).not.toHaveProperty("contextWindow");
@@ -396,6 +457,10 @@ describe("inlined array loops, day MRU cache, and compact looseObj parity", () =
     for (const invalid of [badBackfill, badSettings, badLimit, badPull]) {
       const expected = diagnostics(valibotScan, invalid);
       deepStrictEqual(diagnostics(parseScan, invalid), expected);
+      deepStrictEqual(
+        diagnostics((x) => parseScan(x, { strip: true, inPlace: true }), structuredClone(invalid)),
+        expected,
+      );
       deepStrictEqual(
         diagnostics((x) => parseScan(x, { strip: true }), invalid),
         expected,

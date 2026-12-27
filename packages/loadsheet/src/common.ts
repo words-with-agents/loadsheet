@@ -3,14 +3,10 @@
 import { homedir } from "node:os";
 import { isAbsolute, relative, sep } from "node:path";
 import type { Style } from "@loadsheet/core";
-import {
-  createOut,
-  createStyle,
-  failure,
-  FailureError,
-  resolveProfile,
-  type Renderer,
-} from "readerly";
+import { createStyle } from "readerly/color";
+import { failure, FailureError } from "readerly/envelope";
+import { createOut, type OutOptions } from "readerly/out";
+import { resolveProfile } from "readerly/profile";
 import pkg from "../package.json" with { type: "json" };
 
 /** The Report's and the Scan's `tool`. */
@@ -49,21 +45,19 @@ export const PROGRESS = "Reading your agents' past chats, on this machine only";
  * `--json` keeps stdout for the answer, as before, and the notes on stderr. A failure is readerly's
  * document, `{ schema, status, error }`, on stdout.
  */
-const json: Renderer = {
-  render: ({ failure, answer, schema, entries }) => {
-    if (failure)
-      return {
-        stdout: `${JSON.stringify({ schema, status: failure.status, error: failure.error }, null, 2)}\n`,
-      };
-    const notes = entries.flatMap((entry) =>
-      entry.type === "log"
-        ? [entry.message]
-        : entry.type === "diagnostic"
-          ? [entry.diagnostic.message]
-          : [],
-    );
-    return { stdout: answer ?? "", stderr: notes.map((note) => `${note}\n`).join("") };
-  },
+const renderJson: OutOptions["render"] = ({ failure, answer, schema, entries }) => {
+  if (failure)
+    return {
+      stdout: `${JSON.stringify({ schema, status: failure.status, error: failure.error }, null, 2)}\n`,
+    };
+  const notes = entries.flatMap((entry) =>
+    entry.type === "log"
+      ? [entry.message]
+      : entry.type === "diagnostic"
+        ? [entry.diagnostic.message]
+        : [],
+  );
+  return { stdout: answer ?? "", stderr: notes.map((note) => `${note}\n`).join("") };
 };
 
 /** Use cwd-relative paths in suggested commands, not the absolute home or a quoted `~`. */
@@ -82,7 +76,7 @@ export const reader = createOut({
   tool: "loadsheet",
   version: pkg.version,
   argv: readerArgv,
-  renderers: { json },
+  renderers: { json: { render: renderJson } },
 });
 
 /** Readerly stores a bad flag on the output; surface it before dispatching any command. */

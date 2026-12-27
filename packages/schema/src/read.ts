@@ -1,7 +1,8 @@
 import { isCalendarDay } from "./helpers.ts";
 
 export type Row = Record<string, unknown>;
-type FieldReader = (value: unknown, strip: boolean) => unknown;
+export type Strip = boolean | "inPlace";
+type FieldReader = (value: unknown, strip: Strip) => unknown;
 type FieldSpec = FieldReader | readonly [FieldReader];
 type Check = (value: never) => boolean;
 
@@ -12,8 +13,8 @@ export const fail = (): never => {
 };
 
 export const direct =
-  <T>(read: (input: unknown, strip: boolean) => Row, diagnose: (input: unknown) => T) =>
-  (input: unknown, strip = false): T => {
+  <T>(read: (input: unknown, strip: Strip) => Row, diagnose: (input: unknown) => T) =>
+  (input: unknown, strip: Strip = false): T => {
     try {
       // The schema test regenerates each reader from the same schema that infers T.
       return read(input, strip) as T;
@@ -38,7 +39,14 @@ export const copyExtra = (input: Row, out: Row): Row => {
   return out;
 };
 
-const applyField = (spec: FieldSpec, value: unknown, strip: boolean) =>
+// Only build the key list on the uncommon path where the counts disagree.
+export const stripExtra = (row: Row, keys: readonly string[]) => {
+  for (const key in row) {
+    if (row[key] === undefined || !keys.includes(key)) delete row[key];
+  }
+};
+
+const applyField = (spec: FieldSpec, value: unknown, strip: Strip) =>
   typeof spec === "function" ? spec(value, strip) : array(value, spec[0], strip);
 
 export const looseObj = (
@@ -48,9 +56,9 @@ export const looseObj = (
 ) => {
   const reqEntries = Object.entries(req);
   const optEntries = opt ? Object.entries(opt) : undefined;
-  return (value: unknown, strip: boolean): Row => {
+  return (value: unknown, strip: Strip): Row => {
     const row = object(value);
-    const out: Row = {};
+    const out: Row = strip === "inPlace" && !Array.isArray(row) ? row : {};
     for (let i = 0; i < reqEntries.length; i++) {
       const [key, spec] = reqEntries[i]!;
       out[key] = applyField(spec, row[key], strip);
@@ -71,10 +79,13 @@ export const looseObj = (
         if (!predicates[i]!(out as never)) fail();
       }
     }
-    if (!strip) {
+    if (!strip || out === row) {
       let keys = 0;
       for (const _ in row) keys++;
-      if (keys !== size) copyExtra(row, out);
+      if (keys !== size) {
+        if (out === row) stripExtra(row, [...Object.keys(req), ...Object.keys(opt ?? {})]);
+        else copyExtra(row, out);
+      }
     }
     return out;
   };
@@ -87,10 +98,10 @@ export const record = (input: unknown, parse: (value: unknown) => unknown) => {
   return out;
 };
 
-export const array = (input: unknown, parse: FieldReader, strip: boolean) => {
+export const array = (input: unknown, parse: FieldReader, strip: Strip) => {
   if (!Array.isArray(input)) return fail();
   const len = input.length;
-  const out: unknown[] = Array<unknown>(len);
+  const out: unknown[] = strip === "inPlace" ? input : Array<unknown>(len);
   for (let i = 0; i < len; i++) out[i] = parse(input[i], strip);
   return out;
 };
@@ -112,13 +123,16 @@ export const boolean = (x: unknown) => (typeof x === "boolean" ? x : fail());
 
 // Repeated projects, models and tools account for most matches in a large usage table.
 export const pattern = (regex: RegExp, min: number) => {
+  let last: string | undefined;
   const seen = new Set<string>();
   return (input: unknown) => {
     const value = string(input);
+    if (value === last) return value;
     if (!seen.has(value)) {
       if (value.length < min || !regex.test(value)) fail();
       if (seen.size < 2048 && value.length <= 256) seen.add(value);
     }
+    if (value.length <= 256) last = value;
     return value;
   };
 };

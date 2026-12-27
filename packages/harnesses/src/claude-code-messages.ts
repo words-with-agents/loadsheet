@@ -455,6 +455,7 @@ const parseClaudeRecord = (
 const CLAUDE_TYPES = [...READ, QUEUE] as const;
 const QUEUED_ATTACHMENT = ["queued_command"] as const;
 const QUEUE_REMOVE = ["remove"] as const;
+const decoder = new TextDecoder();
 const HEAD_BYTES = 512;
 const TAIL_BYTES = 1024;
 const TYPE_KEY = '"type"';
@@ -725,7 +726,7 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
       let at = head.at ?? claudeTimestamp(bytes, head);
       let queued = head.attachment === "queued_command";
       if (at === undefined || (head.type === "attachment" && head.attachment === undefined)) {
-        const record = jsonRecord(new TextDecoder().decode(bytes));
+        const record = jsonRecord(decoder.decode(bytes));
         if (typeof record?.timestamp !== "string") return;
         at = Date.parse(record.timestamp);
         if (Number.isNaN(at)) return;

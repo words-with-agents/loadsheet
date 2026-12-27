@@ -767,7 +767,8 @@ export async function run(argv: readonly string[]): Promise<void> {
   });
   if (outcome.kind === "scan") {
     const json = JSON.stringify(outcome.scan);
-    const wire = process.env[SCAN_GZIP] === "1" ? gzipSync(json).toString("base64") : json;
+    const wire =
+      process.env[SCAN_GZIP] === "1" ? gzipSync(json, { level: 3 }).toString("base64") : json;
     process.stdout.write(`${wire}\n`);
     return;
   }

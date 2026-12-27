@@ -82,68 +82,78 @@ const readFolder = async (root: string): Promise<SkillFolder> => {
   const files: SkillFile[] = [];
   const walked = new Set<string>([root]);
   let more = 0;
-  // `dir` is the folder as the skill shows it; `real` is where it is on disk.
-  const walk = async (dir: string, real: string): Promise<void> => {
-    let entries;
-    try {
-      entries = (await readdir(real, { withFileTypes: true })).sort((a, b) =>
-        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-      );
-    } catch {
-      return;
+  const pending: Promise<SkillFile | undefined>[] = [];
+  const flush = async () => {
+    for (const file of await Promise.all(pending)) {
+      if (!file) continue;
+      if (files.length === MAX_FILES) more = 1;
+      else {
+        if (file.text !== undefined) left -= file.size;
+        files.push(file);
+      }
     }
-    const read = async (entry: Dirent) => {
+    pending.length = 0;
+  };
+  const read = async (path: string, target: string, checked?: Stats) => {
+    const stats = checked ?? (await lstat(target).catch(() => undefined));
+    if (!stats?.isFile()) return;
+    const file = { path: relative(root, path).split(sep).join("/"), size: stats.size };
+    return files.length === MAX_FILES ? file : withText(file, target, left);
+  };
+
+  const listings = new Map<string, Promise<Dirent[]>>();
+  const list = async (real: string): Promise<Dirent[]> => {
+    try {
+      // A link may have replaced this directory since its parent was listed.
+      if (!(await lstat(real)).isDirectory()) return [];
+      return await readdir(real, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  // Prefetch only real directories. The sorted walk decides which alias wins.
+  const walk = async (dir: string, real: string): Promise<void> => {
+    const entries = await (listings.get(real) ?? list(real));
+    listings.delete(real);
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (listings.size >= 256) break;
+      if (!entry.isDirectory() || skipped(entry.name)) continue;
+      const child = join(real, entry.name);
+      if (!walked.has(child)) listings.set(child, list(child));
+    }
+    for (const entry of entries) {
+      if (skipped(entry.name)) continue;
+      if (more > 0) {
+        if (entry.isFile()) more++;
+        continue;
+      }
       const path = join(dir, entry.name);
       let target = join(real, entry.name);
       let stats;
-      try {
+      if (!entry.isFile()) {
         if (entry.isSymbolicLink()) {
-          target = await realpath(target);
-          if (!inside(root, target)) return;
+          const resolved = await realpath(target).catch(() => undefined);
+          if (!resolved || !inside(root, resolved)) continue;
+          target = resolved;
         }
-        // Recheck directories too, in case a link has replaced one since readdir.
-        stats = await lstat(target);
-      } catch {
-        return;
-      }
-      if (stats.isDirectory() && !entry.isFile()) return { path, target };
-      if (!stats.isFile()) return;
-      const file: SkillFile = { path: relative(root, path).split(sep).join("/"), size: stats.size };
-      return files.length === MAX_FILES ? file : withText(file, target, left);
-    };
-
-    for (let i = 0; i < entries.length;) {
-      const first = entries[i++]!;
-      if (skipped(first.name)) continue;
-      if (more > 0) {
-        if (first.isFile()) more += 1;
-        continue;
-      }
-      // A folder or link can consume the rest of either budget. Visit it on its own.
-      const batch = [first];
-      if (first.isFile()) {
-        const count = Math.min(batchSize(left), MAX_FILES - files.length);
-        while (batch.length < count && entries[i]?.isFile()) {
-          const next = entries[i++]!;
-          if (!skipped(next.name)) batch.push(next);
+        stats = await lstat(target).catch(() => undefined);
+        if (!stats) continue;
+        if (stats.isDirectory()) {
+          if (!walked.has(target)) {
+            walked.add(target);
+            await walk(path, target);
+          }
+          continue;
         }
       }
-      for (const result of await Promise.all(batch.map(read))) {
-        if (!result) continue;
-        if ("target" in result) {
-          if (walked.has(result.target)) continue;
-          walked.add(result.target);
-          await walk(result.path, result.target);
-        } else if (files.length >= MAX_FILES) {
-          more = 1;
-        } else {
-          if (result.text !== undefined) left -= result.size;
-          files.push(result);
-        }
-      }
+      // Files in sibling folders can share a batch. Charge them in traversal order.
+      pending.push(read(path, target, stats));
+      if (pending.length >= Math.min(batchSize(left), MAX_FILES - files.length)) await flush();
     }
   };
   await walk(root, root);
+  await flush();
   return { files, more };
 };
 
