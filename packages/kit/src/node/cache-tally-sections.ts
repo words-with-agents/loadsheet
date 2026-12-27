@@ -1,11 +1,11 @@
 // The sections of an encoded Tally, each with its fields, its encoder and how it adds up; the layout is in cache-tally.ts.
 import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
-import type { Thread, UsageActivityCell, UsageSessionCell } from "@loadsheet/schema";
+import type { Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
-import { THREAD_TOKEN_COUNTS, type ThreadToolCell } from "../fold.ts";
+import { THREAD_TOKEN_COUNTS } from "../fold.ts";
 import { Accumulator, PULL_COUNTERS } from "../sum.ts";
 import { SPEND_FIELDS } from "../sum-spend.ts";
-import { Decoder, Malformed } from "./cache-table.ts";
+import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
 
 /** What one entry of a tuple holds: a string's index (`day`, `text`, `thread`) or a number. */
 export type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
@@ -88,11 +88,13 @@ export interface Section {
   readonly refCount: number;
   readonly codes: readonly number[];
   encode(tally: Tally, ref: Ref): number[];
+  encodeTable(tally: Tally, table: StringTable): number[];
   add(sum: Accumulator, tuple: Tuple): void;
 }
 
-const section = (spec: Omit<Section, "refCount" | "codes">): Section => ({
+const section = (spec: Omit<Section, "refCount" | "codes" | "encode">): Section => ({
   ...spec,
+  encode: (tally, ref) => spec.encodeTable(tally, { ref } as StringTable),
   codes: spec.fields.map((field) => fieldCode[field]),
   refCount: spec.fields.filter(isRef).length,
 });
@@ -109,15 +111,23 @@ const tupleFields = (
 export const sessions: Section = section({
   windowOnly: true,
   fields: tupleFields(["day", "text", "text"], 3),
-  encode: (tally, ref) =>
-    tally.sessions.flatMap((cell) => [
-      ref(cell.day),
-      ref(cell.harness),
-      ref(cell.via),
-      cell.sessions,
-      cell.fixedTokens,
-      cell.measured,
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.sessions;
+    if (!src.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        cell.sessions,
+        cell.fixedTokens,
+        cell.measured,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keep(day)) return;
@@ -131,8 +141,16 @@ export const sessions: Section = section({
 const versions: Section = section({
   windowOnly: true,
   fields: ["text", "day", "text"],
-  encode: (tally, ref) =>
-    tally.versions.flatMap((seen) => [ref(seen.harness), ref(seen.day), ref(seen.version)]),
+  encodeTable(tally, table) {
+    const src = tally.versions;
+    if (!src.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const seen = src[i]!;
+      flat.push(table.ref(seen.harness), table.ref(seen.day), table.ref(seen.version));
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(1);
     if (sum.keep(day)) sum.versionDirect(tuple.text(0), day, tuple.text(2));
@@ -142,8 +160,16 @@ const versions: Section = section({
 const windows: Section = section({
   windowOnly: true,
   fields: ["text", "day", "count"],
-  encode: (tally, ref) =>
-    (tally.windows ?? []).flatMap((seen) => [ref(seen.harness), ref(seen.day), seen.tokens]),
+  encodeTable(tally, table) {
+    const src = tally.windows;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const seen = src[i]!;
+      flat.push(table.ref(seen.harness), table.ref(seen.day), seen.tokens);
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(1);
     if (sum.keep(day)) sum.windowDirect(tuple.text(0), day, tuple.at(2));
@@ -153,34 +179,30 @@ const windows: Section = section({
 const PROJECT_FIELDS = ["day", "text", "text", "text"] as const;
 const USAGE_FIELDS = [...PROJECT_FIELDS, "thread"] as const;
 
-/** Write each row directly into the section, starting with the four project references. */
-const projectRows = <T extends Pick<UsageSessionCell, "day" | "harness" | "via" | "project">>(
-  cells: readonly T[] | undefined,
-  ref: Ref,
-  append: (flat: number[], cell: T) => void,
-) => {
-  const flat: number[] = [];
-  cells?.forEach((cell) => {
-    flat.push(ref(cell.day), ref(cell.harness), ref(cell.via), ref(cell.project));
-    append(flat, cell);
-  });
-  return flat;
-};
-
 const usageSessions: Section = section({
   fields: tupleFields(USAGE_FIELDS, 6),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.sessions, ref, (flat, cell) =>
+  encodeTable(tally, table) {
+    const src = tally.usage?.sessions;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
       flat.push(
-        ref(cell.thread),
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.thread),
         cell.sessions,
         cell.compacted,
         cell.compactions,
         cell.manualCompactions,
         cell.spoke ?? 0,
         cell.yelled ?? 0,
-      ),
-    ),
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -202,11 +224,19 @@ const usageSessions: Section = section({
 
 const usageTokens: Section = section({
   fields: tupleFields([...USAGE_FIELDS, "text"], 11),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.tokens, ref, (flat, cell) =>
+  encodeTable(tally, table) {
+    const src = tally.usage?.tokens;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
       flat.push(
-        ref(cell.thread),
-        ref(cell.model),
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.thread),
+        table.ref(cell.model),
         cell.requests,
         cell.input,
         cell.output,
@@ -218,8 +248,10 @@ const usageTokens: Section = section({
         cell.cacheRewrite,
         cell.activeSeconds ?? 0,
         cell.unsplit ?? 0,
-      ),
-    ),
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -247,10 +279,23 @@ const usageTokens: Section = section({
 
 const usagePulls: Section = section({
   fields: tupleFields([...PROJECT_FIELDS, "text"], PULL_COUNTERS.length),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.pulls, ref, (flat, cell) =>
-      flat.push(ref(cell.model), ...PULL_COUNTERS.map((counter) => cell[counter])),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.usage?.pulls;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.model),
+      );
+      for (let k = 0; k < PULL_COUNTERS.length; k++) flat.push(cell[PULL_COUNTERS[k]!]);
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -266,10 +311,19 @@ const usageTurns: Section = section({
     USAGE_FIELDS,
     USAGE_TURN_LONGER - USAGE_FIELDS.length + TURN_LENGTH_SECONDS.length,
   ),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.turns, ref, (flat, cell) =>
+  encodeTable(tally, table) {
+    const src = tally.usage?.turns;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    const longerLen = TURN_LENGTH_SECONDS.length;
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
       flat.push(
-        ref(cell.thread),
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.thread),
         cell.turns,
         cell.interrupted,
         cell.timed,
@@ -281,9 +335,16 @@ const usageTurns: Section = section({
         cell.shouted ?? 0,
         cell.swore ?? 0,
         cell.thanked ?? 0,
-        ...(cell.longer ?? TURN_LENGTH_SECONDS.map(() => 0)),
-      ),
-    ),
+      );
+      const longer = cell.longer;
+      if (longer) {
+        for (let k = 0; k < longer.length; k++) flat.push(longer[k]!);
+      } else {
+        for (let k = 0; k < longerLen; k++) flat.push(0);
+      }
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -312,16 +373,24 @@ const usageTurns: Section = section({
 
 const usageHours: Section = section({
   fields: tupleFields(["day", "text", "thread", "hour"], 3),
-  encode: (tally, ref) =>
-    (tally.usage?.hours ?? []).flatMap((cell) => [
-      ref(cell.day),
-      ref(cell.harness),
-      ref(cell.thread),
-      cell.hour,
-      cell.requests,
-      cell.turns,
-      cell.activeSeconds ?? 0,
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.usage?.hours;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.thread),
+        cell.hour,
+        cell.requests,
+        cell.turns,
+        cell.activeSeconds ?? 0,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -334,15 +403,23 @@ const usageHours: Section = section({
 
 const usageTools: Section = section({
   fields: tupleFields(["day", "text", "thread", "text"], 2),
-  encode: (tally, ref) =>
-    (tally.usage?.tools ?? []).flatMap((cell) => [
-      ref(cell.day),
-      ref(cell.harness),
-      ref(cell.thread),
-      ref(cell.tool),
-      cell.calls,
-      cell.unattributedMcp ?? 0,
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.usage?.tools;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.thread),
+        table.ref(cell.tool),
+        cell.calls,
+        cell.unattributedMcp ?? 0,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -352,17 +429,25 @@ const usageTools: Section = section({
 
 const usageLimits: Section = section({
   fields: tupleFields(["day", "text"], 2, repeat("gauge", 4)),
-  encode: (tally, ref) =>
-    (tally.usage?.limits ?? []).flatMap((cell) => [
-      ref(cell.day),
-      ref(cell.harness),
-      cell.windowMinutes,
-      cell.reached,
-      gauge(cell.usedPercent),
-      gauge(cell.at),
-      gauge(cell.resetsAt),
-      gauge(cell.peakUsedPercent),
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.usage?.limits;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        cell.windowMinutes,
+        cell.reached,
+        gauge(cell.usedPercent),
+        gauge(cell.at),
+        gauge(cell.resetsAt),
+        gauge(cell.peakUsedPercent),
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -385,10 +470,24 @@ const usageLimits: Section = section({
 
 const usageThreads: Section = section({
   fields: tupleFields([...PROJECT_FIELDS, "text"], 2),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.threads, ref, (flat, cell) =>
-      flat.push(ref(cell.id), cell.requests, cell.tokens),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.usage?.threads;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.id),
+        cell.requests,
+        cell.tokens,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -401,12 +500,16 @@ const usageThreads: Section = section({
 const titles: Section = section({
   metadataKind: "titles",
   fields: ["text", "text", "text"],
-  encode: (tally, ref) =>
-    (tally.usage?.titles ?? []).flatMap((title) => [
-      ref(title.harness),
-      ref(title.id),
-      ref(title.title),
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.usage?.titles;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const title = src[i]!;
+      flat.push(table.ref(title.harness), table.ref(title.id), table.ref(title.title));
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.titleDirect(tuple.text(0), tuple.text(1), tuple.text(2));
   },
@@ -414,10 +517,24 @@ const titles: Section = section({
 
 const usageSkills: Section = section({
   fields: tupleFields([...USAGE_FIELDS, "text"], 1),
-  encode: (tally, ref) =>
-    projectRows(tally.usage?.skills, ref, (flat, cell) =>
-      flat.push(ref(cell.thread), ref(cell.item), cell.calls),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.usage?.skills;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.thread),
+        table.ref(cell.item),
+        cell.calls,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -435,8 +552,16 @@ const usageSkills: Section = section({
 
 const listedSkills: Section = section({
   fields: ["day", "text"],
-  encode: (tally, ref) =>
-    (tally.listedSkills ?? []).flatMap((listed) => [ref(listed.day), ref(listed.item)]),
+  encodeTable(tally, table) {
+    const src = tally.listedSkills;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const listed = src[i]!;
+      flat.push(table.ref(listed.day), table.ref(listed.item));
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.listedSkill(tuple.text(0), tuple.text(1));
   },
@@ -474,21 +599,37 @@ const addRuns = (sum: Accumulator, tuple: Tuple, width: number) => {
   }
 };
 
-const runRefs = (cell: UsageActivityCell, ref: Ref) =>
-  [cell.harness, cell.id, cell.via, cell.agent ?? "", cell.project, cell.model].map(ref);
-
-/** `runs` cut into whole runs of `fields` entries, each after the conversation's refs. */
-const runTuples = (refs: readonly number[], runs: readonly number[], fields: number) => {
-  const flat: number[] = [];
-  for (let index = 0; index + fields - 1 < runs.length; index += fields)
-    flat.push(...refs, ...runs.slice(index, index + fields));
-  return flat;
-};
-
 const activity: Section = section({
   fields: tupleFields(RUN_REFS, 3),
-  encode: (tally, ref) =>
-    (tally.usage?.activity ?? []).flatMap((cell) => runTuples(runRefs(cell, ref), cell.runs, 3)),
+  encodeTable(tally, table) {
+    const src = tally.usage?.activity;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      const h = table.ref(cell.harness);
+      const id = table.ref(cell.id);
+      const via = table.ref(cell.via);
+      const agent = table.ref(cell.agent ?? "");
+      const project = table.ref(cell.project);
+      const model = table.ref(cell.model);
+      const runs = cell.runs;
+      for (let index = 0; index + 2 < runs.length; index += 3) {
+        flat.push(
+          h,
+          id,
+          via,
+          agent,
+          project,
+          model,
+          runs[index]!,
+          runs[index + 1]!,
+          runs[index + 2]!,
+        );
+      }
+    }
+    return flat;
+  },
   add(sum, tuple) {
     addRuns(sum, tuple, 3);
   },
@@ -497,10 +638,16 @@ const activity: Section = section({
 const agents: Section = section({
   metadataKind: "agents",
   fields: repeat("text", 4),
-  encode: (tally, ref) =>
-    (tally.usage?.agents ?? []).flatMap(({ harness, id, agent, type }) =>
-      [harness, id, agent, type].map(ref),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.usage?.agents;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const { harness, id, agent, type } = src[i]!;
+      flat.push(table.ref(harness), table.ref(id), table.ref(agent), table.ref(type));
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.agentDirect(tuple.text(0), tuple.text(1), tuple.text(2), tuple.text(3), undefined);
   },
@@ -509,8 +656,38 @@ const agents: Section = section({
 const spend: Section = section({
   queryOnly: "rules",
   fields: tupleFields(RUN_REFS, SPEND_FIELDS - 1, ["since"]),
-  encode: (tally, ref) =>
-    (tally.spend ?? []).flatMap((cell) => runTuples(runRefs(cell, ref), cell.runs, SPEND_FIELDS)),
+  encodeTable(tally, table) {
+    const src = tally.spend;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      const h = table.ref(cell.harness);
+      const id = table.ref(cell.id);
+      const via = table.ref(cell.via);
+      const agent = table.ref(cell.agent ?? "");
+      const project = table.ref(cell.project);
+      const model = table.ref(cell.model);
+      const runs = cell.runs;
+      for (let index = 0; index + SPEND_FIELDS - 1 < runs.length; index += SPEND_FIELDS) {
+        flat.push(
+          h,
+          id,
+          via,
+          agent,
+          project,
+          model,
+          runs[index]!,
+          runs[index + 1]!,
+          runs[index + 2]!,
+          runs[index + 3]!,
+          runs[index + 4]!,
+          runs[index + 5]!,
+        );
+      }
+    }
+    return flat;
+  },
   add(sum, tuple) {
     addRuns(sum, tuple, SPEND_FIELDS);
   },
@@ -519,10 +696,24 @@ const spend: Section = section({
 const firsts: Section = section({
   queryOnly: "all",
   fields: tupleFields([...PROJECT_FIELDS, "text"], 2),
-  encode: (tally, ref) =>
-    projectRows(tally.firsts, ref, (flat, first) =>
-      flat.push(ref(first.id), first.at, first.tokens),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.firsts;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const first = src[i]!;
+      flat.push(
+        table.ref(first.day),
+        table.ref(first.harness),
+        table.ref(first.via),
+        table.ref(first.project),
+        table.ref(first.id),
+        first.at,
+        first.tokens,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.firstDirect(
       tuple.text(0),
@@ -539,10 +730,24 @@ const firsts: Section = section({
 const wakes: Section = section({
   queryOnly: "rules",
   fields: tupleFields([...PROJECT_FIELDS, "text", "text"], 1),
-  encode: (tally, ref) =>
-    projectRows(tally.wakes, ref, (flat, cell) =>
-      flat.push(ref(cell.id), ref(cell.kind), cell.wakes),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.wakes;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.id),
+        table.ref(cell.kind),
+        cell.wakes,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.addWakes(
       {
@@ -561,17 +766,21 @@ const wakes: Section = section({
 const openers: Section = section({
   metadataKind: "openers",
   fields: repeat("text", 4),
-  encode: (tally, ref) =>
-    (tally.usage?.agentTree ?? []).flatMap(({ harness, id, agent, parent }) =>
-      parent === undefined ? [] : [harness, id, agent, parent].map(ref),
-    ),
+  encodeTable(tally, table) {
+    const src = tally.usage?.agentTree;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const { harness, id, agent, parent } = src[i]!;
+      if (parent === undefined) continue;
+      flat.push(table.ref(harness), table.ref(id), table.ref(agent), table.ref(parent));
+    }
+    return flat;
+  },
   add(sum, tuple) {
     sum.agentDirect(tuple.text(0), tuple.text(1), tuple.text(2), undefined, tuple.text(3));
   },
 });
-
-const threadRefs = (cell: Pick<ThreadToolCell, "day" | "harness" | "id" | "agent">, ref: Ref) =>
-  [cell.day, cell.harness, cell.id, cell.agent ?? ""].map(ref);
 
 const threadTokens: Section = section({
   queryOnly: "all",
@@ -579,16 +788,36 @@ const threadTokens: Section = section({
     ["day", "text", "text", "text", "text", "text", "text"],
     THREAD_TOKEN_COUNTS.length + 2,
   ),
-  encode: (tally, ref) =>
-    (tally.threadTokens ?? []).flatMap((cell) => [
-      ...threadRefs(cell, ref),
-      ref(cell.via),
-      ref(cell.project),
-      ref(cell.model),
-      ...THREAD_TOKEN_COUNTS.map((name) => cell[name]),
-      cell.first,
-      cell.last,
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.threadTokens;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.id),
+        table.ref(cell.agent ?? ""),
+        table.ref(cell.via),
+        table.ref(cell.project),
+        table.ref(cell.model),
+        cell.requests,
+        cell.input,
+        cell.output,
+        cell.reasoning,
+        cell.cacheRead,
+        cell.cacheWrite,
+        cell.cacheWrite5m,
+        cell.cacheWrite1h,
+        cell.unsplit,
+        cell.activeSeconds,
+        cell.first,
+        cell.last,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -619,13 +848,24 @@ const threadTokens: Section = section({
 const threadTools: Section = section({
   queryOnly: "all",
   fields: tupleFields(["day", "text", "text", "text", "text"], 2),
-  encode: (tally, ref) =>
-    (tally.threadTools ?? []).flatMap((cell) => [
-      ...threadRefs(cell, ref),
-      ref(cell.tool),
-      cell.calls,
-      cell.errors,
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.threadTools;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.id),
+        table.ref(cell.agent ?? ""),
+        table.ref(cell.tool),
+        cell.calls,
+        cell.errors,
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;
@@ -644,13 +884,24 @@ const threadTools: Section = section({
 const threadCompactions: Section = section({
   queryOnly: "all",
   fields: tupleFields(["day", "text", "text", "text"], 3),
-  encode: (tally, ref) =>
-    (tally.threadCompactions ?? []).flatMap((cell) => [
-      ...threadRefs(cell, ref),
-      cell.compactions,
-      cell.manual,
-      Number(cell.thread === "subagent"),
-    ]),
+  encodeTable(tally, table) {
+    const src = tally.threadCompactions;
+    if (!src?.length) return [];
+    const flat: number[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const cell = src[i]!;
+      flat.push(
+        table.ref(cell.day),
+        table.ref(cell.harness),
+        table.ref(cell.id),
+        table.ref(cell.agent ?? ""),
+        cell.compactions,
+        cell.manual,
+        Number(cell.thread === "subagent"),
+      );
+    }
+    return flat;
+  },
   add(sum, tuple) {
     const day = tuple.text(0);
     if (!sum.keepUsage(day)) return;

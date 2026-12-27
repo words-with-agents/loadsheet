@@ -279,6 +279,67 @@ sql(
 );
 
 sql(
+  "answers rules-compatible queries from a warm rules rollup identically to --no-cache",
+  () => {
+    const main = claude("rules-main");
+    write(join(projects, "rules-main.jsonl"), [
+      main.request(1, tool("call-1", "Agent", { subagent_type: "Explore" })),
+      main.opened(1, "call-1", "sub1"),
+      {
+        entrypoint: "cli",
+        sessionId: "rules-main",
+        cwd: home,
+        isSidechain: false,
+        timestamp: new Date(ago(1) + 60_000).toISOString(),
+        type: "user",
+        message: { role: "user", content: "<task-notification>done</task-notification>" },
+      },
+      main.request(1, tool("call-2", "Read")),
+    ]);
+    write(join(projects, "rules-main", "subagents", "agent-sub1.jsonl"), [
+      claude("rules-main", "sub1").request(1, tool("call-3", "Read")),
+    ]);
+    write(join(projects, "old.jsonl"), [claude("old").request(60)]);
+
+    const rulesQueries = [
+      ["subagent-cost"],
+      ["wakes"],
+      ["spend-after-pull"],
+      ["cost-per-merged-pull"],
+      ["--sql", "SELECT harness, count(*), sum(tokens) FROM runs GROUP BY harness"],
+      ["--sql", "SELECT kind, sum(wakes) FROM wakes GROUP BY kind"],
+    ];
+    const fullQueries = [
+      ["first-turn-context"],
+      ["--sql", "SELECT count(*) FROM first_turns"],
+      ["--sql", "SELECT count(*) FROM thread_tokens"],
+      ["--sql", "SELECT tool, sum(calls) FROM thread_tools GROUP BY tool ORDER BY tool"],
+    ];
+    const runAll = (extra: string[]) =>
+      [...rulesQueries, ...fullQueries].map((args) =>
+        usage(["query", ...args, "--harness", "claude-code", ...extra]),
+      );
+
+    // Baseline with --no-cache (reads every file directly without rollup)
+    const uncached = runAll(["--no-cache"]);
+    // Build warm cache + rules rollups via `loadsheet --scan` (the default scan path)
+    const scanResult = spawnSync(process.execPath, [cli, "--scan", "--json"], {
+      cwd: home,
+      encoding: "utf8",
+      env: { HOME: home, XDG_CACHE_HOME: join(home, ".cache"), PATH: process.env.PATH ?? "" },
+    });
+    expect(scanResult.status, scanResult.stdout + scanResult.stderr).toBe(0);
+    expect(existsSync(join(home, ".cache", "loadsheet", "claude-code.rollup2"))).toBe(true);
+
+    // Warm rules-rollup results must match uncached 100% across rules-mode and full-mode queries.
+    expect(runAll([])).toStrictEqual(uncached);
+    expect(uncached[4]!.rows[0]![1]).toBeGreaterThan(0);
+    expect(uncached[5]!.rows).toStrictEqual([["task", 1]]);
+  },
+  20_000,
+);
+
+sql(
   "reads older sessions for a skill only they list, and for every title",
   () => {
     const old = claude("old");

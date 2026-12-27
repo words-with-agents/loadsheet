@@ -79,7 +79,7 @@ Every answer says how much of each join found its other side.
 
 const fail: (message: string) => never = usageError("loadsheet usage query");
 
-const today = () => new Date().toISOString().slice(0, 10);
+const dayOf = (date: Date) => date.toISOString().slice(0, 10);
 const daysBefore = (day: string, days: number) =>
   new Date(Date.parse(`${day}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
 const daysFrom = (since: string, until: string) =>
@@ -217,6 +217,7 @@ async function scanTables(
   range: { since: string; until: string; includeAllThreadLinks?: boolean },
   days: number,
   only: ReadonlySet<keyof QueryTables>,
+  now: Date,
   allTitles = false,
 ): Promise<QueryTables> {
   const [
@@ -232,11 +233,21 @@ async function scanTables(
   ]);
   const selected = harnesses.filter(({ id }) => !values.harness || values.harness.includes(id));
   const reads = (...tables: (keyof QueryTables)[]) => tables.some((table) => only.has(table));
-  const runs = reads("runs", "firstTurns", "wakes", "threadTokens");
-  const detailed = runs || reads("threadTools", "threadCompactions");
-  const via = runs || reads("tokens", "conversations", "sessions", "skillCalls");
+  const fullQueries = reads("firstTurns", "threadTokens", "threadTools", "threadCompactions");
+  const ruleQueries = !fullQueries && reads("runs", "wakes");
+  const queries = fullQueries ? "all" : ruleQueries ? "rules" : "none";
+  const via = reads(
+    "runs",
+    "firstTurns",
+    "wakes",
+    "threadTokens",
+    "tokens",
+    "conversations",
+    "sessions",
+    "skillCalls",
+  );
   const titles = only.has("titles");
-  const transcripts = detailed || via || titles;
+  const transcripts = fullQueries || ruleQueries || via || titles;
   // Host drivers attribute Pi transcripts. Paseo can attribute other harnesses too.
   const piSessions =
     via &&
@@ -255,6 +266,7 @@ async function scanTables(
   // The cache is shared with every other command: the same tool, so the same cached tallies.
   const options = {
     days,
+    now,
     tool: TOOL,
     adapterModules: ADAPTER_MODULES,
     onProgress: (read: ScanProgress) => progress.update(read),
@@ -278,7 +290,7 @@ async function scanTables(
       ...options,
       harnesses: selected,
       talliesOnly: { items: reads("items", "skillCalls"), transcripts, titles },
-      queries: detailed ? "all" : "none",
+      queries,
       drivers: !via ? [] : piSessions ? sessionDrivers : [paseo],
       stores: [
         ...(titles ? hostTitles : []),
@@ -392,7 +404,8 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
       if (!harnesses.some((each) => each.id === harness)) fail(`Unknown harness ${harness}`);
   }
 
-  const currentDay = today();
+  const now = new Date();
+  const currentDay = dayOf(now);
   const until = dayFlag("until", values.until) ?? currentDay;
   const since = dayFlag("since", values.since) ?? daysBefore(until, DEFAULT_DAYS - 1);
   const splitAt = dayFlag("split-at", values["split-at"]);
@@ -400,14 +413,15 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   const range = { since, until };
   const days = Math.max(1, daysFrom(since, currentDay));
   if (values.sql !== undefined) {
-    const load: LoadTables = (only) => scanTables(values, range, days, only, only.has("titles"));
+    const load: LoadTables = (only) =>
+      scanTables(values, range, days, only, now, only.has("titles"));
     process.exitCode = await printSql(load, values.sql, range, style);
     return;
   }
 
   const selected = audit ? queries : query ? [query] : [];
   const only = new Set(selected.flatMap((each) => [...each.tables]));
-  const tables = await scanTables(values, range, days, only);
+  const tables = await scanTables(values, range, days, only, now);
   const split = splitAt ? { splitAt } : {};
   const meta = { tool: `loadsheet ${pkg.version}`, range: `${since} to ${until}` };
   const answers = selected.map((each) => ({
@@ -476,7 +490,9 @@ export async function runThread(argv: string[]): Promise<void> {
     for (const harness of values.harness)
       if (!harnesses.some((each) => each.id === harness)) failThread(`Unknown harness ${harness}`);
   }
-  const until = dayFlag("until", values.until) ?? today();
+  const now = new Date();
+  const currentDay = dayOf(now);
+  const until = dayFlag("until", values.until) ?? currentDay;
   const since = dayFlag("since", values.since) ?? daysBefore(until, DEFAULT_DAYS - 1);
   if (since > until) failThread(`--since ${since} is after --until ${until}`);
   const range = { since, until };
@@ -488,7 +504,7 @@ export async function runThread(argv: string[]): Promise<void> {
     scanTables(
       values,
       { ...range, includeAllThreadLinks: true },
-      Math.max(1, daysFrom(since, today())),
+      Math.max(1, daysFrom(since, currentDay)),
       new Set([
         "threadTokens",
         "threadTools",
@@ -498,6 +514,7 @@ export async function runThread(argv: string[]): Promise<void> {
         "wakes",
         "pulls",
       ]),
+      now,
     ),
     import("@loadsheet/kit"),
     import("@loadsheet/core/queries"),

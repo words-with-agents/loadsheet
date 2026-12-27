@@ -2,7 +2,14 @@ import { deepStrictEqual } from "node:assert/strict";
 import { expect, it } from "vite-plus/test";
 import { foldFacts } from "../src/fold.ts";
 import { StringTable } from "../src/node/cache-table.ts";
-import { addTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
+import {
+  addTally,
+  decodeTally,
+  encodeTally,
+  openTally,
+  retableTally,
+} from "../src/node/cache-tally.ts";
+import { LATER, sessions } from "../src/node/cache-tally-sections.ts";
 import { Accumulator } from "../src/sum.ts";
 
 const day = "2026-11-20";
@@ -88,4 +95,116 @@ it("forwards and restores independent listing orders, with the last equal readin
     agents: [{ harness: "h", id: "t", agent: "a", type: "third" }],
     agentTree: [{ harness: "h", id: "t", agent: "a", parent: "first" }],
   });
+});
+
+it("keeps StringTable eager/lazy first-occurrence semantics and full encode/retable parity across all sections", () => {
+  // Duplicate strings in append-only tables keep the first occurrence index.
+  const lazy = StringTable.from(["a", "b", "a", "c"]);
+  expect(lazy.ref("a")).toBe(0);
+  expect(lazy.ref("b")).toBe(1);
+  expect(lazy.ref("c")).toBe(3);
+  expect(lazy.ref("d")).toBe(4);
+  expect(lazy.strings).toStrictEqual(["a", "b", "a", "c", "d"]);
+
+  const eager = new StringTable();
+  expect(eager.ref("x")).toBe(0);
+  expect(eager.ref("y")).toBe(1);
+  expect(eager.ref("x")).toBe(0);
+
+  const tally = foldFacts("h", [
+    { type: "session", day, via: "cli", version: "1.0" },
+    { type: "window", day, via: "cli", tokens: 200_000 },
+    { type: "tokens", ...base, at, tokens: 500 },
+    { type: "listed", day, via: "cli", item: "skill:brew", bare: false, chars: 40 },
+    { type: "usage-session", ...base, thread: "main" },
+    { type: "compaction", ...base, thread: "main", manual: true, first: true },
+    request,
+    { ...request, at: at + 60, thread: "subagent", agent: "sub-1" },
+    {
+      type: "usage-turn",
+      day,
+      via: "cli",
+      project: "org/app",
+      thread: "main",
+      turns: 1,
+      interrupted: 0,
+      timed: 1,
+      durationMs: 180_000,
+      toolCalls: 3,
+      withSubagents: 1,
+      longer: [0, 1],
+    },
+    {
+      type: "usage-turn",
+      day,
+      via: "cli",
+      project: "org/app",
+      thread: "subagent",
+      turns: 1,
+      interrupted: 0,
+      toolCalls: 1,
+      withSubagents: 0,
+    },
+    { type: "usage-hour", day, thread: "main", hour: 12, turns: 1, activeSeconds: 45 },
+    { type: "usage-tool", day, thread: "main", threadId: "t", tool: "Read", errors: 1 },
+    {
+      type: "usage-limit",
+      day,
+      windowMinutes: 300,
+      reached: 0,
+      usedPercent: 42,
+      at,
+      resetsAt: at + 3600,
+    },
+    { type: "usage-skill", ...base, thread: "main", item: "skill:brew" },
+    {
+      type: "usage-pull",
+      day,
+      via: "cli",
+      project: "org/app",
+      model: "m",
+      state: "merged",
+      stale: false,
+      mergeSeconds: 120,
+      commits: 2,
+      commitsAfterOpen: 0,
+    },
+    { type: "usage-title", threadId: "t", title: "Full section roundtrip" },
+    { type: "usage-agent", threadId: "t", agent: "sub-1", agentType: "Explore", parent: "p-0" },
+    { type: "usage-wake", ...base, thread: "main", kind: "pull" },
+  ]);
+
+  // Verify section.encode(tally, ref) stays 100% compatible with section.encodeTable(tally, table)
+  const viaTable = new StringTable();
+  const viaRef = new StringTable();
+  const refOf = (text: string) => viaRef.ref(text);
+  deepStrictEqual(sessions.encodeTable(tally, viaTable), sessions.encode(tally, refOf));
+  for (const sec of LATER) {
+    deepStrictEqual(sec.encodeTable(tally, viaTable), sec.encode(tally, refOf));
+  }
+  deepStrictEqual(viaTable.strings, viaRef.strings);
+
+  // Full encodeTally -> decodeTally + retableTally across local remap, shared remap, and >4096 direct paths
+  const srcTable = new StringTable();
+  const encoded = openTally(encodeTally(tally, srcTable));
+  deepStrictEqual(decodeTally(encoded, srcTable.strings), tally);
+
+  const destLocal = new StringTable(["seed"]);
+  const retabledLocal = openTally(retableTally(encoded, srcTable.strings, destLocal));
+  deepStrictEqual(decodeTally(retabledLocal, destLocal.strings), tally);
+
+  const destShared = new StringTable(["seed"]);
+  const sharedRemap = new Int32Array(srcTable.strings.length).fill(-1);
+  const retabledShared = openTally(
+    retableTally(encoded, srcTable.strings, destShared, sharedRemap),
+  );
+  deepStrictEqual(retabledShared, retabledLocal);
+  deepStrictEqual(destShared.strings, destLocal.strings);
+
+  // Direct path (>4096 strings in `from`, no sharedRemap)
+  const bigFrom = [...srcTable.strings, ...Array.from({ length: 4100 }, (_, i) => `pad-${i}`)];
+  const destDirect = new StringTable(["seed"]);
+  const retabledDirect = openTally(retableTally(encoded, bigFrom, destDirect));
+  deepStrictEqual(retabledDirect, retabledLocal);
+  deepStrictEqual(destDirect.strings, destLocal.strings);
 });

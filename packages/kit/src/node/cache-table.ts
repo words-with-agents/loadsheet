@@ -20,27 +20,35 @@ const isDay = (text: string) => {
 /** A cache file's strings, each stored once and referred to by index. */
 export class StringTable {
   readonly strings: string[];
-  #index?: Map<string, number>;
+  #index: Map<string, number> | undefined;
 
   constructor(strings: readonly string[] = []) {
-    this.strings = strings.slice();
+    if (strings.length > 0) {
+      this.strings = strings.slice();
+    } else {
+      this.strings = [];
+      this.#index = new Map();
+    }
   }
 
   static from(strings: readonly string[]): StringTable {
     return new StringTable(strings);
   }
 
+  #buildIndex(): Map<string, number> {
+    const index = new Map<string, number>();
+    // Append-only tables can contain duplicates. The first occurrence wins.
+    for (let i = this.strings.length - 1; i >= 0; i--) index.set(this.strings[i]!, i);
+    this.#index = index;
+    return index;
+  }
+
   ref(text: string): number {
-    if (!this.#index) {
-      const index = new Map<string, number>();
-      // Append-only tables can contain duplicates. The first occurrence wins.
-      for (let i = this.strings.length - 1; i >= 0; i--) index.set(this.strings[i]!, i);
-      this.#index = index;
-    }
-    let index = this.#index.get(text);
+    const map = this.#index ?? this.#buildIndex();
+    let index = map.get(text);
     if (index === undefined) {
       index = this.strings.push(text) - 1;
-      this.#index.set(text, index);
+      map.set(text, index);
     }
     return index;
   }

@@ -40,6 +40,14 @@ const joinKeys: Partial<Record<keyof QueryTables, string[]>> = {
   threadLinks: ["id, harness", "thread", "opener"],
 };
 
+const aggregateKeys: Partial<Record<keyof QueryTables, string[]>> = {
+  tokens: ["day, project, harness"],
+  conversations: ["day, project, harness"],
+  sessions: ["day, harness, via"],
+  skillCalls: ["item, harness", "day, project, harness"],
+  items: ["id, harness"],
+};
+
 const insertRows = (db: DatabaseSync, name: string, columns: string[], rows: readonly object[]) => {
   const batchRows = Math.min(32, Math.floor(999 / columns.length));
   const tuple = `(${columns.map(() => "?").join(", ")})`;
@@ -59,18 +67,22 @@ const insertRows = (db: DatabaseSync, name: string, columns: string[], rows: rea
   }
 };
 
+type IndexMode = "none" | "auto" | "full";
+
 /** A single scan costs less than building an index. Look for repeated reads or SQLite's own index. */
-const needsIndexes = (db: DatabaseSync, sql: string) => {
+const indexMode = (db: DatabaseSync, sql: string): IndexMode => {
   // SQLite accepts empty statements and EXPLAIN itself, but neither can follow EXPLAIN QUERY PLAN.
-  if (/^\s*(?:;|EXPLAIN\b)/iu.test(withoutComments(sql))) return false;
+  if (/^\s*(?:;|EXPLAIN\b)/iu.test(withoutComments(sql))) return "none";
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
   let scans = 0;
-  return plan.some(
-    ({ detail }) =>
-      typeof detail === "string" &&
-      (/\b(?:CORRELATED|AUTOMATIC|RECURSIVE)\b/u.test(detail) ||
-        (detail.startsWith("SCAN ") && ++scans > 1)),
-  );
+  let hasAuto = false;
+  for (const { detail } of plan) {
+    if (typeof detail !== "string") continue;
+    if (/\b(?:CORRELATED|RECURSIVE)\b/u.test(detail) || (detail.startsWith("SCAN ") && ++scans > 1))
+      return "full";
+    if (/\bAUTOMATIC\b/u.test(detail)) hasAuto = true;
+  }
+  return hasAuto ? "auto" : "none";
 };
 
 export type LoadTables = (only: ReadonlySet<keyof QueryTables>) => Promise<QueryTables>;
@@ -124,10 +136,13 @@ export const runSql = async (sql: string, load: LoadTables): Promise<SqlResult> 
       for (const { name, key, columns } of selected)
         insertRows(db, name, Object.keys(columns), tables[key]);
       db.exec("COMMIT");
-      if (needsIndexes(db, statement.sourceSQL)) {
+      const mode = indexMode(db, statement.sourceSQL);
+      if (mode !== "none") {
         for (const { name, key } of selected) {
           if (tables[key].length < 256) continue;
-          for (const [i, fields] of (joinKeys[key] ?? []).entries())
+          const keys = joinKeys[key] ?? (mode === "full" ? aggregateKeys[key] : undefined);
+          if (!keys) continue;
+          for (const [i, fields] of keys.entries())
             db.exec(`CREATE INDEX ${name}_join_${i} ON ${name} (${fields})`);
         }
       }

@@ -276,13 +276,192 @@ const historyClaude: MessageFormat<ClaudeMessagesState> = {
   },
 };
 
+const CODEX_HEAD_BYTES = 512;
+
+interface CodexTopScan {
+  typeStart: number;
+  typeEnd: number;
+  payloadAt: number;
+  hasOrdinal: boolean;
+}
+
+/** Walks top-level scalar fields of a Codex rollout line up to `payload: {`. */
+const scanCodexTop = (bytes: Uint8Array): CodexTopScan => {
+  const out: CodexTopScan = { typeStart: -1, typeEnd: -1, payloadAt: -1, hasOrdinal: false };
+  let at = skipSpace(bytes, 0);
+  if (bytes[at] !== OPEN) return out;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainStringEnd(bytes, at);
+    if (keyEnd === -1) return out;
+    const keyAt = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return out;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET) {
+      if (first === OPEN && tokenEquals(bytes, keyAt, keyEnd, "payload")) out.payloadAt = at;
+      return out;
+    }
+    if (at >= bytes.length) return out;
+    if (first === QUOTE) {
+      const close = plainStringEnd(bytes, at);
+      if (tokenEquals(bytes, keyAt, keyEnd, "type")) {
+        if (close === -1) return out;
+        out.typeStart = at;
+        out.typeEnd = close;
+        at = close + 1;
+      } else {
+        const end = close === -1 ? jsonStringEnd(bytes, at) : close;
+        if (end === -1) return out;
+        at = end + 1;
+      }
+    } else {
+      const start = at;
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return out;
+      if (tokenEquals(bytes, keyAt, keyEnd, "ordinal")) {
+        const b = bytes[start];
+        if (b !== undefined && ((b >= 0x30 && b <= 0x39) || b === 0x2d)) out.hasOrdinal = true;
+      }
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return out;
+  }
+};
+
+/**
+ * Checks whether a Codex `response_item` payload cannot emit any user prompt or assistant reply
+ * (and cannot advance `state.bare` for later messages). Fail-closed on escapes or cut-off heads.
+ */
+const skipCodexResponsePayload = (
+  bytes: Uint8Array,
+  openAt: number,
+  hasOrdinal: boolean,
+  canSkipAgentItems: boolean,
+): boolean => {
+  let at = openAt;
+  let kind: "function_call" | "agent_message" | "message" | undefined;
+  let hasId = hasOrdinal;
+  let nonSpawnName = false;
+  let nonMessageRole = false;
+  for (;;) {
+    at = skipSpace(bytes, at + 1);
+    const keyEnd = plainStringEnd(bytes, at);
+    if (keyEnd === -1) return false;
+    const keyAt = at;
+    at = skipSpace(bytes, keyEnd + 1);
+    if (bytes[at] !== COLON) return false;
+    at = skipSpace(bytes, at + 1);
+    const first = bytes[at];
+    if (first === OPEN || first === BRACKET || at >= bytes.length) return false;
+    if (first === QUOTE) {
+      const close = plainStringEnd(bytes, at);
+      if (tokenEquals(bytes, keyAt, keyEnd, "type")) {
+        if (close === -1) return false;
+        if (
+          tokenEquals(bytes, at, close, "function_call_output") ||
+          tokenEquals(bytes, at, close, "custom_tool_call") ||
+          tokenEquals(bytes, at, close, "custom_tool_call_output") ||
+          tokenEquals(bytes, at, close, "reasoning")
+        ) {
+          return true;
+        }
+        if (tokenEquals(bytes, at, close, "function_call")) {
+          if (nonSpawnName || (canSkipAgentItems && hasId)) return true;
+          kind = "function_call";
+        } else if (tokenEquals(bytes, at, close, "agent_message")) {
+          if (canSkipAgentItems && hasId) return true;
+          kind = "agent_message";
+        } else if (tokenEquals(bytes, at, close, "message")) {
+          if (nonMessageRole) return true;
+          kind = "message";
+        } else {
+          return false;
+        }
+        at = close + 1;
+      } else if (tokenEquals(bytes, keyAt, keyEnd, "name")) {
+        if (close !== -1) {
+          if (!tokenEquals(bytes, at, close, "spawn_agent")) {
+            if (kind === "function_call") return true;
+            nonSpawnName = true;
+          }
+          at = close + 1;
+        } else {
+          const end = jsonStringEnd(bytes, at);
+          if (end === -1) return false;
+          at = end + 1;
+        }
+      } else if (tokenEquals(bytes, keyAt, keyEnd, "role")) {
+        if (close !== -1) {
+          if (
+            !tokenEquals(bytes, at, close, "user") &&
+            !tokenEquals(bytes, at, close, "assistant")
+          ) {
+            if (kind === "message") return true;
+            nonMessageRole = true;
+          }
+          at = close + 1;
+        } else {
+          const end = jsonStringEnd(bytes, at);
+          if (end === -1) return false;
+          at = end + 1;
+        }
+      } else if (
+        tokenEquals(bytes, keyAt, keyEnd, "id") ||
+        tokenEquals(bytes, keyAt, keyEnd, "call_id")
+      ) {
+        const end = close === -1 ? jsonStringEnd(bytes, at) : close;
+        if (end === -1) return false;
+        if (end > at + 1) {
+          hasId = true;
+          if (canSkipAgentItems && (kind === "function_call" || kind === "agent_message")) {
+            return true;
+          }
+        }
+        at = end + 1;
+      } else {
+        const end = close === -1 ? jsonStringEnd(bytes, at) : close;
+        if (end === -1) return false;
+        at = end + 1;
+      }
+    } else {
+      at = scalarEnd(bytes, at);
+      if (at === bytes.length) return false;
+    }
+    at = skipSpace(bytes, at);
+    if (bytes[at] !== COMMA) return false;
+  }
+};
+
 const historyCodex: MessageFormat<CodexMessagesState> = {
   ...codexMessages,
   skip(line: LineBytes, state: CodexMessagesState, window) {
-    if (state.started && !state.copying) {
-      const head = line.bytes.subarray(0, 256);
-      const top = scanTopLevel(head, false);
-      if (top.typeStart !== -1 && tokenEquals(head, top.typeStart, top.typeEnd, "event_msg")) {
+    const head = line.bytes.subarray(0, CODEX_HEAD_BYTES);
+    const top = scanCodexTop(head);
+    if (top.typeStart !== -1) {
+      if (
+        tokenEquals(head, top.typeStart, top.typeEnd, "turn_context") ||
+        tokenEquals(head, top.typeStart, top.typeEnd, "compacted")
+      ) {
+        return true;
+      }
+      if (state.started) {
+        if (tokenEquals(head, top.typeStart, top.typeEnd, "session_meta")) return true;
+        if (!state.copying && tokenEquals(head, top.typeStart, top.typeEnd, "event_msg")) {
+          return true;
+        }
+      }
+      if (
+        top.payloadAt !== -1 &&
+        tokenEquals(head, top.typeStart, top.typeEnd, "response_item") &&
+        skipCodexResponsePayload(
+          head,
+          top.payloadAt,
+          top.hasOrdinal,
+          state.started && !state.copying,
+        )
+      ) {
         return true;
       }
     }
