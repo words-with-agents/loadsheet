@@ -15,7 +15,6 @@ import {
   type DrivenSession,
   type Place,
   type SqliteSessionDriver,
-  type SqliteStore,
   activeGap,
   type StoreFact,
   type StoreRow,
@@ -45,41 +44,9 @@ export const hostAdapters: readonly HostAdapter[] = adapters.filter(
   (adapter): adapter is HostAdapter => adapter.sessions !== undefined,
 );
 
-/** A host usage store, either streaming SQLite or joining reduced cache rows in memory. */
-export interface HostUsageStore extends SqliteStore {
-  readonly harness: string;
-  readonly stream?: true;
-  facts(rows: Iterable<StoreRow>, place: Place, expires?: (ms: number) => void): StoreFact[];
-  readonly join?: (
-    rows: Iterable<StoreRow>,
-    sinceMs: number,
-    native: ReadonlySet<string>,
-    driven: ReadonlyMap<string, string>,
-    values: readonly unknown[],
-  ) => Iterable<StoreRow>;
-}
-
-type UsageJoinFn = (
-  rows: readonly StoreRow[],
-  sinceMs: number,
-  cacheRows: unknown,
-) => Iterable<StoreRow>;
-
-type JoinedHostSessions = HostSessions & {
-  readonly queries: HostSessions["queries"] & { readonly usageBase: string };
-  readonly joinUsage: UsageJoinFn;
-};
-
-const hasUsageJoin = (sessions: HostSessions): sessions is JoinedHostSessions =>
-  "usageBase" in sessions.queries &&
-  typeof sessions.queries.usageBase === "string" &&
-  sessions.queries.usageBase.length > 0 &&
-  "joinUsage" in sessions &&
-  typeof sessions.joinUsage === "function";
-
 /** The stores and readers of one host's database. */
 export interface HostStores {
-  readonly usage: HostUsageStore;
+  readonly usage: StreamingStore & { readonly harness: string };
   readonly pi: SqliteSessionDriver;
   readonly lineage: StreamingStore & { readonly harness: string };
   readonly titles: StreamingStore & { readonly harness: string };
@@ -221,8 +188,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
    * the host's database, read for the usage of the agents loadsheet has no reader for, and of the
    * Claude Code sessions whose transcripts are gone.
    */
-  const usage: HostUsageStore = {
+  const usage: StreamingStore & { readonly harness: string } = {
     kind: "sqlite",
+    stream: true,
     harness: host.id,
     name: stateName,
     native: "claude-code",
@@ -248,16 +216,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
           },
         ]
       : [],
-    ...(hasUsageJoin(sessions)
-      ? {
-          query: sessions.queries.usageBase,
-          join: (rows, sinceMs, _native, _driven, [cacheRows]) =>
-            sessions.joinUsage(Array.isArray(rows) ? rows : [...rows], sinceMs, cacheRows ?? []),
-        }
-      : {
-          stream: true as const,
-          query: sessions.queries.usage,
-        }),
+    query: sessions.queries.usage,
     since: "iso",
     facts: usageFacts,
   };
