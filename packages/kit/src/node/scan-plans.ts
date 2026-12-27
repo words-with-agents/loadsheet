@@ -181,10 +181,13 @@ interface Waiting {
   readonly context: Promise<ParentContext>;
   /** The bytes it reads if its cache entry still holds, to size the pool by. */
   readonly bytes: number;
+  /** The parent transcript path this subagent waits on. */
+  readonly parent: string;
 }
 
 /** A parent transcript not among the files to sort, read for its names alone. */
 interface ParentRead {
+  readonly source: string;
   readonly found: ParentFile;
   readonly done: (context: ParentContext) => void;
 }
@@ -780,6 +783,7 @@ export const planTranscripts = async (
         const { promise, resolve } = Promise.withResolvers<ParentContext>();
         contexts.set(source, promise);
         parentReads.push({
+          source,
           found,
           done: (context) => {
             if (key !== undefined && context.stamp !== undefined && !listedParent) {
@@ -927,7 +931,7 @@ export const planTranscripts = async (
     else {
       const previous = cache?.get(cache.key(file.path), "lazy");
       const bytes = previous ? Math.max(0, file.size - previous.position.offset) : file.size;
-      waiting.push({ file, context, bytes });
+      waiting.push({ file, context, bytes, parent: source });
     }
   }
 
@@ -1352,10 +1356,10 @@ export const readPlans = async (
     onProgress?: (progress: ScanProgress) => void;
   },
 ): Promise<void> => {
-  const reads = plans
-    .flatMap((plan) => plan.toRead.map((read) => ({ plan, read })))
-    .sort((a, b) => b.read.bytes - a.read.bytes);
-  const toReadBytes = reads.reduce((sum, { read }) => sum + read.bytes, 0);
+  const toReadBytes = plans.reduce(
+    (sum, plan) => plan.toRead.reduce((bytes, read) => bytes + read.bytes, sum),
+    0,
+  );
   const waitingBytes = plans.reduce(
     (sum, plan) => plan.waiting.reduce((bytes, { file }) => bytes + file.size, sum),
     0,
@@ -1388,7 +1392,7 @@ export const readPlans = async (
       checkpoint = undefined;
     });
   };
-  const readOne = async (plan: TranscriptPlan, read: ToRead) => {
+  const readOne = async (plan: TranscriptPlan, read: ToRead, priority = read.bytes) => {
     const { file, id, key, resume, bytes, old, parentContext, asParent } = read;
     try {
       const job: TranscriptJob = {
@@ -1400,7 +1404,7 @@ export const readPlans = async (
         place: options.place,
       };
       const result = await (pool
-        ? pool.read(job, bytes)
+        ? pool.read(job, priority)
         : limited(() => readTranscriptTally(plan.format, job)));
       // An unreadable parent names nothing, as `readParentContext` says of one.
       asParent?.({ names: new Set(result?.names) });
@@ -1493,12 +1497,14 @@ export const readPlans = async (
       options.onProgress?.({ ...progress });
     }
   };
-  const readAlone = async (plan: TranscriptPlan, { found, done }: ParentRead) => {
+  const readAlone = async (
+    plan: TranscriptPlan,
+    { found, done }: ParentRead,
+    priority = found.file.size,
+  ) => {
     const job = { harness: plan.harness, found };
     done(
-      await (pool
-        ? pool.parent(job, found.file.size)
-        : limited(() => readParentNames(plan.format, job))),
+      await (pool ? pool.parent(job, priority) : limited(() => readParentNames(plan.format, job))),
     );
   };
   const sortWaiting = async (plan: TranscriptPlan, { file, context }: Waiting) => {
@@ -1508,13 +1514,27 @@ export const readPlans = async (
     progress.done += 1;
     options.onProgress?.({ ...progress });
   };
+  // Prioritize parents by their own bytes plus the waiting subagent bytes they unlock.
+  const work: { priority: number; run: () => Promise<void> }[] = [];
+  for (const plan of plans) {
+    const waitingByParent = new Map<string, number>();
+    for (const { parent, bytes } of plan.waiting) {
+      waitingByParent.set(parent, (waitingByParent.get(parent) ?? 0) + bytes);
+    }
+    for (const read of plan.toRead) {
+      const priority = read.bytes + (waitingByParent.get(read.file.path) ?? 0);
+      work.push({ priority, run: () => readOne(plan, read, priority) });
+    }
+    for (const read of plan.parentReads) {
+      const priority = read.found.file.size + (waitingByParent.get(read.source) ?? 0);
+      work.push({ priority, run: () => readAlone(plan, read, priority) });
+    }
+  }
+  work.sort((a, b) => b.priority - a.priority);
   // The pool queues every read and starts each when a thread is free; this thread reads a few at once.
   await Promise.all([
-    ...reads.map(({ plan, read }) => readOne(plan, read)),
-    ...plans.flatMap((plan) => [
-      ...plan.parentReads.map((read) => readAlone(plan, read)),
-      ...plan.waiting.map((waiting) => sortWaiting(plan, waiting)),
-    ]),
+    ...work.map((item) => item.run()),
+    ...plans.flatMap((plan) => plan.waiting.map((waiting) => sortWaiting(plan, waiting))),
   ]);
   await checkpoint;
 };

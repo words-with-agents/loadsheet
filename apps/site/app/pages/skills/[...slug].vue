@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { SkillFiles } from "@loadsheet/ui";
 import { packTotals } from "@loadsheet/ui/skills";
 import SkillPack from "@loadsheet/ui/views/SkillPack.vue";
 import { catalog, filesOf, plain } from "~/skills/catalog";
@@ -6,28 +7,37 @@ import { catalog, filesOf, plain } from "~/skills/catalog";
 definePageMeta({ name: "skill-pack" });
 
 const route = useRoute();
-const slug = [route.params.slug ?? []].flat().filter(Boolean).join("/");
-const pack = catalog.packs.find((p) => p.slug === slug);
-const copy = catalog.copy.packs[slug];
-const { data: files } = await useAsyncData(`skill-files:${slug}`, async () =>
-  pack ? ((await filesOf(slug)) ?? null) : null,
-);
+const slug = computed(() => [route.params.slug ?? []].flat().filter(Boolean).join("/"));
+const pack = computed(() => catalog.packs.find((p) => p.slug === slug.value));
+const copy = computed(() => catalog.copy.packs[slug.value]);
 
-if (pack && copy) {
-  const tokens = packTotals(pack).tokens.toLocaleString("en-US");
-  const description = plain(copy.what);
-  useSeoMeta({
-    title: `${pack.title} (${slug}): ~${tokens} listing tokens · loadsheet`,
-    description,
-    ogTitle: `${slug}: ~${tokens} listing tokens`,
-    ogDescription: description,
-  });
-} else {
-  useSeoMeta({ title: "No review of this pack yet · loadsheet", robots: "noindex" });
-  if (import.meta.server) setResponseStatus(useRequestEvent()!, 404);
-}
+useSeoMeta({
+  title: () => {
+    if (!pack.value || !copy.value) return "No review of this pack yet · loadsheet";
+    const tokens = packTotals(pack.value).tokens.toLocaleString("en-US");
+    return `${pack.value.title} (${slug.value}): ~${tokens} listing tokens · loadsheet`;
+  },
+  description: () => (pack.value && copy.value ? plain(copy.value.what) : undefined),
+  ogTitle: () => {
+    if (!pack.value || !copy.value) return undefined;
+    const tokens = packTotals(pack.value).tokens.toLocaleString("en-US");
+    return `${slug.value}: ~${tokens} listing tokens`;
+  },
+  ogDescription: () => (pack.value && copy.value ? plain(copy.value.what) : undefined),
+  robots: () => (pack.value && copy.value ? undefined : "noindex"),
+});
+if (import.meta.server && (!pack.value || !copy.value)) setResponseStatus(useRequestEvent()!, 404);
+
+const files = shallowRef<SkillFiles | undefined>(
+  pack.value ? await filesOf(slug.value) : undefined,
+);
+watch(slug, async (nextSlug) => {
+  const nextPack = catalog.packs.find((p) => p.slug === nextSlug);
+  const loaded = nextPack ? await filesOf(nextSlug) : undefined;
+  if (slug.value === nextSlug) files.value = loaded;
+});
 </script>
 
 <template>
-  <SkillPack :catalog="catalog" :files="files ?? undefined" />
+  <SkillPack :catalog="catalog" :files />
 </template>

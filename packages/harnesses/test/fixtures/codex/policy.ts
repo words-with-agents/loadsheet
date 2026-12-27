@@ -128,25 +128,51 @@ const messageText: Action = (value, { pseudonym }) => {
   return CANARY;
 };
 
+const DELIMITER = /[\s"'`()<>;|&=\\]/u;
+const SKILL_FILE = "SKILL.md";
+
+// Take the last SKILL.md in each word without retrying a long non-match at every character.
+const skillPaths = (value: string): string[] => {
+  const paths: string[] = [];
+  let from = 0;
+  while (from < value.length) {
+    const match = value.indexOf(SKILL_FILE, from);
+    if (match === -1) break;
+    let start = match;
+    while (start > from && !DELIMITER.test(value[start - 1]!)) start--;
+    let end = match + SKILL_FILE.length;
+    while (end < value.length && !DELIMITER.test(value[end]!)) end++;
+    const last = value.lastIndexOf(SKILL_FILE, end - SKILL_FILE.length);
+    paths.push(value.slice(start, last + SKILL_FILE.length));
+    from = end;
+  }
+  return paths;
+};
+
 /**
  * A tool call's code or arguments: only the SKILL.md paths and MCP names it mentions survive, a
  * path the call reads as `; cat <path>`.
  */
 const toolInput: Action = (value, { pseudonym }) => {
   if (typeof value !== "string") return CANARY;
-  const reads = new Set(skillReadPaths(value));
-  const kept = [
-    ...[...value.matchAll(/[^\s"'`()<>;|&=\\]*SKILL\.md/gu)].flatMap((match) =>
-      expandBraces(match[0]).map((path) => {
+  const kept = [CANARY];
+  const paths = skillPaths(value);
+  if (paths.length) {
+    const reads = new Set(skillReadPaths(value));
+    for (const raw of paths) {
+      for (const path of expandBraces(raw)) {
         const mapped = mapPath(path, pseudonym);
-        return reads.has(match[0]) ? `; cat ${mapped}` : mapped;
-      }),
-    ),
-    ...[...value.matchAll(/\bmcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_]+)/gu)]
-      .filter((match) => PUBLIC_SERVERS.has(match[1]!))
-      .map((match) => `mcp__${match[1]}__${pseudonym("tool", match[2]!)}`),
-  ];
-  return [CANARY, ...kept].join(" ");
+        kept.push(reads.has(raw) ? `; cat ${mapped}` : mapped);
+      }
+    }
+  }
+  if (value.includes("mcp__")) {
+    for (const match of value.matchAll(/\bmcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_]+)/gu)) {
+      if (PUBLIC_SERVERS.has(match[1]!))
+        kept.push(`mcp__${match[1]}__${pseudonym("tool", match[2]!)}`);
+    }
+  }
+  return kept.join(" ");
 };
 
 const worldTools: Action = (value) => {

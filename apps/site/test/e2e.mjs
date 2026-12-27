@@ -133,7 +133,45 @@ await check("/docs answers 200 with the docs theme, not loadsheet's layout", asy
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.ok(!html.includes("ui-sdk loadsheet"), "docs render inside the loadsheet layout");
+  assert.ok(html.includes('id="nuxt-ui-colors"'), "docs missing nuxt-ui-colors style");
+  assert.ok(html.includes('id="ui-sdk-layer-order"'), "docs missing ui-sdk-layer-order style");
+  const links = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
+  assert.ok(links.length > 0, "docs missing stylesheet links");
+  for (const link of links) {
+    assert.ok(!/\bdisabled\b/.test(link), `docs has disabled stylesheet link: ${link}`);
+    assert.ok(!/\/_nuxt\/entry\.[^"]+\.css/.test(link), `docs links empty entry.css: ${link}`);
+  }
 });
+
+for (const path of ["/", "/skills", "/skills/cursor/plugins/pstack"]) {
+  await check(`${path} serves active stylesheets without nuxt-ui-colors or entry.css`, async () => {
+    const res = await get(path);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.ok(!html.includes('id="nuxt-ui-colors"'), `${path} should not inline nuxt-ui-colors`);
+    assert.ok(html.includes('id="ui-sdk-layer-order"'), `${path} missing ui-sdk-layer-order`);
+    const links = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
+    assert.ok(links.length > 0, `${path} missing stylesheet links`);
+    for (const link of links) {
+      assert.ok(!/\bdisabled\b/.test(link), `${path} has disabled stylesheet link: ${link}`);
+      assert.ok(!/\/_nuxt\/entry\.[^"]+\.css/.test(link), `${path} links entry.css: ${link}`);
+      const href = link.match(/href="([^"]+)"/)?.[1];
+      assert.ok(href, `stylesheet link missing href: ${link}`);
+      const cssRes = await fetch(`${base}${href}`);
+      assert.equal(cssRes.status, 200, `stylesheet ${href} returned ${cssRes.status}`);
+      assert.ok((await cssRes.text()).trim().length > 10, `stylesheet ${href} is empty`);
+    }
+    if (path === "/skills/cursor/plugins/pstack") {
+      assert.ok(withoutScripts(html).includes("SKILL.md"), "pstack SSR markup missing SKILL.md");
+      const nuxtData =
+        html.match(/<script\b[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i)?.[1] ?? "";
+      assert.ok(
+        nuxtData.length < 4096,
+        `pstack __NUXT_DATA__ duplicated file list (${nuxtData.length} bytes)`,
+      );
+    }
+  });
+}
 
 if (failed) {
   console.log(`\n${failed} check(s) failed`);

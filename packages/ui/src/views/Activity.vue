@@ -10,16 +10,7 @@ import {
   useMutationObserver,
   usePreferredDark,
 } from "@vueuse/core";
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-  onMounted,
-  reactive,
-  ref,
-  shallowRef,
-  watch,
-} from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import HarnessMark from "../components/HarnessMark.vue";
 import {
   HOUR,
@@ -51,6 +42,9 @@ import {
   type Palette,
 } from "../lib/timeline";
 import { hideTip, onKey, showTip } from "../lib/ui";
+// The single-file app imports its routes before the shared sheet. Keep view rules last.
+import "../styles/index.css";
+import "../styles/activity.css";
 
 /**
   Every chat and subagent of the last 3 days on one timeline, as the scan's activity runs hold them: a row per chat,
@@ -154,9 +148,19 @@ function frame(h: number): Frame | undefined {
   return { w: box.w, h, dpr: box.dpr, t1: t1.value, span: span.value, act: act.value, C };
 }
 
+function resizeCanvas(canvas: HTMLCanvasElement, width: number, height: number) {
+  // Canvas dimensions are integers, including on screens with a fractional pixel ratio.
+  const w = Math.trunc(width);
+  const h = Math.trunc(height);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+}
+
 function size() {
   const c = col.value;
   if (!c || !tl.value || !axis.value || !scroller.value || !top.value) return;
+  bounds = undefined;
+  const { w, th, dpr } = box;
   box.dpr = window.devicePixelRatio || 1;
   box.w = c.clientWidth;
   const topH = top.value.offsetHeight;
@@ -166,26 +170,32 @@ function size() {
   c.style.minHeight = `${box.th}px`;
   tl.value.style.top = `${topH}px`;
   tl.value.style.height = `${box.th}px`;
-  tl.value.width = box.w * box.dpr;
-  tl.value.height = box.th * box.dpr;
-  axis.value.width = box.w * box.dpr;
-  axis.value.height = AH * box.dpr;
+  const axisChanged = box.w !== w || box.dpr !== dpr;
+  if (!axisChanged && box.th === th) return;
+  resizeCanvas(tl.value, box.w * box.dpr, box.th * box.dpr);
+  if (axisChanged) resizeCanvas(axis.value, box.w * box.dpr, AH * box.dpr);
+  scheduleDraw(axisChanged);
 }
 
-function drawAxisOnly() {
-  const c = axis.value?.getContext("2d");
-  const f = frame(AH);
-  if (c && f) drawAxis(c, f, conc.value);
-}
-function drawTimeline() {
-  const c = tl.value?.getContext("2d");
-  const f = frame(box.th);
-  if (c && f && scroller.value)
-    drawRows(c, f, rows.value.list, scroller.value.scrollTop, hover.value);
-}
-function draw() {
-  drawAxisOnly();
-  drawTimeline();
+// A pan can move time and scroll the list in the same frame. Only time changes affect the axis.
+let pending: number | undefined;
+let axisDirty = false;
+function scheduleDraw(withAxis = false) {
+  axisDirty ||= withAxis;
+  if (pending !== undefined) return;
+  pending = requestAnimationFrame(() => {
+    pending = undefined;
+    if (axisDirty) {
+      axisDirty = false;
+      const c = axis.value?.getContext("2d");
+      const f = frame(AH);
+      if (c && f) drawAxis(c, f, conc.value);
+    }
+    const c = tl.value?.getContext("2d");
+    const f = frame(box.th);
+    if (c && f && scroller.value)
+      drawRows(c, f, rows.value.list, scroller.value.scrollTop, hover.value);
+  });
 }
 
 // ─── panning and zooming
@@ -262,6 +272,7 @@ function cancel() {
   dragging.value = false;
 }
 function leave() {
+  bounds = undefined;
   if (drag) return;
   hideTip();
   setHover(undefined);
@@ -295,9 +306,10 @@ function key(e: KeyboardEvent) {
 }
 
 // ─── hover and tooltips
+let bounds: DOMRect | undefined;
 function rowAt(e: PointerEvent) {
   if (!tl.value) return undefined;
-  const r = tl.value.getBoundingClientRect();
+  const r = (bounds ??= tl.value.getBoundingClientRect());
   const y = e.clientY - r.top + (scroller.value?.scrollTop ?? 0);
   return {
     row: rowAtY(rows.value.list, y),
@@ -341,7 +353,7 @@ function hoverAt(e: PointerEvent) {
 // ─── the list
 function scroll() {
   scrollTop.value = scroller.value!.scrollTop;
-  drawTimeline();
+  scheduleDraw();
   hideTip();
 }
 function focusRow(row: Row) {
@@ -370,18 +382,21 @@ function pick(c: Chat) {
 
 const retheme = () => {
   if (probe.value) C = readPalette(probe.value);
-  draw();
-};
-const resize = () => {
-  size();
-  draw();
+  scheduleDraw(true);
 };
 onMounted(() => {
   toNow();
   size();
   retheme();
 });
-useEventListener("resize", resize);
+useEventListener("resize", size);
+useEventListener(
+  "scroll",
+  () => {
+    bounds = undefined;
+  },
+  { capture: true },
+);
 useEventListener("keydown", key);
 // The canvas draws with the theme's tokens, so it redraws when the host switches theme or the system one changes.
 useMutationObserver(defaultDocument?.documentElement, retheme, {
@@ -389,13 +404,13 @@ useMutationObserver(defaultDocument?.documentElement, retheme, {
   attributeFilter: ["data-theme", "class"],
 });
 watch(usePreferredDark(), retheme);
-onBeforeUnmount(hideTip);
-watch(
-  () => rows.value.height,
-  () => nextTick(resize),
-);
-watch([t1, span, conc, act], drawAxisOnly);
-watch([t1, span, hover, rows, act], drawTimeline);
+onBeforeUnmount(() => {
+  if (pending !== undefined) cancelAnimationFrame(pending);
+  hideTip();
+});
+watch(() => rows.value.height, size, { flush: "post" });
+watch([t1, span, conc], () => scheduleDraw(true));
+watch([hover, rows], () => scheduleDraw());
 </script>
 
 <template>

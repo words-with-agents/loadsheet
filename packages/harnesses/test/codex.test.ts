@@ -784,7 +784,6 @@ describe("codex machine", () => {
     expect(machine.sources(moved)).toEqual([
       "/data/codex/skills",
       "/home/u/.agents/skills",
-      "/data/codex/plugins/cache",
       "/data/codex/AGENTS.override.md",
       "/data/codex/AGENTS.md",
       "/data/codex/config.toml",

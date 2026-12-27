@@ -4,8 +4,8 @@ import {
   SegmentedControlIndicator,
   SegmentedControlItem,
 } from "@ui-sdk/vue/segmented-control";
-import { useResizeObserver } from "@vueuse/core";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { useMediaQuery, useResizeObserver } from "@vueuse/core";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import HarnessMark, { hasMark } from "../components/HarnessMark.vue";
 import Logo from "../components/Logo.vue";
@@ -17,6 +17,8 @@ import { useHarness } from "../lib/harness";
 import { usePickReport } from "../lib/open";
 import { harnessName, shareLink, sharePath } from "../lib/report";
 import { useLoadsheet } from "../lib/state";
+// Nuxt loads report routes before the layout. Put shared rules before each child's styles.
+import "../styles/index.css";
 
 const h = useHarness();
 const route = useRoute();
@@ -71,7 +73,10 @@ const wrapped = computed(
   screen stacks (app.css).
 */
 const bar = ref<HTMLElement>();
-const FITS = ["row", "stack", "marks", "wrap"] as const;
+// Inside one layout, a mode that fits still fits at any larger width.
+const fits = ["row", "stack", "marks"].map((mode) => ({ mode, fails: -1, fits: Infinity }));
+// The wordmark, Wrapped label and grid change together in app.css.
+const narrow = useMediaQuery("(max-width: 760px)");
 /** Space kept between two of the bar's parts on one row. */
 const GAP = 8;
 /** Whether the bar's parts sit inside its width, each at least `GAP` clear of the next on its row. */
@@ -87,7 +92,7 @@ function clear(el: HTMLElement) {
     groups.slice(i + 1).every((other) => one.every((a) => other.every((b) => apart(a, b)))),
   );
 }
-function fit() {
+function fit(width?: number) {
   const el = bar.value;
   if (!el) return;
   // A shared report has no pages, but its harness switch can still crowd the buttons.
@@ -95,26 +100,44 @@ function fit() {
     el.dataset.fit = "row";
     return;
   }
-  for (const each of FITS) {
-    el.dataset.fit = each;
-    if (clear(el)) return;
+  const compact = el.dataset.fit === "marks" || el.dataset.fit === "wrap";
+  for (const limit of fits) {
+    // The switch indicator still has its full width on the first frame without labels.
+    const measured = limit.mode === "marks" && !compact ? undefined : width;
+    if (measured !== undefined && measured <= limit.fails) continue;
+    if (el.dataset.fit !== limit.mode) el.dataset.fit = limit.mode;
+    if (measured !== undefined && measured >= limit.fits) return;
+    if (clear(el)) {
+      if (measured !== undefined) limit.fits = measured;
+      return;
+    }
+    if (measured !== undefined) limit.fails = measured;
+  }
+  if (el.dataset.fit !== "wrap") el.dataset.fit = "wrap";
+}
+let width: number | undefined;
+function invalidateFit() {
+  for (const limit of fits) {
+    limit.fails = -1;
+    limit.fits = Infinity;
   }
 }
-let width = 0;
+function resetFit() {
+  invalidateFit();
+  fit();
+}
 onMounted(() => {
   fit();
-  void document.fonts?.ready.then(fit);
+  void document.fonts?.ready.then(resetFit);
 });
 useResizeObserver(bar, ([entry]) => {
   if (entry && entry.contentRect.width !== width) {
     width = entry.contentRect.width;
-    fit();
+    fit(width);
   }
 });
-watch(
-  () => [shown.value.map((x) => x.id).join(), pages.value.length, wrapped.value],
-  () => void nextTick(fit),
-);
+watch(narrow, invalidateFit);
+watch([shown, pages, wrapped, report], resetFit, { flush: "post" });
 /** The link to the page on screen, the report compressed into its fragment. */
 const link = () =>
   shareLink(

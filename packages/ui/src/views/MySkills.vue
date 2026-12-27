@@ -13,6 +13,7 @@ import { type Line, day, fmt, harnessName, isDead, K, plural, uses } from "../li
 import { FRONT_MATTER } from "../lib/skills";
 import { useLoadsheet } from "../lib/state";
 import { compareBy, dropGoneFilter, useSort } from "../lib/table";
+import "../styles/skills.css";
 
 /**
   Every skill of the current harness in the skill pack table: search, filter by source and use, sort by a column. A

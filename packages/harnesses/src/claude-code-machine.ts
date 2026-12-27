@@ -72,7 +72,6 @@ export const claudeSources = (place: Place): string[] => {
     at.subagents!.dir,
     `${at.home}/settings.json`,
     `${at.home}/plugins/installed_plugins.json`,
-    `${at.home}/plugins/cache`,
     // Each project's auto memory folder, a `*` that kit expands to every project.
     ...at.memory!.dirs,
     ...projectSettingsPaths(place),
@@ -212,38 +211,62 @@ const subFiles = (files: Files, prefix: string, name: string): Files => ({
   exists: (path) => files.exists(`${prefix}/${path}`),
 });
 
-/**
- * Where an installed plugin's files are keyed: its `installPath` is absolute, while kit keys the
- * home directory's files `~/...`, so the path is matched from its `plugins/` folder on.
- */
-const pluginRoot = (files: Files, config: string, installPath: string) => {
-  const at = installPath.lastIndexOf("/plugins/");
-  const candidates = [trimSlash(installPath)];
-  if (at !== -1) candidates.unshift(`${config}${trimSlash(installPath.slice(at))}`);
-  return candidates.find((root) => pathsWithPrefix(files, `${root}/`).length > 0);
-};
-
-/** The plugins enabled in settings.json and installed for the user, with their roots. */
-const enabledPlugins = async (files: Files, config: string, settings: Record<string, unknown>) => {
+/** Only installed, enabled user or managed plugins can contribute items. */
+const pluginCandidates = async (
+  files: Files,
+  config: string,
+  settings: Record<string, unknown>,
+) => {
   const installed = await readJson(files, `${config}/plugins/installed_plugins.json`);
   const enabled = isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {};
-  const plugins: { key: string; root: string }[] = [];
+  const plugins: { key: string; roots: string[] }[] = [];
   if (!isRecord(installed.plugins)) return plugins;
   for (const [key, records] of Object.entries(installed.plugins).sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
     if (enabled[key] !== true || !Array.isArray(records)) continue;
+    const roots: string[] = [];
     for (const record of records) {
       if (!isRecord(record) || typeof record.installPath !== "string") continue;
       if (record.scope !== "user" && record.scope !== "managed") continue;
-      const root = pluginRoot(files, config, record.installPath);
-      if (root !== undefined) {
-        plugins.push({ key, root });
-        break;
-      }
+      const path = trimSlash(record.installPath);
+      const at = path.lastIndexOf("/plugins/");
+      if (at !== -1) roots.push(config + path.slice(at));
+      roots.push(path);
     }
+    plugins.push({ key, roots });
   }
   return plugins;
+};
+
+// Match install paths by their cache suffix. Never turn arbitrary settings into new disk roots.
+claudeSources.extraSources = async (files: Files, place: Place) => {
+  const home = claudeConfigDir(place);
+  const config = filesKey(home, place.home);
+  // The cache can be the only evidence for Claude's default context window.
+  if (!files.paths.some((path) => path.startsWith(`${config}/`))) {
+    return [[`${home}/plugins/cache`]];
+  }
+  const settings = await readJson(files, `${config}/settings.json`);
+  const plugins = await pluginCandidates(files, config, settings);
+  const prefix = `${config}/plugins/cache/`;
+  return plugins.map(({ roots }) =>
+    roots.flatMap((root) => {
+      if (!root.startsWith(prefix)) return [];
+      const suffix = root.slice(prefix.length);
+      if (
+        suffix.includes("\\") ||
+        suffix
+          .split("/")
+          .some(
+            (part) =>
+              !part || part === "." || part === ".." || part === ".git" || part === "node_modules",
+          )
+      )
+        return [];
+      return [`${home}/plugins/cache/${suffix}`];
+    }),
+  );
 };
 
 const pluginItems = async (files: Files, key: string, root: string): Promise<Item[]> => {
@@ -351,8 +374,9 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
       await flush();
     }
 
-    for (const { key, root } of await enabledPlugins(files, config, settings)) {
-      items.push(...(await pluginItems(files, key, root)));
+    for (const { key, roots } of await pluginCandidates(files, config, settings)) {
+      const root = roots.find((path) => pathsWithPrefix(files, `${path}/`).length > 0);
+      if (root) items.push(...(await pluginItems(files, key, root)));
     }
 
     // The project loadsheet runs in may turn its own memory off; another project's settings are

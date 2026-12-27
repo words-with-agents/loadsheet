@@ -164,6 +164,18 @@ describe("object keys", () => {
     });
   });
 
+  it("keeps __proto__ as an own data property without changing the prototype", () => {
+    const input = JSON.parse('{"__proto__":{"name":"private"}}');
+    const output = sanitize(input, { keys: ["__proto__", "name"] });
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(output, "__proto__")).toEqual({
+      value: { name: CANARY },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  });
+
   it("refuses to keep a key that a generated key could be named", () => {
     expect(() => sanitize({}, { keys: ["key-2"] })).toThrow("key-2");
     expect(() => sanitize({}, { rules: { "a.key-7": "keep" } })).toThrow("key-7");
@@ -215,6 +227,41 @@ describe("policy actions", () => {
       canaryText(6),
       canaryText(6),
     ]);
+  });
+
+  it("uses policy order across literal, wildcard and recursive rules", () => {
+    const rules = {
+      "*.0": "opaque",
+      "skills.0": "keep",
+      "skills.1": "length",
+      "**.1": "keep",
+      "**.2": "opaque",
+      "skills.*": "keep",
+    } as const;
+    expect(sanitize({ skills: line.skills }, { rules })).toEqual({
+      skills: [CANARY, canaryText(6), CANARY],
+    });
+  });
+
+  it("keeps callback paths stable during and after nested sanitization", () => {
+    const output = sanitize(
+      { skills: ["a", "bb"] },
+      {
+        rules: {
+          "skills.*": (value, { path, sanitize }) => [
+            path,
+            sanitize([value], Object.freeze(["names"])),
+          ],
+          "names.*": "length",
+        },
+      },
+    );
+    expect(output).toEqual({
+      skills: [
+        [["skills", 0], [canaryText(1)]],
+        [["skills", 1], [canaryText(2)]],
+      ],
+    });
   });
 
   it("pseudonyms are stable across a run and collision-free", () => {

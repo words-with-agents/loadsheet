@@ -716,7 +716,17 @@ export interface MachineReader<State> {
    * The directories and files that hold what is installed for the user. kit reads them into one
    * Files, keyed `~/...` under the home directory and by absolute path elsewhere.
    */
-  sources(place: Place): string[];
+  sources: {
+    (place: Place): string[];
+    /** Each group lists candidate roots in preference order. Use the first nonempty folder. */
+    extraSources?(
+      files: Files,
+      place: Place,
+      children: (dir: string) => Promise<string[]>,
+    ): Promise<string[][]>;
+    /** Whether to omit assets below a skill in a skills source. */
+    stopAtSkillMd?: boolean;
+  };
   /**
    * The pieces of context in those files, with paths as the Files keys them. `place` is for telling
    * which key an absolute path in a config file names; nothing of it goes into an Item.

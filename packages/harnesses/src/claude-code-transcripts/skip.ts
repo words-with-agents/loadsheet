@@ -62,8 +62,11 @@ const COMMAND_MESSAGE = "<command-message>";
 /** The subtype of the system line Claude Code writes where it compacted the conversation. */
 export const COMPACT_BOUNDARY = "compact_boundary";
 const COMPACT_TOKEN = quoted(COMPACT_BOUNDARY);
+const COMPACT_CONTENT_PREFIX = "This session is being continued";
+const TOOL_USE_RESULT: Needle = ['"toolUseResult"', 'UseResult"'];
+const ORIGIN: Needle = ['"origin"', 'gin"'];
 const USAGE = '"usage"';
-const HEAD_BYTES = 512;
+const HEAD_BYTES = 2048;
 const TAIL_BYTES = 1024;
 
 interface Head {
@@ -71,35 +74,48 @@ interface Head {
   type?: string;
   /** Whether `isSidechain` is `true`. */
   side?: boolean;
+  /** Whether `isCompactSummary` is `true`. */
+  compactSummary?: boolean;
   /** The attachment's `type`, when the attachment starts with it: one of LISTINGS, or OTHER. */
   attachment?: string;
   /** Where the message's `id` string sits, its quotes left out, when the message starts with it. */
   id?: readonly [start: number, end: number];
+  /** Whether the message's string `content` opens with Claude Code's compaction summary text. */
+  compactContent?: boolean;
 }
 
-/** How many of a message's first members are read for its id: Claude Code writes `model`, then `id`. */
+/** How many of a message's first members are read for its id or compact summary content. */
 const MESSAGE_MEMBERS = 4;
 
 /**
- * Where the `id` of the object that opens at `at` sits, when it is among its first plain string
- * members; undefined otherwise.
+ * Reads a message's `id` span or compaction-summary `content` prefix when among its first members.
  */
-const readId = (bytes: Uint8Array, at: number): Head["id"] => {
+const readMessageHead = (bytes: Uint8Array, at: number, head: Head): void => {
   for (let member = 0; member < MESSAGE_MEMBERS; member += 1) {
     at = skipSpace(bytes, at + 1);
     const keyEnd = plainEnd(bytes, at);
-    if (keyEnd === -1) return undefined;
+    if (keyEnd === -1) return;
     const key = at;
     at = skipSpace(bytes, keyEnd + 1);
-    if (bytes[at] !== COLON) return undefined;
+    if (bytes[at] !== COLON) return;
     at = skipSpace(bytes, at + 1);
+    if (
+      isToken(bytes, key, keyEnd, "content") &&
+      bytes[at] === QUOTE &&
+      holdsAt(bytes, at + 1, COMPACT_CONTENT_PREFIX)
+    ) {
+      head.compactContent = true;
+      return;
+    }
     const close = plainEnd(bytes, at);
-    if (close === -1) return undefined;
-    if (isToken(bytes, key, keyEnd, "id")) return [at + 1, close];
+    if (close === -1) return;
+    if (isToken(bytes, key, keyEnd, "id")) {
+      head.id = [at + 1, close];
+      return;
+    }
     at = skipSpace(bytes, close + 1);
-    if (bytes[at] !== COMMA) return undefined;
+    if (bytes[at] !== COMMA) return;
   }
-  return undefined;
 };
 
 /**
@@ -121,8 +137,7 @@ const readHead = (bytes: Uint8Array): Head => {
     const first = bytes[at];
     if (first === OPEN) {
       if (isToken(bytes, key, keyEnd, "message")) {
-        const id = readId(bytes, at);
-        if (id !== undefined) head.id = id;
+        readMessageHead(bytes, at, head);
         return head;
       }
       if (!isToken(bytes, key, keyEnd, "attachment")) return head;
@@ -155,6 +170,8 @@ const readHead = (bytes: Uint8Array): Head => {
       if (at === bytes.length) return head;
       if (isToken(bytes, key, keyEnd, "isSidechain")) {
         head.side = at - start === 4 && holdsAt(bytes, start, "true");
+      } else if (isToken(bytes, key, keyEnd, "isCompactSummary")) {
+        head.compactSummary = at - start === 4 && holdsAt(bytes, start, "true");
       }
     }
     at = skipSpace(bytes, at);
@@ -248,12 +265,20 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
     }
     if (!quiet) return false;
     if (as === "user") {
+      if (state.calls !== undefined) return false;
+      if (
+        head.compactSummary === true &&
+        head.compactContent === true &&
+        !holds(line, TOOL_USE_RESULT) &&
+        (state.open === undefined || isEmpty(state.open) || !holds(line, ORIGIN))
+      ) {
+        return true;
+      }
       // A tool's result does nothing, unless the user stopped the turn there; any other user
       // line may be a prompt.
       // An Agent call's result names the subagent it started: in its `toolUseResult` on the main
       // chain, in its text in a subagent's transcript, where a call is waiting for one.
       return (
-        state.calls === undefined &&
         line.includes(TOOL_RESULT_TOKEN) &&
         (side
           ? state.agents === undefined ||

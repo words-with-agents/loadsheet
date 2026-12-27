@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { createSSRApp, nextTick } from "vue";
+import { createApp, createSSRApp, nextTick } from "vue";
 import { renderToString } from "vue/server-renderer";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { Activity, createLoadsheet, exampleReport } from "../src/index";
 import { activityOf, groupsOf, rowsOf } from "../src/lib/activity";
 
@@ -81,4 +81,62 @@ it("hydrates a bounded list and keeps the keyboard and canvas on the same rows",
     app.unmount();
     root.remove();
   }
+});
+
+it("coalesces a pan with scrolling and keeps the axis intact when only rows change", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+    frames.set(++id, fn);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  const paint = async () => {
+    await nextTick();
+    const batch = [...frames.values()];
+    frames.clear();
+    for (const fn of batch) fn(0);
+  };
+  const root = document.createElement("div");
+  const app = createApp(Activity).use(
+    createLoadsheet({ report: exampleReport, shareBase: () => "/" }),
+  );
+  app.mount(root);
+  const tl = root.querySelector<HTMLCanvasElement>(".act-tl")!;
+  const axis = root.querySelector<HTMLCanvasElement>(".act-axis")!;
+  const scroller = root.querySelector<HTMLElement>(".act-scroll")!;
+  const column = root.querySelector<HTMLElement>(".act-col")!;
+  const rows = vi.spyOn(tl, "getContext");
+  const ticks = vi.spyOn(axis, "getContext");
+  try {
+    Object.defineProperty(column, "clientWidth", { value: 801 });
+    window.dispatchEvent(new Event("resize"));
+    await paint();
+    expect(tl.width).toBe(801);
+    const width = vi.spyOn(tl, "width", "set");
+    const height = vi.spyOn(axis, "height", "set");
+    rows.mockClear();
+    ticks.mockClear();
+    window.dispatchEvent(new Event("resize"));
+    scroller.dispatchEvent(new Event("scroll"));
+    scroller.dispatchEvent(new Event("scroll"));
+    await paint();
+    expect(width).not.toHaveBeenCalled();
+    expect(height).not.toHaveBeenCalled();
+    expect(rows).toHaveBeenCalledTimes(1);
+    expect(ticks).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    scroller.dispatchEvent(new Event("scroll"));
+    await paint();
+    expect(rows).toHaveBeenCalledTimes(2);
+    expect(ticks).toHaveBeenCalledTimes(1);
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(frames.size).toBe(1);
+  } finally {
+    app.unmount();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+  expect(frames.size).toBe(0);
 });

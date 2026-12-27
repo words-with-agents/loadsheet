@@ -18,6 +18,7 @@ import {
   packsFor,
   skillPackRoute,
 } from "../lib/skills";
+import "../styles/skills.css";
 
 /** The packs for one job side by side, from the route's `job`, with the review of which to pick. */
 const props = defineProps<{ catalog: SkillCatalog }>();

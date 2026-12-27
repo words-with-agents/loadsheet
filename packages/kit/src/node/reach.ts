@@ -25,7 +25,7 @@
 // - hard links;
 // - anything that changes between the scan and the fix;
 // - what `npx skills remove` or `fleetrc remove` delete beyond the path named.
-import { lstatSync, readdirSync, readlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readlinkSync } from "node:fs";
 import type { Item } from "@loadsheet/schema";
 import { isMissing } from "./missing.ts";
 
@@ -45,6 +45,7 @@ type Kind = "dir" | "link" | "other";
 interface Entry {
   readonly id: string;
   readonly kind: Kind;
+  readonly linkedFile: boolean;
 }
 
 /** Thrown when an Item's needs cannot be worked out. */
@@ -78,11 +79,13 @@ const memoDisk = () => {
       return result.value;
     };
   };
+  const wayDirs = new Set<string>();
+  const dirWayCache = new Map<string, Prefix>();
   const lstat = memo((path): Entry | undefined => {
     try {
       const info = lstatSync(path, { bigint: true });
       const kind = info.isDirectory() ? "dir" : info.isSymbolicLink() ? "link" : "other";
-      return { id: `${info.dev}:${info.ino}`, kind };
+      return { id: `${info.dev}:${info.ino}`, kind, linkedFile: info.isFile() && info.nlink > 1n };
     } catch (error) {
       if (isMissing(error)) return undefined;
       throw new Unknown();
@@ -101,16 +104,46 @@ const memoDisk = () => {
   const readdir = memo((path) => {
     let names;
     try {
-      names = readdirSync(path);
+      names = readdirSync(path, { withFileTypes: true });
+      // Listing a folder can succeed even when looking up any child would fail.
+      if (names.length) accessSync(path, constants.X_OK);
     } catch {
       throw new Unknown();
     }
-    if (names.some(undecoded)) throw new Unknown();
+    if (names.some(({ name }) => undecoded(name))) throw new Unknown();
     return names;
   });
-  return { lstat, readlink, readdir };
+  return { lstat, readlink, readdir, wayDirs, dirWayCache, hasHardLinks: false };
 };
 type Disk = ReturnType<typeof memoDisk>;
+
+interface Prefix {
+  dir: string;
+  entry: Entry;
+  ids: string[];
+  hits?: string[];
+}
+
+/** Only plain absolute parents can be skipped without changing link counts or `..` resolution. */
+const parentChain = (disk: Disk, parent: string): Prefix | undefined => {
+  const cached = disk.dirWayCache.get(parent);
+  if (cached) return cached;
+  let dir = "/";
+  let entry = disk.lstat(dir);
+  if (!entry) return undefined;
+  const ids = [entry.id];
+  for (const name of componentsOf(parent)) {
+    if (name === "..") return undefined;
+    dir = childOf(dir, name);
+    entry = disk.lstat(dir);
+    if (entry?.kind !== "dir") return undefined;
+    ids.push(entry.id);
+  }
+  for (const id of ids) disk.wayDirs.add(id);
+  const chain = { dir, entry, ids };
+  disk.dirWayCache.set(parent, chain);
+  return chain;
+};
 
 /** Where a path leads: the entry at its last component, unfollowed, and the place it ends at. */
 interface Walked {
@@ -122,15 +155,40 @@ interface Walked {
  * Follows `path` from the real folder `from` (or from the root when it is absolute), adding the
  * id of every entry visited to `way`. A missing entry stops the walk with what it visited.
  */
-const follow = (disk: Disk, from: string, path: string, way: Set<string>): Walked => {
+const follow = (
+  disk: Disk,
+  from: string,
+  path: string,
+  way: Set<string>,
+  prefixes?: Prefix[],
+): Walked => {
   let cur = path.startsWith("/") ? "/" : from;
   let entry = disk.lstat(cur);
   if (!entry) return {};
   way.add(entry.id);
-  const parts = componentsOf(path);
   // Stack with the next component at the end so popping is O(1); only index 0 is the original last.
   const pending: string[] = [];
-  for (let i = parts.length - 1; i >= 0; i -= 1) pending.push(parts[i]!);
+  const push = (target: string) => {
+    if (target.startsWith("/")) {
+      cur = "/";
+      entry = disk.lstat("/")!;
+      if (prefixes) {
+        const parent = parentOf(target);
+        const leaf = target.slice(target.lastIndexOf("/") + 1);
+        const chain = leaf && leaf !== "." && leaf !== ".." && parentChain(disk, parent);
+        if (chain) {
+          cur = chain.dir;
+          entry = chain.entry;
+          prefixes.push(chain);
+          pending.push(leaf);
+          return;
+        }
+      }
+    }
+    const parts = componentsOf(target);
+    for (let i = parts.length - 1; i >= 0; i -= 1) pending.push(parts[i]!);
+  };
+  push(path);
   let lastPending = pending.length > 0;
   const walked: Walked = {};
   let links = 0;
@@ -156,13 +214,7 @@ const follow = (disk: Disk, from: string, path: string, way: Set<string>): Walke
     if (found.kind === "link") {
       links += 1;
       if (links > MAX_LINKS) throw new Unknown();
-      const target = disk.readlink(next);
-      if (target.startsWith("/")) {
-        cur = "/";
-        entry = disk.lstat("/")!;
-      }
-      const targetParts = componentsOf(target);
-      for (let i = targetParts.length - 1; i >= 0; i -= 1) pending.push(targetParts[i]!);
+      push(disk.readlink(next));
       continue;
     }
     cur = next;
@@ -188,7 +240,15 @@ const walkTree = (
   for (let folder = folders.pop(); folder; folder = folders.pop()) {
     if (walked.has(folder.entry.id)) continue;
     walked.add(folder.entry.id);
-    for (const name of disk.readdir(folder.dir)) {
+    const needFiles = disk.hasHardLinks || disk.wayDirs.has(folder.entry.id);
+    for (const child of disk.readdir(folder.dir)) {
+      const { name } = child;
+      if (child.isDirectory() && SKIPPED.has(name)) continue;
+      // Only a directory on an Item's way can contain its file, barring hard links.
+      if (!needFiles && child.isFile()) {
+        if (--budget.left < 0) throw new Unknown();
+        continue;
+      }
       const path = childOf(folder.dir, name);
       const found = disk.lstat(path);
       if (!found) continue;
@@ -209,7 +269,8 @@ const walkTree = (
 interface Reach {
   roots: string[];
   way: Set<string>;
-  treePath?: string;
+  prefixes: Prefix[];
+  tree?: { path: string; entry: Entry };
 }
 
 /** An Item's path on the disk: `~/...` under `home`, an absolute path as it is, else undefined. */
@@ -240,14 +301,13 @@ const treeNeedsOf = (
   return treeNeeds;
 };
 
-const reachOfPath = (
-  disk: Disk,
-  path: string,
-  trees: Map<string, Set<string> | undefined>,
-): Reach | undefined => {
+const reachOfPath = (disk: Disk, path: string): Reach | undefined => {
   try {
     const way = new Set<string>();
-    const { at, place } = follow(disk, "/", path, way);
+    const prefixes: Prefix[] = [];
+    const { at, place } = follow(disk, "/", path, way, prefixes);
+    for (const id of way) disk.wayDirs.add(id);
+    if (place?.entry.linkedFile) disk.hasHardLinks = true;
     const roots =
       at && place && at.id !== place.entry.id
         ? [at.id, place.entry.id]
@@ -256,13 +316,7 @@ const reachOfPath = (
           : place
             ? [place.entry.id]
             : [];
-    let treePath: string | undefined;
-    if (place?.entry.kind === "dir") {
-      if (treeNeedsOf(disk, place.path, place.entry, trees) === undefined) return undefined;
-      // Bind mounts can share an inode but resolve relative links against different parents.
-      treePath = place.path;
-    }
-    return { roots, way, treePath };
+    return { roots, way, prefixes, tree: place?.entry.kind === "dir" ? place : undefined };
   } catch (error) {
     if (error instanceof Unknown) return undefined;
     throw error;
@@ -283,12 +337,15 @@ export const reachesOf = (
   for (const path of paths) {
     if (reaches.has(path)) continue;
     const real = onDisk(path, home);
-    reaches.set(path, real === undefined ? undefined : reachOfPath(disk, real, trees));
+    reaches.set(path, real === undefined ? undefined : reachOfPath(disk, real));
   }
   const unknown: string[] = [];
   const rootedAt = new Map<string, string[]>();
   for (const [path, reach] of reaches) {
-    if (!reach) {
+    // All Item paths have been followed, so tree walks know which file inodes can matter.
+    const tree = reach?.tree;
+    if (!reach || (tree && !treeNeedsOf(disk, tree.path, tree.entry, trees))) {
+      reaches.set(path, undefined);
       unknown.push(path);
       continue;
     }
@@ -303,11 +360,16 @@ export const reachesOf = (
   const pathsByTree = new Map<string, string[]>();
   for (const [path, reach] of reaches) {
     if (!reach) continue;
+    for (const prefix of reach.prefixes) {
+      prefix.hits ??= prefix.ids.filter((id) => rootedAt.has(id));
+      for (const id of prefix.hits) reach.way.add(id);
+    }
     for (const id of reach.way) neededBy.get(id)?.push(path);
-    if (reach.treePath !== undefined) {
-      const list = pathsByTree.get(reach.treePath);
+    if (reach.tree) {
+      // Bind mounts can share an inode but resolve relative links against different parents.
+      const list = pathsByTree.get(reach.tree.path);
       if (list) list.push(path);
-      else pathsByTree.set(reach.treePath, [path]);
+      else pathsByTree.set(reach.tree.path, [path]);
     }
   }
   for (const [treePath, treePaths] of pathsByTree) {
@@ -324,13 +386,14 @@ export const reachesOf = (
       }
     }
   }
+  unknown.sort();
   const result = new Map<string, string[] | undefined>();
   for (const [path, mine] of reaches) {
     if (!mine) {
       result.set(path, undefined);
       continue;
     }
-    const reached = unknown.length > 0 ? new Set<string>(unknown) : new Set<string>();
+    const reached = new Set<string>();
     for (const id of mine.roots) {
       const list = neededBy.get(id);
       if (list) for (const other of list) reached.add(other);
@@ -340,7 +403,20 @@ export const reachesOf = (
       if (list) for (const other of list) reached.add(other);
     }
     reached.delete(path);
-    result.set(path, [...reached].sort());
+    const sorted = [...reached].sort();
+    if (!unknown.length) {
+      result.set(path, sorted);
+      continue;
+    }
+    // Unknown paths are disjoint from the known roots and needs.
+    const merged: string[] = [];
+    let index = 0;
+    for (const other of sorted) {
+      while (index < unknown.length && unknown[index]! < other) merged.push(unknown[index++]!);
+      merged.push(other);
+    }
+    while (index < unknown.length) merged.push(unknown[index++]!);
+    result.set(path, merged);
   }
   return result;
 };
