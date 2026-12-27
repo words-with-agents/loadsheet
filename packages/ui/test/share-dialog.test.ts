@@ -50,11 +50,11 @@ describe("the share dialog", () => {
     expect(event.defaultPrevented).toBe(true);
     const copied = event.clipboardData!.getData("text/plain");
     expect(copied).toBe(await shareLink(report, "https://loadsheet.dev/", "/report"));
-    expect(input.value).toBe(copied.slice(0, 256) + "…");
+    expect(input.value).toBe(copied);
     document.querySelector<HTMLButtonElement>(".sh-link button")!.click();
     await settle();
     expect(await navigator.clipboard.readText()).toBe(copied);
-    const url = new URL(copied);
+    const url = new URL(input.value);
     expect(url.origin + url.pathname).toBe("https://loadsheet.dev/");
     const code = url.hash.split("r=")[1]!;
     const shared = await fromShareCode(code);
