@@ -1,4 +1,16 @@
 import { defineQuery, periods, titled, type QueryRow } from "./query.ts";
+import type { RunRow } from "./tables.ts";
+
+interface Group {
+  type: string;
+  model: string;
+  agents: Map<string, Map<string, Set<string | null>>>;
+  last?: RunRow;
+  subagents: number;
+  requests: number;
+  tokens: number;
+  context: number;
+}
 
 export const subagentCost = defineQuery({
   id: "subagent-cost",
@@ -7,43 +19,61 @@ export const subagentCost = defineQuery({
   when: "After changing subagent definitions, their models or how often agents delegate, with --split-at the day of the change.",
   related: ["spend-share", "wakes"],
   run: (tables, options) => {
-    const subagents = tables.runs.filter((row) => row.thread === "subagent");
-    const sections = periods(options.splitAt).map(({ name, has }) => {
-      const groups = new Map<
-        string,
-        {
-          type: string;
-          model: string;
-          agents: Set<string>;
-          requests: number;
-          tokens: number;
-          context: number;
-        }
-      >();
-      for (const row of subagents) {
-        if (!has(row.day)) continue;
-        const type = row.agentType ?? "(untyped)";
-        const key = `${type}\u0000${row.model}`;
-        const group = groups.get(key) ?? {
+    const buckets = periods(options.splitAt).map((period) => ({
+      ...period,
+      groups: new Map<string, Map<string, Group>>(),
+    }));
+    let requests = 0;
+    let typed = 0;
+    let runTokens = 0;
+    for (const row of tables.runs) {
+      if (row.thread !== "subagent") continue;
+      requests += row.requests;
+      runTokens += row.tokens;
+      if (row.agentType !== null) typed += row.requests;
+
+      const { groups } = buckets[0]!.has(row.day) ? buckets[0]! : buckets[1]!;
+      const type = row.agentType ?? "(untyped)";
+      let models = groups.get(type);
+      if (!models) groups.set(type, (models = new Map()));
+      let group = models.get(row.model);
+      if (!group) {
+        group = {
           type,
           model: row.model,
-          agents: new Set<string>(),
+          agents: new Map(),
+          subagents: 0,
           requests: 0,
           tokens: 0,
           context: 0,
         };
-        group.agents.add(`${row.harness} ${row.id} ${row.agent}`);
-        group.requests += row.requests;
-        group.tokens += row.tokens;
-        group.context += row.context;
-        groups.set(key, group);
+        models.set(row.model, group);
       }
+      group.requests += row.requests;
+      group.tokens += row.tokens;
+      group.context += row.context;
+
+      // Consecutive runs often belong to one agent. Count it once even if it returns later.
+      const { last } = group;
+      if (last?.agent === row.agent && last.id === row.id && last.harness === row.harness) continue;
+      group.last = row;
+      let threads = group.agents.get(row.harness);
+      if (!threads) group.agents.set(row.harness, (threads = new Map()));
+      let agents = threads.get(row.id);
+      if (!agents) threads.set(row.id, (agents = new Set()));
+      if (!agents.has(row.agent)) {
+        agents.add(row.agent);
+        group.subagents++;
+      }
+    }
+    const sections = buckets.map(({ name, groups }) => {
       const rows: QueryRow[] = [...groups.values()]
+        .flatMap((models) => [...models.values()])
         .sort((a, b) => b.tokens - a.tokens || (a.type < b.type ? -1 : +(a.type > b.type)))
         .map((group) => ({
           type: group.type,
           model: group.model,
-          subagents: group.agents.size,
+          subagents: group.subagents,
           requests: group.requests,
           tokens: group.tokens,
           context: group.requests ? Math.round(group.context / group.requests) : null,
@@ -61,14 +91,6 @@ export const subagentCost = defineQuery({
         rows,
       };
     });
-    let requests = 0;
-    let typed = 0;
-    let runTokens = 0;
-    for (const row of subagents) {
-      requests += row.requests;
-      runTokens += row.tokens;
-      if (row.agentType !== null) typed += row.requests;
-    }
     // Every harness's subagent tokens, so one whose subagents add no runs shows as unmatched.
     let tokens = 0;
     for (const row of tables.tokens) {

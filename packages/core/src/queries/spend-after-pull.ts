@@ -11,7 +11,10 @@ export interface PullSpend {
   seconds: number;
 }
 
-const threadKey = (harness: string, id: string) => `${harness} ${id}`;
+interface LinkedThread {
+  pulls: PullLinkRow[];
+  runs: RunRow[];
+}
 
 /** The first pulls take one extra each until the remainder is spent. */
 const split = (total: number, count: number, index: number) =>
@@ -35,30 +38,40 @@ const shareIn = (first: number, last: number, from: number, to: number) => {
 export const pullSpends = (
   tables: Pick<QueryTables, "runs" | "pulls">,
 ): { spends: PullSpend[]; linked: number; joined: number; unbounded: number; spanning: number } => {
-  const runs = new Map<string, RunRow[]>();
-  for (const row of tables.runs) {
-    const key = threadKey(row.harness, row.id);
-    const list = runs.get(key);
-    if (list) list.push(row);
-    else runs.set(key, [row]);
-  }
-  const links = new Map<string, PullLinkRow[]>();
+  const links = new Map<string, Map<string, LinkedThread>>();
+  // Keep the first link order even when harnesses are interleaved.
+  const threads: LinkedThread[] = [];
   let linked = 0;
   for (const pull of tables.pulls) {
     if (pull.thread === null || pull.linkedAt === null) continue;
     linked += 1;
-    const key = threadKey(pull.harness, pull.thread);
-    const list = links.get(key);
-    if (list) list.push(pull);
-    else links.set(key, [pull]);
+    let byId = links.get(pull.harness);
+    if (!byId) links.set(pull.harness, (byId = new Map()));
+    let thread = byId.get(pull.thread);
+    if (!thread) {
+      thread = { pulls: [], runs: [] };
+      byId.set(pull.thread, thread);
+      threads.push(thread);
+    }
+    thread.pulls.push(pull);
+  }
+  if (!linked) return { spends: [], linked, joined: 0, unbounded: 0, spanning: 0 };
+
+  let last: RunRow | undefined;
+  let runs: RunRow[] | undefined;
+  for (const row of tables.runs) {
+    if (last?.id !== row.id || last.harness !== row.harness) {
+      runs = links.get(row.harness)?.get(row.id)?.runs;
+      last = row;
+    }
+    runs?.push(row);
   }
   const spends: PullSpend[] = [];
   let spanning = 0;
   let joined = 0;
   let unbounded = 0;
-  for (const [key, pulls] of links) {
-    const thread = runs.get(key);
-    if (!thread) continue;
+  for (const { pulls, runs: thread } of threads) {
+    if (!thread.length) continue;
     joined += pulls.length;
     if (!thread.some((row) => row.thread === "main" && row.since !== null)) {
       unbounded += pulls.length;

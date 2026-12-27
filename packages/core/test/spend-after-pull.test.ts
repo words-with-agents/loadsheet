@@ -50,6 +50,33 @@ describe("pullSpends", () => {
     });
   });
 
+  it("preserves first link order across harnesses and skips unrelated runs", () => {
+    const pulls = [
+      link(10, "first"),
+      { ...link(10, "second"), harness: "codex" },
+      { ...link(10, "third"), thread: "t2" },
+      { ...link(10, "missing"), thread: "t3" },
+    ];
+    const run = { ...main, first: 10, last: 10, since: 0, tokens: 1, requests: 1 };
+    const runs = [
+      { ...run, id: "t2", tokens: 3 },
+      run,
+      { ...run, harness: "codex", tokens: 2 },
+      ...Array.from({ length: 100 }, (_, i) => ({ ...run, id: `other-${i}` })),
+      run,
+    ];
+    expect(pullSpends({ pulls, runs })).toMatchObject({
+      linked: 4,
+      joined: 3,
+      spends: [
+        { pull: pulls[0], tokens: 2, runs: 2 },
+        { pull: pulls[1], tokens: 2, runs: 1 },
+        { pull: pulls[2], tokens: 3, runs: 1 },
+      ],
+    });
+    expect(pullSpends({ pulls: [], runs }).spends).toEqual([]);
+  });
+
   it("keeps fractional shares in input order when rounding a half token", () => {
     const pulls = [link(30, "one")];
     const runs = [2, 2, 11].map((first) => ({

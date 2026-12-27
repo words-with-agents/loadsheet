@@ -46,12 +46,20 @@ export interface Policy {
   readonly keys?: readonly string[];
 }
 
-type Matcher = (path: JsonPath) => boolean;
-
 const GENERATED_KEY = /^key-\d+$/;
 
-function compile(pattern: string): Matcher {
-  const segments = pattern === "" ? [] : pattern.split(".");
+interface Rule {
+  order: number;
+  action: Action;
+}
+
+interface RuleNode {
+  children: Map<string, RuleNode>;
+  wildcard?: RuleNode;
+  rule?: Rule;
+}
+
+function compileRecursive(segments: string[]): (path: JsonPath) => boolean {
   const match = (s: number, p: number, path: JsonPath): boolean => {
     if (s === segments.length) return p === path.length;
     const segment = segments[s]!;
@@ -65,6 +73,15 @@ function compile(pattern: string): Matcher {
   return (path) => match(0, 0, path);
 }
 
+// A literal and a wildcard can both match. Policy order decides which action wins.
+function lookup(node: RuleNode, path: JsonPath, index: number): Rule | undefined {
+  if (index === path.length) return node.rule;
+  const child = node.children.get(String(path[index]));
+  const exact = child && lookup(child, path, index + 1);
+  const wildcard = node.wildcard && lookup(node.wildcard, path, index + 1);
+  return wildcard && (!exact || wildcard.order < exact.order) ? wildcard : exact;
+}
+
 export interface Sanitizer {
   sanitize(value: unknown): unknown;
   /** Sanitizes each line; blank lines, line endings and the line count are kept, a non-JSON line becomes the canary. */
@@ -73,15 +90,38 @@ export interface Sanitizer {
 
 /** One run: pseudonyms are shared by every value it sanitizes. */
 export function createSanitizer(policy: Policy = {}): Sanitizer {
-  const rules = Object.entries(policy.rules ?? {}).map(
-    ([pattern, action]) => [compile(pattern), action] as const,
-  );
+  const root: RuleNode = { children: new Map() };
+  const recursive: (Rule & { matches: (path: JsonPath) => boolean })[] = [];
   const keptKeys = new Set(policy.keys);
-  for (const pattern of Object.keys(policy.rules ?? {})) {
-    for (const segment of pattern.split(".")) {
+  for (const [order, [pattern, action]] of Object.entries(policy.rules ?? {}).entries()) {
+    const segments = pattern === "" ? [] : pattern.split(".");
+    for (const segment of segments) {
       if (segment !== "" && segment !== "*" && segment !== "**") keptKeys.add(segment);
     }
+    if (segments.includes("**")) {
+      recursive.push({ order, action, matches: compileRecursive(segments) });
+      continue;
+    }
+    let node = root;
+    for (const segment of segments) {
+      if (segment === "*") {
+        node = node.wildcard ??= { children: new Map() };
+      } else {
+        let child = node.children.get(segment);
+        if (!child) node.children.set(segment, (child = { children: new Map() }));
+        node = child;
+      }
+    }
+    node.rule = { order, action };
   }
+  const actionFor = (path: JsonPath) => {
+    const rule = lookup(root, path, 0);
+    for (const candidate of recursive) {
+      if (rule && candidate.order >= rule.order) break;
+      if (candidate.matches(path)) return candidate.action;
+    }
+    return rule?.action;
+  };
   for (const key of keptKeys) {
     if (GENERATED_KEY.test(key)) {
       throw new Error(`the policy keeps the key ${key}, which a generated key could also be named`);
@@ -103,24 +143,46 @@ export function createSanitizer(policy: Policy = {}): Sanitizer {
     return name;
   };
 
-  const walk = (value: unknown, path: JsonPath): unknown => {
-    const action = rules.find(([matches]) => matches(path))?.[1];
+  const sanitizeAt = (value: unknown, path: JsonPath) => walk(value, [...path]);
+  const walk = (value: unknown, path: (string | number)[]): unknown => {
+    const action = actionFor(path);
     if (action === "keep") return value;
     if (action === "opaque") return CANARY;
-    if (typeof action === "function") return action(value, { path, pseudonym, sanitize: walk });
+    if (typeof action === "function") {
+      return action(value, { path: path.slice(), pseudonym, sanitize: sanitizeAt });
+    }
     if (typeof value === "string") {
       if (action === "length") return canaryText(value.length);
       if (action !== undefined) return pseudonym(action.pseudonym, value);
       return CANARY;
     }
-    if (Array.isArray(value)) return value.map((item, index) => walk(item, [...path, index]));
+    if (Array.isArray(value)) {
+      return value.map((item, index) => {
+        path.push(index);
+        const result = walk(item, path);
+        path.pop();
+        return result;
+      });
+    }
     if (typeof value === "object" && value !== null) {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [
-          keptKeys.has(key) ? key : pseudonym("key", key),
-          walk(item, [...path, key]),
-        ]),
-      );
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(value)) {
+        const name = keptKeys.has(key) ? key : pseudonym("key", key);
+        path.push(key);
+        const item = walk((value as Record<string, unknown>)[key], path);
+        path.pop();
+        if (name === "__proto__") {
+          Object.defineProperty(result, name, {
+            value: item,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          result[name] = item;
+        }
+      }
+      return result;
     }
     return value;
   };

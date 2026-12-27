@@ -32,39 +32,53 @@ export const findThreads = (
   tables: Pick<QueryTables, "threadTokens" | "titles">,
   match: { hash: string; text: string },
 ): ThreadCandidate[] => {
-  const titles = new Map(tables.titles.map((row) => [keyOf(row.harness, row.id), row.title]));
-  const threads = new Map<string, ThreadCandidate>();
-  for (const row of tables.threadTokens) {
-    const key = keyOf(row.harness, row.id);
-    let thread = threads.get(key);
+  const text = match.text.toLowerCase();
+  const threads = new Map<string, Map<string, ThreadCandidate>>();
+  const found: ThreadCandidate[] = [];
+  const add = (row: ThreadTokenRow, title: string | null = null) => {
+    const { harness, id, project } = row;
+    let byId = threads.get(harness);
+    if (!byId) threads.set(harness, (byId = new Map()));
+    let thread = byId.get(id);
     if (!thread) {
-      const { harness, id, project } = row;
-      thread = {
-        harness,
-        id,
-        title: titles.get(key) ?? null,
-        project,
-        requests: 0,
-        usd: 0,
-        last: 0,
-      };
-      threads.set(key, thread);
+      thread = { harness, id, title, project, requests: 0, usd: 0, last: 0 };
+      byId.set(id, thread);
+      found.push(thread);
     }
     thread.requests += row.requests;
     thread.usd += row.usd ?? 0;
     thread.last = Math.max(thread.last, row.last);
+  };
+
+  for (const row of tables.threadTokens) if (row.id === match.hash) add(row);
+  const exact = found.length > 0;
+  if (!exact && text.length >= 6) {
+    for (const row of tables.threadTokens) if (row.id.startsWith(text)) add(row);
   }
-  const text = match.text.toLowerCase();
-  const all = [...threads.values()];
-  const by = (found: (thread: ThreadCandidate) => boolean) => all.filter(found);
-  const exact = by((thread) => thread.id === match.hash);
-  const prefix =
-    !exact.length && text.length >= 6 ? by((thread) => thread.id.startsWith(text)) : [];
-  const found = exact.length
-    ? exact
-    : prefix.length
-      ? prefix
-      : by((thread) => thread.title?.toLowerCase().includes(text) ?? false);
+  if (found.length) {
+    for (const row of tables.titles) {
+      if (exact && row.id !== match.hash) continue;
+      const thread = threads.get(row.harness)?.get(row.id);
+      if (thread) thread.title = row.title;
+    }
+  } else {
+    const titles = new Map<string, Map<string, string>>();
+    for (const { harness, id, title } of tables.titles) {
+      let byId = titles.get(harness);
+      if (title.toLowerCase().includes(text)) {
+        if (!byId) titles.set(harness, (byId = new Map()));
+        byId.set(id, title);
+      } else {
+        // The last title for a thread wins, even if it no longer matches.
+        byId?.delete(id);
+      }
+    }
+    if (!titles.size) return [];
+    for (const row of tables.threadTokens) {
+      const title = titles.get(row.harness)?.get(row.id);
+      if (title !== undefined) add(row, title);
+    }
+  }
   return found.sort((a, b) => b.usd - a.usd || compare(a.id, b.id));
 };
 
