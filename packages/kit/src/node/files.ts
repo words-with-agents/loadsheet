@@ -148,6 +148,18 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     return index.get(name);
   };
 
+  // Only the filesystem can decide whether a different spelling resolves.
+  const spellings = new Map<Dirent[], Set<string>>();
+  const fold = (name: string) => name.normalize("NFD").toUpperCase();
+  const ambiguous = (entries: Dirent[], name: string) => {
+    let names = spellings.get(entries);
+    if (!names) {
+      names = new Set(entries.map((entry) => fold(entry.name)));
+      spellings.set(entries, names);
+    }
+    return names.has(fold(name));
+  };
+
   const exists = (path: string) => {
     const slash = path.lastIndexOf("/");
     if (slash <= 0) return !!info(path);
@@ -169,7 +181,8 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     const entries = preReadDirs.get(resolved);
     if (entries) {
       const entry = entryOf(entries, name);
-      return entry?.isSymbolicLink() ? !!info(target) : !!entry;
+      if (!entry) return ambiguous(entries, name) && !!info(target);
+      return !entry.isSymbolicLink() || !!info(target);
     }
     // A listing can rule out a whole subtree, but an unvisited directory needs a stat.
     let end = resolved.length;
@@ -178,8 +191,10 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
       if (start < shortestPreRead) break;
       const parent = preReadDirs.get(resolved.slice(0, start));
       if (parent) {
-        const child = entryOf(parent, resolved.slice(start + 1, end));
-        if (!child?.isDirectory() && !child?.isSymbolicLink()) return false;
+        const part = resolved.slice(start + 1, end);
+        const child = entryOf(parent, part);
+        if (!child) return ambiguous(parent, part) && !!info(target);
+        if (!child.isDirectory() && !child.isSymbolicLink()) return false;
         break;
       }
       end = start;

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -29,7 +29,7 @@ describe("sha256", () => {
 });
 
 it("answers existence from listings and follows links and unlisted subtrees on disk", async () => {
-  const root = await mkdtemp(join(tmpdir(), "loadsheet-exists-"));
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "loadsheet-exists-")));
   try {
     const skill = join(root, "skill");
     await mkdir(join(skill, "assets"), { recursive: true });
@@ -72,6 +72,11 @@ it("answers existence from listings and follows links and unlisted subtrees on d
     ]) {
       const path = `${root}/alias/${name}`;
       expect(reads.exists(path), name).toBe(existsSync(path));
+    }
+    for (const name of ["skill/skill.md", "SKILL/assets/file"]) {
+      const path = join(root, name);
+      expect(reads.exists(path), name).toBe(existsSync(path));
+      expect(reads.stats.has(path), name).toBe(true);
     }
     expect(reads.preReadDirs.has(join(skill, "assets"))).toBe(false);
   } finally {
