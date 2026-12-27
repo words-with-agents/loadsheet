@@ -118,36 +118,7 @@ export interface MetadataOrders {
   readonly openers: readonly number[];
 }
 
-const skipSection = (section: Section, sum: Accumulator, old: boolean): boolean => {
-  if (old && section.windowOnly) return true;
-  if (section.queryOnly === "all" && sum.queries !== "all") return true;
-  if (section.queryOnly === "rules" && sum.queries === "none") return true;
-  return false;
-};
-
-const addPart = (
-  sum: Accumulator,
-  section: Section,
-  flat: readonly number[],
-  strings: readonly string[],
-  old: boolean,
-  metaOrders: MetadataOrders | undefined,
-): void => {
-  if (!flat.length || skipSection(section, sum, old)) return;
-  const stride = section.fields.length;
-  const tuple = new Tuple(flat, strings);
-  const orders = metaOrders && section.metadataKind ? metaOrders[section.metadataKind] : undefined;
-  if (orders) {
-    const savedOrder = sum.order;
-    for (let index = 0; tuple.start < flat.length; tuple.start += stride, index += 1) {
-      sum.order = orders[index] ?? 0;
-      section.add(sum, tuple);
-    }
-    sum.order = savedOrder;
-    return;
-  }
-  for (; tuple.start < flat.length; tuple.start += stride) section.add(sum, tuple);
-};
+const parts = [sessions, ...LATER];
 
 /** Adds an encoded tally's counters inside the sum's windows to it, building no Tally. */
 export const addTally = (
@@ -158,6 +129,8 @@ export const addTally = (
   metaOrders?: MetadataOrders,
   merged?: ReadonlySet<Section>,
 ): void => {
+  // All sections share the same string table. Reuse one cursor for the whole tally.
+  const tuple = new Tuple(raw[0], strings);
   if (!old) {
     const cells = raw[1];
     for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
@@ -166,22 +139,39 @@ export const addTally = (
       const via = strings[cells[i + 2] as number]!;
       const items = cells[i + 3] as readonly number[];
       if (!sum.keep(day)) continue;
-      const item = new Tuple(items, strings);
-      for (; item.start < items.length; item.start += ITEM_STRIDE) {
-        const cell = sum.cell(day, harness, via, item.text(0));
-        cell.sessions += item.at(1);
-        cell.bare += item.at(2);
-        cell.chars += item.at(3);
-        cell.byModel += item.at(4);
-        cell.byUser += item.at(5);
+      for (let at = 0; at < items.length; at += ITEM_STRIDE) {
+        const cell = sum.cell(day, harness, via, strings[items[at]!]!);
+        cell.sessions += items[at + 1]!;
+        cell.bare += items[at + 2]!;
+        cell.chars += items[at + 3]!;
+        cell.byModel += items[at + 4]!;
+        cell.byUser += items[at + 5]!;
       }
     }
   }
-  addPart(sum, sessions, raw[0], strings, old, metaOrders);
-  for (let i = 0; i < LATER.length; i++) {
-    const section = LATER[i]!;
-    if (!merged?.has(section))
-      addPart(sum, section, raw[i + 2] as readonly number[], strings, old, metaOrders);
+  for (let i = 0; i < parts.length; i++) {
+    // The nested cells section at index 1 was handled above.
+    const flat = (i === 0 ? raw[0] : raw[i + 1]) as readonly number[];
+    if (!flat.length) continue;
+    const section = parts[i]!;
+    if (old && section.windowOnly) continue;
+    if (section.queryOnly === "all" && sum.queries !== "all") continue;
+    if (section.queryOnly === "rules" && sum.queries === "none") continue;
+    if (merged?.has(section)) continue;
+    const stride = section.fields.length;
+    tuple.flat = flat;
+    const orders = metaOrders && section.metadataKind && metaOrders[section.metadataKind];
+    if (orders) {
+      const savedOrder = sum.order;
+      for (tuple.start = 0; tuple.start < flat.length; tuple.start += stride) {
+        sum.order = orders[tuple.start / stride] ?? 0;
+        section.add(sum, tuple);
+      }
+      sum.order = savedOrder;
+    } else {
+      for (tuple.start = 0; tuple.start < flat.length; tuple.start += stride)
+        section.add(sum, tuple);
+    }
   }
 };
 

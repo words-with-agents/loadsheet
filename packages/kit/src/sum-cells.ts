@@ -7,15 +7,13 @@ import type {
   UsageTurnCell,
   UsageWakeCell,
 } from "@loadsheet/schema";
-import type { VersionSeen, WakeCell, WindowSeen } from "./fold.ts";
+import type { WakeCell } from "./fold.ts";
 
 export const SEP = "\u0000";
 export const sessionKey = (day: Day, harness: string, via: string) =>
   `${day}${SEP}${harness}${SEP}${via}`;
 export const projectKey = (day: Day, harness: string, via: string, project: string, name: string) =>
   `${day}${SEP}${harness}${SEP}${via}${SEP}${project}${SEP}${name}`;
-export const usageHourKey = (day: Day, harness: string, thread: string, hour: number) =>
-  `${day}${SEP}${harness}${SEP}${thread}${SEP}${hour < 10 ? "0" + hour : hour}`;
 export const usageSubagentKey = (cell: UsageSubagentCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.type}${SEP}${cell.model}`;
 export const usageWakeKey = (cell: UsageWakeCell) =>
@@ -28,16 +26,16 @@ export const activityKey = (
   project: string,
   model: string,
 ) => `${harness}${SEP}${id}${SEP}${via}${SEP}${agent ?? ""}${SEP}${project}${SEP}${model}`;
-export const threadTokenKey = (cell: {
-  day: Day;
-  harness: string;
-  id: string;
-  agent?: string;
-  via: string;
-  project: string;
-  model: string;
-}) =>
-  `${cell.day}${SEP}${cell.harness}${SEP}${cell.id}${SEP}${cell.agent ?? ""}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.model}`;
+export const threadTokenKey = (
+  day: Day,
+  harness: string,
+  id: string,
+  agent: string | undefined,
+  via: string,
+  project: string,
+  model: string,
+) =>
+  `${day}${SEP}${harness}${SEP}${id}${SEP}${agent ?? ""}${SEP}${via}${SEP}${project}${SEP}${model}`;
 export const threadCompactionKey = (cell: {
   day: Day;
   harness: string;
@@ -46,18 +44,17 @@ export const threadCompactionKey = (cell: {
   agent?: string;
 }) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.id}${SEP}${cell.thread}${SEP}${cell.agent ?? ""}`;
-export const agentKey = (agent: { harness: string; id: string; agent: string }) =>
-  `${agent.harness}${SEP}${agent.id}${SEP}${agent.agent}`;
-export const firstKey = (first: { harness: string; id: string }) =>
-  `${first.harness}${SEP}${first.id}`;
+export const agentKey = (harness: string, id: string, agent: string) =>
+  `${harness}${SEP}${id}${SEP}${agent}`;
+export const threadKey = (harness: string, id: string) => `${harness}${SEP}${id}`;
 export const wakeKey = (cell: Omit<WakeCell, "wakes">) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.id}${SEP}${cell.kind}`;
 export const usageLimitKey = (cell: UsageLimitCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${String(cell.windowMinutes).padStart(9, "0")}`;
-export const versionKey = (seen: VersionSeen) =>
-  `${seen.harness}${SEP}${seen.day}${SEP}${seen.version}`;
-export const windowKey = (seen: WindowSeen) =>
-  `${seen.harness}${SEP}${seen.day}${SEP}${String(seen.tokens).padStart(12, "0")}`;
+export const versionKey = (harness: string, day: Day, version: string) =>
+  `${harness}${SEP}${day}${SEP}${version}`;
+export const windowKey = (harness: string, day: Day, tokens: number) =>
+  `${harness}${SEP}${day}${SEP}${String(tokens).padStart(12, "0")}`;
 
 export const byKey = <T>(key: (value: T) => string) => {
   return (a: T, b: T) => {
@@ -67,26 +64,27 @@ export const byKey = <T>(key: (value: T) => string) => {
   };
 };
 
-const inOrder = (keys: string[]): boolean => {
-  for (let i = 1; i < keys.length; i++) if (keys[i]! < keys[i - 1]!) return false;
-  return true;
-};
-
-/** These maps already hold the sort keys. */
+/** Collect the sort keys once, checking whether insertion order already matches. */
 export const sortedValues = <T>(cells: ReadonlyMap<string, T>): T[] => {
   if (cells.size < 2) return [...cells.values()];
-  const keys = [...cells.keys()];
-  if (inOrder(keys)) return [...cells.values()];
-  return keys.sort().map((key) => cells.get(key)!);
+  const keys: string[] = [];
+  let ordered = true;
+  for (const key of cells.keys()) {
+    if (ordered && keys.length && key < keys[keys.length - 1]!) ordered = false;
+    keys.push(key);
+  }
+  if (ordered) return [...cells.values()];
+  keys.sort();
+  const values: T[] = [];
+  for (const key of keys) values.push(cells.get(key)!);
+  return values;
 };
 
 /** Sort the common prefix once per group, then only the item or tool names within it. */
 export const sortedGroups = <T>(groups: Map<string, Map<string, T>>): T[] => {
   const values: T[] = [];
   for (const group of sortedValues(groups)) {
-    const keys = [...group.keys()];
-    if (!inOrder(keys)) keys.sort();
-    for (const key of keys) values.push(group.get(key)!);
+    for (const cell of sortedValues(group)) values.push(cell);
   }
   return values;
 };

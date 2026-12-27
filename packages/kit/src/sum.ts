@@ -45,7 +45,7 @@ import {
   cellIn,
   SEP,
   projectKey,
-  firstKey,
+  threadKey,
   inSpan,
   sessionKey,
   sortedGroups,
@@ -53,7 +53,6 @@ import {
   type Span,
   threadCompactionKey,
   threadTokenKey,
-  usageHourKey,
   usageLimitKey,
   usageSubagentKey,
   usageWakeKey,
@@ -63,6 +62,13 @@ import {
 } from "./sum-cells.ts";
 import { addFact } from "./sum-facts.ts";
 import { joinSpend, SPEND_FIELDS } from "./sum-spend.ts";
+
+interface UsageDay {
+  day: Day;
+  harness: string;
+  thread: Thread;
+  hours: (UsageHourCell | undefined)[];
+}
 
 /** Which query-only tally parts `Accumulator` keeps: none, only rule parts in window, or all. */
 export type QueryMode = "none" | "rules" | "all";
@@ -87,6 +93,7 @@ export class Accumulator {
    */
   order = 0;
   readonly #sessions = new Map<string, SessionCell>();
+  #lastSession: SessionCell | undefined;
   /** Cells by their day, harness and via, then by item. */
   readonly #groups = new Map<string, Map<string, Cell>>();
   /** The group the last cell went to: a tally lists its cells grouped. */
@@ -99,8 +106,8 @@ export class Accumulator {
   #lastUsageTokens: UsageTokenCell | undefined;
   readonly #usageTurns = new Map<string, UsageTurnCell>();
   #lastUsageTurn: UsageTurnCell | undefined;
-  readonly #usageHours = new Map<string, UsageHourCell>();
-  #lastUsageHour: UsageHourCell | undefined;
+  readonly #usageHours = new Map<string, UsageDay>();
+  #lastUsageDay: UsageDay | undefined;
   readonly #usageTools = new Map<string, Map<string, UsageToolCell>>();
   #lastUsageTool:
     | { day: Day; harness: string; thread: Thread; cells: Map<string, UsageToolCell> }
@@ -114,43 +121,36 @@ export class Accumulator {
   readonly #usageThreads = new Map<string, UsageThreadCell>();
   #lastUsageThread: UsageThreadCell | undefined;
   /** Titles by harness and thread: the latest one set wins. */
-  readonly #titles = new Map<string, UsageTitle>();
+  readonly #titles = new Map<string, UsageTitle & { order: number }>();
   readonly #usagePulls = new Map<string, UsagePullCell>();
   /** Runs by conversation, project and model, unjoined until `usageResult`. */
   readonly #activity = new Map<string, UsageActivityCell>();
   #lastActivity: UsageActivityCell | undefined;
   /** Subagent types by harness, thread and subagent: the latest one set wins. */
-  readonly #agents = new Map<string, UsageAgentNode & { type?: string }>();
-  /** The `order` of the reading that set each title, and each agent's type and opener; 0 when unset. */
-  readonly #titleOrders = new Map<string, number>();
-  readonly #agentOrders = new Map<string, { type: number; parent: number }>();
+  readonly #agents = new Map<
+    string,
+    UsageAgentNode & { type?: string; typeOrder: number; parentOrder: number }
+  >();
   /** Spend runs by conversation, project and model, unjoined until `result`. */
   readonly #spend = new Map<string, SpendCell>();
   #lastSpend: SpendCell | undefined;
   readonly #threadTokens = new Map<string, ThreadTokenCell>();
   #lastThreadTokens: ThreadTokenCell | undefined;
-  readonly #threadTools = new Map<string, Map<string, ThreadToolCell>>();
-  #lastThreadTools:
-    | {
-        day: Day;
-        harness: string;
-        id: string;
-        agent: string | undefined;
-        cells: Map<string, ThreadToolCell>;
-      }
-    | undefined;
+  readonly #threadTools = new Map<string, ThreadToolCell | ThreadToolCell[]>();
+  #lastThreadTools: ThreadToolCell | ThreadToolCell[] | undefined;
+  #lastThreadToolKey = "";
   readonly #threadCompactions = new Map<string, ThreadCompactionCell>();
   /** Each thread's first request: the earliest one wins. */
   readonly #firsts = new Map<string, FirstTurn>();
   readonly #wakes = new Map<string, WakeCell>();
   readonly #links: PullLink[] = [];
   readonly #threadLinks: ThreadLink[] = [];
-  readonly #metadata: Pick<Accumulator, "title" | "agent"> | undefined;
+  readonly #metadata: Pick<Accumulator, "titleDirect" | "agentDirect"> | undefined;
 
   constructor(
     window?: Span | false,
     usageWindow?: Span,
-    metadata?: Pick<Accumulator, "title" | "agent">,
+    metadata?: Pick<Accumulator, "titleDirect" | "agentDirect">,
     queries: QueryMode = "all",
     activityFloor?: number,
   ) {
@@ -186,12 +186,15 @@ export class Accumulator {
   }
 
   session(day: Day, harness: string, via: string): SessionCell {
+    const last = this.#lastSession;
+    if (last?.day === day && last.harness === harness && last.via === via) return last;
     const key = sessionKey(day, harness, via);
     let cell = this.#sessions.get(key);
     if (!cell) {
       cell = blankSession(day, harness, via);
       this.#sessions.set(key, cell);
     }
+    this.#lastSession = cell;
     return cell;
   }
 
@@ -302,24 +305,17 @@ export class Accumulator {
   }
 
   usageHour(day: Day, harness: string, thread: Thread, hour: number): UsageHourCell {
-    const last = this.#lastUsageHour;
-    if (
-      last !== undefined &&
-      last.hour === hour &&
-      last.day === day &&
-      last.thread === thread &&
-      last.harness === harness
-    ) {
-      return last;
+    let bucket = this.#lastUsageDay;
+    if (bucket?.day !== day || bucket.harness !== harness || bucket.thread !== thread) {
+      const key = sessionKey(day, harness, thread);
+      bucket = this.#usageHours.get(key);
+      if (!bucket) {
+        bucket = { day, harness, thread, hours: Array.from<undefined>({ length: 24 }) };
+        this.#usageHours.set(key, bucket);
+      }
+      this.#lastUsageDay = bucket;
     }
-    const mapKey = usageHourKey(day, harness, thread, hour);
-    let cell = this.#usageHours.get(mapKey);
-    if (!cell) {
-      cell = blankUsageHour(day, harness, thread, hour);
-      this.#usageHours.set(mapKey, cell);
-    }
-    this.#lastUsageHour = cell;
-    return cell;
+    return (bucket.hours[hour] ??= blankUsageHour(day, harness, thread, hour));
   }
 
   addUsageTool(
@@ -408,12 +404,18 @@ export class Accumulator {
   }
 
   title(title: UsageTitle, order = this.order): void {
-    if (this.#metadata) return this.#metadata.title(title, order);
-    const { harness, id } = title;
-    const key = titleKey(title);
-    if ((this.#titleOrders.get(key) ?? 0) > order) return;
-    if (order) this.#titleOrders.set(key, order);
-    this.#titles.set(key, { harness, id, title: title.title });
+    this.titleDirect(title.harness, title.id, title.title, order);
+  }
+
+  titleDirect(harness: string, id: string, title: string, order = this.order): void {
+    if (this.#metadata) return this.#metadata.titleDirect(harness, id, title, order);
+    const key = threadKey(harness, id);
+    const seen = this.#titles.get(key);
+    if ((seen?.order ?? 0) > order) return;
+    if (seen) {
+      seen.title = title;
+      seen.order = order;
+    } else this.#titles.set(key, { harness, id, title, order });
   }
 
   /** The flat runs to append to for one conversation. */
@@ -440,15 +442,10 @@ export class Accumulator {
       const key = activityKey(harness, id, via, agent, project, model);
       cell = cells.get(key);
       if (!cell) {
-        cell = {
-          harness,
-          id,
-          via,
-          ...(agent === undefined ? {} : { agent }),
-          project,
-          model,
-          runs: [],
-        };
+        cell =
+          agent === undefined
+            ? { harness, id, via, project, model, runs: [] }
+            : { harness, id, via, agent, project, model, runs: [] };
         cells.set(key, cell);
       }
       if (kind === "activity") this.#lastActivity = cell;
@@ -458,40 +455,80 @@ export class Accumulator {
   }
 
   /** Adds a conversation's tokens of a day: counters sum, the first and last request widen. */
-  addThreadTokens(from: ThreadTokenCell): void {
+  addThreadTokensDirect(
+    day: Day,
+    harness: string,
+    id: string,
+    agent: string | undefined,
+    via: string,
+    project: string,
+    model: string,
+    requests: number,
+    input: number,
+    output: number,
+    reasoning: number,
+    cacheRead: number,
+    cacheWrite: number,
+    cacheWrite5m: number,
+    cacheWrite1h: number,
+    unsplit: number,
+    activeSeconds: number,
+    first: number,
+    last: number,
+  ): void {
     let cell = this.#lastThreadTokens;
     if (
       cell === undefined ||
-      cell.id !== from.id ||
-      cell.model !== from.model ||
-      cell.day !== from.day ||
-      (cell.agent ?? "") !== (from.agent ?? "") ||
-      cell.project !== from.project ||
-      cell.via !== from.via ||
-      cell.harness !== from.harness
+      cell.id !== id ||
+      cell.model !== model ||
+      cell.day !== day ||
+      (cell.agent ?? "") !== (agent ?? "") ||
+      cell.project !== project ||
+      cell.via !== via ||
+      cell.harness !== harness
     ) {
-      const mapKey = threadTokenKey(from);
-      cell = this.#threadTokens.get(mapKey);
+      const key = threadTokenKey(day, harness, id, agent, via, project, model);
+      cell = this.#threadTokens.get(key);
       if (!cell) {
-        cell = { ...from };
-        this.#threadTokens.set(mapKey, cell);
-        this.#lastThreadTokens = cell;
+        const created: ThreadTokenCell & { agent?: string } = {
+          day,
+          harness,
+          id,
+          via,
+          project,
+          model,
+          requests,
+          input,
+          output,
+          reasoning,
+          cacheRead,
+          cacheWrite,
+          cacheWrite5m,
+          cacheWrite1h,
+          unsplit,
+          activeSeconds,
+          first,
+          last,
+        };
+        if (agent !== undefined) created.agent = agent;
+        this.#threadTokens.set(key, created);
+        this.#lastThreadTokens = created;
         return;
       }
       this.#lastThreadTokens = cell;
     }
-    cell.requests += from.requests;
-    cell.input += from.input;
-    cell.output += from.output;
-    cell.reasoning += from.reasoning;
-    cell.cacheRead += from.cacheRead;
-    cell.cacheWrite += from.cacheWrite;
-    cell.cacheWrite5m += from.cacheWrite5m;
-    cell.cacheWrite1h += from.cacheWrite1h;
-    cell.unsplit += from.unsplit;
-    cell.activeSeconds += from.activeSeconds;
-    if (from.first < cell.first) cell.first = from.first;
-    if (from.last > cell.last) cell.last = from.last;
+    cell.requests += requests;
+    cell.input += input;
+    cell.output += output;
+    cell.reasoning += reasoning;
+    cell.cacheRead += cacheRead;
+    cell.cacheWrite += cacheWrite;
+    cell.cacheWrite5m += cacheWrite5m;
+    cell.cacheWrite1h += cacheWrite1h;
+    cell.unsplit += unsplit;
+    cell.activeSeconds += activeSeconds;
+    if (first < cell.first) cell.first = first;
+    if (last > cell.last) cell.last = last;
   }
 
   addThreadTools(
@@ -503,32 +540,32 @@ export class Accumulator {
     calls: number,
     errors = 0,
   ): void {
-    let last = this.#lastThreadTools;
-    if (last?.day !== day || last.harness !== harness || last.id !== id || last.agent !== agent) {
-      const key = `${day}${SEP}${harness}${SEP}${id}${SEP}${agent ?? ""}`;
-      let cells = this.#threadTools.get(key);
-      if (!cells) {
-        cells = new Map();
-        this.#threadTools.set(key, cells);
-      }
-      last = { day, harness, id, agent, cells };
-      this.#lastThreadTools = last;
+    let group = this.#lastThreadTools;
+    const first = Array.isArray(group) ? group[0] : group;
+    if (
+      first?.day !== day ||
+      first.harness !== harness ||
+      first.id !== id ||
+      first.agent !== agent
+    ) {
+      this.#lastThreadToolKey = `${day}${SEP}${harness}${SEP}${id}${SEP}${agent ?? ""}`;
+      this.#lastThreadTools = group = this.#threadTools.get(this.#lastThreadToolKey);
     }
-    let cell = last.cells.get(tool);
-    if (!cell) {
-      cell = {
-        day,
-        harness,
-        id,
-        ...(agent === undefined ? {} : { agent }),
-        tool,
-        calls: 0,
-        errors: 0,
-      };
-      last.cells.set(tool, cell);
+    const seen = Array.isArray(group) ? group.find((cell) => cell.tool === tool) : group;
+    if (seen?.tool === tool) {
+      seen.calls += calls;
+      seen.errors += errors;
+      return;
     }
-    cell.calls += calls;
-    cell.errors += errors;
+    const cell =
+      agent === undefined
+        ? { day, harness, id, tool, calls, errors }
+        : { day, harness, id, agent, tool, calls, errors };
+    if (Array.isArray(group)) group.push(cell);
+    else {
+      this.#lastThreadTools = group ? [group, cell] : cell;
+      this.#threadTools.set(this.#lastThreadToolKey, this.#lastThreadTools);
+    }
   }
 
   addThreadCompactions(
@@ -550,13 +587,19 @@ export class Accumulator {
   }
 
   /** Notes a thread's first request; of two, the earlier one wins, then the larger. */
-  first(first: FirstTurn): void {
-    if (!this.keepUsage(first.day)) return;
-    const key = firstKey(first);
+  firstDirect(
+    day: Day,
+    harness: string,
+    via: string,
+    project: string,
+    id: string,
+    at: number,
+    tokens: number,
+  ): void {
+    if (!this.keepUsage(day)) return;
+    const key = threadKey(harness, id);
     const seen = this.#firsts.get(key);
-    if (seen && (seen.at < first.at || (seen.at === first.at && seen.tokens >= first.tokens)))
-      return;
-    const { day, harness, via, project, id, at, tokens } = first;
+    if (seen && (seen.at < at || (seen.at === at && seen.tokens >= tokens))) return;
     this.#firsts.set(key, { day, harness, via, project, id, at, tokens });
   }
 
@@ -576,29 +619,34 @@ export class Accumulator {
 
   /** Keeps a subagent's type and opener: a later reading replaces only what it names. */
   agent(agent: UsageAgentNode & { type?: string }, order = this.order): void {
-    if (this.#metadata) return this.#metadata.agent(agent, order);
-    const { harness, id } = agent;
-    const key = agentKey(agent);
-    const seen = this.#agents.get(key);
-    const orders = this.#agentOrders.get(key) ?? { type: 0, parent: 0 };
-    let { type, parent } = seen ?? {};
-    if (agent.type !== undefined && orders.type <= order) {
-      type = agent.type;
-      orders.type = order;
-    }
-    if (agent.parent !== undefined && orders.parent <= order) {
-      parent = agent.parent;
-      orders.parent = order;
-    }
+    this.agentDirect(agent.harness, agent.id, agent.agent, agent.type, agent.parent, order);
+  }
+
+  agentDirect(
+    harness: string,
+    id: string,
+    agent: string,
+    type: string | undefined,
+    parent: string | undefined,
+    order = this.order,
+  ): void {
+    if (this.#metadata) return this.#metadata.agentDirect(harness, id, agent, type, parent, order);
     if (type === undefined && parent === undefined) return;
-    if (order) this.#agentOrders.set(key, orders);
-    this.#agents.set(key, {
-      harness,
-      id,
-      agent: agent.agent,
-      ...(type === undefined ? {} : { type }),
-      ...(parent === undefined ? {} : { parent }),
-    });
+    const key = agentKey(harness, id, agent);
+    let seen = this.#agents.get(key);
+    if (!seen) {
+      if (order < 0) return;
+      seen = { harness, id, agent, typeOrder: 0, parentOrder: 0 };
+      this.#agents.set(key, seen);
+    }
+    if (type !== undefined && seen.typeOrder <= order) {
+      seen.type = type;
+      seen.typeOrder = order;
+    }
+    if (parent !== undefined && seen.parentOrder <= order) {
+      seen.parent = parent;
+      seen.parentOrder = order;
+    }
   }
 
   /**
@@ -760,14 +808,14 @@ export class Accumulator {
     for (const node of usage.agentTree ?? []) this.agent(node);
   }
 
-  version(seen: VersionSeen): void {
-    const { harness, day, version } = seen;
-    this.#versions.set(versionKey(seen), { harness, day, version });
+  versionDirect(harness: string, day: Day, version: string): void {
+    const key = versionKey(harness, day, version);
+    if (!this.#versions.has(key)) this.#versions.set(key, { harness, day, version });
   }
 
-  window(seen: WindowSeen): void {
-    const { harness, day, tokens } = seen;
-    this.#windows.set(windowKey(seen), { harness, day, tokens });
+  windowDirect(harness: string, day: Day, tokens: number): void {
+    const key = windowKey(harness, day, tokens);
+    if (!this.#windows.has(key)) this.#windows.set(key, { harness, day, tokens });
   }
 
   fact(harness: string, fact: Fact): void {
@@ -799,8 +847,10 @@ export class Accumulator {
         if (!keep(from.day)) continue;
         addCell(from, this.cell(from.day, from.harness, from.via, from.item));
       }
-      for (const seen of tally.versions) if (keep(seen.day)) this.version(seen);
-      for (const seen of tally.windows ?? []) if (keep(seen.day)) this.window(seen);
+      for (const seen of tally.versions)
+        if (keep(seen.day)) this.versionDirect(seen.harness, seen.day, seen.version);
+      for (const seen of tally.windows ?? [])
+        if (keep(seen.day)) this.windowDirect(seen.harness, seen.day, seen.tokens);
     }
     if (tally.usage) this.usage(tally.usage);
     for (const { day, item } of tally.listedSkills ?? []) this.listedSkill(day, item);
@@ -824,7 +874,28 @@ export class Accumulator {
     for (const cell of tally.wakes ?? []) this.addWakes(cell, cell.wakes);
     if (this.queries === "rules") return;
     for (const cell of tally.threadTokens ?? [])
-      if (this.keepUsage(cell.day)) this.addThreadTokens(cell);
+      if (this.keepUsage(cell.day))
+        this.addThreadTokensDirect(
+          cell.day,
+          cell.harness,
+          cell.id,
+          cell.agent,
+          cell.via,
+          cell.project,
+          cell.model,
+          cell.requests,
+          cell.input,
+          cell.output,
+          cell.reasoning,
+          cell.cacheRead,
+          cell.cacheWrite,
+          cell.cacheWrite5m,
+          cell.cacheWrite1h,
+          cell.unsplit,
+          cell.activeSeconds,
+          cell.first,
+          cell.last,
+        );
     for (const cell of tally.threadTools ?? [])
       if (this.keepUsage(cell.day))
         this.addThreadTools(
@@ -838,27 +909,36 @@ export class Accumulator {
         );
     for (const cell of tally.threadCompactions ?? [])
       if (this.keepUsage(cell.day)) this.addThreadCompactions(cell, cell);
-    for (const first of tally.firsts ?? []) this.first(first);
+    for (const { day, harness, via, project, id, at, tokens } of tally.firsts ?? [])
+      this.firstDirect(day, harness, via, project, id, at, tokens);
   }
 
   /** The `order` that won each sorted title, agent type and agent opener in `usageResult()`. */
   metadataOrders(): { titles: number[]; agents: number[]; openers: number[] } {
-    const titles = [...this.#titles.keys()]
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      .map((key) => this.#titleOrders.get(key) ?? 0);
+    const titles = sortedValues(this.#titles).map((entry) => entry.order);
     const agents: number[] = [];
     const openers: number[] = [];
-    for (const [key, value] of [...this.#agents].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const orders = this.#agentOrders.get(key);
-      if (value.type !== undefined) agents.push(orders?.type ?? 0);
-      if (value.parent !== undefined) openers.push(orders?.parent ?? 0);
+    for (const value of sortedValues(this.#agents)) {
+      if (value.type !== undefined) agents.push(value.typeOrder);
+      if (value.parent !== undefined) openers.push(value.parentOrder);
     }
     return { titles, agents, openers };
   }
 
   result(): Tally {
     // A call moved to its MCP tool's name can leave its first cell empty.
-    const threadTools = sortedGroups(this.#threadTools).filter((cell) => cell.calls || cell.errors);
+    const threadTools: ThreadToolCell[] = [];
+    for (const group of sortedValues(this.#threadTools)) {
+      if (Array.isArray(group)) {
+        for (let i = 1; i < group.length; i++) {
+          if (group[i]!.tool < group[i - 1]!.tool) {
+            group.sort((a, b) => (a.tool < b.tool ? -1 : a.tool > b.tool ? 1 : 0));
+            break;
+          }
+        }
+        for (const cell of group) if (cell.calls || cell.errors) threadTools.push(cell);
+      } else if (group.calls || group.errors) threadTools.push(group);
+    }
     const tally: Tally = {
       sessions: sortedValues(this.#sessions),
       cells: sortedGroups(this.#groups),
@@ -909,7 +989,11 @@ export class Accumulator {
     const counted = options.onlyCountedTitles
       ? new Set([...this.#usageThreads.values()].map(titleKey))
       : undefined;
-    const titles = sortedValues(this.#titles);
+    const titles = sortedValues(this.#titles).map(({ harness, id, title }) => ({
+      harness,
+      id,
+      title,
+    }));
     const keptTitles = counted ? titles.filter((title) => counted.has(titleKey(title))) : titles;
     const sizes = [
       this.#usageSessions.size,
@@ -934,7 +1018,12 @@ export class Accumulator {
       tokens: sortedValues(this.#usageTokens),
     };
     if (this.#usageTurns.size) usage.turns = sortedValues(this.#usageTurns);
-    if (this.#usageHours.size) usage.hours = sortedValues(this.#usageHours);
+    if (this.#usageHours.size) {
+      usage.hours = [];
+      for (const { hours } of sortedValues(this.#usageHours)) {
+        for (const cell of hours) if (cell) usage.hours.push(cell);
+      }
+    }
     if (this.#usageTools.size) usage.tools = sortedGroups(this.#usageTools);
     if (this.#usageSkills.size) usage.skills = sortedValues(this.#usageSkills);
     if (this.#usageSubagents.size) usage.subagents = sortedValues(this.#usageSubagents);
