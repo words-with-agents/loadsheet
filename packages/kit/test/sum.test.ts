@@ -38,3 +38,22 @@ it("sorts tools inside each day, harness and conversation after revisiting a gro
     [day, "subagent", "Z", 1],
   ]);
 });
+
+it("keeps all 24 hours in order across midnight and revisited days and threads", () => {
+  const day = "2026-11-01";
+  const base = { type: "usage-hour", day, thread: "main", requests: 1 } as const;
+  const hours = foldFacts("h", [
+    { ...base, hour: 0, day: "2026-11-02" },
+    ...Array.from({ length: 24 }, (_, i) => ({ ...base, hour: (23 + i) % 24 })),
+    { ...base, hour: 0, thread: "subagent" },
+    { ...base, hour: 23, activeSeconds: 4 },
+  ]).usage!.hours!;
+  expect(hours.map((row) => row.hour)).toStrictEqual([
+    ...Array.from({ length: 24 }, (_, i) => i),
+    0,
+    0,
+  ]);
+  expect(hours[23]).toMatchObject({ day, requests: 2, activeSeconds: 4 });
+  expect(hours[24]).toMatchObject({ day, thread: "subagent" });
+  expect(hours[25]).toMatchObject({ day: "2026-11-02", thread: "main" });
+});

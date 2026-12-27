@@ -2,7 +2,7 @@ import { createSSRApp, effectScope, h, nextTick, ref } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import SkillFiles from "../src/components/SkillFiles.vue";
-import { type Folder, folderSource, useOpenFolder } from "../src/lib/folders";
+import { type Folder, folderSource, useOpenFolder, useSkillMains } from "../src/lib/folders";
 
 const browse = (source: ReturnType<typeof folderSource>) =>
   renderToString(createSSRApp({ render: () => h(SkillFiles, { source }) }));
@@ -14,6 +14,15 @@ const settle = async () => {
 
 describe("a skill's folder on the Skills page", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("revalidates the skill index on page load", async () => {
+    const fetch = vi.fn(async () => Response.json({ review: "Review it." }));
+    vi.stubGlobal("fetch", fetch);
+    const mains = useSkillMains();
+    await settle();
+    expect(fetch).toHaveBeenCalledWith("skill-files.json", { cache: "no-cache" });
+    expect(mains.value).toEqual({ state: "ok", mains: { review: "Review it." } });
+  });
 
   it("browses a folder with its texts, and notes what wasn't sent", () => {
     const folder: Folder = {
@@ -97,6 +106,9 @@ describe("a skill's folder on the Skills page", () => {
     const scope = effectScope();
     const state = scope.run(() => useOpenFolder(path, ref(true)))!;
     await settle();
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("skill-files.json?path="), {
+      cache: "no-store",
+    });
     expect(state.value).toEqual({ state: "ok", folder });
     path.value = undefined;
     await settle();

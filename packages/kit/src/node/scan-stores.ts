@@ -143,6 +143,21 @@ export interface StoresRead {
   readonly backfill: Map<string, Backfill[]>;
 }
 
+/** Materialize each set of bindings once, even when several stores use it. */
+const bindings = <K extends object, T>(read: (input: K) => T[]) => {
+  const values = new WeakMap<K, T[]>();
+  const empty: T[] = [];
+  return (input: K | undefined): readonly T[] => {
+    if (!input) return empty;
+    let ids = values.get(input);
+    if (!ids) {
+      ids = read(input);
+      values.set(input, ids);
+    }
+    return ids;
+  };
+};
+
 /**
  * Reads every harness's stores and the unowned ones. A store's Facts count as usage only: its
  * sessions never become SessionCells, which the rules read as sessions that loaded a listing.
@@ -176,13 +191,19 @@ export const readStores = async (
     ...extra.map((store) => ({ harness: store.harness, store })),
   ];
   const batch = new StoreBatch();
+  const nativeBindings = bindings((ids: ReadonlySet<string>) => [...ids]);
+  const drivenBindings = bindings((ids: ReadonlyMap<string, string>) =>
+    Array.from(ids, ([id, via]): DrivenId => ({ id, via })),
+  );
+  const digests = new WeakMap<readonly string[] | readonly DrivenId[], string>();
   const prepared = await Promise.all(
     stores.map(async ({ store, harness }) => {
-      const native =
-        store.kind === "sqlite" && store.native ? [...(listed.get(store.native) ?? [])] : [];
-      const ids =
-        store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined;
-      const drivenIds: DrivenId[] = [...(ids ?? [])].map(([id, via]) => ({ id, via }));
+      const native = nativeBindings(
+        store.kind === "sqlite" && store.native ? listed.get(store.native) : undefined,
+      );
+      const drivenIds = drivenBindings(
+        store.kind === "sqlite" && store.driven ? driven.ids.get(store.driven) : undefined,
+      );
       let probe: Probe = {};
       if (cache && (cache.cacheDir || onMiss)) {
         try {
@@ -197,6 +218,7 @@ export const readStores = async (
                   native,
                   drivenIds,
                   cache,
+                  digests,
                 )
               : await batch.folders(store, harness, place, usageWindow.sinceMs, cache, !!onMiss);
         } catch {
@@ -290,17 +312,18 @@ export const readStores = async (
         ) {
           const known = added.get(about);
           const sessions = fact.type === "usage-session" ? 1 : 0;
-          added.set(
-            about,
-            known
-              ? {
-                  store: store.name,
-                  firstDay: fact.day < known.firstDay ? fact.day : known.firstDay,
-                  lastDay: fact.day > known.lastDay ? fact.day : known.lastDay,
-                  sessions: known.sessions + sessions,
-                }
-              : { store: store.name, firstDay: fact.day, lastDay: fact.day, sessions },
-          );
+          if (known) {
+            if (fact.day < known.firstDay) known.firstDay = fact.day;
+            if (fact.day > known.lastDay) known.lastDay = fact.day;
+            known.sessions += sessions;
+          } else {
+            added.set(about, {
+              store: store.name,
+              firstDay: fact.day,
+              lastDay: fact.day,
+              sessions,
+            });
+          }
         }
       }
       part.fact(about, fact);

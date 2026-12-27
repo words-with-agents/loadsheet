@@ -1,4 +1,5 @@
-import { gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzip, gunzipSync } from "node:zlib";
 import type { RunResult } from "fleethosts";
 import { parseScan, type Machine, type Scan } from "@loadsheet/schema";
 
@@ -8,30 +9,63 @@ import { parseScan, type Machine, type Scan } from "@loadsheet/schema";
  */
 type Unread = "offline" | "timed out" | "loadsheet failed there" | "sent no Scan";
 
-/**
- * A host's Scan, or why there is none; nothing else of what it printed.
- * @internal
- */
-export const scanOf = (result: RunResult): Scan | Unread => {
+const inflate = promisify(gunzip);
+// Limit inflated output to the same 64 MiB fleethosts keeps of a host's stdout.
+const limits = { maxOutputLength: 64 * 1024 * 1024, chunkSize: 128 * 1024 };
+
+const unread = (result: RunResult): Unread | undefined => {
   if (!result.reachable) return "offline";
   if (result.exitCode === undefined)
     return result.error?.startsWith("timed out") ? "timed out" : "offline";
   if (result.exitCode !== 0) return "loadsheet failed there";
   // The end of an output that was cut is not what the host printed, even when it reads as a Scan.
   if (result.truncated) return "sent no Scan";
+};
+
+// The Report copies some objects whole. Strip any keys another build added.
+const parse = (json: string) => parseScan(JSON.parse(json), { strip: true });
+
+/**
+ * A host's Scan, or why there is none; nothing else of what it printed.
+ * @internal
+ */
+export const scanOf = (result: RunResult): Scan | Unread => {
+  const error = unread(result);
+  if (error) return error;
   try {
-    // A host that asked for gzip sends base64; an older loadsheet sends JSON. Inflating stops at the
-    // 64 MiB fleethosts keeps of a host's output.
     const text = result.stdout.trimStart();
-    const json = text.startsWith("{")
-      ? text
-      : gunzipSync(Buffer.from(text, "base64"), { maxOutputLength: 64 * 1024 * 1024 }).toString();
-    // Strip keys the schema does not name: the Report copies some objects whole, so a key another
-    // build added would otherwise reach it.
-    return parseScan(JSON.parse(json), { strip: true });
+    return parse(
+      text.startsWith("{") ? text : gunzipSync(Buffer.from(text, "base64"), limits).toString(),
+    );
   } catch {
     return "sent no Scan";
   }
+};
+
+// Inflate up to six hosts while the main thread validates completed Scans. Assign names in input order.
+const remoteScans = async (results: readonly RunResult[]) => {
+  const scans: (Scan | Unread)[] = [];
+  const pending = results.entries();
+  const next = async () => {
+    for (const [index, result] of pending) {
+      const error = unread(result);
+      if (error) {
+        scans[index] = error;
+        continue;
+      }
+      try {
+        const text = result.stdout.trimStart();
+        const json = text.startsWith("{")
+          ? text
+          : (await inflate(Buffer.from(text, "base64"), limits)).toString();
+        scans[index] = parse(json);
+      } catch {
+        scans[index] = "sent no Scan";
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, results.length) }, next));
+  return scans;
 };
 
 const renameScan = (scan: Scan, machine: string): Scan => ({
@@ -47,10 +81,7 @@ const renameScan = (scan: Scan, machine: string): Scan => ({
  * and the fleet's name for its own host (or `local`), and if that is not free either, by a number
  * after its name.
  */
-export const fleetScans = (
-  here: Scan,
-  results: readonly RunResult[],
-): { scans: Scan[]; machines: Machine[] } => {
+export const fleetScans = async (here: Scan, results: readonly RunResult[]) => {
   const reserved = new Set(results.map(({ host }) => host));
   const taken = new Set<string>();
   const unique = (host: string | undefined, ...names: string[]) => {
@@ -64,14 +95,17 @@ export const fleetScans = (
   const localName = unique(undefined, here.machine, `${here.machine} (local)`);
   const scans = [localName === here.machine ? here : renameScan(here, localName)];
   const machines: Machine[] = [];
-  for (const result of results) {
-    const scan = scanOf(result);
+  const remote = await remoteScans(results);
+  for (const [index, result] of results.entries()) {
+    const scan = remote[index]!;
     if (typeof scan === "string") {
       machines.push({ name: unique(result.host, result.host), reachable: false, error: scan });
       continue;
     }
     const machine = unique(result.host, scan.machine, `${scan.machine} (${result.host})`);
-    scans.push(renameScan(scan, machine));
+    const aligned =
+      machine === scan.machine && scan.coverage.every((row) => row.machine === machine);
+    scans.push(aligned ? scan : renameScan(scan, machine));
   }
   return { scans, machines };
 };

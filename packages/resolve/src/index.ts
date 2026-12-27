@@ -332,6 +332,8 @@ export const resolvePack = async (
   };
 
   let dir: string | undefined;
+  let cleanup: Promise<void> | undefined;
+  const remove = (path: string) => rm(path, { recursive: true, force: true });
   try {
     signal?.throwIfAborted();
     const keep = builtinInventories.has(harness.inventory) ? isPackFile : undefined;
@@ -349,6 +351,9 @@ export const resolvePack = async (
     await writeTree(dir, files);
     signal?.throwIfAborted();
     const skills = await discover(dir, source.skill, signal);
+    cleanup = remove(dir);
+    // Observe an early rejection while inventory runs. The finally block propagates it.
+    void cleanup.catch(() => {});
 
     // Only the folders `skills` found: a SKILL.md it skips, or one nested in a skill, is not installed.
     const skillPaths = skills.map((skill) => skill.path ?? ".");
@@ -380,6 +385,6 @@ export const resolvePack = async (
   } catch (error) {
     throw toResolveError(error, signal, label);
   } finally {
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) await (cleanup ?? remove(dir));
   }
 };

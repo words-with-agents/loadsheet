@@ -49,7 +49,7 @@ const isRef = (field: Field) => field === "day" || field === "text" || field ===
 /** The entries of one encoded tuple, read where it starts in a section's flat array. */
 export class Tuple {
   start = 0;
-  readonly flat: readonly number[];
+  flat: readonly number[];
   readonly strings: readonly string[];
 
   constructor(flat: readonly number[], strings: readonly string[]) {
@@ -135,7 +135,7 @@ const versions: Section = section({
     tally.versions.flatMap((seen) => [ref(seen.harness), ref(seen.day), ref(seen.version)]),
   add(sum, tuple) {
     const day = tuple.text(1);
-    if (sum.keep(day)) sum.version({ harness: tuple.text(0), day, version: tuple.text(2) });
+    if (sum.keep(day)) sum.versionDirect(tuple.text(0), day, tuple.text(2));
   },
 });
 
@@ -146,7 +146,7 @@ const windows: Section = section({
     (tally.windows ?? []).flatMap((seen) => [ref(seen.harness), ref(seen.day), seen.tokens]),
   add(sum, tuple) {
     const day = tuple.text(1);
-    if (sum.keep(day)) sum.window({ harness: tuple.text(0), day, tokens: tuple.at(2) });
+    if (sum.keep(day)) sum.windowDirect(tuple.text(0), day, tuple.at(2));
   },
 });
 
@@ -182,9 +182,10 @@ const usageSessions: Section = section({
       ),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
     const cell = sum.usageSession(
-      tuple.text(0),
+      day,
       tuple.text(1),
       tuple.text(2),
       tuple.text(3),
@@ -220,9 +221,10 @@ const usageTokens: Section = section({
       ),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
     const cell = sum.usageTokens(
-      tuple.text(0),
+      day,
       tuple.text(1),
       tuple.text(2),
       tuple.text(3),
@@ -250,14 +252,9 @@ const usagePulls: Section = section({
       flat.push(ref(cell.model), ...PULL_COUNTERS.map((counter) => cell[counter])),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usagePull(
-      tuple.text(0),
-      tuple.text(1),
-      tuple.text(2),
-      tuple.text(3),
-      tuple.text(4),
-    );
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usagePull(day, tuple.text(1), tuple.text(2), tuple.text(3), tuple.text(4));
     for (const [index, counter] of PULL_COUNTERS.entries()) cell[counter] += tuple.at(5 + index);
   },
 });
@@ -288,14 +285,9 @@ const usageTurns: Section = section({
       ),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageTurn(
-      tuple.text(0),
-      tuple.text(1),
-      tuple.text(2),
-      tuple.text(3),
-      tuple.thread(4),
-    );
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usageTurn(day, tuple.text(1), tuple.text(2), tuple.text(3), tuple.thread(4));
     cell.turns += tuple.at(5);
     cell.interrupted += tuple.at(6);
     cell.timed += tuple.at(7);
@@ -398,14 +390,9 @@ const usageThreads: Section = section({
       flat.push(ref(cell.id), cell.requests, cell.tokens),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
-    const cell = sum.usageThread(
-      tuple.text(0),
-      tuple.text(1),
-      tuple.text(2),
-      tuple.text(3),
-      tuple.text(4),
-    );
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    const cell = sum.usageThread(day, tuple.text(1), tuple.text(2), tuple.text(3), tuple.text(4));
     cell.requests += tuple.at(5);
     cell.tokens += tuple.at(6);
   },
@@ -421,7 +408,7 @@ const titles: Section = section({
       ref(title.title),
     ]),
   add(sum, tuple) {
-    sum.title({ harness: tuple.text(0), id: tuple.text(1), title: tuple.text(2) });
+    sum.titleDirect(tuple.text(0), tuple.text(1), tuple.text(2));
   },
 });
 
@@ -432,9 +419,10 @@ const usageSkills: Section = section({
       flat.push(ref(cell.thread), ref(cell.item), cell.calls),
     ),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
     sum.addUsageSkill(
-      tuple.text(0),
+      day,
       tuple.text(1),
       tuple.text(2),
       tuple.text(3),
@@ -514,12 +502,7 @@ const agents: Section = section({
       [harness, id, agent, type].map(ref),
     ),
   add(sum, tuple) {
-    sum.agent({
-      harness: tuple.text(0),
-      id: tuple.text(1),
-      agent: tuple.text(2),
-      type: tuple.text(3),
-    });
+    sum.agentDirect(tuple.text(0), tuple.text(1), tuple.text(2), tuple.text(3), undefined);
   },
 });
 
@@ -541,15 +524,15 @@ const firsts: Section = section({
       flat.push(ref(first.id), first.at, first.tokens),
     ),
   add(sum, tuple) {
-    sum.first({
-      day: tuple.text(0),
-      harness: tuple.text(1),
-      via: tuple.text(2),
-      project: tuple.text(3),
-      id: tuple.text(4),
-      at: tuple.at(5),
-      tokens: tuple.at(6),
-    });
+    sum.firstDirect(
+      tuple.text(0),
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3),
+      tuple.text(4),
+      tuple.at(5),
+      tuple.at(6),
+    );
   },
 });
 
@@ -583,12 +566,7 @@ const openers: Section = section({
       parent === undefined ? [] : [harness, id, agent, parent].map(ref),
     ),
   add(sum, tuple) {
-    sum.agent({
-      harness: tuple.text(0),
-      id: tuple.text(1),
-      agent: tuple.text(2),
-      parent: tuple.text(3),
-    });
+    sum.agentDirect(tuple.text(0), tuple.text(1), tuple.text(2), undefined, tuple.text(3));
   },
 });
 
@@ -612,29 +590,29 @@ const threadTokens: Section = section({
       cell.last,
     ]),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
-    const counts = THREAD_TOKEN_COUNTS.length;
-    sum.addThreadTokens({
-      day: tuple.text(0),
-      harness: tuple.text(1),
-      id: tuple.text(2),
-      ...(tuple.text(3) ? { agent: tuple.text(3) } : {}),
-      via: tuple.text(4),
-      project: tuple.text(5),
-      model: tuple.text(6),
-      first: tuple.at(7 + counts),
-      last: tuple.at(8 + counts),
-      requests: tuple.at(7),
-      input: tuple.at(8),
-      output: tuple.at(9),
-      reasoning: tuple.at(10),
-      cacheRead: tuple.at(11),
-      cacheWrite: tuple.at(12),
-      cacheWrite5m: tuple.at(13),
-      cacheWrite1h: tuple.at(14),
-      unsplit: tuple.at(15),
-      activeSeconds: tuple.at(16),
-    });
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
+    sum.addThreadTokensDirect(
+      day,
+      tuple.text(1),
+      tuple.text(2),
+      tuple.text(3) || undefined,
+      tuple.text(4),
+      tuple.text(5),
+      tuple.text(6),
+      tuple.at(7),
+      tuple.at(8),
+      tuple.at(9),
+      tuple.at(10),
+      tuple.at(11),
+      tuple.at(12),
+      tuple.at(13),
+      tuple.at(14),
+      tuple.at(15),
+      tuple.at(16),
+      tuple.at(17),
+      tuple.at(18),
+    );
   },
 });
 
@@ -649,9 +627,10 @@ const threadTools: Section = section({
       cell.errors,
     ]),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
     sum.addThreadTools(
-      tuple.text(0),
+      day,
       tuple.text(1),
       tuple.text(2),
       tuple.text(3) || undefined,
@@ -673,10 +652,11 @@ const threadCompactions: Section = section({
       Number(cell.thread === "subagent"),
     ]),
   add(sum, tuple) {
-    if (!sum.keepUsage(tuple.text(0))) return;
+    const day = tuple.text(0);
+    if (!sum.keepUsage(day)) return;
     sum.addThreadCompactions(
       {
-        day: tuple.text(0),
+        day,
         harness: tuple.text(1),
         id: tuple.text(2),
         ...(tuple.text(3) ? { agent: tuple.text(3) } : {}),

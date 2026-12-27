@@ -34,6 +34,10 @@ const compare = async (
       attempts++;
       return reader.initial();
     },
+    quick(line, state, context) {
+      if (context.tail) tail = true;
+      return reader.quick?.(line, state, context);
+    },
     parse(line, state, context) {
       if (context.tail) tail = true;
       return reader.parse(line, state, context);
@@ -41,7 +45,7 @@ const compare = async (
   };
   const walk = async (minSeekBytes: number) => {
     const iterator = readMessages({
-      formats: [format],
+      formats: [minSeekBytes === Infinity ? { ...format, quick: () => undefined } : format],
       place: { home: root, env: {} },
       since,
       until,
@@ -268,4 +272,33 @@ it.each(["task_complete", "turn_aborted"])("recovers an earlier task for %s", as
     at: time(155),
     how: type === "turn_aborted" ? "interrupted" : "done",
   });
+});
+
+it("seeks across a large prefix line and reads a final screenshot without retrying", async () => {
+  const image = "a".repeat(2 * 1024 * 1024);
+  const lines: object[] = [header(claudeMessages)];
+  for (let i = 1; i <= 175; i++) {
+    const row = prompt(claudeMessages, i, iso(i), 16 * 1024);
+    lines.push(
+      i === 110 || i === 175
+        ? {
+            ...row,
+            message: {
+              role: "user",
+              content: [
+                { type: "text", text: "café" },
+                { type: "image", source: { data: image } },
+              ],
+            },
+          }
+        : row,
+    );
+  }
+  const text = lines.map((line) => JSON.stringify(line)).join("\r\n") + "\r\n";
+  const result = await compare(claudeMessages, text, false, 3 * 1024 * 1024);
+  expect(result.sought).toBe(true);
+  expect(result.summary.skippedLines).toBe(0);
+  const oversized = await compare(claudeMessages, text, false, 2 * 1024 * 1024);
+  expect(oversized.retried).toBe(true);
+  expect(oversized.summary.skippedLines).toBe(2);
 });

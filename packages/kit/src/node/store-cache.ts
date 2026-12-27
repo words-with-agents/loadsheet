@@ -174,6 +174,21 @@ interface Entry {
   value: Folded;
 }
 
+type Bindings = readonly string[] | readonly DrivenId[];
+
+const bindingDigest = (values: Bindings, digests: WeakMap<Bindings, string>) => {
+  const known = digests.get(values);
+  if (known !== undefined) return known;
+  // Either field can contain NUL. Prefix the origin length and let JSON separate rows.
+  // Joining gives the sort flat strings instead of chains of concatenations.
+  const rows = values.map((value) =>
+    typeof value === "string" ? value : [value.via.length, ":", value.via, value.id].join(""),
+  );
+  const key = hash(JSON.stringify(rows.sort()));
+  digests.set(values, key);
+  return key;
+};
+
 export const probeSqlite = async (
   store: SqliteStore,
   harness: string,
@@ -183,6 +198,7 @@ export const probeSqlite = async (
   native: readonly string[],
   driven: readonly DrivenId[],
   { cacheDir, code }: StoreCache,
+  digests = new WeakMap<Bindings, string>(),
 ): Promise<Probe> => {
   const files = async () => {
     const path = await pathOf(store.path(place));
@@ -213,8 +229,8 @@ export const probeSqlite = async (
     code,
     hash(prefix + place.home),
     ...(store.titles && store.since === "none" ? [] : [usage.sinceMs, usage.window]),
-    hash(JSON.stringify([...native].sort())),
-    hash(JSON.stringify(driven.map(({ id, via }) => JSON.stringify([id, via])).sort())),
+    bindingDigest(native, digests),
+    bindingDigest(driven, digests),
     store.supplies?.filter((id) => listed.has(id)),
   ];
   const keyOf = ({ path, info, inputs }: typeof initial) => {

@@ -173,6 +173,7 @@ const listFiles = async (
 };
 
 const PROBE_BYTES = 32 * 1024;
+const MAX_PROBE = 8 * 1024 * 1024;
 const HEADER_BYTES = 256 * 1024;
 const LOOKBACK_MS = MTIME_MARGIN_MS;
 
@@ -190,6 +191,14 @@ interface Probe {
 const reversed = (a: Probe, b: Probe) =>
   a.next <= b.start && a.maxOrdered - b.minOrdered > LOOKBACK_MS;
 
+/** The shared window is wiped by the walk. Wipe each larger one as it is replaced. */
+const grow = (buffer: Buffer, shared: Buffer, cap: number): Buffer => {
+  const next = Buffer.allocUnsafe(Math.min(buffer.length * 2, cap));
+  buffer.copy(next);
+  if (buffer !== shared) buffer.fill(0);
+  return next;
+};
+
 /** Find a line boundary before the lookback. No probe may advance past a newer neighbor. */
 const seekOffset = (
   fd: number,
@@ -198,9 +207,10 @@ const seekOffset = (
   seek: Seek,
   header: Probe,
   target: number,
+  limit: number,
 ): number | undefined => {
   const samples = [header];
-  let budget = 4 * 1024 * 1024;
+  let budget = 16 * 1024 * 1024;
   const probe = (offset: number): Probe | undefined => {
     const sample = {
       start: offset,
@@ -209,43 +219,73 @@ const seekOffset = (
       minOrdered: Infinity,
       maxOrdered: -Infinity,
     };
-    // Discard the partial first line. Keep extending a sample until we have a complete
-    // dated line, including when its timestamp is after a large message body.
-    let start = -1;
-    let end = 0;
-    while (end < buffer.length && offset + end < size && budget > 0) {
-      const length = Math.min(PROBE_BYTES, size - offset - end, budget);
-      if (NodeFS.readSync(fd, buffer, end, length, offset + end) !== length) return;
-      budget -= length;
-      const previous = end;
-      end += length;
-      const bytes = buffer.subarray(0, end);
-      for (let nl = bytes.indexOf(10, previous); nl !== -1; nl = bytes.indexOf(10, start)) {
-        if (start >= 0) {
-          const stamp = seek.timestamp(bytes.subarray(start, nl));
-          if (stamp) {
-            sample.maxAt = Math.max(sample.maxAt, stamp.at);
-            if (!stamp.unordered) {
-              if (sample.maxOrdered - stamp.at > LOOKBACK_MS) return;
-              sample.minOrdered = Math.min(sample.minOrdered, stamp.at);
-              sample.maxOrdered = Math.max(sample.maxOrdered, stamp.at);
+    let bytes = buffer;
+    let used = 0;
+    let partial = true;
+    const cap = Math.min(limit, MAX_PROBE);
+    try {
+      while (offset < size && budget > 0) {
+        if (used === bytes.length) {
+          if (used >= cap) return;
+          bytes = grow(bytes, buffer, cap);
+        }
+        const length = Math.min(PROBE_BYTES, bytes.length - used, size - offset, budget);
+        if (NodeFS.readSync(fd, bytes, used, length, offset) !== length) return;
+        offset += length;
+        budget -= length;
+        const chunk = bytes.subarray(0, used + length);
+        let start = 0;
+        for (let nl = chunk.indexOf(10, used); nl >= 0; nl = chunk.indexOf(10, start)) {
+          if (partial) {
+            partial = false;
+            sample.start = offset - chunk.length + nl + 1;
+          } else {
+            const stamp = seek.timestamp(bytes.subarray(start, nl));
+            if (stamp) {
+              sample.maxAt = Math.max(sample.maxAt, stamp.at);
+              if (!stamp.unordered) {
+                if (sample.maxOrdered - stamp.at > LOOKBACK_MS) return;
+                sample.minOrdered = Math.min(sample.minOrdered, stamp.at);
+                sample.maxOrdered = Math.max(sample.maxOrdered, stamp.at);
+              }
             }
           }
-        } else sample.start = offset + nl + 1;
-        start = nl + 1;
+          start = nl + 1;
+        }
+        // A delayed queue attachment by itself says nothing about write order.
+        if (sample.maxOrdered !== -Infinity) {
+          sample.next = offset - chunk.length + start;
+          if (samples.some((other) => reversed(other, sample) || reversed(sample, other))) return;
+          samples.push(sample);
+          return sample;
+        }
+        // Only retain an unfinished line that began inside this sample.
+        used = partial ? 0 : chunk.length - start;
+        if (used && start) bytes.copyWithin(0, start, chunk.length);
       }
-      // A delayed queue attachment by itself says nothing about write order.
-      if (sample.maxOrdered === -Infinity) continue;
-      sample.next = offset + start;
-      if (samples.some((other) => reversed(other, sample) || reversed(sample, other))) return;
-      samples.push(sample);
-      return sample;
+    } finally {
+      if (bytes !== buffer) bytes.fill(0);
     }
   };
 
   let lo = header.next;
-  let hi = size;
-  const tail = probe(size - PROBE_BYTES);
+  // Find two newlines even when the last chunk lies inside a single image.
+  let tailStart = size;
+  let found = 0;
+  while (found < 2) {
+    if (tailStart < PROBE_BYTES || size - tailStart >= Math.min(limit, MAX_PROBE)) return;
+    tailStart -= PROBE_BYTES;
+    if (NodeFS.readSync(fd, buffer, 0, PROBE_BYTES, tailStart) !== PROBE_BYTES) return;
+    const bytes = buffer.subarray(0, PROBE_BYTES);
+    const first = bytes.indexOf(10);
+    if (first < 0) continue;
+    if (found === 1) {
+      tailStart += bytes.lastIndexOf(10);
+      break;
+    }
+    found = bytes.indexOf(10, first + 1) !== -1 ? 2 : 1;
+  }
+  const tail = probe(tailStart);
   if (!tail) return;
   if (tail.maxAt < target) {
     for (const fraction of [0.33, 0.66]) {
@@ -254,6 +294,7 @@ const seekOffset = (
     }
     lo = tail.start;
   } else {
+    let hi = tail.start;
     while (hi - lo > 2 * PROBE_BYTES) {
       const mid = Math.floor((hi + lo) / 2);
       const sample = probe(mid);
@@ -268,23 +309,25 @@ const seekOffset = (
   return lo;
 };
 
-/**
- * Every line over the limit crosses a multiple of the limit. Two newlines within
- * 64 KiB on either side enclose at most 128 KiB, less than the smallest eligible
- * limit. If either is missing let the full reader count skipped lines instead.
- */
+/** Every oversized line crosses a multiple of the limit. Prove the enclosing
+ * newlines are close enough, or let the full reader count skipped lines. */
 const prefixFits = (fd: number, buffer: Buffer, offset: number, limit: number): boolean => {
-  if (offset <= limit) return true;
   if (offset > 17 * limit) return false;
-  const half = 64 * 1024;
+  const bound = Math.min(Math.floor(limit / 2), MAX_PROBE);
+  const distance = (at: number, left: boolean): number => {
+    const max = left ? bound : Math.min(bound, offset - at);
+    for (let n = 0; n < max; n += 64 * 1024) {
+      const length = Math.min(64 * 1024, max - n);
+      const start = left ? at - n - length : at + n;
+      if (NodeFS.readSync(fd, buffer, 0, length, start) !== length) break;
+      const bytes = buffer.subarray(0, length);
+      const nl = left ? bytes.lastIndexOf(10) : bytes.indexOf(10);
+      if (nl !== -1) return n + (left ? length - nl - 1 : nl);
+    }
+    return Infinity;
+  };
   for (let at = limit; at < offset; at += limit) {
-    const length = half + Math.min(half, offset - at);
-    if (
-      NodeFS.readSync(fd, buffer, 0, length, at - half) !== length ||
-      !buffer.subarray(0, half).includes(10) ||
-      !buffer.subarray(half, length).includes(10)
-    )
-      return false;
+    if (distance(at, true) + distance(at, false) > limit) return false;
   }
   return true;
 };
@@ -325,7 +368,7 @@ const canSeek = (path: string, size: number, limit: number, format: MessageForma
   Number.isSafeInteger(limit) &&
   path.endsWith(".jsonl");
 
-/** The same storage serves the header, probes, length checks and tail, and never escapes. */
+/** Reuse the header buffer for probes and the tail until a longer line needs more room. */
 const readTail = (
   path: string,
   size: number,
@@ -338,6 +381,7 @@ const readTail = (
   const { seek } = format;
   if (!seek) return;
   const view = new LineView();
+  const shared = buffer;
   let fd: number | undefined;
   try {
     fd = NodeFS.openSync(path, "r");
@@ -370,7 +414,8 @@ const readTail = (
       }
       view.bytes = line;
       if (!format.skip?.(view, state, window) && gate(line)) {
-        for (const record of format.parse(line.toString("utf8"), state, position)) {
+        for (const record of format.quick?.(view, state, position) ??
+          format.parse(line.toString("utf8"), state, position)) {
           if (position.tail) records.push(record);
           else {
             const said = record.message ?? record.reply ?? record.turn;
@@ -405,30 +450,34 @@ const readTail = (
       minOrdered: Infinity,
       maxOrdered: latest,
     };
-    const jump = seekOffset(fd, size, buffer, seek, header, target);
+    const jump = seekOffset(fd, size, buffer, seek, header, target, limit);
     if (jump === undefined || !prefixFits(fd, buffer, jump, limit)) return;
 
     position.lineIndex = 0;
     position.tail = tail;
-    // Reread a split line from its beginning. Leave oversized lines to readTranscript.
+    // Keep an unfinished line, but leave counting oversized lines to readTranscript.
+    let held = 0;
     for (let offset = jump; offset < size;) {
-      const count = Math.min(buffer.length, size - offset);
-      if (NodeFS.readSync(fd, buffer, 0, count, offset) !== count) return;
-      const bytes = buffer.subarray(0, count);
+      if (held === buffer.length) buffer = grow(buffer, shared, limit + 2);
+      const count = Math.min(buffer.length - held, size - offset);
+      if (NodeFS.readSync(fd, buffer, held, count, offset) !== count) return;
+      offset += count;
+      const bytes = buffer.subarray(0, held + count);
       let start = 0;
-      while (start < count) {
-        const nl = bytes.indexOf(10, start);
-        if (nl < 0 && offset + count < size) break;
-        if (!consume(start, nl < 0 ? count : nl)) return;
-        start = nl < 0 ? count : nl + 1;
+      for (let nl = bytes.indexOf(10, held); nl >= 0; nl = bytes.indexOf(10, start)) {
+        if (nl - start > limit || !consume(start, nl)) return;
+        start = nl + 1;
       }
-      if (!start) return;
-      offset += start;
+      held = bytes.length - start;
+      if (held > limit) return;
+      if (held && start) bytes.copyWithin(0, start);
     }
+    if (held && !consume(0, held)) return;
     if (NodeFS.fstatSync(fd).size === size) return records;
   } catch {
     // Let the ordinary reader handle a read failure, deletion or parse error.
   } finally {
+    if (buffer !== shared) buffer.fill(0);
     view.bytes = EMPTY_BUFFER;
     if (fd !== undefined) NodeFS.closeSync(fd);
   }
@@ -541,6 +590,7 @@ export async function* readMessages(
       const lineFormat: LineFormat<unknown, MessageLine> = {
         markers: format.markers,
         initial: () => format.initial(),
+        ...(format.quick ? { quick: (line, state) => format.quick!(line, state, context) } : {}),
         ...(format.skip ? { skip: (line, state) => format.skip!(line, state, window) } : {}),
         parse: (line, state, _place, _parentNames, lineIndex = 0) => {
           context.lineIndex = lineIndex;

@@ -187,19 +187,24 @@ const keptCoverage = (
 interface HarnessInstalls {
   installs: Map<Id, Install[]>;
   itemsOn: Map<string, Item[]>;
+  needsLocalUsage: Set<Id>;
 }
 
 /** Scans arrive by machine. Order each machine's items once for every harness and item id. */
 const collectAllInstalls = (harnesses: string[], scans: Scan[]) => {
   const byHarness = new Map<string, HarnessInstalls>();
   for (const harness of harnesses)
-    byHarness.set(harness, { installs: new Map(), itemsOn: new Map() });
+    byHarness.set(harness, { installs: new Map(), itemsOn: new Map(), needsLocalUsage: new Set() });
   for (const scan of scans) {
     const { machine } = scan;
     let items = scan.items;
     if (items.some((item, i) => i > 0 && item.path < items[i - 1]!.path))
       items = items.slice().sort((a, b) => compare(a.path, b.path));
     for (const item of items) {
+      const needsLocal =
+        !item.chars.listed &&
+        !item.id.startsWith("memory:") &&
+        !(item.ref.kind === "skill" && !item.modelInvocable);
       for (let i = 0; i < item.harnesses.length; i++) {
         const harness = item.harnesses[i]!;
         const group = byHarness.get(harness);
@@ -210,6 +215,7 @@ const collectAllInstalls = (harnesses: string[], scans: Scan[]) => {
         const local = group.itemsOn.get(machine);
         if (local) local.push(item);
         else group.itemsOn.set(machine, [item]);
+        if (needsLocal) group.needsLocalUsage.add(item.id);
       }
     }
   }
@@ -237,6 +243,7 @@ const collectKeptSessions = (
   scans: Scan[],
   keep: (cell: { day: Day; via?: string }) => boolean,
   last: Day,
+  allInstalls: Map<string, HarnessInstalls>,
 ): { byHarness: Map<string, KeptSessionsResult>; unfilteredUsers: Map<Id, Set<string>> } => {
   const recentSince = new Date(Date.parse(`${last}T00:00:00Z`) - (RECENT_DAYS - 1) * DAY_MS)
     .toISOString()
@@ -252,6 +259,7 @@ const collectKeptSessions = (
     lastDay: Day | undefined;
     usage: Map<Id, Usage>;
     listingUsage: Map<string, Map<Id, { sessions: number; chars: number }>>;
+    needsLocalUsage: Set<Id>;
     skillLoads: Map<string, Map<Id, number>>;
     scanSessions?: number;
     scanFirstDay?: Day;
@@ -271,6 +279,7 @@ const collectKeptSessions = (
       lastDay: undefined,
       usage: new Map(),
       listingUsage: new Map(),
+      needsLocalUsage: allInstalls.get(harness)!.needsLocalUsage,
       skillLoads: new Map(),
     });
   }
@@ -280,8 +289,7 @@ const collectKeptSessions = (
     for (const state of states.values()) {
       state.scanSessions = undefined;
       state.scanFirstDay = undefined;
-      state.localUsage = new Map();
-      state.listingUsage.set(machine, state.localUsage);
+      state.localUsage = undefined;
       state.loads = new Map();
       state.skillLoads.set(machine, state.loads);
     }
@@ -323,14 +331,21 @@ const collectKeptSessions = (
       }
       const state = states.get(cell.harness);
       if (!state || !keep(cell)) continue;
-      const localUsage = state.localUsage!;
-      let local = localUsage.get(cell.item);
-      if (!local) {
-        local = { sessions: 0, chars: 0 };
-        localUsage.set(cell.item, local);
+      if (state.needsLocalUsage.size > 0 && state.needsLocalUsage.has(cell.item)) {
+        let localUsage = state.localUsage;
+        if (!localUsage) {
+          localUsage = new Map();
+          state.localUsage = localUsage;
+          state.listingUsage.set(machine, localUsage);
+        }
+        let local = localUsage.get(cell.item);
+        if (!local) {
+          local = { sessions: 0, chars: 0 };
+          localUsage.set(cell.item, local);
+        }
+        local.sessions += cell.sessions;
+        local.chars += cell.chars;
       }
-      local.sessions += cell.sessions;
-      local.chars += cell.chars;
       let known = state.usage.get(cell.item);
       if (!known) {
         known = {
@@ -1125,6 +1140,7 @@ export const buildReport = ({
     sortedScans,
     keep,
     last,
+    allInstalls,
   );
   const built = selectedHarnesses.map((harness) =>
     buildSheet(

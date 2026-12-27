@@ -193,6 +193,46 @@ describe("the fix for a long skill description", () => {
     );
   });
 
+  it("deduplicates cmd, set and ask views by all fields without delimiter collisions", () => {
+    const base = finding.fixes[0]!;
+    const mixed = {
+      ...finding,
+      fixes: [
+        { ...base, run: "cmd-a", machine: "m1" },
+        { ...base, run: "cmd-a", machine: "m2" },
+        { ...base, run: undefined, path: "a:b/c", set: { key: "k", value: "v" }, machine: "m1" },
+        { ...base, run: undefined, path: "a/b:c", set: { key: "k", value: "v" }, machine: "m2" },
+        { ...base, run: undefined, path: "a/b:c", set: { key: "k", value: "v" }, machine: "m3" },
+        {
+          ...base,
+          run: undefined,
+          managedBy: undefined,
+          pack: undefined,
+          path: "~/.claude/skills/x/SKILL.md",
+          machine: "m1",
+        },
+        {
+          ...base,
+          run: undefined,
+          managedBy: undefined,
+          pack: undefined,
+          path: "~/.claude/skills/x/SKILL.md",
+          machine: "m2",
+        },
+      ] satisfies Fix[],
+    };
+    const views = fixViews(mixed, report);
+    expect(views).toEqual([
+      { type: "cmd", text: "cmd-a" },
+      { type: "set", text: "k: v", file: "c" },
+      { type: "set", text: "k: v", file: "b:c" },
+      {
+        type: "ask",
+        text: `On m1 and m2: Shorten the description of the api-designer skill in ~/.claude/skills/x/SKILL.md to ${limit} characters`,
+      },
+    ]);
+  });
+
   it.each([
     ["claude-code", "~/.claude/skills/api-designer/SKILL.md", "acme/skills"],
     ["codex", "acme/skills", "~/.claude/skills/api-designer/SKILL.md"],

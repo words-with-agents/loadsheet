@@ -1,4 +1,4 @@
-import type { Place, TranscriptFormat } from "@loadsheet/kit";
+import type { LineBytes, Place, TranscriptFormat } from "@loadsheet/kit";
 import { agentLocations } from "whohosts/paths";
 import {
   type LineRead,
@@ -12,7 +12,15 @@ import { CODE_TOOL, MODEL, isCall } from "./codex-transcripts/listing.ts";
 import { HEAD_BYTES, readHead, skip } from "./codex-transcripts/skip.ts";
 import { compaction } from "./codex-transcripts/usage.ts";
 import { jsonRecord, recordOf } from "./json.ts";
-import { members, optionalAscii, skipSpace, unproven, valueEnd } from "./json-bytes.ts";
+import {
+  nextUnicode,
+  projectRecord,
+  members,
+  optionalAscii,
+  skipSpace,
+  unproven,
+  valueEnd,
+} from "./json-bytes.ts";
 import { OPEN, QUOTE, isToken } from "./transcript-usage.ts";
 export {
   CODEX_INSTRUCTIONS,
@@ -23,6 +31,37 @@ export {
 } from "./codex-transcripts/listing.ts";
 export { requestOf } from "./codex-transcripts/skip.ts";
 export { codexSession, endsCopy, recordsTurnErrors, taskEnded } from "./codex-transcripts/usage.ts";
+
+const USER_IMAGE = {
+  type: true,
+  timestamp: true,
+  ordinal: true,
+  metadata: { inherited_user_message: true },
+  payload: {
+    type: true,
+    role: true,
+    id: true,
+    call_id: true,
+    content: [{ type: true, text: true }],
+  },
+} as const;
+
+export const readUserImage = (line: LineBytes) => {
+  if (!line.includes("input_image")) return undefined;
+  const entry = projectRecord(line, USER_IMAGE);
+  const payload = recordOf(entry?.payload);
+  if (entry?.type === "response_item" && payload?.type === "message" && payload.role === "user")
+    return { ...entry, timestamp: entry.timestamp, payload };
+};
+
+const mayContainSkillMd = (line: LineBytes): boolean => {
+  if (line.includes("SKILL.md")) return true;
+  const { bytes } = line;
+  for (let at = nextUnicode(bytes, 0); at !== -1; at = nextUnicode(bytes, at + 2)) {
+    if (/^00(?:53|4[Bb9Cc]|2[Ee]|6[Dd4])$/u.test(line.slice(at + 2, at + 6))) return true;
+  }
+  return false;
+};
 
 const encoder = new TextEncoder();
 
@@ -158,14 +197,15 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
       head.type === "response_item" &&
       !state.copying &&
       (head.payloadType === "function_call" || head.payloadType === "custom_tool_call");
-    if (!isTurnCtx && !isCallItem) return undefined;
-    if (
-      isCallItem &&
-      state.listed.length > 0 &&
-      !line.slice(0, HEAD_BYTES).includes('"apply_patch"') &&
-      (line.includes("SKILL.md") || line.includes("\\u"))
-    ) {
-      return undefined;
+    if (!isTurnCtx && !isCallItem) {
+      if (head.type !== "response_item" || head.role !== "user") return undefined;
+      const image = readUserImage(line);
+      if (!image) return undefined;
+      return responseMessage(
+        { state, facts: [], day: state.day, via: state.via },
+        image.payload,
+        image.timestamp,
+      );
     }
 
     let lineType: string | undefined;
@@ -174,6 +214,7 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
     let model: string | undefined;
     let payloadType: string | undefined;
     let payloadName: string | undefined;
+    let callId: string | undefined;
     let payloadNamespace: string | undefined;
 
     try {
@@ -192,6 +233,8 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
               payloadType = optionalAscii(line, innerValue, innerEndPos);
             } else if (isToken(bytes, inner, innerEnd, "name")) {
               payloadName = optionalAscii(line, innerValue, innerEndPos);
+            } else if (isToken(bytes, inner, innerEnd, "call_id")) {
+              callId = optionalAscii(line, innerValue, innerEndPos);
             } else if (isToken(bytes, inner, innerEnd, "namespace")) {
               payloadNamespace = optionalAscii(line, innerValue, innerEndPos);
             }
@@ -221,20 +264,9 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
     if (lineType !== "response_item") return undefined;
     if (payloadType !== "function_call" && payloadType !== "custom_tool_call") return undefined;
     if (payloadName === CODE_TOOL) return undefined;
-    if (
-      payloadName !== "apply_patch" &&
-      state.listed.length > 0 &&
-      (line.includes("SKILL.md") || line.includes("\\u"))
-    ) {
+    if (payloadName !== "apply_patch" && state.listed.length > 0 && mayContainSkillMd(line))
       return undefined;
-    }
-    if (
-      (payloadNamespace !== undefined && payloadNamespace.startsWith("mcp__")) ||
-      (payloadName !== undefined && payloadName.includes("mcp__"))
-    ) {
-      return undefined;
-    }
-    const payload: Record<string, unknown> = { type: payloadType };
+    const payload: Record<string, unknown> = { type: payloadType, call_id: callId };
     if (payloadName !== undefined) payload.name = payloadName;
     if (payloadNamespace !== undefined) payload.namespace = payloadNamespace;
     return toolCall(

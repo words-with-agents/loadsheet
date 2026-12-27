@@ -19,7 +19,31 @@ import { limiter } from "./limit.ts";
 
 export { MAX_FILE_BYTES };
 
-const SKIPPED_DIRS = new Set([".git", "node_modules"]);
+const SKIPPED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "__pycache__",
+  ".venv",
+  ".nuxt",
+  ".output",
+  ".next",
+  ".turbo",
+  ".cache",
+  ".gradle",
+  ".svelte-kit",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".tox",
+  ".terraform",
+  ".parcel-cache",
+  ".vite",
+  ".angular",
+  ".zig-cache",
+  ".pnpm-store",
+  "bower_components",
+]);
+const MAX_SYMLINK_REVISITS = 32;
 const fsLimit = limiter(64);
 const joinChild = (dir: string, name: string) =>
   dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
@@ -108,17 +132,17 @@ export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
     }
   };
 
-  const walkFolder = async (real: string, stopAtSkillMd?: boolean) => {
+  const walkFolder = async (real: string, stopAtSkillMd?: boolean | "plugin") => {
     const aliases = new Map<string, string>();
     let cycle = false;
     const files = new Map<string, { real: string; direct: boolean }>();
     const ancestors = new Set<string>();
+    const linkVisits = new Map<string, number>();
     const walk = async (dir: string, prefix: string, direct: boolean): Promise<void> => {
       if (ancestors.has(dir)) {
         cycle = true;
         return;
       }
-      ancestors.add(dir);
       let listing = dirCache.get(dir);
       if (!listing) {
         listing =
@@ -128,6 +152,13 @@ export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
         dirCache.set(dir, listing);
       }
       const entries = await listing;
+      if (
+        prefix &&
+        entries.some((e) => (e.name === "CACHEDIR.TAG" || e.name === "pyvenv.cfg") && e.isFile()) &&
+        !entries.some((e) => e.name === "SKILL.md")
+      )
+        return;
+      ancestors.add(dir);
       if (!prefix) {
         for (const entry of entries) {
           if (!entry.isDirectory()) continue;
@@ -136,22 +167,26 @@ export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
         }
       }
       const skill =
-        stopAtSkillMd && prefix && entries.some((e) => e.name === "SKILL.md" && e.isFile());
+        stopAtSkillMd === true &&
+        prefix &&
+        entries.some((e) => e.name === "SKILL.md" && e.isFile());
       for (const entry of entries) {
         const { name } = entry;
-        if (SKIPPED_DIRS.has(name)) continue;
+        if (!entry.isFile() && SKIPPED_DIRS.has(name)) continue;
         if (skill && name !== "SKILL.md" && name !== "agents") continue;
         // A recursive skills reader still needs nested definitions and policies. Asset references
         // use exists() directly, so avoid indexing the bodies of all the other files under a skill.
-        if (
-          stopAtSkillMd === false &&
-          prefix &&
-          entry.isFile() &&
-          name !== "SKILL.md" &&
-          name !== "openai.yaml" &&
-          !name.startsWith(".")
-        )
-          continue;
+        if ((stopAtSkillMd === false || stopAtSkillMd === "plugin") && prefix && entry.isFile()) {
+          const definition = name === "SKILL.md" || name === "openai.yaml" || name.startsWith(".");
+          // A plugin can install commands and agents. Keep one file even in an asset-only
+          // version so the inventory never falls through to a different version.
+          const pluginFile =
+            stopAtSkillMd === "plugin" &&
+            (files.size === 0 ||
+              name === "plugin.json" ||
+              ((prefix === "commands/" || prefix === "agents/") && name.endsWith(".md")));
+          if (!definition && !pluginFile) continue;
+        }
         const path = prefix + name;
         const child = joinChild(dir, name);
         const link = entry.isSymbolicLink();
@@ -159,7 +194,13 @@ export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
         if (!target) continue;
         const kind = link ? info(target) : entry;
         if (kind?.isDirectory()) {
-          if (link) aliases.set(path, target);
+          if (link) {
+            // Keep ordinary aliases, but bound the number of paths through a chain of diamonds.
+            const visits = linkVisits.get(target) ?? 0;
+            if (visits >= MAX_SYMLINK_REVISITS) continue;
+            linkVisits.set(target, visits + 1);
+            aliases.set(path, target);
+          }
           if (skill) {
             const policy = join(target, "openai.yaml");
             if (!ancestors.has(target) && info(policy)?.isFile()) {
@@ -180,7 +221,7 @@ export const diskReads = (dirCache = new Map<string, Promise<Dirent[]>>()) => {
 
   // A cut at a cycle depends on the ancestors. Share complete roots, and only listings below them.
   const roots = new Map<string, ReturnType<typeof walkFolder>>();
-  const folder = async (source: string, real: string, stopAtSkillMd?: boolean) => {
+  const folder = async (source: string, real: string, stopAtSkillMd?: boolean | "plugin") => {
     const key = `${stopAtSkillMd}:${real}`;
     let pending = roots.get(key);
     if (!pending) {

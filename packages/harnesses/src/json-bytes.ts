@@ -67,11 +67,7 @@ const scalarEnd = (bytes: Uint8Array, at: number): number => {
   return at + literal.length;
 };
 
-/** What a byte means inside a string: 1 a quote, 2 a backslash, 3 a control byte JSON forbids. */
-const IN_STRING = new Uint8Array(256);
-IN_STRING[QUOTE] = 1;
-IN_STRING[BACKSLASH] = 2;
-IN_STRING.fill(3, 0, 0x20);
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 /** How long each escape JSON allows is, from its backslash; 0 for any other. */
 const ESCAPE = new Uint8Array(256);
 for (const letter of '"\\/bfnrt') ESCAPE[letter.charCodeAt(0)] = 2;
@@ -93,36 +89,51 @@ const stringEnd = (bytes: Uint8Array, at: number): number => {
   const last = (base + bytes.length) >>> 2;
   let index = at + 1;
   while (index < bytes.length) {
+    // Walk to alignment again after each escape.
+    while (((base + index) & 3) !== 0 && index < bytes.length) {
+      const code = bytes[index]!;
+      if (code === QUOTE) return index;
+      if (code === BACKSLASH || code < 0x20) break;
+      index++;
+    }
     if (((base + index) & 3) === 0) {
+      let mask = 0;
       let word = (base + index) >>> 2;
       for (; word < last; word += 1) {
         const bits = words[word]!;
         const quote = bits ^ 0x22222222;
         const backslash = bits ^ 0x5c5c5c5c;
         // Each term has a byte's top bit set where that byte is below 0x20, a quote, a backslash.
-        if (
+        mask =
           (((bits - 0x20202020) & ~bits) |
             ((quote - 0x01010101) & ~quote) |
             ((backslash - 0x01010101) & ~backslash)) &
-          0x80808080
-        )
-          break;
+          0x80808080;
+        if (mask) break;
       }
       index = word * 4 - base;
-      if (index >= bytes.length) break;
+      // Borrow can mark a *later* byte too. Only the lowest set bit is conclusive.
+      if (mask && LITTLE_ENDIAN) index += (31 - Math.clz32(mask & -mask)) >>> 3;
     }
-    const kind = IN_STRING[bytes[index]!]!;
-    if (kind === 0) index += 1;
-    else if (kind === 1) return index;
-    else if (kind === 3) unproven();
-    else {
-      const length = ESCAPE[bytes[index + 1] ?? 0]!;
-      if (length === 0) unproven();
-      if (length === 6) {
-        for (let hex = index + 2; hex < index + 6; hex += 1) if (!HEX[bytes[hex] ?? 0]) unproven();
-      }
-      index += length;
+    if (index >= bytes.length) break;
+    const code = bytes[index]!;
+    if (code === QUOTE) return index;
+    if (code < 0x20) unproven();
+    if (code !== BACKSLASH) {
+      index++;
+      continue;
     }
+    const length = ESCAPE[bytes[index + 1] ?? 0]!;
+    if (
+      !length ||
+      (length === 6 &&
+        (!HEX[bytes[index + 2]!] ||
+          !HEX[bytes[index + 3]!] ||
+          !HEX[bytes[index + 4]!] ||
+          !HEX[bytes[index + 5]!]))
+    )
+      unproven();
+    index += length;
   }
   return unproven();
 };
@@ -218,4 +229,78 @@ export const readNonNegInt = (line: LineBytes, at: number, end: number): number 
   }
   const parsed = Number(line.slice(at, end));
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+};
+
+interface Fields {
+  readonly [key: string]: true | Fields | readonly [Fields];
+}
+
+const decoder = new TextDecoder();
+
+/** Validate the whole record, decoding only selected fields. An array shape selects
+ * the same fields from each element. Leave unusually large selected values to parse. */
+export const projectRecord = (
+  line: LineBytes,
+  fields: Fields,
+): Record<string, unknown> | undefined => {
+  const { bytes } = line;
+  let at = skipSpace(bytes, 0);
+  const object = (shape: Fields): Record<string, unknown> => {
+    const record: Record<string, unknown> = {};
+    at = members(bytes, at, (start, end, value) => {
+      const name = line.slice(start + 1, end);
+      if (!Object.hasOwn(shape, name)) return valueEnd(bytes, value);
+      at = value;
+      record[name] = read(shape[name]!);
+      return at;
+    });
+    return record;
+  };
+  const read = (shape: Fields[string]): unknown => {
+    if (shape !== true && bytes[at] === OPEN && !Array.isArray(shape))
+      return object(shape as Fields);
+    if (Array.isArray(shape) && bytes[at] === BRACKET) {
+      const items: unknown[] = [];
+      at = skipSpace(bytes, at + 1);
+      if (bytes[at] !== CLOSE_BRACKET) {
+        for (;;) {
+          items.push(read(shape[0]));
+          at = skipSpace(bytes, at);
+          if (bytes[at] === CLOSE_BRACKET) break;
+          if (bytes[at] !== COMMA) unproven();
+          at = skipSpace(bytes, at + 1);
+        }
+      }
+      at++;
+      return items;
+    }
+    const start = at;
+    at = valueEnd(bytes, start);
+    if (at - start > 64 * 1024) unproven();
+    return bytes[start] === QUOTE && asciiEnd(bytes, start) === at - 1
+      ? line.slice(start + 1, at - 1)
+      : JSON.parse(decoder.decode(bytes.subarray(start, at)));
+  };
+  try {
+    const record = object(fields);
+    return skipSpace(bytes, at) === bytes.length ? record : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const BACKSLASH_U = new Uint8Array([BACKSLASH, 0x75]);
+
+const hasByteSearch = (
+  bytes: Uint8Array,
+): bytes is Uint8Array & {
+  indexOf(pair: Uint8Array, start: number): number;
+} => "readUInt8" in bytes;
+
+/** Node buffers can search for the pair natively. Plain browser arrays search one byte at a time. */
+export const nextUnicode = (bytes: Uint8Array, from: number): number => {
+  if (hasByteSearch(bytes)) return bytes.indexOf(BACKSLASH_U, from);
+  for (let at = bytes.indexOf(BACKSLASH, from); at !== -1; at = bytes.indexOf(BACKSLASH, at + 1))
+    if (bytes[at + 1] === 0x75) return at;
+  return -1;
 };

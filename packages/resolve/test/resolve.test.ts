@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -10,6 +11,11 @@ import { resolveSource } from "skills";
 import { create, Header } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { parsePackSource, ResolveError, resolvePack } from "../src/index.ts";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 const fixtureDir = join(import.meta.dirname, "fixtures", "pack");
 const SKILLS_CONFIG = { telemetry: false } as const;
@@ -101,6 +107,27 @@ describe("resolvePack", () => {
         config: defaultConfig,
       }),
     );
+  });
+
+  it("starts cleanup before inventory and waits for it even if inventory fails", async () => {
+    const remove = vi.mocked(rm);
+    remove.mockClear();
+    const failure = new Error("inventory failed");
+    await expect(
+      resolvePack("acme/pack", {
+        fetch: serve(archive).get,
+        harness: {
+          ...claudeCode,
+          inventory: async (files) => {
+            expect(remove).toHaveBeenCalledOnce();
+            expect(await files.text("skills/alpha/SKILL.md")).toContain("# Alpha");
+            throw failure;
+          },
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(() => readdirSync(String(remove.mock.calls[0]![0]))).toThrow(/ENOENT/u);
   });
 
   it("recognizes the built-in inventories by function, including the standalone one", () => {

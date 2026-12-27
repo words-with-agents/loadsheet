@@ -177,7 +177,11 @@ export type LocalSkills = ReadonlyMap<string, LocalSkill>;
  * Only for a Report just built by createReport. A scoped local line gets its path from the
  * installed item. A fleet line may name another machine's install, so check the local inventory.
  */
-export const localSkills = async (report: Report, place: Place = here()): Promise<LocalSkills> => {
+export const localSkills = async (
+  report: Report,
+  place: Place = here(),
+  installed?: ReadonlySet<string>,
+): Promise<LocalSkills> => {
   const skills = new Map<string, LocalSkill>();
   if (report.mode === "pack") return skills;
   const paths = new Set<string>();
@@ -185,10 +189,12 @@ export const localSkills = async (report: Report, place: Place = here()): Promis
     for (const line of sheet.lines)
       if (line.ref.kind === "skill" && line.scope && line.path) paths.add(line.path);
   if (report.mode === "fleet") {
-    const items = await machineItems(harnesses, { ...place, env: process.env });
-    const installed = new Set(
-      items.filter((item) => item.ref.kind === "skill").map((item) => item.path),
-    );
+    if (!installed) {
+      const items = await machineItems(harnesses, { ...place, env: process.env });
+      installed = new Set(
+        items.filter((item) => item.ref.kind === "skill").map((item) => item.path),
+      );
+    }
     for (const path of paths) if (!installed.has(path)) paths.delete(path);
   }
   const listed = Array.from(paths, (at) => ({ at, path: onDisk(at, place) }));
@@ -234,7 +240,11 @@ const readMain = async (skill: LocalSkill, left: number): Promise<Main | undefin
 };
 
 /** Read in parallel, but charge the answer's budget and emit keys in Report order. */
-export const readSkillMains = async (local: LocalSkills): Promise<SkillMains> => {
+export const readSkillMains = async (
+  local: LocalSkills,
+  previous?: SkillMains,
+): Promise<SkillMains> => {
+  let changed = false;
   const mains: SkillMains = {};
   let left = MAX_TOTAL;
   const entries = [...local];
@@ -245,6 +255,8 @@ export const readSkillMains = async (local: LocalSkills): Promise<SkillMains> =>
     const files = await Promise.all(batch.map(([, skill]) => readMain(skill, left)));
     for (const [index, [at, skill]] of batch.entries()) {
       const main = files[index];
+      // Another request may have refreshed skill.main since the previous response.
+      if (skill.main !== main || previous?.[at] !== main?.text) changed = true;
       if (!main) {
         delete skill.main;
         continue;
@@ -254,7 +266,7 @@ export const readSkillMains = async (local: LocalSkills): Promise<SkillMains> =>
       mains[at] = main.text;
     }
   }
-  return mains;
+  return previous && !changed ? previous : mains;
 };
 
 /** A listed skill's folder, or a single file for a flat skill. */

@@ -706,13 +706,15 @@ describe("@loadsheet/kit/messages", () => {
   });
 });
 
-it.each(["success", "shrink", "error", "fallback"])(
+it.each(["success", "shrink", "error", "probe-error", "tail-error", "fallback"])(
   "wipes the seek buffer after %s",
   async (mode) => {
-    const lines = Array.from({ length: 300 }, (_, i) => row({ n: (i - 299) * 60_000, pad: 4000 }));
-    NodeFS.writeFileSync(file(), lines.join("\n"));
+    const lines = Array.from({ length: 300 }, (_, i) =>
+      row({ n: (i - 299) * 60_000, pad: i === 299 ? 600 * 1024 : 4000 }),
+    );
+    NodeFS.writeFileSync(file(), lines.join("\n") + "\n");
     const reader = format();
-    let buffer: Uint8Array | undefined;
+    const buffers = new Set<ArrayBufferLike>();
     let enteredTail = false;
     const result = await drain({
       since: t0 - 10 * 60_000,
@@ -722,8 +724,12 @@ it.each(["success", "shrink", "error", "fallback"])(
         seek: {
           prepare: () => (mode === "fallback" ? "scan" : "ready"),
           timestamp(bytes) {
-            buffer ??= new Uint8Array(bytes.buffer);
-            if (mode === "error") throw new Error("failed probe");
+            buffers.add(bytes.buffer);
+            if (
+              mode === "error" ||
+              (bytes.length > 256 * 1024 && mode === (enteredTail ? "tail-error" : "probe-error"))
+            )
+              throw new Error("failed probe");
             const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
             return { at: line.at };
           },
@@ -737,8 +743,11 @@ it.each(["success", "shrink", "error", "fallback"])(
         },
       },
     });
-    expect(enteredTail).toBe(mode === "shrink" || mode === "success");
-    expect(buffer?.every((byte) => byte === 0)).toBe(true);
+    expect(enteredTail).toBe(mode === "shrink" || mode === "success" || mode === "tail-error");
+    if (mode === "probe-error") expect(buffers.size).toBeGreaterThanOrEqual(2);
+    if (mode === "success" || mode === "tail-error") expect(buffers.size).toBeGreaterThanOrEqual(3);
+    for (const buffer of buffers)
+      expect(new Uint8Array(buffer).every((byte) => byte === 0)).toBe(true);
     expect(texts(result.found)).toHaveLength(mode === "shrink" ? 0 : 11);
   },
 );

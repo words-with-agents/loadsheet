@@ -95,6 +95,17 @@ describe("site performance configuration", () => {
     expect(packPage).not.toContain("parseReport");
     expect(packPage).toContain("useFetch<Report>");
 
+    const reportPage = readFileSync(new URL("../app/pages/report.vue", import.meta.url), "utf8");
+    expect(reportPage).not.toMatch(/^\s*import\b[^;\n]*["']@loadsheet\/ui\/examples["']/m);
+    expect(reportPage).toContain('import("@loadsheet/ui/examples")');
+
+    const wrappedView = readFileSync(
+      new URL("../../../packages/ui/src/views/Wrapped.vue", import.meta.url),
+      "utf8",
+    );
+    expect(wrappedView).not.toMatch(/^\s*import\s*\{[^}]*\bwrappedData\b/m);
+    expect(wrappedView).toContain('import("../lib/wrapped/story/nav")');
+
     // Inline module removes global docs.css, @vite-hub/ui styles.css, and nuxt-fonts-global.css
     // so Vite emits no empty/extra render-blocking `entry.*.css` stylesheet.
     const cssFilterMod = (nuxtConfig.modules ?? []).find(

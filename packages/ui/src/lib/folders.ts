@@ -37,8 +37,8 @@ export type FolderState =
   | { state: "gone" };
 
 /** The CLI's `skill-files.json`, in the shape its caller names; the CLI that serves it is this page's own. */
-async function json<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "no-store" });
+async function json<T>(url: string, cache: RequestCache): Promise<T> {
+  const res = await fetch(url, { cache });
   if (!res.ok || !res.headers.get("content-type")?.includes("json")) throw new Error();
   return res.json();
 }
@@ -50,7 +50,7 @@ let asked = false;
 export function useSkillMains() {
   if (!asked) {
     asked = true;
-    json<Record<string, string>>("skill-files.json")
+    json<Record<string, string>>("skill-files.json", "no-cache")
       .then((m) => (mains.value = { state: "ok", mains: m }))
       .catch(() => (mains.value = { state: "none" }));
   }
@@ -65,7 +65,7 @@ function fetchFolder(path: string) {
   if (had && had.value.state !== "gone") return had;
   const state = shallowRef<FolderState>({ state: "loading" });
   folders.set(path, state);
-  json<Folder>(`skill-files.json?path=${encodeURIComponent(path)}`)
+  json<Folder>(`skill-files.json?path=${encodeURIComponent(path)}`, "no-store")
     .then((f) => (state.value = { state: "ok", folder: f }))
     .catch(() => (state.value = { state: "gone" }));
   return state;

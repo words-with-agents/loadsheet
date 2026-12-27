@@ -9,6 +9,7 @@
 // `src/core/agent-session.ts` (`_expandSkillCommand`, `parseSkillBlock`).
 import { threadHash, viaHost, writtenBy, isRecord, type LineBytes } from "@loadsheet/kit";
 import type { MessageContext, MessageLine, MessageWindow } from "@loadsheet/kit/messages";
+import { projectRecord } from "./json-bytes.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 import { PI_VIA, piCopied, piRoots, piSession, piSessionId } from "./pi-transcripts.ts";
 import { instantOf } from "./store-facts.ts";
@@ -97,6 +98,13 @@ const userMessage = (content: unknown): Written => {
     text,
   ];
 };
+
+const MESSAGE_FIELDS = {
+  type: true,
+  id: true,
+  timestamp: true,
+  message: { role: true, content: [{ type: true, text: true }] },
+} as const;
 
 /** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parsePiRecord = (
@@ -365,6 +373,21 @@ export const piMessages: RecordMessageFormat<PiMessagesState> = {
     },
   },
   skip: skipPiLine,
+  quick(line, state, context) {
+    if (line.length < 4096) return undefined;
+    const entry = projectRecord(line, MESSAGE_FIELDS);
+    if (!entry || typeof entry.id !== "string" || !entry.id) return undefined;
+    if (entry.type === "message") {
+      const role = recordOf(entry.message)?.role;
+      if (role !== "assistant" && role !== "user") return undefined;
+    } else if (
+      entry.type !== "compaction" &&
+      entry.type !== "branch_summary" &&
+      entry.type !== "custom_message"
+    )
+      return undefined;
+    return parsePiRecord(entry, state, { ...context, lineIndex: 0 });
+  },
   parseRecord: parsePiRecord,
   parse(line, state, context) {
     return parsePiRecord(jsonRecord(line), state, context);

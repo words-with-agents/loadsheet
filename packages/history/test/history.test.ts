@@ -243,6 +243,7 @@ describe("readHistory", () => {
       version: "2.1.332",
       entrypoint: "cli",
     };
+    const screenshot = "A".repeat(2 * 1024 * 1024);
     const claudeLines = [
       // Prompt containing tricky literal tokens that must NOT be skipped
       JSON.stringify({
@@ -275,7 +276,14 @@ describe("readHistory", () => {
         message: {
           role: "user",
           content: [
-            { type: "tool_result", tool_use_id: "tu-1", content: 'file has "}]}' },
+            {
+              type: "tool_result",
+              tool_use_id: "tu-1",
+              content: [
+                { type: "text", text: 'file has "}]}' },
+                { type: "image", source: { data: screenshot } },
+              ],
+            },
             { type: "text", text: "trailing note after tool_result" },
           ],
         },
@@ -444,7 +452,13 @@ describe("readHistory", () => {
         type: "message",
         id: "p-u",
         timestamp: "2026-01-10T10:00:04.000Z",
-        message: { role: "user", content: [{ type: "text", text: "Pi prompt" }] },
+        message: {
+          role: "user",
+          content: [
+            { type: "image", data: screenshot },
+            { type: "text", text: "Pi prompt" },
+          ],
+        },
       }),
       JSON.stringify({
         type: "message",
@@ -475,7 +489,10 @@ describe("readHistory", () => {
     // Cloned formats bypass identity wrapping so they run the original unoptimized skip/parse.
     const baseline = await readHistory({
       ...opts,
-      formats: [{ ...claudeMessages }, { ...codexMessages }, { ...piMessages }],
+      formats: [claudeMessages, codexMessages, piMessages].map((format) => ({
+        ...format,
+        quick: () => undefined,
+      })),
     });
     expect(fast).toEqual(baseline);
     expect(fast.map((row) => [row.harness, row.kind, row.text])).toEqual([

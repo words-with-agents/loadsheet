@@ -108,20 +108,42 @@ const placeOf = (fix: Fix, mask: (text: string) => string) => {
   return visible(mask(`${fix.path}${detail ? `  ${detail}` : ""}`));
 };
 
+const isUnsafeMaskName = (name: string) =>
+  "<name>".includes(name) || name.includes("<") || name.includes(">");
+
 // A single left-to-right pass works unless a later replacement can match the placeholder
 // or starts before and overlaps a higher-priority name (e.g. "ab" and "bcd" in "abcd").
 const maskNames = (finding: Finding, sheet: Sheet) => {
-  const names = linesOf(finding, sheet)
+  const lines = linesOf(finding, sheet);
+  if (lines.length === 1) {
+    const name = lines[0]!.ref.name;
+    if (!name) return (text: string) => text;
+    const colon = name.lastIndexOf(":");
+    if (colon === -1) {
+      return isUnsafeMaskName(name)
+        ? (text: string) => text.replaceAll(name, "<name>").replaceAll(name, "<name>")
+        : (text: string) => text.replaceAll(name, "<name>");
+    }
+    const shortName = name.slice(colon + 1);
+    if (!shortName) return (text: string) => text.replaceAll(name, "<name>");
+    return (text: string) => text.replaceAll(name, "<name>").replaceAll(shortName, "<name>");
+  }
+  const names = lines
     .flatMap((line) => [line.ref.name, line.ref.name.split(":").pop()!])
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
+  if (names.some(isUnsafeMaskName)) {
+    return (text: string) => {
+      for (const name of names) text = text.replaceAll(name, "<name>");
+      return text;
+    };
+  }
+  const unique = [...new Set(names)];
   const sequential = (text: string) => {
-    for (const name of names) text = text.split(name).join("<name>");
+    for (const name of unique) text = text.replaceAll(name, "<name>");
     return text;
   };
-  if (names.length <= 2 || names.some((name) => "<name>".includes(name) || /[<>]/u.test(name)))
-    return sequential;
-  const unique = [...new Set(names)];
+  if (unique.length <= 2) return sequential;
   const rank = new Map(unique.map((name, i) => [name, i]));
   const pattern = unique.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
   const matcher = new RegExp(pattern, "g");
@@ -242,6 +264,79 @@ const listingVisitor = (machines: Map<string, number>) => {
   };
 };
 
+const fastSetupMonthRemoves = (
+  report: Report,
+  sheet: Sheet,
+  findings: Finding[],
+  active: ScopedMachine[],
+): number | undefined => {
+  const nMachines = active.length;
+  for (let m = 1; m < nMachines; m++) {
+    if (active[m]!.name <= active[m - 1]!.name) return undefined;
+  }
+  const seenItems = new Set<string>();
+  for (const finding of findings) {
+    if (!REMOVES.has(finding.rule) || finding.item === undefined || seenItems.has(finding.item))
+      return undefined;
+    seenItems.add(finding.item);
+  }
+  const index = indexSheet(sheet);
+  const { harness } = sheet;
+  const totals = new Float64Array(nMachines);
+  let machines: Map<string, number> | undefined;
+  let whereMark: Int32Array | undefined;
+  let gen = 0;
+
+  for (const finding of findings) {
+    const lines = index.byItem.get(finding.item!);
+    if (!lines || lines.length === 0) continue;
+    if (lines.length !== 1) return undefined;
+    const fixes = fixesFor(finding, harness);
+    if (fixes.length === 0) continue;
+    const line = lines[0]!;
+    const { listings } = line;
+    if (!listings || listings.length !== nMachines || fixes.length !== nMachines) return undefined;
+    for (let m = 0; m < nMachines; m++) {
+      const name = active[m]!.name;
+      if (listings[m]!.machine !== name || fixes[m]!.machine !== name) return undefined;
+    }
+    const { where } = finding;
+    let allWhere = where.length === nMachines;
+    if (allWhere) {
+      for (let m = 0; m < nMachines; m++) {
+        const loc = where[m]!;
+        if (loc.harness !== harness || loc.machine !== active[m]!.name) {
+          allWhere = false;
+          break;
+        }
+      }
+    }
+    if (!allWhere) {
+      gen++;
+      machines ??= new Map(active.map(({ name }, i) => [name, i]));
+      whereMark ??= new Int32Array(nMachines);
+      for (const loc of where) {
+        if (loc.harness !== harness) continue;
+        const m = machines.get(loc.machine);
+        if (m !== undefined) whereMark[m] = gen;
+      }
+    }
+    const isSkill = line.ref.kind === "skill";
+    for (let m = 0; m < nMachines; m++) {
+      if (!allWhere && whereMark![m] !== gen) continue;
+      const listing = listings[m]!;
+      if (listing.scope === "project") continue;
+      const target = isSkill ? skillFile(listing.path) : listing.path;
+      if (fixRemovesTarget(fixes[m]!, target, line.item)) {
+        totals[m] = totals[m]! + estimateTokens(listing.listed);
+      }
+    }
+  }
+  let tokens = 0;
+  for (let m = 0; m < nMachines; m++) tokens += active[m]!.sessions * totals[m]!;
+  return monthly(report, tokens);
+};
+
 const setupMonthWithScoped = (
   report: Report,
   sheet: Sheet,
@@ -250,6 +345,10 @@ const setupMonthWithScoped = (
   active: ScopedMachine[],
 ) => {
   if (!findings.length || !active.length) return 0;
+  if (exact) {
+    const fast = fastSetupMonthRemoves(report, sheet, findings, active);
+    if (fast !== undefined) return fast;
+  }
   const maxChars = report.config.rules["expensive-description"].maxChars;
   const machines = new Map(active.map(({ name }, i) => [name, i]));
   const visit = listingVisitor(machines);
@@ -409,6 +508,18 @@ interface AskRowsOptions {
   scoped?: () => ScopedMachine[];
 }
 
+const samePlaceFix = (a: Fix, b: Fix) =>
+  a.action === b.action &&
+  a.path === b.path &&
+  a.run === b.run &&
+  a.managedBy === b.managedBy &&
+  a.pack === b.pack &&
+  (a.set === b.set ||
+    (a.set !== undefined &&
+      b.set !== undefined &&
+      a.set.key === b.set.key &&
+      a.set.value === b.set.value));
+
 export const fixRows = (report: Report, sheet: Sheet, options: FixRowsOptions = {}): Row[] => {
   const { project = false, places: includePlaces = true, scoped: getScoped } = options;
   const groups = new Map<string, Finding[]>();
@@ -434,10 +545,16 @@ export const fixRows = (report: Report, sheet: Sheet, options: FixRowsOptions = 
     const actions = new Set<Fix["action"]>();
     for (const finding of findings) {
       const fixes = fixesFor(finding, sheet.harness);
-      const mask = places ? maskNames(finding, sheet) : undefined;
+      let mask: ((text: string) => string) | undefined;
+      let prev: Fix | undefined;
       for (const fix of fixes) {
+        if (prev && samePlaceFix(prev, fix)) continue;
+        prev = fix;
         actions.add(fix.action);
-        if (places && mask) places.add(placeOf(fix, mask));
+        if (places) {
+          mask ??= maskNames(finding, sheet);
+          places.add(placeOf(fix, mask));
+        }
       }
     }
     const action = actions.size === 1 ? actions.values().next().value! : "set";
