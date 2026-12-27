@@ -42,42 +42,93 @@ export const promptCacheDays = (
   usage: Usage | undefined,
   { harness = "claude-code", byVia = true }: { harness?: string; byVia?: boolean } = {},
 ): PromptCache[] => {
+  const tokenCells = usage?.tokens;
+  if (!tokenCells?.length) return [];
   const vias = new Map<string, Map<Day, PromptCacheDay>>();
-  for (const cell of usage?.tokens ?? []) {
+  let lastVia: string | undefined;
+  let lastDays: Map<Day, PromptCacheDay> | undefined;
+  let lastDay: Day | undefined;
+  let lastKnown: PromptCacheDay | undefined;
+  for (let i = 0; i < tokenCells.length; i++) {
+    const cell = tokenCells[i]!;
     if (cell.harness !== harness || cell.thread !== "main") continue;
     const via = byVia ? cell.via : "all";
-    const days = vias.get(via) ?? new Map<Day, PromptCacheDay>();
-    vias.set(via, days);
-    const known = days.get(cell.day) ?? {
-      day: cell.day,
-      cacheWrite5m: 0,
-      cacheWrite1h: 0,
-      cacheRewrite: 0,
-      fiveMinute: false,
-    };
+    if (via !== lastVia) {
+      lastVia = via;
+      lastDay = undefined;
+      lastKnown = undefined;
+      lastDays = vias.get(via);
+      if (lastDays === undefined) {
+        lastDays = new Map();
+        vias.set(via, lastDays);
+      }
+    }
+    const day = cell.day;
+    let known: PromptCacheDay | undefined;
+    if (day === lastDay) {
+      known = lastKnown!;
+    } else {
+      lastDay = day;
+      known = lastDays!.get(day);
+      if (known === undefined) {
+        known = {
+          day,
+          cacheWrite5m: 0,
+          cacheWrite1h: 0,
+          cacheRewrite: 0,
+          fiveMinute: false,
+        };
+        lastDays!.set(day, known);
+      }
+      lastKnown = known;
+    }
     known.cacheWrite5m += cell.cacheWrite5m;
     known.cacheWrite1h += cell.cacheWrite1h;
     known.cacheRewrite += cell.cacheRewrite;
-    days.set(cell.day, known);
   }
-  return [...vias]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([via, byDay]) => {
-      const days = [...byDay.values()]
-        .filter((day) => day.cacheWrite5m + day.cacheWrite1h >= CACHE_DAY_WRITES)
-        .sort((a, b) => (a.day < b.day ? -1 : 1))
-        .map((day) => ({
-          ...day,
-          fiveMinute: day.cacheWrite5m >= CACHE_5M_SHARE * (day.cacheWrite5m + day.cacheWrite1h),
-        }));
-      const out: PromptCache = { via, days };
-      const recent = days.slice(-CACHE_DAYS);
-      if (recent.length === CACHE_DAYS) {
-        if (recent.every((day) => day.fiveMinute)) out.recent = "5m";
-        else if (recent.every((day) => !day.fiveMinute)) out.recent = "1h";
+  if (vias.size === 0) return [];
+  const sortedVias = [...vias.entries()];
+  if (sortedVias.length > 1) {
+    sortedVias.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+  const result: PromptCache[] = [];
+  for (let v = 0; v < sortedVias.length; v++) {
+    const [via, byDay] = sortedVias[v]!;
+    const days: PromptCacheDay[] = [];
+    let prevDay = "";
+    let sorted = true;
+    for (const day of byDay.values()) {
+      const total = day.cacheWrite5m + day.cacheWrite1h;
+      if (total < CACHE_DAY_WRITES) continue;
+      day.fiveMinute = day.cacheWrite5m >= CACHE_5M_SHARE * total;
+      if (day.day < prevDay) sorted = false;
+      prevDay = day.day;
+      days.push(day);
+    }
+    if (!sorted) {
+      days.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+    }
+    const out: PromptCache = { via, days };
+    const len = days.length;
+    if (len >= CACHE_DAYS) {
+      let all5m = true;
+      let all1h = true;
+      for (let i = len - CACHE_DAYS; i < len; i++) {
+        if (days[i]!.fiveMinute) all1h = false;
+        else all5m = false;
       }
-      const last5m = days.findLastIndex((day) => day.fiveMinute);
-      if (out.recent === "1h" && last5m >= 0) out.stopped = days[last5m + 1]!.day;
-      return out;
-    });
+      if (all5m) out.recent = "5m";
+      else if (all1h) out.recent = "1h";
+    }
+    if (out.recent === "1h") {
+      for (let i = len - CACHE_DAYS - 1; i >= 0; i--) {
+        if (days[i]!.fiveMinute) {
+          out.stopped = days[i + 1]!.day;
+          break;
+        }
+      }
+    }
+    result.push(out);
+  }
+  return result;
 };

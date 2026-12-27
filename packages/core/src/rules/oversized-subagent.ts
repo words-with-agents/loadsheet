@@ -6,7 +6,8 @@ interface Group {
   model: string;
   requests: number;
   context: number;
-  where: Map<string, Where>;
+  where: Where[];
+  lastWhere: Where | undefined;
 }
 
 const findingPrefix = (item: string) =>
@@ -32,36 +33,75 @@ export const oversizedSubagent = defineRule({
   needs: ["usage"],
   run: ({ sheets, options, config }) => {
     // Usage is no line of the sheet, so the engine's ignore filter does not reach it.
-    const ignored = new Set(config.ignore);
-    const groups = new Map<string, Group>();
+    let ignoredTypes: Set<string> | null = null;
+    if (config.ignore.length > 0) {
+      for (const id of config.ignore) {
+        if (id.startsWith("subagent:")) {
+          (ignoredTypes ??= new Set()).add(id.slice("subagent:".length));
+        }
+      }
+    }
+    const byType = new Map<string, Map<string, Group>>();
+    const groups: Group[] = [];
+    const seenWhere = new Map<string, Set<string>>();
+    let hasDuplicateWhere = false;
     for (const sheet of sheets) {
+      const harness = sheet.harness;
+      let seenMachines = seenWhere.get(harness);
+      if (!seenMachines) {
+        seenMachines = new Set();
+        seenWhere.set(harness, seenMachines);
+      }
       for (const machine of sheet.machines) {
-        for (const cell of sheet.usageOn(machine)?.subagents ?? []) {
-          if (ignored.has(`subagent:${cell.type}`)) continue;
-          const key = JSON.stringify([cell.type, cell.model]);
-          let group = groups.get(key);
+        const subagents = sheet.usageOn(machine)?.subagents;
+        if (!subagents?.length) continue;
+        if (seenMachines.has(machine)) hasDuplicateWhere = true;
+        else seenMachines.add(machine);
+        const whereObj: Where = { machine, harness };
+        let lastType: string | undefined;
+        let lastByModel: Map<string, Group> | undefined;
+        for (let i = 0; i < subagents.length; i++) {
+          const cell = subagents[i]!;
+          if (ignoredTypes !== null && ignoredTypes.has(cell.type)) continue;
+          if (cell.type !== lastType) {
+            lastType = cell.type;
+            lastByModel = byType.get(lastType);
+            if (!lastByModel) {
+              lastByModel = new Map();
+              byType.set(lastType, lastByModel);
+            }
+          }
+          let group = lastByModel!.get(cell.model);
           if (!group) {
             group = {
               type: cell.type,
               model: cell.model,
               requests: 0,
               context: 0,
-              where: new Map(),
+              where: [whereObj],
+              lastWhere: whereObj,
             };
-            groups.set(key, group);
+            lastByModel!.set(cell.model, group);
+            groups.push(group);
+          } else if (group.lastWhere !== whereObj) {
+            group.lastWhere = whereObj;
+            if (
+              !hasDuplicateWhere ||
+              !group.where.some((w) => w.machine === machine && w.harness === harness)
+            ) {
+              group.where.push(whereObj);
+            }
           }
           group.requests += cell.requests;
           group.context += cell.context;
-          group.where.set(JSON.stringify([machine, sheet.harness]), {
-            machine,
-            harness: sheet.harness,
-          });
         }
       }
     }
     const findings: Finding[] = [];
-    for (const group of groups.values()) {
-      if (group.requests < Math.max(1, options.minRequests)) continue;
+    const minRequests = Math.max(1, options.minRequests);
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i]!;
+      if (group.requests < minRequests) continue;
       const context = Math.round(group.context / group.requests);
       if (context <= options.maxContext) continue;
       const item = `subagent:${group.type}`;
@@ -70,7 +110,7 @@ export const oversizedSubagent = defineRule({
         rule: "oversized-subagent",
         level: "info",
         item,
-        where: [...group.where.values()],
+        where: group.where,
         evidence: {
           context,
           requests: group.requests,

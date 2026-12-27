@@ -3,6 +3,15 @@ import { defineRule } from "./rule.ts";
 
 type FrontmatterFile = NonNullable<Finding["frontmatterFiles"]>[number];
 
+interface Entry {
+  files: FrontmatterFile[];
+  byMachine: Map<string, Map<string, Map<string, FrontmatterFile>>>;
+  where: Where[];
+  whereSeen: Map<string, Set<string>>;
+  fileCount: number;
+  invalid: boolean;
+}
+
 /**
  * A skill or subagent whose frontmatter is not valid YAML. When nothing parses it, Claude Code
  * drops the frontmatter, so the skill goes by its folder with its first body line for a description
@@ -14,8 +23,8 @@ export const unparsedFrontmatter = defineRule({
   id: "unparsed-frontmatter",
   needs: [],
   run: ({ sheets, config }) => {
-    const found = new Map<Id, { files: Map<string, FrontmatterFile>; where: Map<string, Where> }>();
-    const ignored = new Set(config.ignore);
+    const found = new Map<Id, Entry>();
+    const ignored = config.ignore.length > 0 ? new Set(config.ignore) : null;
     const add = (
       id: Id,
       path: string,
@@ -23,20 +32,55 @@ export const unparsedFrontmatter = defineRule({
       harness: string,
       status: FrontmatterFile["status"],
     ) => {
-      const entry = found.get(id) ?? {
-        files: new Map<string, FrontmatterFile>(),
-        where: new Map<string, Where>(),
-      };
-      const key = JSON.stringify([machine, harness, path]);
-      if (entry.files.get(key)?.status !== "invalid") {
-        entry.files.set(key, { ...(machine ? { machine } : {}), harness, path, status });
+      let entry = found.get(id);
+      if (!entry) {
+        entry = {
+          files: [],
+          byMachine: new Map(),
+          where: [],
+          whereSeen: new Map(),
+          fileCount: 0,
+          invalid: false,
+        };
+        found.set(id, entry);
       }
-      if (machine) entry.where.set(JSON.stringify([machine, harness]), { machine, harness });
-      found.set(id, entry);
+      let byPath = entry.byMachine.get(machine);
+      if (!byPath) {
+        byPath = new Map();
+        entry.byMachine.set(machine, byPath);
+      }
+      let byHarness = byPath.get(path);
+      if (!byHarness) {
+        byHarness = new Map();
+        byPath.set(path, byHarness);
+        entry.fileCount += 1;
+      }
+      const existing = byHarness.get(harness);
+      if (existing === undefined) {
+        const file: FrontmatterFile = { ...(machine ? { machine } : {}), harness, path, status };
+        byHarness.set(harness, file);
+        entry.files.push(file);
+        if (status === "invalid") entry.invalid = true;
+      } else if (existing.status !== "invalid") {
+        existing.status = status;
+        if (status === "invalid") entry.invalid = true;
+      }
+      if (machine) {
+        let harnesses = entry.whereSeen.get(machine);
+        if (!harnesses) {
+          harnesses = new Set();
+          entry.whereSeen.set(machine, harnesses);
+        }
+        if (!harnesses.has(harness)) {
+          harnesses.add(harness);
+          entry.where.push({ machine, harness });
+        }
+      }
     };
     for (const sheet of sheets) {
       for (const { item, path, machine } of sheet.rejectedSkills ?? [])
-        if (!ignored.has(item)) add(item, path, machine, sheet.harness, "invalid");
+        if (ignored === null || !ignored.has(item))
+          add(item, path, machine, sheet.harness, "invalid");
       for (const line of sheet.lines) {
         for (const { machine, item } of sheet.installs(line.item)) {
           if (!item.frontmatter) continue;
@@ -44,24 +88,22 @@ export const unparsedFrontmatter = defineRule({
         }
       }
     }
-    return [...found].map(([item, { files, where }]): Finding => {
-      const frontmatterFiles = [...files.values()];
-      const invalid = frontmatterFiles.some((file) => file.status === "invalid");
-      return {
+    const findings: Finding[] = [];
+    for (const [item, entry] of found) {
+      findings.push({
         id: `unparsed-frontmatter:${item}`,
         rule: "unparsed-frontmatter",
-        level: invalid ? "fix" : "info",
+        level: entry.invalid ? "fix" : "info",
         item,
-        where: [...where.values()],
-        frontmatterFiles,
+        where: entry.where,
+        frontmatterFiles: entry.files,
         evidence: {
-          files: new Set(
-            frontmatterFiles.map(({ machine, path }) => JSON.stringify([machine, path])),
-          ).size,
-          invalid: invalid ? 1 : 0,
+          files: entry.fileCount,
+          invalid: entry.invalid ? 1 : 0,
         },
         fixes: [],
-      };
-    });
+      });
+    }
+    return findings;
   },
 });

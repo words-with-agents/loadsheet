@@ -1,4 +1,4 @@
-import { defineQuery, periods, titled, type QueryRow } from "./query.ts";
+import { defineQuery, titled, type QueryRow } from "./query.ts";
 import type { PullLinkRow, QueryTables, RunRow } from "./tables.ts";
 
 /** One pull request's thread spend after it was linked, until the user prompted or another pull was linked. */
@@ -57,23 +57,106 @@ export const pullSpends = (
   }
   if (!linked) return { spends: [], linked, joined: 0, unbounded: 0, spanning: 0 };
 
-  let last: RunRow | undefined;
+  let lastHarness: string | undefined;
+  let lastById: Map<string, LinkedThread> | undefined;
+  let lastId: string | undefined;
   let runs: RunRow[] | undefined;
-  for (const row of tables.runs) {
-    if (last?.id !== row.id || last.harness !== row.harness) {
-      runs = links.get(row.harness)?.get(row.id)?.runs;
-      last = row;
+  const allRuns = tables.runs;
+  for (let i = 0; i < allRuns.length; i++) {
+    const row = allRuns[i]!;
+    if (row.harness !== lastHarness) {
+      lastHarness = row.harness;
+      lastById = links.get(lastHarness);
+      lastId = undefined;
+      runs = undefined;
     }
-    runs?.push(row);
+    if (lastById === undefined) continue;
+    if (row.id !== lastId) {
+      lastId = row.id;
+      runs = lastById.get(lastId)?.runs;
+    }
+    if (runs !== undefined) runs.push(row);
   }
   const spends: PullSpend[] = [];
   let spanning = 0;
   let joined = 0;
   let unbounded = 0;
-  for (const { pulls, runs: thread } of threads) {
+  for (let t = 0; t < threads.length; t++) {
+    const { pulls, runs: thread } = threads[t]!;
     if (!thread.length) continue;
     joined += pulls.length;
-    if (!thread.some((row) => row.thread === "main" && row.since !== null)) {
+    const firstAt = pulls[0]!.linkedAt!;
+    let singleTime = true;
+    for (let p = 1; p < pulls.length; p++) {
+      if (pulls[p]!.linkedAt !== firstAt) {
+        singleTime = false;
+        break;
+      }
+    }
+    if (singleTime) {
+      let hasPrompt = false;
+      let end = Infinity;
+      for (let r = 0; r < thread.length; r++) {
+        const row = thread[r]!;
+        const since = row.since;
+        if (since !== null) {
+          if (row.thread === "main") hasPrompt = true;
+          if (since > firstAt && since < end) end = since;
+        }
+      }
+      if (!hasPrompt) {
+        unbounded += pulls.length;
+        continue;
+      }
+      let tokens = 0;
+      let requests = 0;
+      let counted = 0;
+      let lastAt = firstAt;
+      for (let r = 0; r < thread.length; r++) {
+        const row = thread[r]!;
+        if (row.first >= end || (firstAt > row.last && firstAt > row.first)) continue;
+        if (row.first < firstAt && row.last > firstAt) spanning += row.tokens;
+        const share = shareIn(row.first, row.last, firstAt, end);
+        if (!share) continue;
+        tokens += row.tokens * share;
+        requests += row.requests * share;
+        counted += 1;
+        const clamped = row.last < end ? row.last : end;
+        if (clamped > lastAt) lastAt = clamped;
+      }
+      const totalTokens = Math.round(tokens);
+      const totalRequests = Math.round(requests);
+      const seconds = lastAt - firstAt;
+      if (pulls.length === 1) {
+        spends.push({
+          pull: pulls[0]!,
+          tokens: totalTokens,
+          requests: totalRequests,
+          runs: counted,
+          seconds,
+        });
+      } else {
+        for (let position = 0; position < pulls.length; position++) {
+          spends.push({
+            pull: pulls[position]!,
+            tokens: split(totalTokens, pulls.length, position),
+            requests: split(totalRequests, pulls.length, position),
+            runs: counted,
+            seconds,
+          });
+        }
+      }
+      continue;
+    }
+    let hasPrompt = false;
+    for (let r = 0; r < thread.length; r++) {
+      const row = thread[r]!;
+      if (row.thread === "main" && row.since !== null) {
+        hasPrompt = true;
+        break;
+      }
+    }
+    if (!hasPrompt) {
       unbounded += pulls.length;
       continue;
     }
@@ -136,35 +219,63 @@ export const spendAfterPull = defineQuery({
   related: ["wakes", "cost-per-merged-pull"],
   run: (tables, options) => {
     const { spends, linked, joined, unbounded, spanning } = pullSpends(tables);
-    const sections = periods(options.splitAt).flatMap(({ name, has }) => {
-      const states = new Map<
-        string,
-        { pulls: number; spent: number; tokens: number; max: number }
-      >();
-      const kept = spends.filter((spend) => has(spend.pull.day));
-      for (const spend of kept) {
-        const state = states.get(spend.pull.state) ?? { pulls: 0, spent: 0, tokens: 0, max: 0 };
-        state.pulls += 1;
-        if (spend.tokens > 0) state.spent += 1;
-        state.tokens += spend.tokens;
-        state.max = Math.max(state.max, spend.tokens);
-        states.set(spend.pull.state, state);
+    const splitAt = options.splitAt;
+    const buckets: {
+      name: string;
+      states: Map<string, { pulls: number; spent: number; tokens: number; max: number }>;
+      top: PullSpend[];
+    }[] = splitAt
+      ? [
+          { name: `before ${splitAt}`, states: new Map(), top: [] },
+          { name: `from ${splitAt}`, states: new Map(), top: [] },
+        ]
+      : [{ name: "", states: new Map(), top: [] }];
+    for (let i = 0; i < spends.length; i++) {
+      const spend = spends[i]!;
+      const bucket = splitAt && spend.pull.day >= splitAt ? buckets[1]! : buckets[0]!;
+      let state = bucket.states.get(spend.pull.state);
+      if (!state) {
+        state = { pulls: 0, spent: 0, tokens: 0, max: 0 };
+        bucket.states.set(spend.pull.state, state);
       }
-      const rows: QueryRow[] = [...states]
-        .sort(([a, x], [b, y]) => y.tokens - x.tokens || (a < b ? -1 : +(a > b)))
-        .map(([state, each]) => ({
+      state.pulls += 1;
+      if (spend.tokens > 0) {
+        state.spent += 1;
+        state.tokens += spend.tokens;
+        if (spend.tokens > state.max) state.max = spend.tokens;
+        const top = bucket.top;
+        const len = top.length;
+        if (len < 10 || spend.tokens > top[9]!.tokens) {
+          let pos = len < 10 ? len : 9;
+          while (pos > 0 && spend.tokens > top[pos - 1]!.tokens) {
+            top[pos] = top[pos - 1]!;
+            pos -= 1;
+          }
+          top[pos] = spend;
+        }
+      }
+    }
+    const sections = buckets.flatMap(({ name, states, top }) => {
+      const stateEntries = [...states.entries()];
+      if (stateEntries.length > 1) {
+        stateEntries.sort(([a, x], [b, y]) => y.tokens - x.tokens || (a < b ? -1 : +(a > b)));
+      }
+      const rows: QueryRow[] = [];
+      for (let i = 0; i < stateEntries.length; i++) {
+        const [state, each] = stateEntries[i]!;
+        rows.push({
           state,
           pulls: each.pulls,
           spent: each.spent,
           tokens: each.tokens,
           mean: each.pulls ? Math.round(each.tokens / each.pulls) : null,
           max: each.max,
-        }));
-      const heaviest: QueryRow[] = kept
-        .filter((spend) => spend.tokens > 0)
-        .sort((a, b) => b.tokens - a.tokens)
-        .slice(0, 10)
-        .map((spend) => ({
+        });
+      }
+      const heaviest: QueryRow[] = [];
+      for (let i = 0; i < top.length; i++) {
+        const spend = top[i]!;
+        heaviest.push({
           project: spend.pull.project,
           model: spend.pull.model,
           state: spend.pull.state,
@@ -172,7 +283,8 @@ export const spendAfterPull = defineQuery({
           requests: spend.requests,
           tokens: spend.tokens,
           hours: Math.round((spend.seconds / 3600) * 10) / 10,
-        }));
+        });
+      }
       return [
         {
           title: titled("Pull requests by state", name),
