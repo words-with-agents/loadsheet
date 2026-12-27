@@ -16,7 +16,9 @@ import type {
   UsageActivityCell,
   UsageAgent,
   UsageAgentNode,
+  UsageThreadCell,
   UsageTitle,
+  UsageTurnCell,
 } from "@loadsheet/schema";
 import { parseId, retainUsageAgents, SIGNALS } from "@loadsheet/schema/helpers";
 import { NO_SIGNALS, runRules } from "./engine.ts";
@@ -40,6 +42,7 @@ import {
   cmpTurn,
   cmpWake,
   heaviestThreads,
+  REPORT_THREADS,
   sumUsage,
   withoutPullSpend,
   withoutRuleParts,
@@ -499,43 +502,94 @@ interface SingleUsageFilter {
   include: Set<string>;
   exclude: Set<string>;
   omitPullSpend: boolean;
+  omitRuleParts?: boolean;
+  maxThreads?: number;
   copyCells: boolean;
 }
+
+interface ThreadWeight {
+  harness: string;
+  id: string;
+  requests: number;
+  tokens: number;
+}
+
+const cmpThreadWeight = (a: ThreadWeight, b: ThreadWeight) =>
+  b.tokens - a.tokens ||
+  b.requests - a.requests ||
+  compare(a.harness, b.harness) ||
+  compare(a.id, b.id);
+
+const cloneTurnCell = (cell: UsageTurnCell): UsageTurnCell =>
+  cell.longer ? { ...cell, longer: [...cell.longer] } : { ...cell };
 
 const makeUsageMatcher = (filter: SingleUsageFilter) => {
   const { harness, wanted, first, last, include, exclude, copyCells } = filter;
   const hasViaFilter = include.size > 0 || exclude.size > 0;
-  const matchHarness = (value: string) =>
-    harness !== undefined ? value === harness : !wanted || wanted.has(value);
-  const matchVia = (via: string | undefined) =>
-    !hasViaFilter ||
-    via === undefined ||
-    ((include.size === 0 || include.has(via)) && !exclude.has(via));
-  const keepCell = (cell: { day: Day; harness: string; via?: string }) =>
-    matchHarness(cell.harness) &&
-    (first === undefined || (cell.day >= first && cell.day <= last!)) &&
-    matchVia(cell.via);
+  const hasHarnessFilter = harness !== undefined || wanted !== undefined;
+  const unfiltered = !hasHarnessFilter && first === undefined && !hasViaFilter;
+  const matchHarness =
+    harness !== undefined
+      ? (value: string) => value === harness
+      : wanted !== undefined
+        ? (value: string) => wanted.has(value)
+        : () => true;
+  const matchVia = !hasViaFilter
+    ? () => true
+    : (via: string | undefined) =>
+        via === undefined || ((include.size === 0 || include.has(via)) && !exclude.has(via));
+  const keepCell = unfiltered
+    ? () => true
+    : !hasViaFilter
+      ? (cell: { day: Day; harness: string }) =>
+          matchHarness(cell.harness) &&
+          (first === undefined || (cell.day >= first && cell.day <= last!))
+      : (cell: { day: Day; harness: string; via?: string }) =>
+          matchHarness(cell.harness) &&
+          (first === undefined || (cell.day >= first && cell.day <= last!)) &&
+          matchVia(cell.via);
 
   const filterSorted = <T extends { day: Day; harness: string; via?: string }>(
     cells: readonly T[] | undefined,
     cmp: (a: T, b: T) => number,
     valid?: (cell: T) => boolean,
+    copyLonger = false,
   ): T[] | null => {
     if (!cells?.length) return [];
+    const len = cells.length;
+    if (unfiltered) {
+      const out: T[] = [];
+      let prev: T | undefined;
+      for (let i = 0; i < len; i++) {
+        const cell = cells[i]!;
+        if (valid && !valid(cell)) return null;
+        if (prev !== undefined && cmp(prev, cell) >= 0) return null;
+        prev = cell;
+        out.push(
+          copyCells
+            ? copyLonger
+              ? (cloneTurnCell(cell as unknown as UsageTurnCell) as unknown as T)
+              : { ...cell }
+            : cell,
+        );
+      }
+      return out;
+    }
     const out: T[] = [];
     let prev: T | undefined;
-    for (const cell of cells) {
+    for (let i = 0; i < len; i++) {
+      const cell = cells[i]!;
       if (!keepCell(cell)) continue;
       if (valid && !valid(cell)) return null;
       if (prev !== undefined && cmp(prev, cell) >= 0) return null;
       prev = cell;
-      if (copyCells) {
-        const copy = { ...cell };
-        if ("longer" in copy && Array.isArray(copy.longer)) copy.longer = [...copy.longer];
-        out.push(copy);
-      } else {
-        out.push(cell);
-      }
+      out.push(
+        copyCells
+          ? copyLonger
+            ? (cloneTurnCell(cell as unknown as UsageTurnCell) as unknown as T)
+            : { ...cell }
+          : cell,
+      );
     }
     return out;
   };
@@ -548,7 +602,7 @@ const makeUsageMatcher = (filter: SingleUsageFilter) => {
     const { firstSec, lastEndSec } = filter;
     let prevActivity: UsageActivityCell | undefined;
     for (const cell of cells) {
-      if (!matchHarness(cell.harness) || !matchVia(cell.via)) continue;
+      if (!unfiltered && (!matchHarness(cell.harness) || !matchVia(cell.via))) continue;
       let runs: number[];
       if (firstSec === undefined) {
         const len = cell.runs.length - (cell.runs.length % 3);
@@ -571,7 +625,7 @@ const makeUsageMatcher = (filter: SingleUsageFilter) => {
     return activity;
   };
 
-  return { matchHarness, matchVia, keepCell, filterSorted, filterActivity };
+  return { unfiltered, matchHarness, matchVia, keepCell, filterSorted, filterActivity };
 };
 
 const isValidHour = (cell: { hour: number }) =>
@@ -590,14 +644,15 @@ const filterSingleUsage = (
   usage: ScanUsage,
   filter: SingleUsageFilter,
 ): ScanUsage | undefined | null => {
-  const { copyCells } = filter;
-  const { matchHarness, filterSorted, filterActivity } = makeUsageMatcher(filter);
+  const { copyCells, omitRuleParts, maxThreads } = filter;
+  const { unfiltered, matchHarness, keepCell, filterSorted, filterActivity } =
+    makeUsageMatcher(filter);
 
   const sessions = filterSorted(usage.sessions, cmpSession);
   if (!sessions) return null;
   const tokens = filterSorted(usage.tokens, cmpToken);
   if (!tokens) return null;
-  const turns = filterSorted(usage.turns, cmpTurn);
+  const turns = filterSorted(usage.turns, cmpTurn, undefined, true);
   if (!turns) return null;
   const hours = filterSorted(usage.hours, cmpHour, isValidHour);
   if (!hours) return null;
@@ -609,13 +664,73 @@ const filterSingleUsage = (
   if (!limits) return null;
   const pulls = filterSorted(usage.pulls, cmpPull);
   if (!pulls) return null;
-  const threads = filterSorted(usage.threads, cmpThread);
-  if (!threads) return null;
-  const subagents = filterSorted(usage.subagents, cmpSubagent);
+
+  let threads: UsageThreadCell[];
+  let keptThreadIds: Map<string, Set<string>> | undefined;
+  let allThreadWeights: Map<string, Map<string, ThreadWeight>> | undefined;
+  if (maxThreads !== undefined) {
+    const rawThreads = usage.threads;
+    if (!rawThreads?.length) {
+      threads = [];
+    } else {
+      const totals = new Map<string, Map<string, ThreadWeight>>();
+      const entries: ThreadWeight[] = [];
+      const matched: UsageThreadCell[] | undefined = unfiltered ? undefined : [];
+      let prev: UsageThreadCell | undefined;
+      let lastHarness: string | undefined;
+      let lastIds: Map<string, ThreadWeight> | undefined;
+      for (let i = 0; i < rawThreads.length; i++) {
+        const cell = rawThreads[i]!;
+        if (!unfiltered && !keepCell(cell)) continue;
+        if (prev !== undefined && cmpThread(prev, cell) >= 0) return null;
+        prev = cell;
+        if (matched) matched.push(cell);
+        if (cell.harness !== lastHarness) {
+          lastHarness = cell.harness;
+          lastIds = totals.get(lastHarness);
+          if (!lastIds) totals.set(lastHarness, (lastIds = new Map()));
+        }
+        let entry = lastIds!.get(cell.id);
+        if (!entry) {
+          entry = { harness: cell.harness, id: cell.id, requests: 0, tokens: 0 };
+          lastIds!.set(cell.id, entry);
+          entries.push(entry);
+        }
+        entry.requests += cell.requests;
+        entry.tokens += cell.tokens;
+      }
+      const source = matched ?? rawThreads;
+      if (entries.length <= maxThreads) {
+        threads = copyCells ? source.map((cell) => ({ ...cell })) : source.slice();
+        allThreadWeights = totals;
+      } else {
+        const top = entries.sort(cmpThreadWeight).slice(0, maxThreads);
+        keptThreadIds = threadIds(top);
+        threads = [];
+        let keepHarness: string | undefined;
+        let keepSet: Set<string> | undefined;
+        for (let i = 0; i < source.length; i++) {
+          const cell = source[i]!;
+          if (cell.harness !== keepHarness) {
+            keepHarness = cell.harness;
+            keepSet = keptThreadIds.get(keepHarness);
+          }
+          if (keepSet?.has(cell.id)) threads.push(copyCells ? { ...cell } : cell);
+        }
+      }
+    }
+  } else {
+    const filtered = filterSorted(usage.threads, cmpThread);
+    if (!filtered) return null;
+    threads = filtered;
+  }
+
+  const subagents = omitRuleParts ? [] : filterSorted(usage.subagents, cmpSubagent);
   if (!subagents) return null;
-  const wakes = filterSorted(usage.wakes, cmpWake);
+  const wakes = omitRuleParts ? [] : filterSorted(usage.wakes, cmpWake);
   if (!wakes) return null;
-  const pullSpend = filter.omitPullSpend ? [] : filterSorted(usage.pullSpend, cmpPullSpend);
+  const pullSpend =
+    omitRuleParts || filter.omitPullSpend ? [] : filterSorted(usage.pullSpend, cmpPullSpend);
   if (!pullSpend) return null;
 
   const activity = filterActivity(usage.activity);
@@ -636,15 +751,43 @@ const filterSingleUsage = (
     wakes.length === 0 &&
     pullSpend.length === 0
   ) {
-    return undefined;
+    if (!omitRuleParts) return undefined;
+    const anyKept = (cells: readonly { day: Day; harness: string; via?: string }[] | undefined) => {
+      if (!cells?.length) return false;
+      if (unfiltered) return true;
+      for (const cell of cells) {
+        if (keepCell(cell)) return true;
+      }
+      return false;
+    };
+    if (
+      !anyKept(usage.subagents) &&
+      !anyKept(usage.wakes) &&
+      (filter.omitPullSpend || !anyKept(usage.pullSpend))
+    ) {
+      return undefined;
+    }
   }
 
   const titles: UsageTitle[] = [];
   if (usage.titles?.length && (threads.length > 0 || activity.length > 0)) {
-    const counted = threadIds(activity, threadIds(threads));
+    let counted: Map<string, Set<string>> | undefined;
+    let activityIds: Map<string, Set<string>> | undefined;
+    if (keptThreadIds) {
+      counted = activity.length > 0 ? threadIds(activity, keptThreadIds) : keptThreadIds;
+    } else if (allThreadWeights) {
+      activityIds = activity.length > 0 ? threadIds(activity) : undefined;
+    } else {
+      counted = threadIds(activity, threadIds(threads));
+    }
     let prevTitle: UsageTitle | undefined;
     for (const title of usage.titles) {
-      if (!matchHarness(title.harness) || !counted.get(title.harness)?.has(title.id)) continue;
+      if (!unfiltered && !matchHarness(title.harness)) continue;
+      const keep = counted
+        ? counted.get(title.harness)?.has(title.id)
+        : allThreadWeights!.get(title.harness)?.has(title.id) ||
+          activityIds?.get(title.harness)?.has(title.id);
+      if (!keep) continue;
       if (prevTitle !== undefined && cmpTitle(prevTitle, title) >= 0) return null;
       prevTitle = title;
       titles.push(copyCells ? { ...title } : title);
@@ -656,7 +799,7 @@ const filterSingleUsage = (
     const keptAgents: UsageAgent[] = [];
     let prevAgent: UsageAgent | undefined;
     for (const agent of usage.agents ?? []) {
-      if (!matchHarness(agent.harness)) continue;
+      if (!unfiltered && !matchHarness(agent.harness)) continue;
       if (prevAgent !== undefined && cmpAgent(prevAgent, agent) >= 0) return null;
       prevAgent = agent;
       keptAgents.push(agent);
@@ -664,7 +807,7 @@ const filterSingleUsage = (
     const keptTree: UsageAgentNode[] = [];
     let prevNode: UsageAgentNode | undefined;
     for (const node of usage.agentTree ?? []) {
-      if (!matchHarness(node.harness)) continue;
+      if (!unfiltered && !matchHarness(node.harness)) continue;
       if (prevNode !== undefined && cmpAgent(prevNode, node) >= 0) return null;
       prevNode = node;
       keptTree.push(node);
@@ -1198,14 +1341,22 @@ export const buildReport = ({
       include,
       exclude,
       omitPullSpend: false,
+      omitRuleParts: true,
+      maxThreads: REPORT_THREADS,
       copyCells: true,
     });
-    usage = fast !== null ? fast : sumUsage([onlyUsage], usagePredicate);
+    if (fast !== null) {
+      usage = fast;
+    } else {
+      const summed = sumUsage([onlyUsage], usagePredicate);
+      usage = summed ? heaviestThreads(withoutRuleParts(summed)) : undefined;
+    }
   } else {
-    usage = sumUsage(
+    const summed = sumUsage(
       scans.map((scan) => scan.usage),
       usagePredicate,
     );
+    usage = summed ? heaviestThreads(withoutRuleParts(summed)) : undefined;
   }
 
   return {
@@ -1235,6 +1386,6 @@ export const buildReport = ({
     sheet: built.map(({ sheet }) => sheet),
     findings,
     skipped,
-    ...(usage ? { usage: heaviestThreads(withoutRuleParts(usage)) } : {}),
+    ...(usage ? { usage } : {}),
   };
 };

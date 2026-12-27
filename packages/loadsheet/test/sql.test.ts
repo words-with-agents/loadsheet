@@ -116,6 +116,131 @@ describe.runIf(typeof DatabaseSync.prototype.setAuthorizer === "function")("read
     }
   });
 
+  it("indexes aggregate tables on correlated subqueries but skips them on automatic equi-joins", async () => {
+    const length = 256;
+    const rows = Array.from({ length }, (_, i) => ({
+      day,
+      harness: "codex",
+      via: "cli",
+      project: `org/p-${i}`,
+      thread: "main" as const,
+      model: "test",
+    }));
+    const items = Array.from({ length }, (_, i) => ({
+      id: `skill:s-${i}`,
+      ref: { kind: "skill" as const, name: `s-${i}` },
+      scope: "user" as const,
+      managedBy: "hand" as const,
+      path: `~/.codex/skills/s-${i}`,
+      harnesses: ["codex"],
+      chars: { listed: 100 + i, body: 500 },
+      modelInvocable: true,
+      digest: "0000000000000000",
+      reaches: [],
+    }));
+    const tables = queryTables(
+      [
+        {
+          harness: "codex",
+          items,
+          tally: {
+            sessions: rows.map((row, i) => ({
+              day: `2026-11-${String(1 + (i % 28)).padStart(2, "0")}`,
+              harness: "codex",
+              via: `v-${i}`,
+              sessions: 1,
+              fixedTokens: 100,
+              measured: 1,
+            })),
+            cells: [],
+            usage: {
+              sessions: rows.map((row) => ({
+                ...row,
+                sessions: 2,
+                compacted: 0,
+                compactions: 0,
+                manualCompactions: 0,
+              })),
+              tokens: rows.map((row) => ({
+                ...row,
+                requests: 3,
+                input: 10,
+                output: 5,
+                reasoning: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                cacheWrite5m: 0,
+                cacheWrite1h: 0,
+                cacheRewrite: 0,
+              })),
+              skills: rows.map((row, i) => ({ ...row, item: `skill:s-${i}`, calls: 1 })),
+            },
+          },
+        },
+      ],
+      { since: "2026-11-01", until: "2026-11-30" },
+    );
+
+    const createdFor = async (sql: string) => {
+      const exec = vi.spyOn(DatabaseSync.prototype, "exec");
+      try {
+        const result = await runSql(sql, async () => tables);
+        const indexes = exec.mock.calls
+          .map(([command]) => command)
+          .filter((command) => command.startsWith("CREATE INDEX"))
+          .map((command) => command.split(" ON ")[1]);
+        return { result, indexes };
+      } finally {
+        exec.mockRestore();
+      }
+    };
+
+    // Correlated subqueries (full mode) create composite indexes on all 5 aggregate tables.
+    const corrTokensConvs = await createdFor(
+      "SELECT sum((SELECT sum(c.sessions) FROM conversations c WHERE c.day=t.day AND c.project=t.project AND c.harness=t.harness)) FROM tokens t",
+    );
+    expect(corrTokensConvs.result.rows).toStrictEqual([[length * 2]]);
+    expect(corrTokensConvs.indexes).toStrictEqual([
+      "tokens (day, project, harness)",
+      "conversations (day, project, harness)",
+    ]);
+
+    const corrSkillsItems = await createdFor(
+      "SELECT sum((SELECT max(i.listedChars) FROM items i WHERE i.id=s.item AND i.harness=s.harness)) FROM skill_calls s",
+    );
+    expect(corrSkillsItems.result.rows).toStrictEqual([
+      [length * 100 + (length * (length - 1)) / 2],
+    ]);
+    expect(corrSkillsItems.indexes).toStrictEqual([
+      "skill_calls (item, harness)",
+      "skill_calls (day, project, harness)",
+      "items (id, harness)",
+    ]);
+
+    const corrTokensSessions = await createdFor(
+      "SELECT count(*) FROM sessions s WHERE EXISTS (SELECT 1 FROM tokens t WHERE t.day=s.day AND t.harness=s.harness AND t.via=s.via) OR s.sessions > 999",
+    );
+    expect(corrTokensSessions.indexes).toStrictEqual([
+      "tokens (day, project, harness)",
+      "sessions (day, harness, via)",
+    ]);
+
+    // Standard equi-joins (auto mode) rely on SQLite's AUTOMATIC COVERING INDEX and skip aggregate indexes.
+    const autoJoin = await createdFor(
+      "SELECT count(*), sum(c.sessions) FROM tokens t JOIN conversations c ON t.day=c.day AND t.project=c.project AND t.harness=c.harness",
+    );
+    expect(autoJoin.result.rows).toStrictEqual([[length, length * 2]]);
+    expect(autoJoin.indexes).toStrictEqual([]);
+
+    const autoSkillJoin = await createdFor(
+      "SELECT count(*), sum(i.listedChars) FROM skill_calls s JOIN items i ON s.item=i.id AND s.harness=i.harness",
+    );
+    expect(autoSkillJoin.result.rows).toStrictEqual([
+      [length, length * 100 + (length * (length - 1)) / 2],
+    ]);
+    expect(autoSkillJoin.indexes).toStrictEqual([]);
+  });
+
   it("accepts a user-supplied plan and leading empty statements", async () => {
     expect(
       (await runSql("/* plan */ EXPLAIN QUERY PLAN SELECT * FROM titles", load)).rows.length,

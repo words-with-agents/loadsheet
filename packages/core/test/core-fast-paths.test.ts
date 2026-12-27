@@ -840,3 +840,228 @@ describe("buildReport needsLocalUsage gating", () => {
     expect(renderText(rep)).toContain("mcp:github");
   });
 });
+
+describe("buildReport fused filterSingleUsage (heaviestThreads + withoutRuleParts)", () => {
+  it("matches unsorted sumUsage fallback across >500 threads, activity-kept titles, filters, and immutability", () => {
+    const day = "2026-11-20";
+    const at = Date.parse(`${day}T10:00:00.000Z`) / 1000;
+    const threads = Array.from({ length: 620 }, (_, i) => ({
+      day,
+      harness: "claude-code",
+      via: i % 2 === 0 ? "cli" : "t3-code",
+      project: "org/app",
+      id: `th-${String(i).padStart(4, "0")}`,
+      requests: 1 + (i % 7),
+      tokens: 1000 + ((i * 997) % 100_000),
+    }));
+    // Sort threads strictly by (day, harness, via, project, id) as `toScan` emits them.
+    threads.sort((a, b) =>
+      a.via < b.via ? -1 : a.via > b.via ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+    );
+    const titles = Array.from({ length: 620 }, (_, i) => ({
+      harness: "claude-code",
+      id: `th-${String(i).padStart(4, "0")}`,
+      title: `Thread ${i}`,
+    }));
+    // Put the lightest thread (tokens=1000, i=0 -> definitely outside top 500!) into activity
+    // to verify its title is STILL preserved.
+    const activity = [
+      {
+        harness: "claude-code",
+        id: "th-0000",
+        via: "cli",
+        agent: "ag-1",
+        project: "org/app",
+        model: "claude-opus-4-6",
+        runs: [at, at + 60, 2],
+      },
+    ];
+    const agents = [{ harness: "claude-code", id: "th-0000", agent: "ag-1", type: "Explore" }];
+    const turns = [
+      {
+        day,
+        harness: "claude-code",
+        via: "cli",
+        project: "org/app",
+        thread: "main" as const,
+        turns: 3,
+        interrupted: 0,
+        timed: 2,
+        durationMs: 5000,
+        toolCalls: 4,
+        withSubagents: 1,
+        longer: [1, 2, 0, 0],
+      },
+    ];
+    const makeScan = (reverseThreads = false): Scan => ({
+      schema: 1,
+      tool: "loadsheet@0.0.1",
+      machine: "m1",
+      scannedAt: "2026-11-24T12:00:00.000Z",
+      window: ["2026-10-26", "2026-11-24"],
+      coverage: [makeCoverage("m1", "claude-code", 10)],
+      items: [],
+      sessions: [
+        {
+          day,
+          harness: "claude-code",
+          via: "cli",
+          sessions: 10,
+          fixedTokens: 20_000,
+          measured: 10,
+        },
+      ],
+      cells: [],
+      usage: {
+        sessions: [
+          {
+            day,
+            harness: "claude-code",
+            via: "cli",
+            project: "org/app",
+            thread: "main",
+            sessions: 5,
+            compacted: 0,
+            compactions: 0,
+            manualCompactions: 0,
+          },
+        ],
+        tokens: [
+          {
+            day,
+            harness: "claude-code",
+            via: "cli",
+            project: "org/app",
+            thread: "main",
+            model: "claude-opus-4-6",
+            requests: 10,
+            input: 1000,
+            output: 200,
+            reasoning: 0,
+            cacheRead: 5000,
+            cacheWrite: 500,
+            cacheWrite5m: 500,
+            cacheWrite1h: 0,
+            cacheRewrite: 0,
+          },
+        ],
+        turns: turns.map((t) => ({ ...t, longer: [...t.longer] })),
+        threads: reverseThreads ? [...threads].reverse() : threads.map((t) => ({ ...t })),
+        titles: titles.map((t) => ({ ...t })),
+        activity: activity.map((a) => ({ ...a, runs: [...a.runs] })),
+        agents: agents.map((a) => ({ ...a })),
+        subagents: [
+          {
+            day,
+            harness: "claude-code",
+            via: "cli",
+            type: "Explore",
+            model: "claude-opus-4-6",
+            requests: 5,
+            context: 10_000,
+          },
+        ],
+        wakes: [{ day, harness: "claude-code", via: "cli", id: "th-0000", kind: "pull", wakes: 2 }],
+        pullSpend: [{ day, harness: "claude-code", via: "cli", pulls: 1, joined: 1, tokens: 500 }],
+      },
+    });
+
+    const now = new Date("2026-11-24T12:00:00.000Z");
+    const sortedScan = makeScan(false);
+    const unsortedScan = makeScan(true);
+
+    // Unfiltered local report: fast fused path vs unsorted sumUsage+heaviestThreads fallback
+    const fastUnfiltered = buildReport({
+      scans: [sortedScan],
+      config: resolveConfig(),
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    const slowUnfiltered = buildReport({
+      scans: [unsortedScan],
+      config: resolveConfig(),
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    expect(fastUnfiltered).toStrictEqual(slowUnfiltered);
+    expect(fastUnfiltered.usage?.threads).toHaveLength(500);
+    // Activity thread outside top 500 still keeps its title
+    expect(fastUnfiltered.usage?.titles?.some((t) => t.id === "th-0000")).toBe(true);
+    expect(fastUnfiltered.usage?.subagents).toBeUndefined();
+    expect(fastUnfiltered.usage?.wakes).toBeUndefined();
+    expect(fastUnfiltered.usage?.pullSpend).toBeUndefined();
+
+    // Filtered report (<=500 threads after via filter + usageWindow)
+    const filteredConfig = {
+      ...resolveConfig({ via: { include: ["cli"], exclude: [] } }),
+      usageWindow: 10,
+    };
+    const fastFiltered = buildReport({
+      scans: [sortedScan],
+      config: filteredConfig,
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    const slowFiltered = buildReport({
+      scans: [unsortedScan],
+      config: filteredConfig,
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    expect(fastFiltered).toStrictEqual(slowFiltered);
+    expect(fastFiltered.usage?.threads).toHaveLength(310);
+
+    // Immutability: mutating report output must not touch caller's Scan
+    fastUnfiltered.usage!.turns![0]!.longer![0] = 999;
+    fastUnfiltered.usage!.threads![0]!.tokens = -1;
+    fastUnfiltered.usage!.titles![0]!.title = "mutated";
+    fastUnfiltered.usage!.activity![0]!.runs[0] = -1;
+    expect(sortedScan.usage!.turns![0]!.longer![0]).toBe(1);
+    expect(sortedScan.usage!.threads!.every((t) => t.tokens > 0)).toBe(true);
+    expect(sortedScan.usage!.titles!.every((t) => t.title !== "mutated")).toBe(true);
+    expect(sortedScan.usage!.activity![0]!.runs[0]).toBe(at);
+  });
+
+  it("preserves empty usage shell when a Scan holds only rule parts", () => {
+    const day = "2026-11-20";
+    const makeRuleOnlyScan = (reverse = false): Scan => ({
+      schema: 1,
+      tool: "loadsheet@0.0.1",
+      machine: "m1",
+      scannedAt: "2026-11-24T12:00:00.000Z",
+      window: ["2026-10-26", "2026-11-24"],
+      coverage: [makeCoverage("m1", "claude-code", 0)],
+      items: [],
+      sessions: [],
+      cells: [],
+      usage: {
+        sessions: [],
+        tokens: [],
+        wakes: reverse
+          ? [
+              { day, harness: "claude-code", via: "cli", id: "b", kind: "pull", wakes: 1 },
+              { day, harness: "claude-code", via: "cli", id: "a", kind: "pull", wakes: 1 },
+            ]
+          : [
+              { day, harness: "claude-code", via: "cli", id: "a", kind: "pull", wakes: 1 },
+              { day, harness: "claude-code", via: "cli", id: "b", kind: "pull", wakes: 1 },
+            ],
+      },
+    });
+    const now = new Date("2026-11-24T12:00:00.000Z");
+    const fast = buildReport({
+      scans: [makeRuleOnlyScan(false)],
+      config: resolveConfig(),
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    const slow = buildReport({
+      scans: [makeRuleOnlyScan(true)],
+      config: resolveConfig(),
+      now,
+      tool: "loadsheet@0.0.1",
+    });
+    expect(fast.usage).toStrictEqual({ sessions: [], tokens: [] });
+    expect(fast).toStrictEqual(slow);
+  });
+});

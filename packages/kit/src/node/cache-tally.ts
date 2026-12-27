@@ -66,28 +66,35 @@ export type EncodedTally = readonly [
   ...later: (readonly number[])[],
 ];
 
-const encodeCells = (tally: Tally, ref: (text: string) => number) => {
+const encodeCells = (tally: Tally, table: StringTable) => {
+  const src = tally.cells;
+  if (!src.length) return [];
   const cells: (number | number[])[] = [];
   let items: number[] = [];
   let last: Cell | undefined;
-  for (const cell of tally.cells) {
+  for (let i = 0; i < src.length; i++) {
+    const cell = src[i]!;
     if (last?.day !== cell.day || last.harness !== cell.harness || last.via !== cell.via) {
       items = [];
-      cells.push(ref(cell.day), ref(cell.harness), ref(cell.via), items);
+      cells.push(table.ref(cell.day), table.ref(cell.harness), table.ref(cell.via), items);
     }
-    items.push(ref(cell.item), cell.sessions, cell.bare, cell.chars, cell.byModel, cell.byUser);
+    items.push(
+      table.ref(cell.item),
+      cell.sessions,
+      cell.bare,
+      cell.chars,
+      cell.byModel,
+      cell.byUser,
+    );
     last = cell;
   }
   return cells;
 };
 
 export const encodeTally = (tally: Tally, table: StringTable): unknown[] => {
-  const refOf = (text: string) => table.ref(text);
-  return [
-    sessions.encode(tally, refOf),
-    encodeCells(tally, refOf),
-    ...LATER.map((section) => section.encode(tally, refOf)),
-  ];
+  const out: unknown[] = [sessions.encodeTable(tally, table), encodeCells(tally, table)];
+  for (let i = 0; i < LATER.length; i++) out.push(LATER[i]!.encodeTable(tally, table));
+  return out;
 };
 
 /** Throws Malformed unless every field of every tuple is valid, before folding any of them. */
@@ -381,6 +388,47 @@ export const decodeTally = (raw: EncodedTally, strings: readonly string[]): Tall
   return sum.result();
 };
 
+const retablePartRemap = (
+  stride: number,
+  refCount: number,
+  flat: readonly number[],
+  from: readonly string[],
+  to: StringTable,
+  remap: Int32Array,
+): number[] => {
+  const length = flat.length;
+  if (length === 0) return [];
+  const out = flat.slice();
+  for (let base = 0; base < length; base += stride) {
+    for (let i = 0; i < refCount; i += 1) {
+      const value = flat[base + i]!;
+      let mapped = remap[value]!;
+      if (mapped === -1) {
+        mapped = to.ref(from[value]!);
+        remap[value] = mapped;
+      }
+      out[base + i] = mapped;
+    }
+  }
+  return out;
+};
+
+const retablePartDirect = (
+  stride: number,
+  refCount: number,
+  flat: readonly number[],
+  from: readonly string[],
+  to: StringTable,
+): number[] => {
+  const length = flat.length;
+  if (length === 0) return [];
+  const out = flat.slice();
+  for (let base = 0; base < length; base += stride) {
+    for (let i = 0; i < refCount; i += 1) out[base + i] = to.ref(from[flat[base + i]!]!);
+  }
+  return out;
+};
+
 /** An encoded tally moved from one table to another, without decoding it. */
 export const retableTally = (
   raw: EncodedTally,
@@ -393,38 +441,67 @@ export const retableTally = (
   // one large table pass `sharedRemap` so the table is allocated once across the whole pass.
   const remap =
     sharedRemap ?? (from.length <= 4096 ? new Int32Array(from.length).fill(-1) : undefined);
-  const moveRef = remap
-    ? (value: number): number => {
+  const cells = raw[1];
+  const cellsOut = cells.slice();
+  if (remap) {
+    for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
+      for (let k = 0; k < 3; k++) {
+        const value = cells[i + k] as number;
         let mapped = remap[value]!;
         if (mapped === -1) {
           mapped = to.ref(from[value]!);
           remap[value] = mapped;
         }
-        return mapped;
+        cellsOut[i + k] = mapped;
       }
-    : (value: number): number => to.ref(from[value]!);
-  const retablePart = ({ fields, refCount }: Section, flat: readonly number[]): number[] => {
-    const length = flat.length;
-    if (length === 0) return [];
-    const stride = fields.length;
-    const out = flat.slice();
-    for (let base = 0; base < length; base += stride) {
-      for (let i = 0; i < refCount; i += 1) out[base + i] = moveRef(flat[base + i]!);
+      const mappedItems = (cells[i + 3] as readonly number[]).slice();
+      for (let base = 0; base < mappedItems.length; base += ITEM_STRIDE) {
+        const value = mappedItems[base]!;
+        let mapped = remap[value]!;
+        if (mapped === -1) {
+          mapped = to.ref(from[value]!);
+          remap[value] = mapped;
+        }
+        mappedItems[base] = mapped;
+      }
+      cellsOut[i + 3] = mappedItems;
     }
-    return out;
-  };
-  const cells = raw[1];
-  const cellsOut = cells.slice();
+    const result: unknown[] = [
+      retablePartRemap(sessions.fields.length, sessions.refCount, raw[0], from, to, remap),
+      cellsOut,
+    ];
+    for (let i = 0; i < LATER.length; i++) {
+      const sec = LATER[i]!;
+      result.push(
+        retablePartRemap(
+          sec.fields.length,
+          sec.refCount,
+          raw[i + 2] as readonly number[],
+          from,
+          to,
+          remap,
+        ),
+      );
+    }
+    return result;
+  }
   for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
-    for (let k = 0; k < 3; k++) cellsOut[i + k] = moveRef(cells[i + k] as number);
+    for (let k = 0; k < 3; k++) cellsOut[i + k] = to.ref(from[cells[i + k] as number]!);
     const mappedItems = (cells[i + 3] as readonly number[]).slice();
     for (let base = 0; base < mappedItems.length; base += ITEM_STRIDE) {
-      mappedItems[base] = moveRef(mappedItems[base]!);
+      mappedItems[base] = to.ref(from[mappedItems[base]!]!);
     }
     cellsOut[i + 3] = mappedItems;
   }
-  const result: unknown[] = [retablePart(sessions, raw[0]), cellsOut];
-  for (let i = 0; i < LATER.length; i++)
-    result.push(retablePart(LATER[i]!, raw[i + 2] as readonly number[]));
+  const result: unknown[] = [
+    retablePartDirect(sessions.fields.length, sessions.refCount, raw[0], from, to),
+    cellsOut,
+  ];
+  for (let i = 0; i < LATER.length; i++) {
+    const sec = LATER[i]!;
+    result.push(
+      retablePartDirect(sec.fields.length, sec.refCount, raw[i + 2] as readonly number[], from, to),
+    );
+  }
   return result;
 };

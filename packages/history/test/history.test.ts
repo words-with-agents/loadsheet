@@ -507,4 +507,161 @@ describe("readHistory", () => {
       ["claude-code", "reply", "In-window tail reply."],
     ]);
   });
+
+  it("matches unwrapped codexMessages on tool-heavy rollouts, bare ids, reordered fields, and unicode escapes", async () => {
+    const home = await tempHome();
+    const codexDir = NodePath.join(home, ".codex", "sessions", "2026", "01");
+    await NodeFS.mkdir(codexDir, { recursive: true });
+    const hugeOutput = `${'{"user":"x","assistant":"y","ansi":"\\u001b[31m"}\n'.repeat(2000)}`;
+    const lines = [
+      // Pre-session_meta turn_context & reasoning (must be skipped cleanly before state.started)
+      JSON.stringify({
+        timestamp: "2026-01-10T09:59:59.000Z",
+        type: "turn_context",
+        payload: { cwd: "/home/user/site" },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:00.000Z",
+        type: "session_meta",
+        payload: {
+          id: "codex-tools-1",
+          timestamp: "2026-01-10T10:00:00.000Z",
+          cwd: "/home/user/site",
+          originator: "codex_cli_rs",
+          cli_version: "0.146.0",
+        },
+      }),
+      // Duplicate session_meta after started
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:00.500Z",
+        type: "session_meta",
+        payload: { id: "ignored-dup", timestamp: "2026-01-10T10:00:00.500Z", cwd: "/other" },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:01.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "System instructions" }],
+        },
+      }),
+      // Reordered role before type
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:01.500Z",
+        type: "response_item",
+        payload: {
+          role: "developer",
+          type: "message",
+          content: [{ type: "input_text", text: "Reordered developer msg" }],
+        },
+      }),
+      // Bare spawn_agent (NO id, NO call_id, NO ordinal) -> MUST increment state.bare just like unwrapped!
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:02.000Z",
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "spawn_agent",
+          arguments: JSON.stringify({ message: "subagent brief" }),
+        },
+      }),
+      // Bare user prompt whose id depends on state.bare!
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:03.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "First bare prompt" }],
+        },
+      }),
+      // Heavy tool lines with 100 KB+ payloads containing "user", "assistant", and \u escapes
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:04.000Z",
+        type: "response_item",
+        payload: {
+          type: "reasoning",
+          id: "rs-1",
+          summary: [],
+          encrypted_content: "R".repeat(8192),
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:05.000Z",
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "cat big.log", pad: "P".repeat(4096) }),
+          call_id: "fc-1",
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:06.000Z",
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "fc-1", output: hugeOutput },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:07.000Z",
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call",
+          call_id: "ctc-1",
+          name: "apply_patch",
+          input: "D".repeat(4096),
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:08.000Z",
+        type: "response_item",
+        payload: { type: "custom_tool_call_output", call_id: "ctc-1", output: hugeOutput },
+      }),
+      // spawn_agent WITH call_id -> skipped cleanly without affecting bare counter
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:09.000Z",
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "spawn_agent",
+          arguments: JSON.stringify({ message: "delegated task" }),
+          call_id: "fc-spawn",
+        },
+      }),
+      // agent_message WITH id -> skipped cleanly without affecting bare counter
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:10.000Z",
+        type: "response_item",
+        payload: {
+          type: "agent_message",
+          id: "am-1",
+          author: "/root/sub",
+          content: [{ type: "input_text", text: "subagent result" }],
+        },
+      }),
+      // Unicode-escaped payload type -> must fail closed and emit assistant reply!
+      '{"timestamp":"2026-01-10T10:00:11.000Z","type":"response_item","payload":{"type":"\\u006dessage","id":"a-esc","role":"assistant","content":[{"type":"output_text","text":"Escaped Codex reply."}]}}',
+    ];
+    await NodeFS.writeFile(
+      NodePath.join(codexDir, "rollout-2026-01-10T10-00-00-codex-tools-1.jsonl"),
+      `${lines.join("\n")}\n`,
+    );
+
+    const opts = {
+      place: { home, env: { CODEX_HOME: NodePath.join(home, ".codex") } },
+      since: Date.parse("2026-01-10T00:00:00.000Z"),
+      until: Date.parse("2026-01-11T00:00:00.000Z"),
+      formats: [codexMessages],
+    };
+    const fast = await readHistory(opts);
+    const baseline = await readHistory({
+      ...opts,
+      formats: [{ ...codexMessages, skip: undefined, quick: undefined }],
+    });
+    expect(fast).toStrictEqual(baseline);
+    expect(fast.map((row) => [row.kind, row.text])).toStrictEqual([
+      ["prompt", "First bare prompt"],
+      ["reply", "Escaped Codex reply."],
+    ]);
+  });
 });
