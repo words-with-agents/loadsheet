@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies } from "../src/index.ts";
-import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
+import { encodeValue, openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
 import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
 import { Accumulator } from "../src/sum.ts";
@@ -1632,4 +1632,32 @@ describe("the scan cache file", () => {
     expect(reopened.get("f3")).toEqual(multi);
     expect(reopened.get("f1")).toBeUndefined();
   });
+});
+
+it("writes identical cache lines from worker state and decodes each kept position lazily", async () => {
+  await fill(1);
+  const other = NodePath.join(dir, "worker");
+  await NodeFSP.mkdir(other);
+  const copy = NodePath.join(other, "fake.cache");
+  await NodeFSP.copyFile(cacheFile(), copy);
+  for (const encoded of [false, true]) {
+    const cache = encoded ? await openCache(other, "fake", CODE) : await open();
+    const files = new Map<string, CachedFile>();
+    for (const seed of [2, 5, 3]) {
+      const file = cachedFile(seed);
+      const table = new StringTable();
+      for (let i = 0; i < seed; i++) table.ref(String(i));
+      const tally = openTally(encodeTally(file.tally, table));
+      const state = encoded ? encodeValue(file.position.state, table) : undefined;
+      const kept = cache.keep(file, tally, table.strings, state);
+      expect(Object.getOwnPropertyDescriptor(kept.position, "state")).toHaveProperty("get");
+      deepStrictEqual(kept.position, file.position);
+      files.set("f" + seed, kept);
+    }
+    await cache.save(files, undefined, undefined, false);
+  }
+  deepStrictEqual(await NodeFSP.readFile(copy), await NodeFSP.readFile(cacheFile()));
+  const saved = await openCache(other, "fake", CODE);
+  for (const seed of [2, 5, 3])
+    deepStrictEqual(saved.get("f" + seed)?.position, cachedFile(seed).position);
 });

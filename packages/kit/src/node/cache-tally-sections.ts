@@ -3,7 +3,7 @@ import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type { Thread } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS } from "../fold.ts";
-import { Accumulator, PULL_COUNTERS } from "../sum.ts";
+import { Accumulator, PULL_COUNTERS, type QueryMode } from "../sum.ts";
 import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
 
@@ -79,9 +79,16 @@ const ungauge = (value: number) => (value === -1 ? undefined : value);
 
 type Ref = (text: string) => number;
 
+export const modeBit = { none: 1, rules: 2, audit: 4, thread: 8, all: 16 } satisfies Record<
+  QueryMode,
+  number
+>;
+const { none, rules, audit, thread, all } = modeBit;
+const report = none | rules | all;
+
 /** One part of an encoded tally: its tuples' fields, how a Tally fills it and how it adds up. */
 export interface Section {
-  readonly queryOnly?: "rules" | "all";
+  readonly modes: number;
   readonly windowOnly?: boolean;
   readonly metadataKind?: "titles" | "agents" | "openers";
   readonly fields: readonly Field[];
@@ -109,6 +116,7 @@ const tupleFields = (
 ): readonly Field[] => [...refs, ...repeat("count", counts), ...last];
 
 export const sessions: Section = section({
+  modes: report | audit,
   windowOnly: true,
   fields: tupleFields(["day", "text", "text"], 3),
   encodeTable(tally, table) {
@@ -139,6 +147,7 @@ export const sessions: Section = section({
 });
 
 const versions: Section = section({
+  modes: report,
   windowOnly: true,
   fields: ["text", "day", "text"],
   encodeTable(tally, table) {
@@ -158,6 +167,7 @@ const versions: Section = section({
 });
 
 const windows: Section = section({
+  modes: report,
   windowOnly: true,
   fields: ["text", "day", "count"],
   encodeTable(tally, table) {
@@ -180,6 +190,7 @@ const PROJECT_FIELDS = ["day", "text", "text", "text"] as const;
 const USAGE_FIELDS = [...PROJECT_FIELDS, "thread"] as const;
 
 const usageSessions: Section = section({
+  modes: report,
   fields: tupleFields(USAGE_FIELDS, 6),
   encodeTable(tally, table) {
     const src = tally.usage?.sessions;
@@ -223,6 +234,7 @@ const usageSessions: Section = section({
 });
 
 const usageTokens: Section = section({
+  modes: report | audit,
   fields: tupleFields([...USAGE_FIELDS, "text"], 11),
   encodeTable(tally, table) {
     const src = tally.usage?.tokens;
@@ -278,6 +290,7 @@ const usageTokens: Section = section({
 });
 
 const usagePulls: Section = section({
+  modes: report,
   fields: tupleFields([...PROJECT_FIELDS, "text"], PULL_COUNTERS.length),
   encodeTable(tally, table) {
     const src = tally.usage?.pulls;
@@ -307,6 +320,7 @@ const usagePulls: Section = section({
 const USAGE_TURN_LONGER = 16;
 
 const usageTurns: Section = section({
+  modes: report,
   fields: tupleFields(
     USAGE_FIELDS,
     USAGE_TURN_LONGER - USAGE_FIELDS.length + TURN_LENGTH_SECONDS.length,
@@ -372,6 +386,7 @@ const usageTurns: Section = section({
 });
 
 const usageHours: Section = section({
+  modes: report,
   fields: tupleFields(["day", "text", "thread", "hour"], 3),
   encodeTable(tally, table) {
     const src = tally.usage?.hours;
@@ -402,6 +417,7 @@ const usageHours: Section = section({
 });
 
 const usageTools: Section = section({
+  modes: report,
   fields: tupleFields(["day", "text", "thread", "text"], 2),
   encodeTable(tally, table) {
     const src = tally.usage?.tools;
@@ -428,6 +444,7 @@ const usageTools: Section = section({
 });
 
 const usageLimits: Section = section({
+  modes: report,
   fields: tupleFields(["day", "text"], 2, repeat("gauge", 4)),
   encodeTable(tally, table) {
     const src = tally.usage?.limits;
@@ -469,6 +486,7 @@ const usageLimits: Section = section({
 });
 
 const usageThreads: Section = section({
+  modes: report,
   fields: tupleFields([...PROJECT_FIELDS, "text"], 2),
   encodeTable(tally, table) {
     const src = tally.usage?.threads;
@@ -498,6 +516,7 @@ const usageThreads: Section = section({
 });
 
 const titles: Section = section({
+  modes: report | thread,
   metadataKind: "titles",
   fields: ["text", "text", "text"],
   encodeTable(tally, table) {
@@ -516,6 +535,7 @@ const titles: Section = section({
 });
 
 const usageSkills: Section = section({
+  modes: report | audit,
   fields: tupleFields([...USAGE_FIELDS, "text"], 1),
   encodeTable(tally, table) {
     const src = tally.usage?.skills;
@@ -551,6 +571,7 @@ const usageSkills: Section = section({
 });
 
 const listedSkills: Section = section({
+  modes: report | audit,
   fields: ["day", "text"],
   encodeTable(tally, table) {
     const src = tally.listedSkills;
@@ -600,6 +621,7 @@ const addRuns = (sum: Accumulator, tuple: Tuple, width: number) => {
 };
 
 const activity: Section = section({
+  modes: report,
   fields: tupleFields(RUN_REFS, 3),
   encodeTable(tally, table) {
     const src = tally.usage?.activity;
@@ -636,6 +658,7 @@ const activity: Section = section({
 });
 
 const agents: Section = section({
+  modes: report | audit | thread,
   metadataKind: "agents",
   fields: repeat("text", 4),
   encodeTable(tally, table) {
@@ -654,7 +677,7 @@ const agents: Section = section({
 });
 
 const spend: Section = section({
-  queryOnly: "rules",
+  modes: rules | audit | all,
   fields: tupleFields(RUN_REFS, SPEND_FIELDS - 1, ["since"]),
   encodeTable(tally, table) {
     const src = tally.spend;
@@ -694,7 +717,7 @@ const spend: Section = section({
 });
 
 const firsts: Section = section({
-  queryOnly: "all",
+  modes: audit | all,
   fields: tupleFields([...PROJECT_FIELDS, "text"], 2),
   encodeTable(tally, table) {
     const src = tally.firsts;
@@ -728,7 +751,7 @@ const firsts: Section = section({
 });
 
 const wakes: Section = section({
-  queryOnly: "rules",
+  modes: rules | audit | thread | all,
   fields: tupleFields([...PROJECT_FIELDS, "text", "text"], 1),
   encodeTable(tally, table) {
     const src = tally.wakes;
@@ -764,6 +787,7 @@ const wakes: Section = section({
 });
 
 const openers: Section = section({
+  modes: report | audit | thread,
   metadataKind: "openers",
   fields: repeat("text", 4),
   encodeTable(tally, table) {
@@ -783,7 +807,7 @@ const openers: Section = section({
 });
 
 const threadTokens: Section = section({
-  queryOnly: "all",
+  modes: thread | all,
   fields: tupleFields(
     ["day", "text", "text", "text", "text", "text", "text"],
     THREAD_TOKEN_COUNTS.length + 2,
@@ -846,7 +870,7 @@ const threadTokens: Section = section({
 });
 
 const threadTools: Section = section({
-  queryOnly: "all",
+  modes: thread | all,
   fields: tupleFields(["day", "text", "text", "text", "text"], 2),
   encodeTable(tally, table) {
     const src = tally.threadTools;
@@ -882,7 +906,7 @@ const threadTools: Section = section({
 });
 
 const threadCompactions: Section = section({
-  queryOnly: "all",
+  modes: thread | all,
   fields: tupleFields(["day", "text", "text", "text"], 3),
   encodeTable(tally, table) {
     const src = tally.threadCompactions;

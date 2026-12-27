@@ -78,6 +78,7 @@ export interface HarnessCache {
     file: Omit<CachedFile, "tally" | "hasSessions">,
     tally: EncodedTally,
     strings: readonly string[],
+    encodedState?: unknown,
   ): CachedFile;
   /** Adds a cached file to a sum without building its Tally when still encoded. */
   add(sum: Accumulator, entry: CachedFile, old?: boolean): void;
@@ -162,7 +163,7 @@ type Range = readonly [start: number, end: number];
 const isJsonMember = (value: unknown) =>
   value !== undefined && typeof value !== "function" && typeof value !== "symbol";
 
-const encodeValue = (value: unknown, table: StringTable): unknown => {
+export const encodeValue = (value: unknown, table: StringTable): unknown => {
   if (typeof value === "string") return table.ref(value);
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
   if (typeof value === "boolean" || value === null) return value;
@@ -200,7 +201,7 @@ const checkValue = (raw: unknown, decoder: Decoder): void => {
 };
 
 /** Decodes a value `checkValue` accepted. */
-const decodeValue = (raw: unknown, strings: readonly string[]): unknown => {
+export const decodeValue = (raw: unknown, strings: readonly string[]): unknown => {
   if (typeof raw === "number") return strings[raw];
   if (typeof raw === "string") return Number(raw);
   if (Array.isArray(raw)) {
@@ -757,8 +758,12 @@ export const openCache = async (
   const held = new WeakMap<CachedFile, Held>();
   /** The document's table, which the files read in this run are encoded into as they arrive. */
   const table = StringTable.from(stored.strings);
+  let remapBuffer = new Int32Array(0);
   /** Pre-serialized `meta\tstate\ttally` lines in `table` for each CachedFile `keep` returned. */
-  const kept = new WeakMap<CachedFile, { readonly rest: string; readonly tallyStart: number }>();
+  const kept = new WeakMap<
+    CachedFile,
+    { readonly rest: string; readonly stateStart: number; readonly tallyStart: number }
+  >();
 
   /** The cache file as this run last read or wrote it. */
   let disk = {
@@ -798,7 +803,12 @@ export const openCache = async (
     if (pre) {
       const raw = openTally(JSON.parse(pre.rest.slice(pre.tallyStart)) as unknown[]);
       return {
-        state: encodeValue(entry.position.state, target),
+        state: retable(
+          JSON.parse(pre.rest.slice(pre.stateStart, pre.tallyStart - 1)),
+          table.strings,
+          target,
+          remap,
+        ),
         tally: target === table ? raw : retableTally(raw, table.strings, target, remap),
       };
     }
@@ -1211,12 +1221,30 @@ export const openCache = async (
     key: keyOf,
     getParent,
     getSidecar,
-    keep(file, tally, strings) {
-      const raw = retableTally(tally, strings, table);
+    keep(file, tally, strings, encodedState) {
+      if (strings.length > remapBuffer.length)
+        remapBuffer = new Int32Array(Math.max(strings.length, remapBuffer.length * 2));
+      const remap = remapBuffer.fill(-1, 0, strings.length);
+      const raw = retableTally(tally, strings, table, remap);
       const hasSessions = tally[0].length > 0;
+      const { offset, guardLength, guardHash, parentAnswers, names } = file.position;
       let decoded: Tally | undefined;
+      let state: unknown;
       const entry: CachedFile = {
         ...file,
+        position: {
+          offset,
+          guardLength,
+          guardHash,
+          ...(parentAnswers && { parentAnswers }),
+          ...(names && { names }),
+          get state() {
+            return (state ??= decodeValue(
+              JSON.parse(rest.slice(stateStart, tallyStart - 1)),
+              table.strings,
+            ));
+          },
+        },
         hasSessions,
         get tally() {
           decoded ??= decodeTally(
@@ -1226,10 +1254,16 @@ export const openCache = async (
           return decoded;
         },
       };
-      const metaAndState = `${JSON.stringify(encodeMeta(entry, table))}\t${JSON.stringify(encodeValue(file.position.state, table))}\t`;
+      const meta = JSON.stringify(encodeMeta(entry, table));
+      const stateStart = meta.length + 1;
+      const encoded =
+        encodedState === undefined
+          ? encodeValue(file.position.state, table)
+          : retable(encodedState, strings, table, remap);
+      const metaAndState = `${meta}\t${JSON.stringify(encoded)}\t`;
       const tallyStart = metaAndState.length;
       const rest = metaAndState + JSON.stringify(raw);
-      kept.set(entry, { rest, tallyStart });
+      kept.set(entry, { rest, stateStart, tallyStart });
       return entry;
     },
     get,

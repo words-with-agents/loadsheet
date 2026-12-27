@@ -17,34 +17,32 @@ export const sessionHash = (state: ClaudeState, id: string): string => {
   return hash;
 };
 
-/**
- * Tracks entry counts for plain-JSON pending maps (`state.agents`, `state.calls`) outside the
- * serialized state so deletes stay O(1) without scanning dictionary-mode objects.
- */
+// A single pending call is usually answered before the next one. Only count a map
+// when a result leaves other calls outstanding, including on a JSON resume.
 const pendingSizes = new WeakMap<object, number>();
 
-const pendingSizeOf = (record: Record<string, unknown>): number => {
-  let size = pendingSizes.get(record);
-  if (size === undefined) {
-    size = Object.keys(record).length;
-    pendingSizes.set(record, size);
-  }
-  return size;
-};
-
 export const setPending = <V>(record: Record<string, V>, key: string, value: V): void => {
-  const size = pendingSizeOf(record);
-  if (!Object.hasOwn(record, key)) pendingSizes.set(record, size + 1);
+  const size = pendingSizes.get(record);
+  if (size !== undefined && !Object.hasOwn(record, key)) pendingSizes.set(record, size + 1);
   record[key] = value;
 };
 
+// Every caller has just looked up the answer's key in this record.
 const deletePending = (record: Record<string, unknown>, key: string): boolean => {
-  const size = pendingSizeOf(record);
-  if (!Object.hasOwn(record, key)) return size === 0;
   delete record[key];
-  const next = size - 1;
-  pendingSizes.set(record, next);
-  return next === 0;
+  const size = pendingSizes.get(record);
+  if (size !== undefined) {
+    if (size === 1) return true;
+    pendingSizes.set(record, size - 1);
+    return false;
+  }
+  for (const id in record) {
+    if (Object.hasOwn(record, id)) {
+      pendingSizes.set(record, Object.keys(record).length);
+      return false;
+    }
+  }
+  return true;
 };
 
 /**

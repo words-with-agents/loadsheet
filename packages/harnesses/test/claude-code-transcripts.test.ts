@@ -9,6 +9,16 @@ import { claudeTranscripts, instructionName, type ClaudeState } from "../src/ind
 import { AGENT_SIDECAR } from "../src/claude-code-transcripts/agents.ts";
 import { momentOf, skillEntries } from "../src/claude-code-transcripts/records.ts";
 
+it("skips project memory and session tool results while keeping nested workflows", () => {
+  const descend = claudeTranscripts.shouldDescend!;
+  expect(descend("memory", 0)).toBe(true);
+  expect(descend("memory", 1)).toBe(false);
+  expect(descend("tool-results", 2)).toBe(false);
+  expect(descend("subagents", 2)).toBe(true);
+  expect(descend("workflows", 3)).toBe(true);
+  expect(descend("run", 4)).toBe(true);
+});
+
 it("recognizes sidecars only for Claude subagent files", () => {
   const sidecar = claudeTranscripts.sidecar!;
   for (const name of [
@@ -732,6 +742,17 @@ describe("claudeTranscripts", () => {
           content: [{ type: "tool_result", tool_use_id: `toolu_${i}`, content: "ok" }],
         },
       });
+
+    const pending = parseAll([spawn(0), spawn(1), answerMain(1)]).state;
+    const fork = structuredClone(pending);
+    for (const state of [pending, fork]) {
+      parseAll([spawn(2), spawn(2), answerMain(0)], state);
+      expect(Object.keys(state.calls!)).toHaveLength(1);
+      expect(Object.keys(state.agents!)).toHaveLength(1);
+      parseAll([answerMain(2), spawn(3), answerMain(3)], state);
+      expect(state.calls).toBeUndefined();
+      expect(state.agents).toBeUndefined();
+    }
 
     const firstHalf = Array.from({ length: half }, (_, i) => spawn(i));
     const part1 = parseAll(firstHalf);

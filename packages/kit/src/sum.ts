@@ -75,8 +75,8 @@ interface UsageDay {
   hours: (UsageHourCell | undefined)[];
 }
 
-/** Which query-only tally parts `Accumulator` keeps: none, only rule parts in window, or all. */
-export type QueryMode = "none" | "rules" | "all";
+/** Report counters with no, rule or all query data, or just the tables an audit or thread reads. */
+export type QueryMode = "none" | "rules" | "audit" | "thread" | "all";
 
 /**
  * Sums counters by key. Sessions, cells, versions and context windows on days outside `window`,
@@ -86,6 +86,8 @@ export type QueryMode = "none" | "rules" | "all";
 export class Accumulator {
   readonly keep: (day: Day) => boolean;
   readonly queries: QueryMode;
+  readonly report: boolean;
+  readonly threadDetails: boolean;
   readonly keepRun: (seconds: number) => boolean;
   readonly keepSpend: (first: number, last: number) => boolean;
   readonly keepUsage: (day: Day) => boolean;
@@ -160,6 +162,8 @@ export class Accumulator {
     activityFloor?: number,
   ) {
     this.queries = queries;
+    this.report = queries !== "audit" && queries !== "thread";
+    this.threadDetails = queries === "all" || queries === "thread";
     const start = usageWindow ? Date.parse(usageWindow[0]) / 1000 : -Infinity;
     const end = usageWindow ? Date.parse(usageWindow[1]) / 1000 + 86_400 : Infinity;
     const activityStart = activityFloor === undefined ? start : Math.max(start, activityFloor);
@@ -315,7 +319,7 @@ export class Accumulator {
       const key = sessionKey(day, harness, thread);
       bucket = this.#usageHours.get(key);
       if (!bucket) {
-        bucket = { day, harness, thread, hours: Array.from<undefined>({ length: 24 }) };
+        bucket = { day, harness, thread, hours: Array<UsageHourCell | undefined>(24) };
         this.#usageHours.set(key, bucket);
       }
       this.#lastUsageDay = bucket;
@@ -695,18 +699,37 @@ export class Accumulator {
 
   /** Adds a Usage's cells inside the usage window. */
   usage(usage: Usage): void {
+    if (this.queries !== "thread") {
+      for (const from of usage.tokens) {
+        if (!this.keepUsage(from.day)) continue;
+        addUsageTokens(
+          from,
+          this.usageTokens(from.day, from.harness, from.via, from.project, from.thread, from.model),
+        );
+      }
+      for (const from of usage.skills ?? []) {
+        if (this.keepUsage(from.day))
+          this.addUsageSkill(
+            from.day,
+            from.harness,
+            from.via,
+            from.project,
+            from.thread,
+            from.item,
+            from.calls,
+          );
+      }
+    }
+    if (this.queries !== "audit") {
+      for (const title of usage.titles ?? []) this.title(title);
+    }
+    this.usageDetails(usage);
+    if (!this.report) return;
     for (const from of usage.sessions) {
       if (!this.keepUsage(from.day)) continue;
       addUsageSession(
         from,
         this.usageSession(from.day, from.harness, from.via, from.project, from.thread),
-      );
-    }
-    for (const from of usage.tokens) {
-      if (!this.keepUsage(from.day)) continue;
-      addUsageTokens(
-        from,
-        this.usageTokens(from.day, from.harness, from.via, from.project, from.thread, from.model),
       );
     }
     for (const from of usage.turns ?? []) {
@@ -731,18 +754,6 @@ export class Accumulator {
         from.unattributedMcp,
       );
     }
-    for (const from of usage.skills ?? []) {
-      if (this.keepUsage(from.day))
-        this.addUsageSkill(
-          from.day,
-          from.harness,
-          from.via,
-          from.project,
-          from.thread,
-          from.item,
-          from.calls,
-        );
-    }
     for (const from of usage.threads ?? []) {
       if (!this.keepUsage(from.day)) continue;
       addUsageThread(
@@ -750,7 +761,6 @@ export class Accumulator {
         this.usageThread(from.day, from.harness, from.via, from.project, from.id),
       );
     }
-    for (const title of usage.titles ?? []) this.title(title);
     for (const from of usage.activity ?? []) {
       let runs: number[] | undefined;
       for (let index = 0; index + 2 < from.runs.length; index += 3) {
@@ -767,11 +777,13 @@ export class Accumulator {
         runs.push(from.runs[index]!, from.runs[index + 1]!, from.runs[index + 2]!);
       }
     }
-    this.usageDetails(usage);
   }
 
   /** The sections that use the same accumulator for both tallies and sorted scans. */
   usageDetails(usage: Usage): void {
+    for (const agent of usage.agents ?? []) this.agent(agent);
+    for (const node of usage.agentTree ?? []) this.agent(node);
+    if (!this.report) return;
     for (const from of usage.subagents ?? []) {
       if (!this.keepUsage(from.day)) continue;
       const cell = cellIn(this.#usageSubagents, usageSubagentKey(from), () => ({
@@ -809,8 +821,6 @@ export class Accumulator {
       const cell = this.usagePull(from.day, from.harness, from.via, from.project, from.model);
       for (const counter of PULL_COUNTERS) cell[counter] += from[counter];
     }
-    for (const agent of usage.agents ?? []) this.agent(agent);
-    for (const node of usage.agentTree ?? []) this.agent(node);
   }
 
   versionDirect(harness: string, day: Day, version: string): void {
@@ -842,12 +852,14 @@ export class Accumulator {
   }
 
   tally(tally: Tally, old = false): void {
-    if (!old) {
-      const keep = this.keep;
+    const keep = this.keep;
+    if (!old && this.queries !== "thread") {
       for (const from of tally.sessions) {
         if (!keep(from.day)) continue;
         addSession(from, this.session(from.day, from.harness, from.via));
       }
+    }
+    if (!old && this.report) {
       for (const from of tally.cells) {
         if (!keep(from.day)) continue;
         addCell(from, this.cell(from.day, from.harness, from.via, from.item));
@@ -858,26 +870,33 @@ export class Accumulator {
         if (keep(seen.day)) this.windowDirect(seen.harness, seen.day, seen.tokens);
     }
     if (tally.usage) this.usage(tally.usage);
-    for (const { day, item } of tally.listedSkills ?? []) this.listedSkill(day, item);
-    if (this.queries === "none") return;
-    for (const cell of tally.spend ?? []) {
-      let runs: number[] | undefined;
-      for (let index = 0; index + SPEND_FIELDS - 1 < cell.runs.length; index += SPEND_FIELDS) {
-        if (!this.keepSpend(cell.runs[index]!, cell.runs[index + 1]!)) continue;
-        runs ??= this.runs(
-          "spend",
-          cell.harness,
-          cell.id,
-          cell.via,
-          cell.agent,
-          cell.project,
-          cell.model,
-        );
-        for (let offset = 0; offset < SPEND_FIELDS; offset++) runs.push(cell.runs[index + offset]!);
+    if (this.queries !== "thread") {
+      for (const { day, item } of tally.listedSkills ?? []) this.listedSkill(day, item);
+      if (this.queries === "none") return;
+      for (const cell of tally.spend ?? []) {
+        let runs: number[] | undefined;
+        for (let index = 0; index + SPEND_FIELDS - 1 < cell.runs.length; index += SPEND_FIELDS) {
+          if (!this.keepSpend(cell.runs[index]!, cell.runs[index + 1]!)) continue;
+          runs ??= this.runs(
+            "spend",
+            cell.harness,
+            cell.id,
+            cell.via,
+            cell.agent,
+            cell.project,
+            cell.model,
+          );
+          for (let offset = 0; offset < SPEND_FIELDS; offset++)
+            runs.push(cell.runs[index + offset]!);
+        }
       }
     }
     for (const cell of tally.wakes ?? []) this.addWakes(cell, cell.wakes);
-    if (this.queries === "rules") return;
+    if (this.queries === "all" || this.queries === "audit") {
+      for (const { day, harness, via, project, id, at, tokens } of tally.firsts ?? [])
+        this.firstDirect(day, harness, via, project, id, at, tokens);
+    }
+    if (!this.threadDetails) return;
     for (const cell of tally.threadTokens ?? [])
       if (this.keepUsage(cell.day))
         this.addThreadTokensDirect(
@@ -914,8 +933,6 @@ export class Accumulator {
         );
     for (const cell of tally.threadCompactions ?? [])
       if (this.keepUsage(cell.day)) this.addThreadCompactions(cell, cell);
-    for (const { day, harness, via, project, id, at, tokens } of tally.firsts ?? [])
-      this.firstDirect(day, harness, via, project, id, at, tokens);
   }
 
   /** The `order` that won each sorted title, agent type and agent opener in `usageResult()`. */
@@ -1026,7 +1043,10 @@ export class Accumulator {
     if (this.#usageHours.size) {
       usage.hours = [];
       for (const { hours } of sortedValues(this.#usageHours)) {
-        for (const cell of hours) if (cell) usage.hours.push(cell);
+        for (let h = 0; h < 24; h++) {
+          const cell = hours[h];
+          if (cell) usage.hours.push(cell);
+        }
       }
     }
     if (this.#usageTools.size) usage.tools = sortedGroups(this.#usageTools);

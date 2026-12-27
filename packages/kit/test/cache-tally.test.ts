@@ -52,7 +52,7 @@ it("folds cached rows like their original tallies across query and activity wind
   ]);
   const table = new StringTable();
   const raw = openTally(encodeTally(tally, table));
-  for (const mode of ["none", "rules", "all"] as const) {
+  for (const mode of ["none", "rules", "audit", "thread", "all"] as const) {
     for (const floor of [undefined, at + 1]) {
       const create = () => new Accumulator([day, day], ["2026-11-19", day], undefined, mode, floor);
       const direct = create();

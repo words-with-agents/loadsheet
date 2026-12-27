@@ -127,10 +127,74 @@ const voice = (text: string): string => {
   if (rest.includes(">")) rest = rest.replace(QUOTE_LINE, " ");
   if (rest.includes('"')) rest = rest.replace(DOUBLE_QUOTED, " ");
   if (rest.includes("“")) rest = rest.replace(CURLY_QUOTED, " ");
-  return rest
-    .split(/\s+/u)
-    .filter((word) => word && !NOT_A_WORD.test(word))
-    .join(" ");
+  return rest;
+};
+
+// One word in every ASCII alternative above starts with one of these triples. This test
+// can only rule a match out. For example, "use" still needs the full insult check.
+const triggers = new Uint8Array(1 << 15);
+for (const prefix of [
+  "fuc fuu ffu fff fck wtf wth stf ffs omf fml shi bul cra dam god stu idi mor dum ass bit pis jes",
+  "use inc gar tra pat wor ret mie jod put hos cab gil imb est pen car coj cap sub pel cag inu",
+  "bro bru dud ugh arg smh ser com kid jok hel hec sak tim tol aga rea bol vez dic dij cua dio mad ven con",
+  "tha thx ple pls plz gra fav por",
+]
+  .join(" ")
+  .split(" ")) {
+  let key = 0;
+  for (const letter of prefix) key = (key << 5) | (letter.charCodeAt(0) & 31);
+  triggers[key] = 1;
+}
+
+// Mirror NOT_A_WORD without allocating tokens. A digit or underscore anywhere discards
+// the entire token, including any capitals or possible matches already seen in it.
+const quietAscii = (text: string): boolean => {
+  let upper = 0;
+  let start = 0;
+  let capitals = 0;
+  let prefix = 0;
+  let skip = false;
+  let candidate = false;
+  for (let i = 0; i <= text.length; i++) {
+    const code = i === text.length ? 32 : text.charCodeAt(i);
+    if (code >= 128) return false;
+    if (code === 32 || (code >= 9 && code <= 13)) {
+      if (!skip) {
+        upper += capitals;
+        if (candidate || upper >= 10) return false;
+      }
+      start = i + 1;
+      capitals = prefix = 0;
+      skip = candidate = false;
+      continue;
+    }
+    if (skip) continue;
+    if (
+      (code >= 48 && code <= 57) ||
+      code === 95 ||
+      (i === start &&
+        (code === 47 ||
+          (code === 126 && text.startsWith("~/", i)) ||
+          (code === 46 && (text.startsWith("./", i) || text.startsWith("../", i))) ||
+          (code === 104 && (text.startsWith("http://", i) || text.startsWith("https://", i)))))
+    ) {
+      skip = true;
+      continue;
+    }
+    const lower = code | 32;
+    if (lower >= 97 && lower <= 122) {
+      if (code !== lower) capitals++;
+      if (prefix < 1024) {
+        prefix = (prefix << 5) | (code & 31);
+        if (triggers[prefix]) candidate = true;
+      }
+    } else {
+      prefix = 0;
+      if ((code === 33 || code === 63) && (text[i - 1] === "!" || text[i - 1] === "?"))
+        candidate = true;
+    }
+  }
+  return true;
 };
 
 /**
@@ -264,7 +328,12 @@ export const writtenBy = (text: string, { driven }: { readonly driven: boolean }
 
 /** How a prompt the user wrote reads: whether they yelled, shouted in capitals, swore, or said please or thanks. */
 export const promptTone = (text: string): PromptTone => {
-  const own = voice(text);
+  const rest = voice(text);
+  if (quietAscii(rest)) return { yelled: false, shouted: false, swore: false, thanked: false };
+  const own = rest
+    .split(/\s+/u)
+    .filter((word) => word && !NOT_A_WORD.test(word))
+    .join(" ");
   const shouted = shouts(own);
   const swore = SWEAR.test(own);
   return {

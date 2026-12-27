@@ -45,12 +45,12 @@ it("keeps all 24 hours in order across midnight and revisited days and threads",
   const hours = foldFacts("h", [
     { ...base, hour: 0, day: "2026-11-02" },
     ...Array.from({ length: 24 }, (_, i) => ({ ...base, hour: (23 + i) % 24 })),
-    { ...base, hour: 0, thread: "subagent" },
+    { ...base, hour: 17, thread: "subagent" },
     { ...base, hour: 23, activeSeconds: 4 },
   ]).usage!.hours!;
   expect(hours.map((row) => row.hour)).toStrictEqual([
     ...Array.from({ length: 24 }, (_, i) => i),
-    0,
+    17,
     0,
   ]);
   expect(hours[23]).toMatchObject({ day, requests: 2, activeSeconds: 4 });

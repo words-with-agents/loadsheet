@@ -46,6 +46,7 @@ import type { Tally } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
 import {
+  modeBit,
   sortedSections,
   LATER,
   Tuple,
@@ -139,7 +140,8 @@ export const addTally = (
 ): void => {
   // All sections share the same string table. Reuse one cursor for the whole tally.
   const tuple = new Tuple(raw[0], strings);
-  if (!old) {
+  const mode = modeBit[sum.queries];
+  if (!old && sum.report) {
     const cells = raw[1];
     for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
       const day = strings[cells[i] as number]!;
@@ -163,8 +165,7 @@ export const addTally = (
     if (!flat.length) continue;
     const section = parts[i]!;
     if (old && section.windowOnly) continue;
-    if (section.queryOnly === "all" && sum.queries !== "all") continue;
-    if (section.queryOnly === "rules" && sum.queries === "none") continue;
+    if (!(section.modes & mode)) continue;
     if (merged?.has(section)) continue;
     const stride = section.fields.length;
     tuple.flat = flat;

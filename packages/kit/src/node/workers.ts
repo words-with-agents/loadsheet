@@ -8,6 +8,7 @@ import {
   type TranscriptFormat,
 } from "../index.ts";
 import type { QueryMode } from "../sum.ts";
+import { decodeValue, encodeValue } from "./cache.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
 import {
@@ -45,6 +46,8 @@ export interface TranscriptJob {
    * `--no-cache` scans forward their actual mode to skip building and cloning unused query tables.
    */
   readonly queries?: QueryMode;
+  /** Skip encoding the resume state for a scan without a cache. */
+  readonly cache?: boolean;
 }
 
 /** A parent transcript that is not read for its own counters, read for its names alone. */
@@ -61,6 +64,8 @@ export interface ParentJob {
 export interface TranscriptRead {
   /** The counters of the complete lines read, from `position` when `resumed`, else from the start. */
   readonly fresh: unknown[];
+  /** Resume state in the same string table as the tally. */
+  readonly encodedState?: unknown;
   /** Uncommitted counters, recomputed on the next read; absent when the reader returned no uncommitted Facts. */
   readonly tail?: unknown[];
   readonly strings: string[];
@@ -95,6 +100,7 @@ export const readTranscriptTally = async (
     ...(read.tail.length > 0
       ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
       : {}),
+    ...(job.cache === false ? {} : { encodedState: encodeValue(read.position.state, table) }),
     strings: table.strings,
     position: read.position,
     resumed: read.resumed,
@@ -226,6 +232,9 @@ export const serveTranscripts = (
                 ...(message.job.size !== undefined ? { size: message.job.size } : {}),
               })
             : await readParentNames(format, message.parent, { sync: true });
+        // Send the state once. The receiver decodes it only for formats needing a fallback.
+        if (read && "encodedState" in read)
+          Object.defineProperty(read.position, "state", { enumerable: false });
         response = { id: message.id, read };
       }
     } catch (error) {
@@ -357,7 +366,18 @@ export const openTranscriptPool = (url: URL | string, size = 0): TranscriptPool 
       if (!waiting) return;
       slot.pending.delete(response.id);
       if ("error" in response) waiting.reject(new Error(response.error));
-      else waiting.resolve(response.read as never);
+      else {
+        const { read } = response;
+        if (read && "encodedState" in read) {
+          const { encodedState, strings } = read;
+          let state: unknown;
+          Object.defineProperty(read.position, "state", {
+            enumerable: true,
+            get: () => (state ??= decodeValue(encodedState, strings)),
+          });
+        }
+        waiting.resolve(read as never);
+      }
       dispatch();
     });
     slot.worker.on("error", fail);

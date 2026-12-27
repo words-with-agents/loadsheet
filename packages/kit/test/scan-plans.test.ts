@@ -699,3 +699,56 @@ describe("compressed .jsonl.zst parent resolution and rollup hits", () => {
     }
   });
 });
+
+it("looks for sidecars only in selected sessions, including their older siblings", async () => {
+  const root = home + "/.fake/sessions";
+  const old = new Date("2026-11-18");
+  const recent = new Date("2026-11-21");
+  const seen = new Set<string>();
+  for (const i of ascending) {
+    const path = root + "/" + i + ".jsonl";
+    await NodeFSP.utimes(path, old, i === 0 ? recent : old);
+    await NodeFSP.writeFile(path + ".meta", "parent-" + i);
+  }
+  const reader: MachineReader<object> = {
+    ...machine,
+    sessionId: (path) => (path.endsWith("1.jsonl") ? "0/agent" : NodePath.basename(path, ".jsonl")),
+    transcripts: {
+      ...format,
+      sidecar: {
+        path(path) {
+          seen.add(NodePath.basename(path));
+          return path + ".meta";
+        },
+        fact: (path, parent) => ({
+          type: "usage-agent",
+          threadId: "thread",
+          agent: NodePath.basename(path),
+          parent,
+        }),
+      },
+    },
+  };
+  const sidecars = async (wholeSessions: boolean) => {
+    const plan = await planTranscripts(
+      reader,
+      "fake",
+      { home, env: {} },
+      { listMs: wholeSessions ? recent.getTime() : 0, windowMs: 0, wholeSessions },
+      {
+        code: "test",
+        cacheDir: false,
+        concurrency: 2,
+        window: WINDOW,
+        usageWindow: WINDOW,
+        queries: "thread",
+      },
+      Promise.resolve(undefined),
+    );
+    return plan!.sidecar!.usage!.agentTree!;
+  };
+  const bounded = await sidecars(true);
+  expect(seen).toEqual(new Set(["0.jsonl", "1.jsonl"]));
+  expect(bounded).toHaveLength(2);
+  expect(bounded).toStrictEqual((await sidecars(false)).slice(0, 2));
+});
