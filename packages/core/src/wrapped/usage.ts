@@ -158,41 +158,50 @@ export const groupBy = <T>(items: T[], key: (item: T) => string) => {
 export const add = (map: Map<string, number>, key: string, n: number) =>
   map.set(key, (map.get(key) ?? 0) + n);
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
+const DAY_MS = 24 * HOUR_MS;
+const formats = new Map<string | undefined, Intl.DateTimeFormat>();
 
-interface LocalParts {
-  dayKey: Day;
-  weekday: number;
-  hour: number;
-  second: number;
-  offsetMin: number;
-}
+const formatter = (timeZone?: string) => {
+  let format = formats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    if (formats.size >= 32) formats.delete(formats.keys().next().value);
+    formats.set(timeZone, format);
+  }
+  return format;
+};
 
-const localParts = (format: Intl.DateTimeFormat, utcMs: number): LocalParts => {
-  let yStr = "";
-  let mStr = "";
-  let dStr = "";
+// Day is YYYY-MM-DD. Read the digits without building an ISO timestamp per day.
+const pair = (day: Day, i: number) => (day.charCodeAt(i) - 48) * 10 + day.charCodeAt(i + 1) - 48;
+const parseDayUtcMs = (day: Day) =>
+  Date.UTC(pair(day, 0) * 100 + pair(day, 2), pair(day, 5) - 1, pair(day, 8));
+
+const offsetAt = (format: Intl.DateTimeFormat, utcMs: number) => {
   let year = 0;
   let month = 0;
   let day = 0;
   let hour = 0;
   let minute = 0;
   let second = 0;
-  let weekday = 0;
   for (const part of format.formatToParts(utcMs)) {
     switch (part.type) {
       case "year":
-        yStr = part.value;
         year = Number(part.value);
         break;
       case "month":
-        mStr = part.value;
         month = Number(part.value);
         break;
       case "day":
-        dStr = part.value;
         day = Number(part.value);
         break;
       case "hour":
@@ -204,13 +213,9 @@ const localParts = (format: Intl.DateTimeFormat, utcMs: number): LocalParts => {
       case "second":
         second = Number(part.value);
         break;
-      case "weekday":
-        weekday = WEEKDAYS.indexOf(part.value);
-        break;
     }
   }
-  const offsetMin = Math.round((Date.UTC(year, month - 1, day, hour, minute) - utcMs) / 60_000);
-  return { dayKey: `${yStr}-${mStr}-${dStr}`, weekday, hour, second, offsetMin };
+  return Date.UTC(year, month - 1, day, hour, minute, second) - utcMs;
 };
 
 const popcount = (mask: number) => {
@@ -219,116 +224,144 @@ const popcount = (mask: number) => {
   return n;
 };
 
-/** Requests per local weekday and hour, and local hours at work per local day. */
-export const rhythmOf = (report: Report, timeZone?: string): WrappedRhythm | undefined => {
-  const byUtcDay = new Map<Day, number[]>();
-  for (const cell of report.usage?.hours ?? []) {
-    if (cell.thread !== "main" || cell.requests <= 0) continue;
-    let dayHours = byUtcDay.get(cell.day);
-    if (!dayHours) {
-      dayHours = Array.from({ length: 24 }, () => 0);
-      byUtcDay.set(cell.day, dayHours);
-    }
-    dayHours[cell.hour]! += cell.requests;
-  }
-  if (!byUtcDay.size) return undefined;
-  const format = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
-  const requests = WEEKDAYS.map(() => Array.from({ length: 24 }, () => 0));
-  const worked = new Map<Day, number>();
-  const record = (dayKey: Day, weekday: number, hour: number, count: number) => {
-    requests[weekday]![hour]! += count;
-    worked.set(dayKey, (worked.get(dayKey) ?? 0) | (1 << hour));
-  };
-  let prevEndMs = NaN;
-  let prevEnd: LocalParts | undefined;
-  for (const day of [...byUtcDay.keys()].sort()) {
-    const counts = byUtcDay.get(day)!;
-    const dayStartMs = Date.parse(`${day}T00:00:00Z`);
-    const dayEndMs = dayStartMs + DAY_MS;
-    const start =
-      prevEnd !== undefined && dayStartMs === prevEndMs ? prevEnd : localParts(format, dayStartMs);
-    const end = localParts(format, dayEndMs);
-    prevEndMs = dayEndMs;
-    prevEnd = end;
-    if (start.second === 0 && end.second === 0 && start.offsetMin === end.offsetMin) {
-      for (let h = 0; h < 24; h++) {
-        const count = counts[h]!;
-        if (!count) continue;
-        const sum = start.hour + h;
-        if (sum < 24) record(start.dayKey, start.weekday, sum, count);
-        else record(end.dayKey, end.weekday, sum - 24, count);
-      }
-    } else {
-      for (let h = 0; h < 24; h++) {
-        const count = counts[h]!;
-        if (!count) continue;
-        const p = h === 0 ? start : localParts(format, dayStartMs + h * HOUR_MS);
-        record(p.dayKey, p.weekday, p.hour, count);
-      }
-    }
-  }
-  const activeHoursPerDay: Record<Day, number> = {};
-  for (const day of [...worked.keys()].sort()) activeHoursPerDay[day] = popcount(worked.get(day)!);
-  return { requests, activeHoursPerDay };
+type Hours = Map<Day, Float64Array>;
+
+const addHour = (days: Hours, cell: UsageHourCell, n: number) => {
+  let counts = days.get(cell.day);
+  if (!counts) days.set(cell.day, (counts = new Float64Array(24)));
+  counts[cell.hour]! += n;
 };
 
-/** The local day and hour a UTC hour begins at, as `YYYY-MM-DDTHH`. */
-const localHourOf = (format: Intl.DateTimeFormat, day: Day, hour: number): string => {
-  const parts = Object.fromEntries(
-    format
-      .formatToParts(Date.parse(`${day}T${String(hour).padStart(2, "0")}:00:00Z`))
-      .map((part) => [part.type, part.value]),
-  );
-  return `${parts.year}-${parts.month}-${parts.day}T${String(Number(parts.hour) % 24).padStart(2, "0")}`;
+const addRequests = (days: Hours, cell: UsageHourCell) => {
+  if (cell.thread === "main" && cell.requests > 0) addHour(days, cell, cell.requests);
+};
+
+/** Requests per local weekday and hour, and local hours at work per local day. */
+export const rhythmOf = (report: Report, timeZone?: string): WrappedRhythm | undefined => {
+  const days: Hours = new Map();
+  for (const cell of report.usage?.hours ?? []) addRequests(days, cell);
+  return rhythmFrom(days, timeZone);
+};
+
+// Unix day zero was Thursday. The rhythm grid starts on Monday.
+const weekday = (day: number) => (((day + 3) % 7) + 7) % 7;
+
+const rhythmFrom = (days: Hours, timeZone?: string): WrappedRhythm | undefined => {
+  if (!days.size) return undefined;
+  const requests = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+  const activeHoursPerDay: Record<Day, number> = {};
+  const sorted = [...days.keys()].sort();
+  if (timeZone === "UTC") {
+    for (const day of sorted) {
+      const row = requests[weekday(parseDayUtcMs(day) / DAY_MS)]!;
+      const counts = days.get(day)!;
+      let active = 0;
+      for (let h = 0; h < 24; h++) {
+        row[h]! += counts[h]!;
+        if (counts[h]) active++;
+      }
+      activeHoursPerDay[day] = active;
+    }
+    return { requests, activeHoursPerDay };
+  }
+
+  const format = formatter(timeZone);
+  const worked = new Map<number, number>();
+  let until = -Infinity;
+  let offset = 0;
+  let stable = false;
+  for (const day of sorted) {
+    const counts = days.get(day)!;
+    const start = parseDayUtcMs(day);
+    // Bound chunks by elapsed time, even when the report skips days. Check transition
+    // weeks day by day and only ask Intl for individual hours on the affected days.
+    if (start >= until) {
+      until = start + 7 * DAY_MS;
+      offset = offsetAt(format, start);
+      // Two changes can cancel within a week (Freetown, September 1939).
+      stable =
+        offset % 60_000 === 0 &&
+        offset === offsetAt(format, start + 3.5 * DAY_MS) &&
+        offset === offsetAt(format, until);
+    }
+    if (!stable) offset = offsetAt(format, start);
+    const hourly =
+      !stable && (offset % 60_000 !== 0 || offset !== offsetAt(format, start + DAY_MS));
+    for (let h = 0; h < 24; h++) {
+      const count = counts[h]!;
+      if (!count) continue;
+      const utc = start + h * HOUR_MS;
+      const local = utc + (hourly ? offsetAt(format, utc) : offset);
+      const localDay = Math.floor(local / DAY_MS);
+      const hour = Math.floor((local - localDay * DAY_MS) / HOUR_MS);
+      requests[weekday(localDay)]![hour]! += count;
+      worked.set(localDay, (worked.get(localDay) ?? 0) | (1 << hour));
+    }
+  }
+  for (const [day, mask] of [...worked].sort(([a], [b]) => a - b)) {
+    activeHoursPerDay[new Date(day * DAY_MS).toISOString().slice(0, 10)] = popcount(mask);
+  }
+  return { requests, activeHoursPerDay };
 };
 
 /** Days with any work below which the agents-at-once slide has no typical day to show. */
 const TOGETHER_DAYS = 3;
 
 export const togetherOf = (report: Report, timeZone?: string): WrappedTogether | undefined => {
-  const format = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    hourCycle: "h23",
-  });
-  // Seconds of work per UTC hour, every harness and thread together
-  const seconds = new Map<string, { day: Day; hour: number; seconds: number }>();
+  const seconds: Hours = new Map();
   for (const cell of report.usage?.hours ?? []) {
-    if (!cell.activeSeconds) continue;
-    const key = `${cell.day}T${cell.hour}`;
-    const entry = seconds.get(key) ?? { day: cell.day, hour: cell.hour, seconds: 0 };
-    entry.seconds += cell.activeSeconds;
-    seconds.set(key, entry);
+    if (cell.activeSeconds) addHour(seconds, cell, cell.activeSeconds);
   }
+  return togetherFrom(seconds, timeZone);
+};
+
+const togetherFrom = (seconds: Hours, timeZone?: string): WrappedTogether | undefined => {
+  if (seconds.size < TOGETHER_DAYS) return undefined;
   const perDay: Record<Day, number> = {};
-  let peak: { day: Day; hour: number; seconds: number } | undefined;
-  for (const entry of [...seconds.values()].sort((a, b) =>
-    a.day === b.day ? a.hour - b.hour : a.day < b.day ? -1 : 1,
-  )) {
-    perDay[entry.day] = Math.max(perDay[entry.day] ?? 0, round(entry.seconds / 3600, 1));
-    if (!peak || entry.seconds > peak.seconds) peak = entry;
+  let peak = 0;
+  let peakDay = "";
+  let peakHour = 0;
+  let sum = 0;
+  // Visit UTC days and hours in order so the first of two equal peaks wins.
+  for (const day of [...seconds.keys()].sort()) {
+    const hours = seconds.get(day)!;
+    let best = 0;
+    for (let h = 0; h < 24; h++) {
+      const value = hours[h]!;
+      if (value > best) best = value;
+      if (value > peak) {
+        peak = value;
+        peakDay = day;
+        peakHour = h;
+      }
+    }
+    perDay[day] = round(best / 3600, 1);
+    sum += perDay[day];
   }
-  const days = Object.values(perDay);
-  if (!peak || days.length < TOGETHER_DAYS) return undefined;
+  const utc = parseDayUtcMs(peakDay) + peakHour * HOUR_MS;
+  const local = timeZone === "UTC" ? utc : utc + offsetAt(formatter(timeZone), utc);
   return {
-    avgPeak: round(days.reduce((a, n) => a + n, 0) / days.length, 1),
-    peak: round(peak.seconds / 3600, 1),
-    peakAt: `${localHourOf(format, peak.day, peak.hour)}:00`,
-    peakDay: peak.day,
+    avgPeak: round(sum / seconds.size, 1),
+    peak: round(peak / 3600, 1),
+    peakAt: `${new Date(local).toISOString().slice(0, 13)}:00`,
+    peakDay,
     perDay,
+  };
+};
+
+export const hourlyUsage = (hours: UsageHourCell[], timeZone?: string) => {
+  const requests: Hours = new Map();
+  const seconds: Hours = new Map();
+  const requestsAt: Hours = new Map();
+  for (const cell of hours) {
+    addRequests(requests, cell);
+    if (cell.activeSeconds) addHour(seconds, cell, cell.activeSeconds);
+    if (cell.harness === "codex") addHour(requestsAt, cell, cell.requests);
+  }
+  return {
+    rhythm: rhythmFrom(requests, timeZone),
+    together: togetherFrom(seconds, timeZone),
+    requestsAt,
   };
 };
 
@@ -351,10 +384,16 @@ const TURN_LENGTH_LABELS = [
 /** Main conversations' turns by length, from the turn cells' `longer` counts. */
 export const turnLengthsOf = (cells: UsageTurnCell[]): WrappedTurnLengths | undefined => {
   const longer = TURN_LENGTH_SECONDS.map(() => 0);
-  for (const cell of cells) {
-    if (cell.thread !== "main" || !cell.longer) continue;
-    cell.longer.forEach((n, i) => (longer[i]! += n));
-  }
+  for (const cell of cells) addLengths(longer, cell);
+  return lengthsFrom(longer);
+};
+
+const addLengths = (longer: number[], cell: UsageTurnCell) => {
+  if (cell.thread !== "main" || !cell.longer) return;
+  for (let i = 0; i < cell.longer.length; i++) longer[i]! += cell.longer[i]!;
+};
+
+const lengthsFrom = (longer: number[]): WrappedTurnLengths | undefined => {
   const count = longer[0]!;
   if (count < TURN_LENGTH_TURNS) return undefined;
   const buckets = TURN_LENGTH_LABELS.map((label, i) => ({
@@ -389,48 +428,72 @@ export const toneOf = (
   turns: UsageTurnCell[],
   sessions: UsageSessionCell[],
 ): WrappedTone | undefined => {
+  const tone = toneCounts();
+  for (const cell of sessions) tone.session(cell);
+  for (const cell of turns) tone.turn(cell);
+  return tone.result();
+};
+
+const toneCounts = () => {
   const counts = new Map<string, WrappedToneCount>();
-  const kinds = new Map<string, { shouted: number; swore: number; thanked: number }>();
-  const countOf = (harness: string) => {
-    const count = counts.get(harness) ?? { prompts: 0, yelled: 0, sessions: 0, sessionsYelled: 0 };
-    counts.set(harness, count);
-    return count;
-  };
-  for (const cell of turns) {
-    if (cell.thread !== "main" || !TONE_HARNESSES.includes(cell.harness)) continue;
-    const count = countOf(cell.harness);
-    count.prompts += cell.spoke ?? 0;
-    count.yelled += cell.yelled ?? 0;
-    const kind = kinds.get(cell.harness) ?? { shouted: 0, swore: 0, thanked: 0 };
-    kind.shouted += cell.shouted ?? 0;
-    kind.swore += cell.swore ?? 0;
-    kind.thanked += cell.thanked ?? 0;
-    kinds.set(cell.harness, kind);
-  }
-  for (const cell of sessions) {
-    if (cell.thread !== "main" || !TONE_HARNESSES.includes(cell.harness)) continue;
-    const count = countOf(cell.harness);
-    count.sessions += cell.spoke ?? 0;
-    count.sessionsYelled += cell.yelled ?? 0;
-  }
-  // the headline counts every chat; only harnesses with enough chats get a row to compare
-  const total: WrappedToneCount = { prompts: 0, yelled: 0, sessions: 0, sessionsYelled: 0 };
-  const perHarness: Record<string, WrappedToneCount> = {};
   let shouted = 0;
   let swore = 0;
   let thanked = 0;
-  for (const [harness, count] of [...counts].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    // Object.keys types its keys as strings; `total` has WrappedToneCount's keys and no other.
-    for (const key of Object.keys(total) as (keyof WrappedToneCount)[]) total[key] += count[key];
-    const kind = kinds.get(harness);
-    shouted += kind?.shouted ?? 0;
-    swore += kind?.swore ?? 0;
-    thanked += kind?.thanked ?? 0;
-    if (count.sessions >= TONE_HARNESS_SESSIONS) perHarness[harness] = count;
-  }
-  if (total.prompts < TONE_PROMPTS || !total.yelled || !Object.keys(perHarness).length)
-    return undefined;
-  return { ...total, shouted, swore, thanked, perHarness };
+  const countOf = (harness: string) => {
+    let count = counts.get(harness);
+    if (!count) {
+      count = { prompts: 0, yelled: 0, sessions: 0, sessionsYelled: 0 };
+      counts.set(harness, count);
+    }
+    return count;
+  };
+  return {
+    session: (cell: UsageSessionCell) => {
+      if (cell.thread !== "main" || !TONE_HARNESSES.includes(cell.harness)) return;
+      const count = countOf(cell.harness);
+      count.sessions += cell.spoke ?? 0;
+      count.sessionsYelled += cell.yelled ?? 0;
+    },
+    turn(cell: UsageTurnCell) {
+      if (cell.thread !== "main" || !TONE_HARNESSES.includes(cell.harness)) return;
+      const count = countOf(cell.harness);
+      count.prompts += cell.spoke ?? 0;
+      count.yelled += cell.yelled ?? 0;
+      shouted += cell.shouted ?? 0;
+      swore += cell.swore ?? 0;
+      thanked += cell.thanked ?? 0;
+    },
+    result(): WrappedTone | undefined {
+      // The headline counts every chat; only harnesses with enough chats get a row to compare.
+      const total: WrappedToneCount = { prompts: 0, yelled: 0, sessions: 0, sessionsYelled: 0 };
+      const perHarness: Record<string, WrappedToneCount> = {};
+      for (const harness of TONE_HARNESSES) {
+        const count = counts.get(harness);
+        if (!count) continue;
+        total.prompts += count.prompts;
+        total.yelled += count.yelled;
+        total.sessions += count.sessions;
+        total.sessionsYelled += count.sessionsYelled;
+        if (count.sessions >= TONE_HARNESS_SESSIONS) perHarness[harness] = count;
+      }
+      if (total.prompts < TONE_PROMPTS || !total.yelled || !Object.keys(perHarness).length)
+        return undefined;
+      return { ...total, shouted, swore, thanked, perHarness };
+    },
+  };
+};
+
+export const conversationCounts = () => {
+  const tone = toneCounts();
+  const longer = TURN_LENGTH_SECONDS.map(() => 0);
+  return {
+    session: tone.session,
+    turn(cell: UsageTurnCell) {
+      addLengths(longer, cell);
+      tone.turn(cell);
+    },
+    result: () => ({ turnLengths: lengthsFrom(longer), tone: tone.result() }),
+  };
 };
 
 export const agentTimeOf = (cells: UsageTokenCell[]): WrappedAgentTime | undefined => {
@@ -440,6 +503,10 @@ export const agentTimeOf = (cells: UsageTokenCell[]): WrappedAgentTime | undefin
     if (cell.thread === "main") main += cell.activeSeconds ?? 0;
     else sub += cell.activeSeconds ?? 0;
   }
+  return agentTimeFrom(main, sub);
+};
+
+export const agentTimeFrom = (main: number, sub: number): WrappedAgentTime | undefined => {
   if (!main && !sub) return undefined;
   const hours = Math.round((main + sub) / 3600);
   return {
@@ -455,6 +522,31 @@ const WEEK_MINUTES = 10_080;
 /** Weekly windows with a reading below which a price per 1% rests on a single week. */
 const LIMIT_WEEKS = 2;
 
+export const limitsOf = (
+  limits: UsageLimitCell[],
+  cells: UsageTokenCell[],
+  hours: UsageHourCell[],
+  prices: PriceTable,
+): WrappedLimits | undefined => {
+  if (limits.length < LIMIT_WEEKS) return undefined;
+  const usdOn = new Map<Day, number>();
+  const byModel = new Map<string, ModelPrice | null>();
+  for (const cell of cells) {
+    if (cell.harness !== "codex") continue;
+    let price = byModel.get(cell.model);
+    if (price === undefined) {
+      price = priceOf(cell.model, prices) ?? null;
+      byModel.set(cell.model, price);
+    }
+    if (price) add(usdOn, cell.day, priceCost(cell, price));
+  }
+  const requestsAt: Hours = new Map();
+  for (const cell of hours) {
+    if (cell.harness === "codex") addHour(requestsAt, cell, cell.requests);
+  }
+  return limitsFrom(limits, usdOn, requestsAt);
+};
+
 // Codex reads how full its weekly window is; a day keeps its latest reading and that day's peak.
 // Days that name the same reset belong to one window, and the window holds those days' Codex spend.
 // A day the window started on also holds the end of the window before. Its latest reading is the
@@ -463,11 +555,10 @@ const LIMIT_WEEKS = 2;
 // whether it reached 100%, is unknown. The day's spend is one window's only when all its Codex
 // requests fall on one side of the reset; otherwise, or without hour counters, neither window's
 // spend is exact.
-export const limitsOf = (
+export const limitsFrom = (
   limits: UsageLimitCell[],
-  cells: UsageTokenCell[],
-  hours: UsageHourCell[],
-  prices: PriceTable,
+  usdOn: Map<Day, number>,
+  requestsAt: Hours,
 ): WrappedLimits | undefined => {
   const claudeReached = limits
     .filter((c) => c.harness === "claude-code")
@@ -504,24 +595,6 @@ export const limitsOf = (
     weeks.set(key, { peakPct: 0, usd: 0, exact: true, unsure: 0 });
   }
   if (weeks.size < LIMIT_WEEKS) return undefined;
-  const usdOn = new Map<Day, number>();
-  const byModel = new Map<string, ModelPrice | null>();
-  for (const cell of cells) {
-    if (cell.harness !== "codex") continue;
-    let price = byModel.get(cell.model);
-    if (price === undefined) {
-      price = priceOf(cell.model, prices) ?? null;
-      byModel.set(cell.model, price);
-    }
-    if (price) add(usdOn, cell.day, priceCost(cell, price));
-  }
-  const requestsAt = new Map<Day, Float64Array>();
-  for (const cell of hours) {
-    if (cell.harness !== "codex") continue;
-    let counts = requestsAt.get(cell.day);
-    if (!counts) requestsAt.set(cell.day, (counts = new Float64Array(24)));
-    counts[cell.hour]! += cell.requests;
-  }
   const starts = new Map<Day, number>();
   for (const cell of readings) {
     const resetsAt = near(cell.resetsAt!)!;
@@ -532,7 +605,7 @@ export const limitsOf = (
     const counts = requestsAt.get(cell.day);
     let dayStart = starts.get(cell.day);
     if (dayStart === undefined) {
-      dayStart = Date.parse(`${cell.day}T00:00:00Z`) / 1000;
+      dayStart = parseDayUtcMs(cell.day) / 1000;
       starts.set(cell.day, dayStart);
     }
     const started = resetsAt - WEEK_MINUTES * 60;

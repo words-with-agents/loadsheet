@@ -10,7 +10,15 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { cellUsd, fixPrompt, shareableWrapped, wrappedData, wrappedFixes } from "../src/index.ts";
 import type { ModelPrice, PriceTable } from "../src/index.ts";
-import { rhythmOf } from "../src/wrapped/usage.ts";
+import {
+  agentTimeOf,
+  limitsOf,
+  PRICES,
+  rhythmOf,
+  togetherOf,
+  toneOf,
+  turnLengthsOf,
+} from "../src/wrapped/usage.ts";
 
 const fleet = parseReport(
   JSON.parse(
@@ -476,6 +484,16 @@ describe("wrappedData", () => {
       limit("2026-11-12", resetB, after),
     ];
 
+    it("matches standalone prices and request counts on a weekly reset day", () => {
+      const cells = ["2026-11-05", "2026-11-10", "2026-11-12"].map(spend);
+      const hours = [codexHour(14, 3)];
+      const limits = straddle();
+      const usage = { ...report.usage!, tokens: cells, hours, limits };
+      const standalone = limitsOf(limits, cells, hours, PRICES);
+      expect(standalone).toBeDefined();
+      expect(wrappedData({ ...report, usage })!.limits).toStrictEqual(standalone);
+    });
+
     it("keeps resets an hour apart and assigns an overlapping reading to the first seen", () => {
       const later = limit("2026-11-05", resetA + 3600, 30);
       const earlier = limit("2026-11-05", resetA, 40);
@@ -611,57 +629,62 @@ describe("wrappedData", () => {
       turns: 0,
       activeSeconds,
     });
-    const counted = wrappedData(
-      {
-        ...report,
-        usage: {
-          ...report.usage!,
-          sessions: [
-            ...report.usage!.sessions,
-            // 4 of these 44 sessions only ever had a brief an agent wrote, so they have no tone
-            sessions({ sessions: 44, spoke: 40, yelled: 1 }),
-            sessions({ harness: "codex", sessions: 8, spoke: 8, yelled: 4 }),
-            sessions({ harness: "codex", thread: "subagent", sessions: 40, yelled: 0 }),
-            sessions({ harness: "grok", sessions: 50 }),
-          ],
-          turns: [
-            // 100 timed turns: 40 under 30 s, 30 of 30 s to 1 min, 20 of 1 to 2 min, 10 of 2 to 5 min
-            turn({
-              turns: 60,
-              spoke: 60,
-              timed: 60,
-              longer: [60, 40, 20, 10, 0, 0, 0, 0, 0, 0],
-              yelled: 2,
-              shouted: 1,
-            }),
-            turn({
-              harness: "codex",
-              turns: 40,
-              spoke: 30,
-              timed: 40,
-              longer: [40, 20, 10, 0, 0, 0, 0, 0, 0, 0],
-            }),
-            turn({ harness: "codex", spoke: 10, yelled: 6, swore: 3, thanked: 5 }),
-            // a subagent's turns are no turn of yours, nor are another harness's prompts read for tone
-            turn({
-              thread: "subagent",
-              turns: 500,
-              timed: 500,
-              longer: [500, 500, 0, 0, 0, 0, 0, 0, 0, 0],
-            }),
-            turn({ harness: "grok", turns: 900 }),
-          ],
-          hours: [
-            hour("2026-11-20", 9, 3600 * 2),
-            hour("2026-11-20", 9, 1800, "claude-code"),
-            hour("2026-11-20", 10, 3600),
-            hour("2026-11-21", 22, 3600 * 4),
-            hour("2026-11-22", 8, 900),
-          ],
-        },
+    const input: Report = {
+      ...report,
+      usage: {
+        ...report.usage!,
+        sessions: [
+          ...report.usage!.sessions,
+          // 4 of these 44 sessions only ever had a brief an agent wrote, so they have no tone
+          sessions({ sessions: 44, spoke: 40, yelled: 1 }),
+          sessions({ harness: "codex", sessions: 8, spoke: 8, yelled: 4 }),
+          sessions({ harness: "codex", thread: "subagent", sessions: 40, yelled: 0 }),
+          sessions({ harness: "grok", sessions: 50 }),
+        ],
+        turns: [
+          // 100 timed turns: 40 under 30 s, 30 of 30 s to 1 min, 20 of 1 to 2 min, 10 of 2 to 5 min
+          turn({
+            turns: 60,
+            spoke: 60,
+            timed: 60,
+            longer: [60, 40, 20, 10, 0, 0, 0, 0, 0, 0],
+            yelled: 2,
+            shouted: 1,
+          }),
+          turn({
+            harness: "codex",
+            turns: 40,
+            spoke: 30,
+            timed: 40,
+            longer: [40, 20, 10, 0, 0, 0, 0, 0, 0, 0],
+          }),
+          turn({ harness: "codex", spoke: 10, yelled: 6, swore: 3, thanked: 5 }),
+          // a subagent's turns are no turn of yours, nor are another harness's prompts read for tone
+          turn({
+            thread: "subagent",
+            turns: 500,
+            timed: 500,
+            longer: [500, 500, 0, 0, 0, 0, 0, 0, 0, 0],
+          }),
+          turn({ harness: "grok", turns: 900 }),
+        ],
+        hours: [
+          hour("2026-11-20", 9, 3600 * 2),
+          hour("2026-11-20", 9, 1800, "claude-code"),
+          hour("2026-11-20", 10, 3600),
+          hour("2026-11-21", 22, 3600 * 4),
+          hour("2026-11-22", 8, 900),
+        ],
       },
-      { timeZone: "Europe/Madrid" },
-    )!;
+    };
+    const counted = wrappedData(input, { timeZone: "Europe/Madrid" })!;
+
+    it("matches the standalone counters for the same conversations", () => {
+      const usage = input.usage!;
+      expect(counted.tone).toStrictEqual(toneOf(usage.turns!, usage.sessions));
+      expect(counted.turnLengths).toStrictEqual(turnLengthsOf(usage.turns!));
+      expect(counted.agentTime).toStrictEqual(agentTimeOf(usage.tokens));
+    });
 
     it("averages each day's busiest hour of agents at once, every harness together", () => {
       expect(counted.together).toEqual({
@@ -767,6 +790,35 @@ describe("shareableWrapped", () => {
 });
 
 describe("wrappedData edge cases", () => {
+  it("keeps every harness and breaks daily ties in that day's input order", () => {
+    const ids = Array.from({ length: 34 }, (_, i) => `h${i}`);
+    const day = "2026-11-21";
+    const usage = {
+      sessions: [],
+      tokens: [
+        ...ids.map((harness) => tokens({ harness, model: "shared", input: 1 })),
+        tokens({ harness: "h0", model: "first", input: 1 }),
+        tokens({ day, harness: "h33", model: "last", input: 0 }),
+        tokens({ day, harness: "h32", model: "first", input: 2 }),
+        tokens({ day, harness: "h0", model: "shared", input: 2 }),
+        tokens({ day, harness: "h33", model: "last", input: 2 }),
+      ],
+    };
+    const wrapped = wrappedData({ ...report, usage })!;
+    expect(wrapped.models[0]!.harnesses).toEqual(ids.sort());
+    expect(wrapped.window.perHarness.h33).toEqual(["2026-11-20", day]);
+    expect(wrapped.dayMix[day]).toStrictEqual({
+      h: [
+        ["h33", 2],
+        ["h32", 2],
+      ],
+      m: [
+        ["last", 2],
+        ["first", 2],
+      ],
+    });
+  });
+
   it("handles session-only days, session-only projects, and single-harness windows", () => {
     const sparse = wrappedData({
       ...report,
@@ -835,6 +887,7 @@ describe("rhythmOf", () => {
     "Asia/Kolkata",
     "Australia/Lord_Howe",
     "Pacific/Chatham",
+    "America/St_Johns",
   ])("matches per-hour formatToParts across a full leap year with DST in %s", (timeZone) => {
     const hours: UsageHourCell[] = [];
     const start = Date.parse("2024-01-01T00:00:00Z");
@@ -849,6 +902,7 @@ describe("rhythmOf", () => {
           harness: "claude-code",
           thread: "main",
           requests: ((d * 7 + h) % 9) + 1,
+          activeSeconds: 100 + h,
           turns: 1,
         });
         if (h % 6 === 0) {
@@ -866,6 +920,7 @@ describe("rhythmOf", () => {
             harness: "codex",
             thread: "subagent",
             requests: 99,
+            activeSeconds: 1000,
             turns: 1,
           });
         }
@@ -875,6 +930,27 @@ describe("rhythmOf", () => {
       ...report,
       usage: { ...report.usage!, hours },
     };
-    expect(rhythmOf(leapReport, timeZone)).toEqual(referenceRhythmOf(leapReport, timeZone));
+    const expected = referenceRhythmOf(leapReport, timeZone);
+    const wrapped = wrappedData(leapReport, { timeZone })!;
+    expect(rhythmOf(leapReport, timeZone)).toStrictEqual(expected);
+    expect(wrapped.rhythm).toStrictEqual(expected);
+    expect(wrapped.together).toStrictEqual(togetherOf(leapReport, timeZone));
+    expect(wrapped.together?.peakDay).toBe("2024-01-01");
+  });
+
+  it.each([
+    ["Asia/Kolkata", "1900-01-01"],
+    ["Africa/Freetown", "1939-09-01"],
+    ["Pacific/Apia", "2011-12-27"],
+  ])("handles historical offsets and skipped dates in %s", (timeZone, start) => {
+    const hours = Array.from({ length: 24 * 8 }, (_, i) => ({
+      ...report.usage!.hours![0]!,
+      day: new Date(Date.parse(start) + i * 3_600_000).toISOString().slice(0, 10),
+      hour: i % 24,
+      requests: i + 1,
+    })).reverse();
+    const input = { ...report, usage: { ...report.usage!, hours } };
+    expect(rhythmOf(input, timeZone)).toStrictEqual(referenceRhythmOf(input, timeZone));
+    expect(wrappedData(input, { timeZone })!.rhythm).toStrictEqual(rhythmOf(input, timeZone));
   });
 });

@@ -48,9 +48,9 @@ const pullKey = (cell: UsagePullCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.project}${SEP}${cell.model}`;
 const subagentKey = (cell: UsageSubagentCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.type}${SEP}${cell.model}`;
-const wakeKey = (cell: UsageWakeCell) =>
+export const wakeKey = (cell: UsageWakeCell) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}${SEP}${cell.id}${SEP}${cell.kind}`;
-const pullSpendKey = (cell: UsagePullSpendCell) =>
+export const pullSpendKey = (cell: Pick<UsagePullSpendCell, "day" | "harness" | "via">) =>
   `${cell.day}${SEP}${cell.harness}${SEP}${cell.via}`;
 
 const DAY_CACHE_LIMIT = 4096;
@@ -734,46 +734,56 @@ export const threadIds = (
 
 /** Each thread of `usage`, heaviest first, its cells summed over days, vias and projects. */
 export const threadTotals = (usage: Usage | undefined): ThreadTotal[] => {
-  const titles = new Map<string, string>();
-  for (const each of usage?.titles ?? []) titles.set(titleKey(each), each.title);
-  const totals = new Map<string, ThreadTotal & { projects?: Map<string, number> }>();
+  const totals = new Map<string, Map<string, ThreadTotal>>();
+  const entries: ThreadTotal[] = [];
+  let splits: Map<ThreadTotal, Map<string, number>> | undefined;
+  let last: string | undefined;
+  let ids: Map<string, ThreadTotal> | undefined;
   for (const cell of usage?.threads ?? []) {
-    const key = titleKey(cell);
-    let total = totals.get(key);
+    if (!ids || last !== cell.harness) {
+      last = cell.harness;
+      ids = totals.get(last);
+      if (!ids) totals.set(last, (ids = new Map()));
+    }
+    let total = ids.get(cell.id);
     if (!total) {
-      const title = titles.get(key);
       total = {
         harness: cell.harness,
         id: cell.id,
-        ...(title === undefined ? {} : { title }),
         project: cell.project,
         firstDay: cell.day,
         lastDay: cell.day,
         requests: 0,
         tokens: 0,
       };
-      totals.set(key, total);
+      ids.set(cell.id, total);
+      entries.push(total);
     }
-    if (!total.projects && cell.project !== total.project)
-      total.projects = new Map([[total.project, total.tokens]]);
-    if (total.projects)
-      total.projects.set(cell.project, (total.projects.get(cell.project) ?? 0) + cell.tokens);
+    let projects = splits?.get(total);
+    if (!projects && cell.project !== total.project) {
+      projects = new Map([[total.project, total.tokens]]);
+      (splits ??= new Map()).set(total, projects);
+    }
+    if (projects) projects.set(cell.project, (projects.get(cell.project) ?? 0) + cell.tokens);
     total.requests += cell.requests;
     total.tokens += cell.tokens;
     if (cell.day < total.firstDay) total.firstDay = cell.day;
     if (cell.day > total.lastDay) total.lastDay = cell.day;
   }
-  return [...totals.values()]
-    .map(({ projects, ...total }) => {
-      if (!projects) return total;
-      let project = total.project;
-      let most = -1;
-      for (const [name, tokens] of projects) {
-        if (tokens > most || (tokens === most && name < project)) [project, most] = [name, tokens];
+  for (const [total, projects] of splits ?? []) {
+    let most = -1;
+    for (const [name, tokens] of projects) {
+      if (tokens > most || (tokens === most && name < total.project)) {
+        total.project = name;
+        most = tokens;
       }
-      return { ...total, project };
-    })
-    .sort(byWeight);
+    }
+  }
+  for (const { harness, id, title } of usage?.titles ?? []) {
+    const total = totals.get(harness)?.get(id);
+    if (total) total.title = title;
+  }
+  return entries.sort(byWeight);
 };
 
 /** The most threads a Report keeps, heaviest first: enough for any table, small to inline. */

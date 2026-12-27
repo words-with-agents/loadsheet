@@ -576,6 +576,36 @@ describe("thread queries", () => {
     });
   });
 
+  it("ruleUsage groups repeated wakes and keeps pull counts by harness and entrypoint", () => {
+    const wake = threadPart.tally.wakes![0]!;
+    const part = {
+      ...threadPart,
+      tally: { ...threadPart.tally, wakes: [wake, { ...wake, project: "other" }] },
+    };
+    const linked = { ...pull, state: "merged" as const, id: "t1", linkedAt: t0 + 100 };
+    const result = ruleUsage(
+      [part],
+      { since: pull.day, until: pull.day },
+      {
+        pulls: [
+          { ...linked, harness: "codex" },
+          linked,
+          { ...linked, via: "cli" },
+          { ...pull, state: "open" },
+        ],
+      },
+    );
+    const { day, harness, via } = pull;
+    expect(result.wakes).toStrictEqual([
+      { day, harness, via, id: wake.id, kind: wake.kind, wakes: wake.wakes * 2 },
+    ]);
+    expect(result.pullSpend).toStrictEqual([
+      { day, harness, via: "cli", pulls: 1, joined: 1, tokens: 3000 },
+      { day, harness, via, pulls: 2, joined: 1, tokens: 3000 },
+      { day, harness: "codex", via, pulls: 1, joined: 0, tokens: 0 },
+    ]);
+  });
+
   it("ruleUsage carries what subagent-cost, wakes and spend-after-pull count, as Scan cells", () => {
     const parts = ruleUsage(
       [threadPart],
