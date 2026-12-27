@@ -1,7 +1,7 @@
 import { esc } from "../../ui.ts";
 import { fill } from "../copy.ts";
 import { HARNESS_NAMES as HARNESS, modelName, provider } from "../share-input.ts";
-import { ACTIONS } from "./nav.ts";
+import { ACTIONS, cancelEffect, clearLayer, playEffect } from "./nav.ts";
 import {
   clamp,
   comma,
@@ -128,22 +128,25 @@ function baselineOf(st: Story, el: Element) {
 function layoutText(st: Story, rows: TextRow[]) {
   const byId: Record<string, HTMLElement> = {};
   const widths: [HTMLElement, number][] = [];
+  const sizes: [HTMLElement, number][] = [];
   for (const { it, el } of rows) {
     if (it.id) byId[it.id] = el;
-    if (it.k === "num" && it.count !== undefined)
-      widths.push([
-        el,
-        el.getBoundingClientRect().width / parseFloat(getComputedStyle(el).fontSize),
-      ]);
-  }
-  for (const [el, width] of widths) el.style.width = width + 0.04 + "em";
-  const elOf = (id: string) => need(byId[id]);
-  for (const { it, el } of rows) {
+    const counter = it.k === "num" && it.count !== undefined;
+    if (!counter && !it.fit) continue;
+    const width = el.getBoundingClientRect().width;
+    const size = parseFloat(getComputedStyle(el).fontSize);
+    const em = width / size + 0.04;
+    if (counter) widths.push([el, em]);
     if (it.fit) {
       const max = it.fit * st.CW,
-        w = Math.max(el.getBoundingClientRect().width, el.scrollWidth);
-      if (w > max) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * max) / w + "px";
+        w = Math.max(counter ? em * size : width, el.scrollWidth);
+      if (w > max) sizes.push([el, (size * max) / w]);
     }
+  }
+  for (const [el, width] of widths) el.style.width = width + "em";
+  for (const [el, size] of sizes) el.style.fontSize = size + "px";
+  const elOf = (id: string) => need(byId[id]);
+  for (const { it, el } of rows) {
     if (it.below) {
       const r = elOf(it.below).getBoundingClientRect();
       el.style.top = Math.max((it.y ?? 0) * st.CH, r.bottom + (it.gap ?? 0) * st.U) + "px";
@@ -241,11 +244,12 @@ export function showPop(st: Story, el: HTMLElement, html: string) {
       y = below + ph <= st.H - m ? below : Math.max(m, top - ph - 12 * st.U);
     }
   }
-  popEl.getAnimations().forEach((a) => a.cancel());
+  cancelEffect(popEl);
   popEl.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
   popEl.style.opacity = "1";
   if (!RM.matches)
-    popEl.animate(
+    playEffect(
+      popEl,
       [
         { opacity: 0, transform: `translate(${x.toFixed(1)}px,${(y + 6 * st.U).toFixed(1)}px)` },
         { opacity: 1, transform: `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)` },
@@ -261,7 +265,7 @@ export function hidePop(st: Story, el?: HTMLElement) {
   st.popFor = null;
   st.cells?.highlight(null);
   popEl.setAttribute("aria-hidden", "true");
-  popEl.getAnimations().forEach((a) => a.cancel());
+  cancelEffect(popEl);
   popEl.style.opacity = "0";
 }
 
@@ -371,24 +375,20 @@ export function exitText(st: Story, immediate: boolean, delay = 0) {
   exitHits(st);
   const old = st.liveText;
   st.liveText = [];
-  if (immediate) {
-    old.forEach((el) => el.remove());
-    return;
-  }
+  if (immediate) return clearLayer(st.textEl);
   const leaving = old.map((el) => ({
     el,
     from: getComputedStyle(el).clipPath,
-    animations: el.getAnimations(),
   }));
-  for (const { el, from, animations } of leaving) {
-    animations.forEach((a) => a.cancel());
+  for (const { el, from } of leaving) {
+    cancelEffect(el);
     el.setAttribute("aria-hidden", "true");
     el.classList.add("leaving");
     if (el.dataset.shown !== "1" || !from || from === "none") {
       el.remove();
       continue;
     }
-    const a = el.animate([{ clipPath: from }, { clipPath: SHUT_R }], {
+    const a = playEffect(el, [{ clipPath: from }, { clipPath: SHUT_R }], {
       duration: 220,
       delay,
       easing: T_OUT,
@@ -449,7 +449,8 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
     const shut = it.k === "num" ? SHUT_B : SHUT_L;
     const rise = /^(num|h|p|btn)$/.test(it.k) ? 16 * st.U : 0,
       d = it.k === "num" ? 640 : isLabel(it) ? 420 : 520;
-    el.animate(
+    playEffect(
+      el,
       rise
         ? [
             { clipPath: shut, transform: `translateY(${rise.toFixed(1)}px)` },
@@ -481,8 +482,8 @@ function brandTarget(st: Story, S: Slide) {
 export function placeBrand(st: Story, S: Slide, instant: boolean, delay = 0) {
   const { markEl, markBgEl } = st;
   const T = brandTarget(st, S),
-    from = getComputedStyle(markEl).transform,
-    fromBg = +getComputedStyle(markBgEl).opacity;
+    from = instant ? "" : getComputedStyle(markEl).transform,
+    fromBg = instant ? 0 : +getComputedStyle(markBgEl).opacity;
   st.brandAnims.forEach((a) => a.cancel());
   st.brandAnims = [];
   markEl.style.transform = T.t;

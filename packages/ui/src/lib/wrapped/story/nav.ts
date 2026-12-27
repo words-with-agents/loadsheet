@@ -48,6 +48,27 @@ import type { ActionName, Rect, Slide, Target } from "./types.ts";
 
 const HOLD = 3500;
 
+// Each temporary layer child has one effect. Keep its handle so replacing a layer
+// can stop even the elements already on their way out without a style flush.
+const effects = new WeakMap<Element, Animation>();
+const crossfades = new WeakMap<Story, Animation>();
+
+export function playEffect(el: Element, frames: Keyframe[], options: KeyframeAnimationOptions) {
+  const anim = el.animate(frames, options);
+  effects.set(el, anim);
+  return anim;
+}
+
+export function cancelEffect(el: Element) {
+  effects.get(el)?.cancel();
+  effects.delete(el);
+}
+
+export function clearLayer(layer: HTMLElement) {
+  for (const el of layer.children) cancelEffect(el);
+  layer.replaceChildren();
+}
+
 /* ---------- resolve a slide into targets ---------- */
 function resolve(st: Ctx, S: Slide) {
   const out: Record<string, Target> = {};
@@ -247,30 +268,45 @@ function ghostOf(worldEl: HTMLElement) {
 }
 
 function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade: boolean) {
-  const { storyEl, worldEl, pool, cellsEl } = st;
+  const { worldEl, pool, cellsEl } = st;
   clearTimers(st);
+  const a = crossfades.get(st);
+  if (a) {
+    const target = (a.effect as KeyframeEffect | null)?.target; // element.animate makes every animation here
+    a.cancel();
+    target?.remove();
+    crossfades.delete(st);
+  }
   const ghost = crossfade ? ghostOf(worldEl) : null;
   if (ghost) worldEl.after(ghost);
-  storyEl.getAnimations({ subtree: true }).forEach((a) => {
-    const target = (a.effect as KeyframeEffect | null)?.target; // element.animate makes every animation here
-    if (!ghost || !(target && ghost.contains(target))) a.cancel();
-  });
+  cancelEffect(st.toastEl);
   exitText(st, true);
   exitParts(st, T, true);
   setBgInstant(st, S.bg);
   dropCells(st);
-  cellsEl.replaceChildren();
+  clearLayer(cellsEl);
   if (S.cells) showCells(st, S.cells, "grown");
   for (const B of Object.values(pool)) {
     const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined);
+    const parked = B.hidden && !B.tr;
+    B.tr?.anim?.cancel();
     B.tr = null;
-    B.accsEl.replaceChildren();
-    B.accs = [];
+    if (B.accs.length) {
+      for (const A of B.accs) {
+        A.tr?.anim?.cancel();
+        A.reveal?.cancel();
+      }
+      B.accsEl.replaceChildren();
+      B.accs = [];
+    }
     if (t.hidden || t.absorb) {
       B.hidden = true;
       B.rest = hiddenRest(st);
       B.L = parkedBox(st);
-      applyStatic(B);
+      if (!parked) {
+        clearLayer(B.fillsEl);
+        applyStatic(B);
+      }
       continue;
     }
     B.hidden = false;
@@ -288,12 +324,18 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
   if (S.parts) enterParts(st, S.parts, {}, true);
   enterText(st, S, 0, true);
   st.settleAt = performance.now();
-  if (ghost)
-    ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
+  if (ghost) {
+    const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
       duration: 150,
       easing: "linear",
       fill: "forwards",
-    }).onfinish = () => ghost.remove();
+    });
+    crossfades.set(st, fade);
+    fade.onfinish = () => {
+      ghost.remove();
+      if (crossfades.get(st) === fade) crossfades.delete(st);
+    };
+  }
 }
 
 function updateProgress(st: Story, n: number) {
@@ -360,8 +402,9 @@ export const prev = (st: Story) => go(st, st.cur - 1);
 function toast(st: Story, msg: string) {
   const { toastEl } = st;
   toastEl.textContent = msg;
-  toastEl.getAnimations().forEach((a) => a.cancel());
-  toastEl.animate(
+  cancelEffect(toastEl);
+  playEffect(
+    toastEl,
     [{ opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }],
     { duration: 2400, easing: "linear" },
   );
@@ -517,6 +560,7 @@ export function listenInput(st: Story) {
     clearTimeout(st.rz);
     st.rz = window.setTimeout(() => {
       if (st.cur < 0) return;
+      st.gen++;
       measure(st);
       const S = slideAt(st, st.cur);
       applyInstant(st, S, resolve(st, S), false);

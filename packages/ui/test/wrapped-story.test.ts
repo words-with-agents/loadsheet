@@ -162,7 +162,7 @@ let reduced = false;
 const describeEl = (el: Element) =>
   `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${el.getAttribute("class") ?? ""}[${(el as HTMLElement).dataset?.id ?? ""}]`;
 
-function fakeAnimation(): Animation {
+function fakeAnimation(target: Element): Animation {
   const anim = {
     playState: "running",
     currentTime: 0,
@@ -183,7 +183,7 @@ function fakeAnimation(): Animation {
     commitStyles() {},
     addEventListener() {},
     removeEventListener() {},
-    effect: null,
+    effect: { target, getComputedTiming: () => ({ progress: 1 }) },
   };
   return anim as unknown as Animation;
 }
@@ -217,7 +217,7 @@ beforeEach(() => {
     const entry = { name: describeEl(this), frames, options };
     lastMove.set(this, entry);
     log.push(entry);
-    return fakeAnimation();
+    return fakeAnimation(this);
   };
   Element.prototype.getAnimations = () => [];
   // the share dialog draws its card on a canvas happy-dom doesn't have; a context that draws nothing will do
@@ -291,25 +291,25 @@ describe("the Wrapped story", () => {
   it("renders and moves every slide the same, forwards and back", async () => {
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "86ae812f 811c9dc5",
-        "10 10": "afb2b98f a167abae",
-        "2 2": "0fae07ff e57963ba",
-        "3 3": "652e399e b0fbcd67",
-        "4 4": "05f65b41 732198a7",
-        "5 5": "7bcd56c4 65cdb44b",
-        "6 6": "cd266f71 18cb0e0c",
-        "7 7": "acf23a80 cefd3930",
-        "8 8": "e4665432 80181cf7",
-        "9 9": "6f61e535 9af7dcba",
-        "back 1": "b8a5ccc4 225994ea",
-        "back 2": "0996b6c4 f21c4cfa",
-        "back 3": "93b21867 eddcda69",
-        "back 4": "c63ec98f b477e935",
-        "back 5": "06516b56 d5036f80",
-        "back 6": "0ed76331 50f9f96f",
-        "back 7": "62773807 98c2f473",
-        "back 8": "676863f2 94f00410",
-        "back 9": "29e6679f 9d584a9f",
+        "1 1": "d3b556e7 811c9dc5",
+        "10 10": "2c339819 a167abae",
+        "2 2": "3fcf0aad e57963ba",
+        "3 3": "d5c70f7e b0fbcd67",
+        "4 4": "a64e1223 732198a7",
+        "5 5": "84ca7438 65cdb44b",
+        "6 6": "0ec221f4 18cb0e0c",
+        "7 7": "a61a295f cefd3930",
+        "8 8": "bba37f72 80181cf7",
+        "9 9": "bbf14b81 9af7dcba",
+        "back 1": "e8783350 225994ea",
+        "back 2": "54d4f7f5 f21c4cfa",
+        "back 3": "3f15bd6d eddcda69",
+        "back 4": "ac722765 b477e935",
+        "back 5": "90dd48cd d5036f80",
+        "back 6": "081b7712 50f9f96f",
+        "back 7": "14db0044 98c2f473",
+        "back 8": "67233456 94f00410",
+        "back 9": "7f9baa85 9d584a9f",
       }
     `);
   });
@@ -318,25 +318,25 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(data)).toMatchInlineSnapshot(`
       {
-        "1 1": "e07ce135 811c9dc5",
-        "10 10": "37ab0b01 18cd6bc2",
-        "2 2": "8a43983f 18cd6bc2",
-        "3 3": "e0094892 18cd6bc2",
-        "4 4": "4e1d3324 18cd6bc2",
-        "5 5": "cd40a520 18cd6bc2",
-        "6 6": "239e2daa 18cd6bc2",
-        "7 7": "53d723ad 18cd6bc2",
-        "8 8": "347b5967 18cd6bc2",
-        "9 9": "c1cae89f 18cd6bc2",
-        "back 1": "e671ab89 18cd6bc2",
-        "back 2": "0300901a 18cd6bc2",
-        "back 3": "e6336281 18cd6bc2",
-        "back 4": "c0b4523b 18cd6bc2",
-        "back 5": "965b21fc 18cd6bc2",
-        "back 6": "182a5f27 18cd6bc2",
-        "back 7": "36d047af 18cd6bc2",
-        "back 8": "25e6cf5c 18cd6bc2",
-        "back 9": "aec8fd80 18cd6bc2",
+        "1 1": "3fd6aacd 811c9dc5",
+        "10 10": "3a2081c3 18cd6bc2",
+        "2 2": "2ca76b43 18cd6bc2",
+        "3 3": "66153df0 18cd6bc2",
+        "4 4": "d9b84b1d 18cd6bc2",
+        "5 5": "b12a5758 18cd6bc2",
+        "6 6": "d4103feb 18cd6bc2",
+        "7 7": "092fc609 18cd6bc2",
+        "8 8": "95853559 18cd6bc2",
+        "9 9": "3748cfa0 18cd6bc2",
+        "back 1": "9f67eeca 18cd6bc2",
+        "back 2": "cbdafdf7 18cd6bc2",
+        "back 3": "5c9034cd 18cd6bc2",
+        "back 4": "c3a452fd 18cd6bc2",
+        "back 5": "320aa992 18cd6bc2",
+        "back 6": "adebb830 18cd6bc2",
+        "back 7": "92e4556c 18cd6bc2",
+        "back 8": "ad77cde4 18cd6bc2",
+        "back 9": "b96d1158 18cd6bc2",
       }
     `);
   });
@@ -347,35 +347,35 @@ describe("the Wrapped story", () => {
     story.destroy();
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "1839c1be 811c9dc5",
-        "10 10": "b932ece2 fd3f5222",
-        "11 11": "6074e5f9 2a6e4b61",
-        "12 12": "b65974f1 9d6f0c0f",
-        "13 13": "a645fabf 9841d61e",
-        "14 14": "772a05e1 fd570d52",
-        "15 15": "af24a70a bf70568f",
-        "2 2": "07a9bdc6 e57963ba",
-        "3 3": "8c228a55 b0fbcd67",
-        "4 4": "20b13c91 cf523285",
-        "5 5": "aff59f7d 5519e465",
-        "6 6": "44806f74 69af0a85",
-        "7 7": "edf3c7f4 1b7f73ca",
-        "8 8": "7564c5d1 37306cf3",
-        "9 9": "c8c70e81 3d0e2df5",
-        "back 1": "cc1f074a 225994ea",
-        "back 10": "45fb838c cc59f04b",
-        "back 11": "be9a0c5b cb2577e6",
-        "back 12": "cde0ffca 3df8d03d",
-        "back 13": "ee3f28f6 94f00410",
-        "back 14": "ed2ebc1e 9d584a9f",
-        "back 2": "02139694 f21c4cfa",
-        "back 3": "9798f31a 602f2667",
-        "back 4": "d5e293a4 a34a1d7f",
-        "back 5": "71543768 374d4c50",
-        "back 6": "70faad71 d3232d55",
-        "back 7": "7638c296 5e9ab918",
-        "back 8": "56548868 0466ae8a",
-        "back 9": "2dbd120f e7402680",
+        "1 1": "e05191f6 811c9dc5",
+        "10 10": "7a61ab89 fd3f5222",
+        "11 11": "060d5e67 2a6e4b61",
+        "12 12": "f90e82a1 9d6f0c0f",
+        "13 13": "a56dd84f 9841d61e",
+        "14 14": "2acbcb61 fd570d52",
+        "15 15": "3c434aa6 bf70568f",
+        "2 2": "4d5b9230 e57963ba",
+        "3 3": "0886a335 b0fbcd67",
+        "4 4": "b1134c77 cf523285",
+        "5 5": "558b2c22 5519e465",
+        "6 6": "897d0574 69af0a85",
+        "7 7": "a1a31e38 1b7f73ca",
+        "8 8": "5109eed9 37306cf3",
+        "9 9": "7be0e833 3d0e2df5",
+        "back 1": "8bf5df2a 225994ea",
+        "back 10": "085d7ccd cc59f04b",
+        "back 11": "fa64a486 cb2577e6",
+        "back 12": "4ea4aa95 3df8d03d",
+        "back 13": "54233304 94f00410",
+        "back 14": "4a7bd19c 9d584a9f",
+        "back 2": "e8e0d333 f21c4cfa",
+        "back 3": "c70e669c 602f2667",
+        "back 4": "944ffa73 a34a1d7f",
+        "back 5": "c0b1bf21 374d4c50",
+        "back 6": "564afa85 d3232d55",
+        "back 7": "a041f65c 5e9ab918",
+        "back 8": "deb4f290 0466ae8a",
+        "back 9": "78db0939 e7402680",
       }
     `);
   });
@@ -384,35 +384,35 @@ describe("the Wrapped story", () => {
     reduced = true;
     expect(await walk(rich)).toMatchInlineSnapshot(`
       {
-        "1 1": "50b64198 811c9dc5",
-        "10 10": "f8171add 18cd6bc2",
-        "11 11": "b3fb5400 18cd6bc2",
-        "12 12": "b82f8e15 18cd6bc2",
-        "13 13": "6fefdb4d 18cd6bc2",
-        "14 14": "4efd9ab3 18cd6bc2",
-        "15 15": "2d5ebed7 18cd6bc2",
-        "2 2": "fe96bf86 18cd6bc2",
-        "3 3": "3eaaab69 18cd6bc2",
-        "4 4": "5133acd0 18cd6bc2",
-        "5 5": "b6843b66 18cd6bc2",
-        "6 6": "dacfbd9e 18cd6bc2",
-        "7 7": "d276bfc0 18cd6bc2",
-        "8 8": "4d126b9f 18cd6bc2",
-        "9 9": "39cf253a 18cd6bc2",
-        "back 1": "94b03662 18cd6bc2",
-        "back 10": "de26aa2c 18cd6bc2",
-        "back 11": "ab32d852 18cd6bc2",
-        "back 12": "e6273b5b 18cd6bc2",
-        "back 13": "d1737ad6 18cd6bc2",
-        "back 14": "dd1068ce 18cd6bc2",
-        "back 2": "da59e3ab 18cd6bc2",
-        "back 3": "dc5ff7b0 18cd6bc2",
-        "back 4": "ce41ce28 18cd6bc2",
-        "back 5": "43f35b3c 18cd6bc2",
-        "back 6": "c988e2c5 18cd6bc2",
-        "back 7": "fc6c3af5 18cd6bc2",
-        "back 8": "d45f90ed 18cd6bc2",
-        "back 9": "b6936d8e 18cd6bc2",
+        "1 1": "9eb0d5b0 811c9dc5",
+        "10 10": "53d34353 18cd6bc2",
+        "11 11": "4392e290 18cd6bc2",
+        "12 12": "1ff13616 18cd6bc2",
+        "13 13": "7fa71410 18cd6bc2",
+        "14 14": "525286a1 18cd6bc2",
+        "15 15": "0d7971e3 18cd6bc2",
+        "2 2": "402c9eda 18cd6bc2",
+        "3 3": "67d1fcdb 18cd6bc2",
+        "4 4": "97991e4d 18cd6bc2",
+        "5 5": "5fe82ab6 18cd6bc2",
+        "6 6": "8db52ec8 18cd6bc2",
+        "7 7": "03b3d2b3 18cd6bc2",
+        "8 8": "37f26336 18cd6bc2",
+        "9 9": "9fc74619 18cd6bc2",
+        "back 1": "c5eb10bd 18cd6bc2",
+        "back 10": "fb2afb1f 18cd6bc2",
+        "back 11": "145098e6 18cd6bc2",
+        "back 12": "b1644927 18cd6bc2",
+        "back 13": "1220de72 18cd6bc2",
+        "back 14": "8e012180 18cd6bc2",
+        "back 2": "be8480e6 18cd6bc2",
+        "back 3": "9f2552d3 18cd6bc2",
+        "back 4": "f51c3992 18cd6bc2",
+        "back 5": "daaf688c 18cd6bc2",
+        "back 6": "4c338318 18cd6bc2",
+        "back 7": "5d94080f 18cd6bc2",
+        "back 8": "5908f5a5 18cd6bc2",
+        "back 9": "c0e3a82a 18cd6bc2",
       }
     `);
   });
@@ -429,23 +429,23 @@ describe("the Wrapped story", () => {
     };
     expect(await walk(sparse)).toMatchInlineSnapshot(`
       {
-        "1 1": "1242d983 811c9dc5",
-        "2 2": "2b2e87db e57963ba",
-        "3 3": "00ecaa9a b0fbcd67",
-        "4 4": "9603ca65 732198a7",
-        "5 5": "e3a7d520 245701e9",
-        "6 6": "ebdd392e cefd3930",
-        "7 7": "c3e4dcf8 bf1c4f60",
-        "8 8": "87551be3 eeccf1ff",
-        "9 9": "837eb9ed af271428",
-        "back 1": "fa418de7 225994ea",
-        "back 2": "e5cb0035 f21c4cfa",
-        "back 3": "cec29a9e 178264e4",
-        "back 4": "a63f0b06 2f32ce01",
-        "back 5": "8409b9b4 50f9f96f",
-        "back 6": "58f069ce 9af4b234",
-        "back 7": "92ed756b 9c1dd971",
-        "back 8": "4a62da8d 48aa9e67",
+        "1 1": "6f09327b 811c9dc5",
+        "2 2": "beaa8959 e57963ba",
+        "3 3": "bd7c163a b0fbcd67",
+        "4 4": "19427f17 732198a7",
+        "5 5": "27b37c3e 245701e9",
+        "6 6": "da5ea716 cefd3930",
+        "7 7": "4d3d73fb bf1c4f60",
+        "8 8": "b07b9e99 eeccf1ff",
+        "9 9": "39d2998f af271428",
+        "back 1": "71c26cf3 225994ea",
+        "back 2": "31f815e2 f21c4cfa",
+        "back 3": "05325eac 178264e4",
+        "back 4": "4d9cbed5 2f32ce01",
+        "back 5": "e2bbb97f 50f9f96f",
+        "back 6": "68dea4c9 9af4b234",
+        "back 7": "f7434fb3 9c1dd971",
+        "back 8": "6e4509b9 48aa9e67",
       }
     `);
   });
@@ -506,6 +506,92 @@ describe("the Wrapped story", () => {
         "transform": "translate(0.00px,55.96px) scale(1.00000,0.00100)",
       }
     `);
+    story.destroy();
+  });
+
+  it("parks a rhythm block only after its current exit finishes", async () => {
+    const { host, story } = await start(rich, { slide: 3 });
+    const block = host.querySelector<HTMLElement>('.blk[data-id="x0"]')!;
+    expect(block.style.display).toBe("none");
+    story.api.go(8);
+    expect(block.style.display).toBe("");
+    const moves = vi.spyOn(block, "animate");
+    story.api.go(3);
+    expect(block.style.display).toBe("");
+    const exit = moves.mock.results[0]!.value;
+    exit.onfinish();
+    expect(block.style.display).toBe("none");
+    story.api.go(8);
+    exit.onfinish();
+    expect(block.style.display).toBe("");
+    story.api.go(3);
+    window.dispatchEvent(new Event("resize"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(block.style.display).toBe("none");
+    story.destroy();
+  });
+
+  it("cancels the stage animations directly on resize and keeps progress running", async () => {
+    const animate = vi.spyOn(Element.prototype, "animate");
+    const { host, story } = await start(rich, { slide: 3 });
+    story.api.go(4);
+    const scan = vi.spyOn(host.querySelector("#story")!, "getAnimations");
+    const moves = animate.mock.contexts.flatMap((el, i) => {
+      const result = animate.mock.results[i]!;
+      if (!(el instanceof Element) || !el.isConnected || result.type !== "return") return [];
+      return result.value.playState === "running" ? [{ el, animation: result.value }] : [];
+    });
+    expect(moves.some(({ el }) => el.matches(".acc"))).toBe(true);
+    expect(moves.some(({ el }) => el.matches(".shape"))).toBe(true);
+    window.dispatchEvent(new Event("resize"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(scan).not.toHaveBeenCalled();
+    for (const { el, animation } of moves)
+      expect(animation.playState, describeEl(el)).toBe(el.closest("#prog") ? "running" : "idle");
+    story.destroy();
+  });
+
+  it("removes the previous crossfade when navigating twice in quick succession", async () => {
+    reduced = true;
+    const { host, story } = await start(rich, { slide: 3 });
+    const animate = vi.spyOn(Element.prototype, "animate");
+    story.api.go(4);
+    const ghost = host.querySelector("#ghost")!;
+    const fade = animate.mock.results[animate.mock.contexts.indexOf(ghost)]!.value;
+    story.api.go(5);
+    expect(fade.playState).toBe("idle");
+    expect(ghost.isConnected).toBe(false);
+    expect(host.querySelectorAll("#ghost")).toHaveLength(1);
+    story.destroy();
+  });
+
+  it("measures both fitted rows before sizing the counter and positioning its heading", async () => {
+    reduced = true;
+    const computed = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+      if (el.matches(".num, .h"))
+        return Object.assign(document.createElement("div").style, { fontSize: "100px" });
+      return computed.call(window, el);
+    });
+    let measuredBeforeSizing: boolean | undefined;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.matches(".h")) {
+        measuredBeforeSizing ??= !document.querySelector<HTMLElement>(".num")!.style.width;
+        return new DOMRect(0, 0, 900, 50);
+      }
+      return new DOMRect(0, 0, 1596, parseFloat(this.style.fontSize));
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1500);
+    const { host, story } = await start(rich, { slide: 3 });
+    expect(measuredBeforeSizing).toBe(true);
+    const number = host.querySelector<HTMLElement>(".num")!;
+    const heading = host.querySelector<HTMLElement>(".h")!;
+    expect(number.style.width).toBe("16em");
+    expect(number.style.fontSize).toBe("78px");
+    expect(heading.style.fontSize).toBe("83.2px");
+    expect(heading.style.top).toBe("80px");
     story.destroy();
   });
 
@@ -611,7 +697,8 @@ describe("the Wrapped story", () => {
         animate.mock.results.forEach((r) => r.type === "return" && r.value.finish());
       }
       const block = host.querySelector<HTMLElement>('.blk[data-id="d"]')!;
-      expect(block.style.opacity).toBe(weeks === 4 ? "0" : "1");
+      expect(block.style.display).toBe(weeks === 4 ? "none" : "");
+      if (weeks === 9) expect(block.style.opacity).toBe("1");
       animate.mockClear();
       story.api.go(4);
       await vi.advanceTimersByTimeAsync(4000);
@@ -622,8 +709,8 @@ describe("the Wrapped story", () => {
         expect(frames).toHaveLength(3);
         expect(Array.isArray(frames) && frames[1]).toEqual({ offset: 0.7, opacity: 0 });
         expect(Array.isArray(frames) && frames.at(-1)).toMatchObject({ opacity: 0 });
-      }
-      expect(block.style.opacity).toBe("0");
+        expect(block.style.opacity).toBe("0");
+      } else expect(block.style.display).toBe("none");
       const endOf = (el: Element) => {
         const i = animate.mock.contexts.findIndex((c) => c === el),
           o = animate.mock.calls[i]?.[1];
@@ -668,7 +755,7 @@ describe("the Wrapped story", () => {
     story.openShare(true);
     await vi.advanceTimersByTimeAsync(500);
     void story.api.share.png();
-    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"be12fa50"`);
+    expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"4a62a328"`);
     expect(story.api.fixPrompt()).toMatchInlineSnapshot(`
       "Apply these loadsheet fixes to my Claude Code setup. Run \`npx loadsheet --json\` to get the exact edits.
       - Shorten 1 long descriptions (saves 110 tokens per chat)

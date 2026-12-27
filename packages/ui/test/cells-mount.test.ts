@@ -60,7 +60,60 @@ function mount(start: "grown" | "empty" | "flooded") {
   return { parent, cells };
 }
 
+function mountPair() {
+  const nodes = [
+    { x: 100, y: 120, r: 90 },
+    { x: 240, y: 120, r: 80 },
+  ];
+  return mountCells(document.body, {
+    layout: { nodes, cam: { x: 0, y: 0, s: 1 } },
+    unit: 1,
+    stage: { w: 400, h: 300 },
+    cells: specs.slice(0, 2),
+    start: "empty",
+  });
+}
+
 describe("mountCells", () => {
+  it("draws isolated cells with arcs and switches to 32 curves when they touch", () => {
+    const cells = mountPair();
+    const path = cells.svg.querySelector(".shape")!;
+    cells.size(0, true);
+    settle();
+    expect(path.getAttribute("d")).toBe("M10,120A90,90 0 1,0 190,120A90,90 0 1,0 10,120Z");
+    cells.size(1, true);
+    settle();
+    for (const shape of cells.svg.querySelectorAll(".shape")) {
+      const d = shape.getAttribute("d")!;
+      expect(d.match(/C/g)).toHaveLength(32);
+      expect(d).toMatch(/^M[\d., C-]+Z$/);
+    }
+    cells.destroy();
+  });
+
+  it("positions a label and chip once when they appear on a growing circle", () => {
+    const cells = mountPair();
+    const name = cells.svg.querySelector("tspan")!;
+    const chip = cells.svg.querySelector(".chip")!;
+    const labelWrites = vi.spyOn(name, "setAttribute");
+    const chipWrites = vi.spyOn(chip, "setAttribute");
+    const positions = () => chipWrites.mock.calls.filter(([key]) => key === "x" || key === "y");
+    cells.size(0, true);
+    for (let i = 0; i < 6; i++) frames.shift()!((clock += 16));
+    expect(labelWrites).not.toHaveBeenCalled();
+    expect(positions()).toEqual([]);
+    settle();
+    expect(labelWrites.mock.calls).toEqual([
+      ["x", "100"],
+      ["y", "119"],
+    ]);
+    expect(positions()).toEqual([
+      ["x", "83"],
+      ["y", "62"],
+    ]);
+    cells.destroy();
+  });
+
   it("draws every cell grown, with a chip for the favicon and a label that fits", () => {
     const { parent, cells } = mount("grown");
     expect(parent.querySelector("svg")).toBe(cells.svg);
@@ -70,7 +123,7 @@ describe("mountCells", () => {
     expect(cells.svg.querySelectorAll("path.shape")).toHaveLength(specs.length - 1);
     expect(cells.svg.querySelectorAll("rect.chip")).toHaveLength(1);
     expect(cells.svg.querySelectorAll("pattern")).toHaveLength(1);
-    expect(digest(cells.svg)).toMatchInlineSnapshot(`"6a85139e"`);
+    expect(digest(cells.svg)).toMatchInlineSnapshot(`"02ff8a46"`);
   });
 
   it("draws nothing at first when empty, and grows a cell on size()", () => {
@@ -81,7 +134,7 @@ describe("mountCells", () => {
     cells.size(0, true);
     settle();
     expect(first.style.opacity).toBe("");
-    expect(digest(cells.svg)).toMatchInlineSnapshot(`"cd3d2668"`);
+    expect(digest(cells.svg)).toMatchInlineSnapshot(`"1047099e"`);
     cells.size(0, false);
     settle();
     expect(first.style.opacity).toBe("0");
