@@ -992,6 +992,101 @@ describe("folded SQLite cache", () => {
     await NodeFSP.mkdir(`${home}/.db`);
   });
 
+  it("distinguishes embedded NULs in driven ids and origins regardless of row order", async () => {
+    makeDb(false).close();
+    const probe = (driven: { id: string; via: string }[]) =>
+      probeSqlite(
+        sqliteStore({ driven: "other" }),
+        "test",
+        place(),
+        { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE },
+        new Map(),
+        [],
+        driven,
+        { cacheDir: `${tmp}/cache`, code: "one" },
+      );
+    const first = { id: "a\0b", via: "c" };
+    const other = { id: "d", via: "e" };
+    const initial = await probe([first, other]);
+    await initial.save!({});
+    expect((await probe([other, first])).hit).toStrictEqual({});
+    expect((await probe([other, { id: "a", via: "b\0c" }])).hit).toBeUndefined();
+    expect((await probe([other, { id: "b", via: "c\0a" }])).hit).toBeUndefined();
+  });
+
+  it("shares bindings within a scan and refreshes changed inputs without mixing backfill", async () => {
+    makeDb(false).close();
+    const facts = vi.fn((): StoreFact[] => [
+      ...["2026-11-21", "2026-11-19", "2026-11-17"].map((day) => ({
+        type: "usage-session" as const,
+        harness: "pi",
+        day,
+        via: "cli",
+        project: "org/app",
+        thread: "main" as const,
+      })),
+      {
+        type: "usage-hour",
+        harness: "pi",
+        day: "2026-11-22",
+        thread: "main",
+        hour: 0,
+        requests: 1,
+      },
+    ]);
+    const stores = ["one", "two", "three"].map((name) => ({
+      ...sqliteStore({
+        name,
+        id: name,
+        supplies: ["pi"],
+        facts,
+        native: name === "three" ? "other" : "pi",
+        driven: name === "one" ? "other" : "pi",
+        query: sqliteStore().query.replace(
+          "ORDER BY",
+          "AND json_valid($native) AND json_valid($driven) ORDER BY",
+        ),
+      }),
+      harness: "test",
+    }));
+    const listed = new Map([
+      ["pi", new Set(["a"])],
+      ["other", new Set(["b"])],
+    ]);
+    const ids = new Map([
+      ["pi", new Map([["a", "cli"]])],
+      ["other", new Map([["b", "app"]])],
+    ]);
+    const read = () =>
+      readStores(
+        [],
+        stores,
+        place(),
+        { window: ["2026-11-18", "2026-11-24"], sinceMs: SINCE },
+        listed,
+        new Map(),
+        { sessions: [], ids, unread: new Map() },
+        { cacheDir: `${tmp}/cache`, code: "one" },
+      );
+    const cold = await read();
+    expect(cold.backfill.get("pi")).toStrictEqual(
+      stores.map(({ name }) => ({
+        store: name,
+        firstDay: "2026-11-19",
+        lastDay: "2026-11-22",
+        sessions: 2,
+      })),
+    );
+    expect(await read()).toStrictEqual(cold);
+    expect(facts).toHaveBeenCalledTimes(3);
+    listed.get("pi")!.add("new");
+    expect(await read()).toStrictEqual(cold);
+    expect(facts).toHaveBeenCalledTimes(5);
+    ids.get("pi")!.set("a", "new");
+    expect(await read()).toStrictEqual(cold);
+    expect(facts).toHaveBeenCalledTimes(7);
+  });
+
   it("reuses only unwindowed titles across days", async () => {
     makeDb(false).close();
     const cache = { cacheDir: `${tmp}/cache`, code: "one" };
