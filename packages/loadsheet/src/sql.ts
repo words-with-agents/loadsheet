@@ -3,7 +3,7 @@
 // lets a statement only select, read columns, call functions and recurse: no write, ATTACH,
 // PRAGMA or schema change gets past `prepare`.
 import type { DatabaseSync } from "node:sqlite";
-import { QUERY_TABLES, type QueryTables } from "@loadsheet/core";
+import { QUERY_TABLES, type QueryTables } from "@loadsheet/core/queries";
 import { messageOf } from "./common.ts";
 
 export interface SqlResult {

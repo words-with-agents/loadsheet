@@ -22,6 +22,7 @@
     "./queries": "./dist/queries.mjs",
     "./report": "./dist/report.mjs",
     "./setup": "./dist/setup.mjs",
+    "./text": "./dist/text.mjs",
     "./package.json": "./package.json"
   },
   "publishConfig": {

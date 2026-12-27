@@ -7,12 +7,15 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip as gzipCallback } from "node:zlib";
 import type { Report } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import { answer, exit, fieldsOf, messageOf, reader, usageError } from "./common.ts";
-import { injectReport, tildify, webDir, writeInjectedReport } from "./page.ts";
+import { injectReport, readWebTemplate, tildify, webDir, writeInjectedReport } from "./page.ts";
 import type { LocalSkills, SkillMains } from "./skill-files.ts";
+
+const gzipAsync = promisify(gzipCallback);
 
 /** @internal */
 export { injectReport };
@@ -45,10 +48,16 @@ const buildLocation = (path: string) => {
 
 /** The web UI's built files, relative to `dir`, with `/` separators. */
 const distFiles = (dir: string): string[] =>
-  readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/"))
-    .sort();
+  [
+    ...new Set(
+      readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => {
+          const file = relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/");
+          return file === "index.html.br" ? "index.html" : file;
+        }),
+    ),
+  ].sort();
 
 /**
  * Splits this command's own flags from the ones the default command takes. After `--` every word is
@@ -254,7 +263,7 @@ const SKILL_FILES = "skill-files.json";
 interface CachedBody {
   body: Buffer;
   etag: string;
-  gzip?: Buffer;
+  gzip?: Buffer | Promise<Buffer>;
 }
 
 const cacheBody = (text: string): CachedBody => {
@@ -283,14 +292,13 @@ const acceptsGzip = (header: string | undefined) => {
  */
 const serve = (
   web: string,
-  html: string,
+  page: CachedBody,
   local: LocalSkills,
   readSkillMains: typeof import("./skill-files.ts").readSkillMains,
   readSkillFolder: typeof import("./skill-files.ts").readSkillFolder,
   port: number,
   hash = "",
 ) => {
-  const page = cacheBody(html);
   let index: (CachedBody & { mains: SkillMains }) | undefined;
   // Only these paths are served, so no request reaches a file outside the UI's folder.
   const files = new Map<string, Buffer>(
@@ -302,7 +310,7 @@ const serve = (
   // The port it listens on, once it does: no request comes before.
   let bound = port;
   const server = createServer(async (request, response) => {
-    const send = (
+    const send = async (
       status: number,
       body: string | Buffer,
       type = "text/plain; charset=utf-8",
@@ -317,7 +325,7 @@ const serve = (
         });
       const compress =
         Buffer.byteLength(body) >= 1024 && acceptsGzip(request.headers["accept-encoding"]);
-      response.writeHead(matches ? 304 : status, {
+      const headers = {
         "content-type": type,
         vary: "accept-encoding",
         ...(compress && { "content-encoding": "gzip" }),
@@ -325,12 +333,38 @@ const serve = (
           ? { etag: compress ? `W/${etag}` : etag, "cache-control": "private, no-cache" }
           : { "cache-control": "no-store" }),
         "x-content-type-options": "nosniff",
-      });
-      if (matches || request.method === "HEAD") return response.end();
-      if (!compress) return response.end(body);
-      const gzip = cached?.gzip ?? gzipSync(body, { level: 1 });
-      if (cached) cached.gzip = gzip;
-      response.end(gzip);
+      };
+      if (matches || request.method === "HEAD") {
+        response.writeHead(matches ? 304 : status, headers);
+        response.end();
+        return;
+      }
+      if (!compress) {
+        response.writeHead(status, headers);
+        response.end(body);
+        return;
+      }
+      let compressed: Buffer;
+      if (cached) {
+        if (cached.gzip === undefined) {
+          const pending = gzipAsync(body, { level: 1 }).then(
+            (buffer) => {
+              cached.gzip = buffer;
+              return buffer;
+            },
+            (error) => {
+              if (cached.gzip === pending) cached.gzip = undefined;
+              throw error;
+            },
+          );
+          cached.gzip = pending;
+        }
+        compressed = await cached.gzip;
+      } else {
+        compressed = await gzipAsync(body, { level: 1 });
+      }
+      response.writeHead(status, headers);
+      response.end(compressed);
     };
     // A page on another site that resolves its name to 127.0.0.1 sends its own Host. One Host only:
     // of two, `headers.host` holds the first and a proxy may route on the second.
@@ -339,38 +373,38 @@ const serve = (
       hosts.length !== 1 ||
       (hosts[0] !== `127.0.0.1:${bound}` && hosts[0] !== `localhost:${bound}`)
     )
-      return send(421, "Misdirected request\n");
+      return await send(421, "Misdirected request\n");
     if (request.method !== "GET" && request.method !== "HEAD")
-      return send(405, "Method not allowed\n");
+      return await send(405, "Method not allowed\n");
     let path: string;
     let url: URL;
     try {
       url = new URL(request.url ?? "/", "http://x");
       path = decodeURIComponent(url.pathname).slice(1);
     } catch {
-      return send(400, "Bad request\n");
+      return await send(400, "Bad request\n");
     }
     if (path === SKILL_FILES) {
       // The browser already keeps another site from reading the answer; a browser that says the
       // request comes from another site does not get one at all.
       const site = request.headers["sec-fetch-site"];
       if (site !== undefined && site !== "same-origin" && site !== "none")
-        return send(403, "Forbidden\n");
+        return await send(403, "Forbidden\n");
       // Without `path`, every skill's SKILL.md; with it, the whole folder of the skill the Report
       // lists at that path, and nothing for a path it does not list or this machine has no skill at.
       const at = url.searchParams.get("path");
       if (at === null) {
         const mains = await readSkillMains(local, index?.mains);
         if (!index || mains !== index.mains) index = { mains, ...cacheBody(JSON.stringify(mains)) };
-        return send(200, index.body, TYPES[".json"], index);
+        return await send(200, index.body, TYPES[".json"], index);
       }
       const folder = await readSkillFolder(local, at);
-      if (!folder) return send(404, "Not found\n");
-      return send(200, JSON.stringify(folder), TYPES[".json"]);
+      if (!folder) return await send(404, "Not found\n");
+      return await send(200, JSON.stringify(folder), TYPES[".json"]);
     }
     const body = files.get(path === "" ? "index.html" : path);
-    if (body === undefined) return send(404, "Not found\n");
-    send(
+    if (body === undefined) return await send(404, "Not found\n");
+    await send(
       200,
       body,
       TYPES[extname(path || "index.html")] ?? "application/octet-stream",
@@ -425,7 +459,7 @@ export async function run(argv: string[]): Promise<void> {
 
   const installed = new Set<string>();
   const report = await buildReport(forward, installed);
-  const template = readFileSync(join(web, "index.html"), "utf8");
+  const template = readWebTemplate(web);
   if (build) {
     const dir = out ?? "loadsheet-report";
     await writeBuild(resolve(dir), web, { template, report });
@@ -436,12 +470,13 @@ export async function run(argv: string[]): Promise<void> {
         : `Wrote the report to ${tildify(path)}\n`,
     );
   } else {
-    const html = injectReport(template, report);
+    // Convert to Buffer immediately so the multi-MB HTML string is not retained in serve()'s closure.
+    const page = cacheBody(injectReport(template, report));
     const { localSkills, readSkillFolder, readSkillMains } = await import("./skill-files.ts");
     const local = await localSkills(report, undefined, installed);
     serve(
       web,
-      html,
+      page,
       local,
       readSkillMains,
       readSkillFolder,

@@ -33,7 +33,32 @@ export { SchemaError, type SchemaIssue };
 export const ReportSchema: v.GenericSchema<unknown, Report> =
   /* @__PURE__ */ lazySchema(getReportSchema);
 
-const report = /* @__PURE__ */ direct(readReport, parser(getReportSchema, "Report"));
+const newerVersionError = (input: unknown): SchemaError | undefined => {
+  if (typeof input === "object" && input !== null && "schema" in input) {
+    const version = input.schema;
+    if (typeof version === "number" && version > 1) {
+      return new SchemaError("Report", [
+        {
+          path: "$.schema",
+          message: `was written by a newer loadsheet (schema ${version}); update loadsheet to read it`,
+        },
+      ]);
+    }
+  }
+  return undefined;
+};
+
+const directReport = /* @__PURE__ */ direct(readReport, (bad): never => {
+  throw (
+    newerVersionError(bad) ?? new SchemaError("Report", [{ path: "$", message: "Invalid Report" }])
+  );
+});
+
+/** Validates a Report using only the compiled direct reader, with no Valibot dependency. */
+export const parseReportDirect = (input: unknown): Report => directReport(input);
+
+let report: ((input: unknown) => Report) | undefined;
 
 /** Validates a Report; keys it does not know are kept. */
-export const parseReport = (input: unknown): Report => report(input);
+export const parseReport = (input: unknown): Report =>
+  (report ??= direct(readReport, parser(getReportSchema, "Report")))(input);

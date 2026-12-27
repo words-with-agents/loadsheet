@@ -14,6 +14,7 @@ import {
   joinRuns,
   orgOf,
   parseReport,
+  parseReportDirect,
   ReportSchema,
   RULES,
   SchemaError,
@@ -197,6 +198,29 @@ describe("@loadsheet/schema/report subpath", () => {
       vi.doUnmock("valibot");
       vi.resetModules();
     }
+  });
+
+  it("keeps direct.ts free of valibot and validates via parseReportDirect without calling valibot", () => {
+    const directSource = readFileSync(new URL("../src/direct.ts", import.meta.url), "utf8");
+    expect(directSource).not.toContain('from "valibot"');
+    expect(directSource).toContain(v.ISO_TIMESTAMP_REGEX.source);
+
+    for (const file of ["report.example.json", "report.pack.example.json"]) {
+      const raw = example(file) as Record<string, unknown>;
+      const withExtra = { ...clone(raw), futureField: { ok: true } };
+      expect(parseReportDirect(withExtra)).toStrictEqual(parseReport(withExtra));
+    }
+
+    const newer = { ...clone(example("report.example.json") as Report), schema: 2 };
+    expect(issuesOf(() => parseReportDirect(newer))).toEqual([
+      {
+        path: "$.schema",
+        message: "was written by a newer loadsheet (schema 2); update loadsheet to read it",
+      },
+    ]);
+    expect(issuesOf(() => parseReportDirect({}))).toEqual([
+      { path: "$", message: "Invalid Report" },
+    ]);
   });
 });
 

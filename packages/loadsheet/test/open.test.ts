@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -10,13 +10,23 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { brotliCompressSync, gunzipSync } from "node:zlib";
 import { parseReport, resolveConfig, type Report } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { injectReport, openPage, pruneSnapshots, shouldOpen, writePage } from "../src/page.ts";
+import {
+  injectReport,
+  openPage,
+  pruneSnapshots,
+  readWebTemplate,
+  shouldOpen,
+  webDir,
+  writePage,
+} from "../src/page.ts";
 import { writeReportJson } from "../src/main.ts";
 
 const person = { reader: "terminal", format: "text", env: {} };
@@ -297,5 +307,173 @@ describe("writePage and pruneSnapshots", () => {
       "},\n{",
     )}\n`;
     expect(chunks.join("")).toBe(expectedJson);
+  });
+
+  it("reads Brotli-compressed index.html.br via webDir and readWebTemplate", () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-br-web-"));
+    const prevWeb = process.env.LOADSHEET_WEB_DIR;
+    try {
+      const html = "<!doctype html><html><body><script></script></body></html>";
+      writeFileSync(join(dir, "index.html.br"), brotliCompressSync(Buffer.from(html, "utf8")));
+      process.env.LOADSHEET_WEB_DIR = dir;
+      expect(webDir()).toBe(dir);
+      expect(readWebTemplate(dir)).toBe(html);
+      // Second read returns the memoized template with identical content.
+      expect(readWebTemplate(dir)).toBe(html);
+    } finally {
+      if (prevWeb === undefined) delete process.env.LOADSHEET_WEB_DIR;
+      else process.env.LOADSHEET_WEB_DIR = prevWeb;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("subcommand --help fast paths, narrow text subpath, and async --ui gzip", () => {
+  const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
+  const fixtures = fileURLToPath(new URL("fixtures/", import.meta.url));
+
+  const traceModules = (args: string[], dir: string, extraEnv: Record<string, string> = {}) => {
+    const traceFile = join(dir, `trace-${Math.random().toString(16).slice(2)}.log`);
+    const loader = `
+      import { appendFileSync } from "node:fs";
+      import { registerHooks } from "node:module";
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (url.startsWith("file://")) appendFileSync(${JSON.stringify(traceFile)}, url + "\\n");
+          return nextLoad(url, context);
+        },
+      });
+    `;
+    const env = { ...process.env, ...extraEnv };
+    if (!("LOADSHEET_FORMAT" in extraEnv)) delete env.LOADSHEET_FORMAT;
+    const result = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(loader)}`, cli, ...args],
+      { encoding: "utf8", cwd: fixtures, env },
+    );
+    const loaded = existsSync(traceFile)
+      ? [...new Set(readFileSync(traceFile, "utf8").split("\n").filter(Boolean))]
+      : [];
+    return { result, loaded };
+  };
+
+  it.each([
+    [["usage", "--help"]],
+    [["usage", "-h"]],
+    [["usage", "query", "--help"]],
+    [["usage", "query", "-h"]],
+    [["usage", "audit", "--help"]],
+    [["usage", "thread", "--help"]],
+    [["build", "--help"]],
+    [["build", "-h"]],
+    [["wrapped", "--help"]],
+    [["--ui", "--help"]],
+  ])("%j matches full-path output byte-for-byte without loading core or readerly", (args) => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-subhelp-"));
+    try {
+      const fast = traceModules(args, dir);
+      const full = spawnSync(process.execPath, [cli, ...args], {
+        encoding: "utf8",
+        cwd: fixtures,
+        env: { ...process.env, LOADSHEET_FORMAT: "text" },
+      });
+      expect(fast.result.status, fast.result.stderr).toBe(0);
+      expect(full.status, full.stderr).toBe(0);
+      expect(fast.result.stderr).toBe("");
+      expect(fast.result.stdout).toBe(full.stdout);
+      expect(fast.loaded.some((u) => u.includes("/packages/core/"))).toBe(false);
+      expect(fast.loaded.some((u) => u.includes("/packages/harnesses/"))).toBe(false);
+      expect(fast.loaded.some((u) => u.includes("readerly"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads @loadsheet/core/text instead of the full @loadsheet/core barrel on local pack runs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-pack-subpath-"));
+    try {
+      const { result, loaded } = traceModules(["./pack", "--no-cache"], dir);
+      expect(result.status, result.stderr).toBe(0);
+      expect(loaded.some((u) => u.endsWith("/packages/core/dist/text.mjs"))).toBe(true);
+      expect(loaded.some((u) => u.endsWith("/packages/core/dist/index.mjs"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("serves gzipped responses asynchronously on concurrent --ui requests", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-ui-gzip-"));
+    const web = join(dir, "web");
+    mkdirSync(web, { recursive: true });
+    const bigHtml = `<!doctype html><html><body><!-- ${"x".repeat(64 * 1024)} --><script></script></body></html>`;
+    writeFileSync(join(web, "index.html.br"), brotliCompressSync(Buffer.from(bigHtml, "utf8")));
+
+    const child = spawn(process.execPath, [cli, "pack", "--ui"], {
+      cwd: fixtures,
+      env: { ...process.env, LOADSHEET_WEB_DIR: web, HOME: dir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      const port = await new Promise<number>((resolvePort, rejectPort) => {
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          const match = /http:\/\/127\.0\.0\.1:(\d+)\//u.exec(out);
+          if (match) resolvePort(Number(match[1]));
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        child.once("exit", (code) => rejectPort(new Error(`ui exited ${code}: ${err || out}`)));
+      });
+
+      const fetchRaw = (path: string) =>
+        new Promise<{ status: number; encoding: string | undefined; body: Buffer }>(
+          (resolveReq, rejectReq) => {
+            const req = request(
+              {
+                host: "127.0.0.1",
+                port,
+                path,
+                headers: { host: `127.0.0.1:${port}`, "accept-encoding": "gzip" },
+              },
+              (res) => {
+                const chunks: Buffer[] = [];
+                res.on("data", (c: Buffer) => chunks.push(c));
+                res.on("end", () =>
+                  resolveReq({
+                    status: res.statusCode ?? 0,
+                    encoding: res.headers["content-encoding"],
+                    body: Buffer.concat(chunks),
+                  }),
+                );
+              },
+            );
+            req.on("error", rejectReq);
+            req.end();
+          },
+        );
+
+      // Concurrent cold-cache gzip requests for `/` plus `/skill-files.json` all succeed cleanly.
+      const [page1, page2, skills] = await Promise.all([
+        fetchRaw("/"),
+        fetchRaw("/"),
+        fetchRaw("/skill-files.json"),
+      ]);
+      expect(page1.status).toBe(200);
+      expect(page1.encoding).toBe("gzip");
+      expect(page2.status).toBe(200);
+      expect(page2.encoding).toBe("gzip");
+      expect(gunzipSync(page1.body).toString("utf8")).toBe(gunzipSync(page2.body).toString("utf8"));
+      expect(gunzipSync(page1.body).toString("utf8")).toContain(
+        '<script type="application/json" id="report">',
+      );
+      expect(skills.status).toBe(200);
+    } finally {
+      child.kill("SIGTERM");
+      await new Promise<void>((done) => child.once("exit", () => done()));
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

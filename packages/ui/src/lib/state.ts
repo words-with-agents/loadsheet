@@ -94,7 +94,14 @@ export function createLoadsheet(options: LoadsheetOptions): Loadsheet {
     shareForm: options.shareForm ?? "hash",
     async openFile(file) {
       const { parseReportJson } = await import("./report");
-      state.report.value = parseReportJson(await file.text());
+      const text = await file.text();
+      try {
+        state.report.value = parseReportJson(text);
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== "SchemaError") throw error;
+        const { parseReport } = await import("@loadsheet/schema/report");
+        state.report.value = parseReport(JSON.parse(text));
+      }
       state.isExample.value = false;
       state.shared.value = false;
       state.linkError.value = undefined;

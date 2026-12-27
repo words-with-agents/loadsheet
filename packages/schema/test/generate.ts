@@ -312,9 +312,11 @@ import * as read from "./read.ts";`;
   });
   return {
     "direct.ts": `${header}
-import { ISO_TIMESTAMP_REGEX } from "valibot";
 import * as helpers from "./helpers.ts";
 ${imports}
+// Inlined from valibot's ISO_TIMESTAMP_REGEX so direct readers have zero valibot dependency.
+const ISO_TIMESTAMP_REGEX =
+  /^\\d{4}-(?:0[1-9]|1[0-2])-(?:[12]\\d|0[1-9]|3[01])[T ](?:0\\d|1\\d|2[0-3])(?::[0-5]\\d){2}(?:\\.\\d{1,9})?(?:Z| ?[+-](?:0\\d|1\\d|2[0-3])(?::?[0-5]\\d)?)$/u;
 ${declarations.slice(0, reportSize).join("\n")}`,
     "direct-scan.ts": `${header}
 import { ${[...shared].join(",")} } from "./direct.ts";

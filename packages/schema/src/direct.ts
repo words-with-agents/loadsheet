@@ -1,8 +1,10 @@
 // Generated from the Valibot schemas by test/generate.ts. Update with vp test packages/schema -u.
-import { ISO_TIMESTAMP_REGEX } from "valibot";
 import * as helpers from "./helpers.ts";
 import * as checks from "./checks.ts";
 import * as read from "./read.ts";
+// Inlined from valibot's ISO_TIMESTAMP_REGEX so direct readers have zero valibot dependency.
+const ISO_TIMESTAMP_REGEX =
+  /^\d{4}-(?:0[1-9]|1[0-2])-(?:[12]\d|0[1-9]|3[01])[T ](?:0\d|1\d|2[0-3])(?::[0-5]\d){2}(?:\.\d{1,9})?(?:Z| ?[+-](?:0\d|1\d|2[0-3])(?::?[0-5]\d)?)$/u;
 export const readVersion = (x: unknown) => (x === 1 ? x : read.fail());
 export const readTimestamp = (x: unknown) =>
   typeof x === "string" && ISO_TIMESTAMP_REGEX.test(x) && checks.timestampDay(x) ? x : read.fail();
