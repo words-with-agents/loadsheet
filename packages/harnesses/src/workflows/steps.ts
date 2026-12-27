@@ -1,4 +1,4 @@
-import { knownServer, mcpServer } from "../claude-code-transcripts/records.ts";
+import { knownServer } from "../claude-code-transcripts/records.ts";
 import { jsonRecord, looksLikeJsonObject, recordOf, stringOf } from "../json.ts";
 import type { Status, Step } from "../workflows.ts";
 
@@ -49,10 +49,10 @@ const toolResultFailed = (
   return maybeFailed(content);
 };
 
-export const deliveryOf = (step: Step): Step["delivery"] => {
+export const deliveryOf = (step: Step, result = step.output): Step["delivery"] => {
   if (step.status !== "success" || !isDropPublish(step)) return;
   if (step.delivery === "confirmed" || step.delivery === "pending") return step.delivery;
-  const output = recordOf(step.output);
+  const output = recordOf(result);
   if (!output || failed(output) || output.error) return;
   const data = recordOf(output.structuredContent) ?? output;
   if (
@@ -71,10 +71,9 @@ export const deliveryOf = (step: Step): Step["delivery"] => {
 };
 
 // Keep only the delivery state. Tool results never leave the adapter.
-const evidence = (step: Step): Step => {
-  const delivery = deliveryOf(step);
+const evidence = (step: Step, output: unknown): Step => {
+  const delivery = deliveryOf(step, output);
   if (delivery) step.delivery = delivery;
-  delete step.output;
   return step;
 };
 
@@ -83,10 +82,24 @@ const outcome = (status: unknown, result: unknown): Status => {
   return status === "completed" ? "success" : "unknown";
 };
 
+export const isAsciiAlphanumeric = (code: number) =>
+  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
 const mcp = (name: unknown, servers?: ReadonlySet<string>) => {
-  if (typeof name !== "string") return;
-  const server = (servers && knownServer(name, undefined, servers)) ?? mcpServer(name);
-  if (server) return { server, tool: name.slice(7 + server.length) };
+  if (typeof name !== "string" || !name.startsWith("mcp__")) return;
+  const known = servers && knownServer(name, undefined, servers);
+  if (known) return { server: known, tool: name.slice(7 + known.length) };
+  // Match mcpServer's first separator after 1–128 server characters.
+  const end = Math.min(name.length - 3, 5 + 128);
+  for (let i = 5; i <= end; i++) {
+    const code = name.charCodeAt(i);
+    if (i > 5 && code === 95 && name.charCodeAt(i + 1) === 95) {
+      const first = name.charCodeAt(i + 2);
+      if (first === 10 || first === 13 || first === 0x2028 || first === 0x2029) return;
+      return { server: name.slice(5, i), tool: name.slice(i + 2) };
+    }
+    if (!isAsciiAlphanumeric(code) && code !== 95 && code !== 45) return;
+  }
 };
 
 const pathOf = (name: unknown) => stringOf(name)?.replace(/^tools\./u, "");
@@ -114,16 +127,10 @@ const executorSteps = (output: unknown): Step[] => {
       status: status === "success" || status === "failure" ? status : "unknown",
     };
     if (typeof call.durationMs === "number") step.durationMs = call.durationMs;
-    if (receipt && !receipt.error && pathOf(receipt.path) === path) step.output = receipt.value;
-    steps.push(evidence(step));
+    if (receipt && !receipt.error && pathOf(receipt.path) === path) evidence(step, receipt.value);
+    steps.push(step);
   }
   return steps;
-};
-
-const observed = (step: Step): Step[] => {
-  if (step.server === "executor") return isExecutorRun(step) ? executorSteps(step.output) : [];
-  if (step.server === "everyplace") return [];
-  return [evidence(step)];
 };
 
 /** One host dynamic_tool payload and its projection status. Never interpret submitted code. */
@@ -141,12 +148,12 @@ export const hostSteps = (payload: unknown, status?: string): Step[] => {
       tool: match[2]!,
       status: "success",
       clientStatus: outcome(status, undefined),
-      output,
     };
+    evidence(step, output);
     if (failed(output)) step.status = "failure";
-    else if (!deliveryOf(step) && output?.isError !== false && output?.is_error !== false)
+    else if (!step.delivery && output?.isError !== false && output?.is_error !== false)
       step.status = "unknown";
-    return [evidence(step)];
+    return [step];
   }
   const target = mcp(name);
   if (!target && !/^executor\.(call|execute|resume)$/u.test(name)) return [];
@@ -157,16 +164,13 @@ export const hostSteps = (payload: unknown, status?: string): Step[] => {
   ) {
     return [];
   }
-  if (isExecutorRun(stepTarget) || (status !== "failed" && isDropPublish(stepTarget))) {
+  if (isExecutorRun(stepTarget)) return executorSteps(item?.output);
+  if (status !== "failed" && isDropPublish(stepTarget)) {
     const output = object(item?.output);
-    return observed({
-      ...stepTarget,
-      status: outcome(status, output),
-      output,
-    });
+    return [evidence({ ...stepTarget, status: outcome(status, output) }, output)];
   }
   return [
-    evidence({
+    {
       ...stepTarget,
       status:
         status === "failed" || maybeFailed(item?.output)
@@ -174,7 +178,7 @@ export const hostSteps = (payload: unknown, status?: string): Step[] => {
           : status === "completed"
             ? "success"
             : "unknown",
-    }),
+    },
   ];
 };
 
@@ -192,10 +196,12 @@ const duration = (value: unknown) => {
  */
 export const sessionSteps = (records: Iterable<unknown>, servers?: ReadonlySet<string>): Step[] => {
   const calls = new Map<string | number, Step>();
+  const outputs = new Map<Step, unknown>();
   const begin = (id: unknown, target?: Pick<Step, "server" | "tool">) => {
     if (!target) return;
     const key = stringOf(id) || calls.size;
-    if (!calls.has(key)) calls.set(key, { ...target, status: "unknown" });
+    if (!calls.has(key))
+      calls.set(key, { server: target.server, tool: target.tool, status: "unknown" });
   };
   for (const raw of records) {
     const line = recordOf(raw);
@@ -203,34 +209,34 @@ export const sessionSteps = (records: Iterable<unknown>, servers?: ReadonlySet<s
     if (line.type === "assistant" || line.type === "user") {
       const blocks = recordOf(line.message)?.content;
       if (!Array.isArray(blocks)) continue;
-      for (const rawBlock of blocks) {
-        const block = recordOf(rawBlock);
-        if (line.type === "assistant" && block?.type === "tool_use")
-          begin(block.id, mcp(block.name));
-        if (line.type !== "user" || block?.type !== "tool_result") continue;
+      const assistant = line.type === "assistant";
+      for (let i = 0; i < blocks.length; i++) {
+        const block = recordOf(blocks[i]);
+        if (assistant) {
+          if (block?.type === "tool_use") {
+            const target = mcp(block.name);
+            if (target) begin(block.id, target);
+          }
+          continue;
+        }
+        if (block?.type !== "tool_result") continue;
         const call = calls.get(stringOf(block.tool_use_id) ?? "");
         if (!call) continue;
         if (call.server === "everyplace" || (call.server === "executor" && !isExecutorRun(call))) {
           continue;
         }
-        if (isExecutorRun(call)) {
+        if (isExecutorRun(call) || (block.is_error !== true && isDropPublish(call))) {
           const soleResult = blocks.length === 1 ? object(line.toolUseResult) : undefined;
-          call.output = soleResult ?? object(block.content);
-          call.status = block.is_error === true ? "failure" : outcome("completed", call.output);
+          const output = soleResult ?? object(block.content);
+          outputs.set(call, output);
+          call.status = block.is_error === true ? "failure" : outcome("completed", output);
           continue;
         }
+        if (outputs.size) outputs.delete(call);
         if (block.is_error === true) {
-          delete call.output;
           call.status = "failure";
           continue;
         }
-        if (isDropPublish(call)) {
-          const soleResult = blocks.length === 1 ? object(line.toolUseResult) : undefined;
-          call.output = soleResult ?? object(block.content);
-          call.status = outcome("completed", call.output);
-          continue;
-        }
-        delete call.output;
         call.status = toolResultFailed(line.toolUseResult, blocks.length === 1, block.content)
           ? "failure"
           : "success";
@@ -271,13 +277,27 @@ export const sessionSteps = (records: Iterable<unknown>, servers?: ReadonlySet<s
     const output = paged ? item.result : result?.Ok;
     const transport = !paged && result && "Err" in result;
     const state = paged ? item.status : output !== undefined ? "completed" : undefined;
-    calls.set(id, {
+    const step: Step = {
       ...target,
-      output,
       durationMs: duration(paged ? item.duration : p.duration),
       status: transport ? "failure" : outcome(state, output),
       ...(transport ? { errorClass: "transport" } : {}),
-    });
+    };
+    const previous = calls.get(id);
+    if (previous) outputs.delete(previous);
+    calls.set(id, step);
+    if (output !== undefined) outputs.set(step, output);
   }
-  return [...calls.values()].flatMap(observed);
+  const steps: Step[] = [];
+  for (const step of calls.values()) {
+    if (step.server === "executor") {
+      if (isExecutorRun(step)) {
+        for (const inner of executorSteps(outputs.get(step))) steps.push(inner);
+      }
+    } else if (step.server !== "everyplace") {
+      if (isDropPublish(step)) evidence(step, outputs.get(step));
+      steps.push(step);
+    }
+  }
+  return steps;
 };

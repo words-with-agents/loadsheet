@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { toolName } from "@loadsheet/kit";
 import { describe, expect, it } from "vite-plus/test";
 import {
   analyzeWorkflow,
@@ -27,6 +28,41 @@ const rows = (steps: Step[], overrides: Partial<Input> = {}) =>
   summarizeWorkflows([analyze(steps, overrides)]);
 
 describe("one caller's workflow", () => {
+  it("checks the tool alphabet and leading character before consulting the catalog", () => {
+    const names = ["", "a".repeat(64), "a".repeat(65), "café", "a\n"];
+    for (let code = 0; code < 128; code++) {
+      const char = String.fromCharCode(code);
+      names.push(char, "A" + char);
+    }
+    const checked: string[] = [];
+    const run = analyze(
+      names.map((tool) => ({ ...publish, tool })),
+      {
+        trusted: (_, tool) => {
+          checked.push(tool);
+          return true;
+        },
+      },
+    );
+    const valid = (name: string) => /^[A-Za-z0-9]/u.test(name) && toolName(name) === name;
+    expect(checked).toEqual(names.filter(valid));
+    expect(run.attempts.map(({ tool }) => tool)).toEqual(
+      names.map((name) => (valid(name) ? name : "unknown")),
+    );
+  });
+  it("hashes escaped ids and numeric positions as JSON pairs", () => {
+    const ids = ["", "0", 'a"b\\c\n', "\ud800", undefined];
+    const run = analyze(
+      ids.map((id) => ({ ...publish, id })),
+      {
+        hash: (text) => text,
+        runId: 'run"\n',
+      },
+    );
+    expect(run.attempts.map(({ key }) => key)).toEqual(
+      ids.map((id, index) => JSON.stringify([run.key, id || index])),
+    );
+  });
   it("counts dispatched steps, skipped steps and later success once per known tool and run", () => {
     const run = analyze(
       [
@@ -151,6 +187,41 @@ describe("evidence from structured results", () => {
       "completed",
     );
   const receipt = { id: "private", version: 2 };
+  it("only splits MCP names at a nonempty server and tool", () => {
+    const longest = "a".repeat(128);
+    const names = [
+      "Read",
+      "mcp____get",
+      "mcp__a__",
+      "mcp__x.y__get",
+      "mcp__ü__get",
+      "mcp__a__\nget",
+      "mcp__a__\rget",
+      "mcp__a__\u2028get",
+      "mcp__a__\u2029get",
+      `mcp__${longest}a__get`,
+      `mcp__${longest}__get`,
+      "mcp___B-9__read__more",
+    ];
+    const content = names.map((name) => ({ type: "tool_use", name }));
+    expect(sessionSteps([{ type: "assistant", message: { content } }])).toStrictEqual([
+      { server: longest, tool: "get", status: "unknown" },
+      { server: "_B-9", tool: "read__more", status: "unknown" },
+    ]);
+  });
+  it("uses only the final result for a repeated call and keeps its output private", () => {
+    const call = { type: "tool_use", name: "mcp__drop__publish", id: "a" };
+    const result = (content: unknown) => ({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "a", content }] },
+    });
+    const steps = sessionSteps([
+      { type: "assistant", message: { content: [call] } },
+      result(receipt),
+      result({ uploadUrl: "private" }),
+    ]);
+    expect(steps).toStrictEqual([{ ...publish, delivery: "pending" }]);
+  });
   it("uses the inner results alone and ignores submitted code and unexecuted inputs", () => {
     const result = executor(
       [{ name, outcome: "failure", durationMs: 5 }, { name, outcome: "success" }, { name }],

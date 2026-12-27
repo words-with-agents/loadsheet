@@ -11,7 +11,7 @@ import {
   userText,
 } from "../claude-code-transcripts/records.ts";
 import { stringOf } from "../json.ts";
-import { instantOf } from "../store-facts.ts";
+import { instantOf, lastLookup } from "../store-facts.ts";
 import {
   addUsage,
   eachJsonLine,
@@ -20,19 +20,35 @@ import {
   type SessionModelUsage,
   type SessionStep,
   type SessionToolCall,
-  type SessionUsage,
 } from "./session.ts";
 
 const EMPTY: readonly unknown[] = [];
 
-const tokensOf = (usage: Record<string, unknown>): SessionUsage => {
-  const details = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : undefined;
-  return {
-    input: count(usage.input_tokens),
-    cacheRead: count(usage.cache_read_input_tokens),
-    cacheWrite: count(usage.cache_creation_input_tokens),
-    output: count(usage.output_tokens),
-    reasoning: details === undefined ? 0 : count(details.thinking_tokens),
+// Consecutive Claude records usually share the UTC minute. Only the seconds and ms change.
+const sessionClock = () => {
+  const minuteStart = lastLookup((prefix: string) =>
+    /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:$/u.test(prefix)
+      ? Date.parse(prefix + "00.000Z")
+      : Number.NaN,
+  );
+  return (value: string) => {
+    const end = value.length - 1;
+    if (value[end] === "Z" && (end === 19 || (end >= 21 && end <= 29 && value[19] === "."))) {
+      const start = minuteStart(value.slice(0, 17));
+      const tens = value.charCodeAt(17) - 48;
+      const ones = value.charCodeAt(18) - 48;
+      if (!Number.isNaN(start) && tens >>> 0 < 6 && ones >>> 0 < 10) {
+        let ms = start + (tens * 10 + ones) * 1000;
+        // Validate the full fraction, truncating after milliseconds.
+        for (let i = 20, scale = 100; i < end; i++, scale /= 10) {
+          const digit = value.charCodeAt(i) - 48;
+          if (digit >>> 0 > 9) return instantOf(value)?.ms ?? Number.NaN;
+          if (i < 23) ms += digit * scale;
+        }
+        return ms;
+      }
+    }
+    return instantOf(value)?.ms ?? Number.NaN;
   };
 };
 
@@ -79,18 +95,14 @@ export const readClaudeCodeSession = (text: string): Session => {
     unreadLines: 0,
   };
   const calls = new Map<string, SessionToolCall>();
-  const requests = new Map<
-    string,
-    { place: Pick<SessionModelUsage, "model" | "thread" | "agent">; tokens: SessionUsage }
-  >();
+  const requests = new Map<string, SessionModelUsage>();
+  const time = sessionClock();
+  let sessionError: SessionError | undefined;
   const seen = { main: false, subagent: false };
 
   session.unreadLines = eachJsonLine(text, (record) => {
     if (isRecord(record.forkedFrom)) return;
-    const at =
-      typeof record.timestamp === "string"
-        ? (instantOf(record.timestamp)?.ms ?? Number.NaN)
-        : Number.NaN;
+    const at = typeof record.timestamp === "string" ? time(record.timestamp) : Number.NaN;
     if (!Number.isNaN(at)) {
       session.startedAt ??= at;
       session.endedAt = at;
@@ -106,7 +118,7 @@ export const readClaudeCodeSession = (text: string): Session => {
     const agent = thread === "subagent" ? stringOf(record.agentId) : undefined;
     if (queued !== undefined) {
       if (queued.text.trim()) session.steps.push(userStep(at, thread, agent, queued.text));
-      if (thread === "main") delete session.error;
+      if (thread === "main") sessionError = undefined;
       return;
     }
     const message = isRecord(record.message) ? record.message : undefined;
@@ -141,9 +153,9 @@ export const readClaudeCodeSession = (text: string): Session => {
       if (resultCount === 0 && notPrompt(record) === undefined) {
         const prompt = textOf(message?.content);
         if (prompt.trim()) session.steps.push(userStep(at, thread, agent, prompt));
-        if (thread === "main") delete session.error;
+        if (thread === "main") sessionError = undefined;
       } else if (thread === "main" && stopsTurn(record)) {
-        session.error = { kind: "aborted" };
+        sessionError = { kind: "aborted" };
       }
       return;
     }
@@ -159,17 +171,36 @@ export const readClaudeCodeSession = (text: string): Session => {
       isRecord(message.usage) &&
       model !== SYNTHETIC_MODEL
     ) {
-      requests.set(id, {
-        place: { model: model ?? "unknown", thread, ...(agent === undefined ? {} : { agent }) },
-        tokens: tokensOf(message.usage),
-      });
+      let request = requests.get(id);
+      if (!request) {
+        request = {
+          model: model ?? "unknown",
+          thread,
+          agent,
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          reasoning: 0,
+        };
+        requests.set(id, request);
+      } else {
+        request.model = model ?? "unknown";
+        request.thread = thread;
+        request.agent = agent;
+      }
+      const usage = message.usage;
+      const details = usage.output_tokens_details;
+      request.input = count(usage.input_tokens);
+      request.cacheRead = count(usage.cache_read_input_tokens);
+      request.cacheWrite = count(usage.cache_creation_input_tokens);
+      request.output = count(usage.output_tokens);
+      request.reasoning = isRecord(details) ? count(details.thinking_tokens) : 0;
     }
     if (thread === "main") {
-      let error: SessionError | undefined;
-      if (failed) error = { kind: "error", message: userText(message) };
-      else if (message?.stop_reason === "refusal") error = { kind: "refused" };
-      if (error !== undefined) session.error = error;
-      else if (model !== SYNTHETIC_MODEL) delete session.error;
+      if (failed) sessionError = { kind: "error", message: userText(message) };
+      else if (message?.stop_reason === "refusal") sessionError = { kind: "refused" };
+      else if (model !== SYNTHETIC_MODEL) sessionError = undefined;
     }
     if (model === SYNTHETIC_MODEL || content.length === 0) return;
     for (let i = 0; i < content.length; i += 1) {
@@ -182,10 +213,11 @@ export const readClaudeCodeSession = (text: string): Session => {
     }
   });
 
-  if (seen.subagent && !seen.main) session.thread = "subagent";
   const usage = new Map<string, SessionModelUsage>();
-  for (const { place, tokens } of requests.values()) addUsage(usage, place, tokens);
+  for (const request of requests.values()) addUsage(usage, request, request);
   session.usage = [...usage.values()];
+  if (seen.subagent && !seen.main) session.thread = "subagent";
+  if (sessionError) session.error = sessionError;
   return session;
 };
 
