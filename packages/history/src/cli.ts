@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
+import type { HistoryRow } from "./index.ts";
 
 const USAGE = `Usage: loadsheet-history [--since 7d] [--until <date>] [--out <file>]
 
@@ -52,6 +53,85 @@ const READER_OPTIONS = {
 } as const;
 
 const DAY = 24 * 60 * 60_000;
+const CHUNK_CHARS = 256 * 1024;
+
+const writeChunks = async (
+  rows: readonly HistoryRow[],
+  write: (chunk: string) => Promise<boolean>,
+): Promise<void> => {
+  const parts: string[] = [];
+  let chars = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const line = `${JSON.stringify(rows[i])}\n`;
+    parts.push(line);
+    chars += line.length;
+    if (chars >= CHUNK_CHARS) {
+      const ok = await write(parts.join(""));
+      parts.length = 0;
+      chars = 0;
+      if (!ok) return;
+    }
+  }
+  if (parts.length > 0) await write(parts.join(""));
+};
+
+const writeStdout = async (rows: readonly HistoryRow[]): Promise<void> => {
+  let brokenPipe = false;
+  let waitReject: ((error: unknown) => void) | undefined;
+  let waitStop: (() => void) | undefined;
+  // A reader that stops early, such as `| head`, closes the pipe: that is not a failure.
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EPIPE") {
+      brokenPipe = true;
+      waitStop?.();
+      return;
+    }
+    if (waitReject) waitReject(error);
+    else throw error;
+  });
+  await writeChunks(rows, (chunk) => {
+    if (brokenPipe || process.stdout.destroyed) return Promise.resolve(false);
+    if (process.stdout.write(chunk)) return Promise.resolve(true);
+    return new Promise<boolean>((resolve, reject) => {
+      const done = (ok: boolean) => {
+        waitReject = undefined;
+        waitStop = undefined;
+        process.stdout.off("drain", onDrain);
+        process.stdout.off("close", onClose);
+        resolve(ok);
+      };
+      const onDrain = () => done(true);
+      const onClose = () => done(false);
+      waitStop = () => done(false);
+      waitReject = (error) => {
+        waitReject = undefined;
+        waitStop = undefined;
+        process.stdout.off("drain", onDrain);
+        process.stdout.off("close", onClose);
+        reject(error);
+      };
+      process.stdout.on("drain", onDrain);
+      process.stdout.on("close", onClose);
+    });
+  });
+};
+
+const writeFile = async (path: string, rows: readonly HistoryRow[]): Promise<void> => {
+  const handle = await NodeFS.promises.open(path, "wx", 0o600);
+  try {
+    await writeChunks(rows, async (chunk) => {
+      const buffer = Buffer.from(chunk, "utf8");
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset);
+        offset += bytesWritten;
+      }
+      return true;
+    });
+  } finally {
+    await handle.close();
+  }
+};
 
 const usageError = (message: string) =>
   new FailureError(
@@ -114,15 +194,13 @@ const main = async (): Promise<number> => {
     since,
     until,
   });
-  const jsonl = rows.map((row) => `${JSON.stringify(row)}\n`).join("");
-  // A reader that stops early, such as `| head`, closes the pipe: that is not a failure.
-  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code !== "EPIPE") throw error;
-  });
-  if (out === "-") process.stdout.write(jsonl);
-  else NodeFS.writeFileSync(out, jsonl, { flag: "wx", mode: 0o600 });
+  if (out === "-") await writeStdout(rows);
+  else await writeFile(out, rows);
 
-  const prompts = rows.filter((row) => row.kind !== "reply").length;
+  let prompts = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i]!.kind !== "reply") prompts += 1;
+  }
   const where = out === "-" ? "" : ` to ${out}`;
   reader.set({ prompts, replies: rows.length - prompts });
   reader.log(`Wrote ${prompts} prompts and ${rows.length - prompts} replies${where}.`);

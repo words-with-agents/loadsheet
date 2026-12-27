@@ -2,9 +2,10 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { Worker, type ResourceLimits } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { defineHarness, foldFacts, type Harness } from "../src/index.ts";
+import { defineHarness, foldFacts, type Harness, type SessionDriver } from "../src/index.ts";
 import {
   MIN_POOLED_BYTES,
   openStoreReader,
@@ -14,7 +15,7 @@ import {
   type ScanProgress,
 } from "../src/node/index.ts";
 import { countingFormat, usageFacts } from "./workers/format.ts";
-import { driverStore, jsonDriver, storedHarness } from "./workers/stored.ts";
+import { driverStore, jsonDriver, sqliteDriver, storedHarness } from "./workers/stored.ts";
 
 const worker = new URL("./workers/worker.ts", import.meta.url);
 const transcriptOnly = new URL("./workers/transcript-only.ts", import.meta.url);
@@ -228,6 +229,62 @@ describe("scanMachine's stores on a worker thread", () => {
     await read(worker);
     await NodeFSP.mkdir(`${home}/.drive`);
     await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+  });
+
+  it("skips the store worker for a cached empty SQLite driver, and spawns it on miss, non-empty, or cacheDir: false", async () => {
+    const dbPath = `${home}/.drive.sqlite`;
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE sessions (id TEXT, day TEXT)");
+    db.close();
+    const cacheDir = `${home}/cache`;
+    const read = (
+      storeWorker: URL | string,
+      cache: string | false = cacheDir,
+      drivers: readonly SessionDriver[] = [sqliteDriver],
+    ) =>
+      scanMachine({
+        harnesses: [storedHarness],
+        stores: [driverStore],
+        drivers,
+        days: 7,
+        now: NOW,
+        tool: "test",
+        place: { home, env: {} },
+        storeWorker,
+        cacheDir: cache,
+      });
+
+    // Uncached SQLite driver misses probeDriver and spawns the store worker.
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+    const warm = await read(worker);
+    expect(warm.usage).toBeUndefined();
+
+    // Cached empty SQLite driver hits probeDriver and never spawns the store worker.
+    expect(await read("invalid-worker")).toEqual(warm);
+
+    // cacheDir: false bypasses the driver cache and still spawns the store worker.
+    await expect(read(transcriptOnly, false)).rejects.toThrow("This worker reads no stores");
+    expect(await read(worker, false)).toEqual(warm);
+
+    // A non-empty SQLite driver changes the DB stamp, spawns the worker, and stays uncached.
+    const update = new DatabaseSync(dbPath);
+    update.exec("INSERT INTO sessions (id, day) VALUES ('s1', '2026-11-21')");
+    update.close();
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+    const populated = await read(worker);
+    expect(populated.usage?.sessions[0]).toMatchObject({ day: "2026-11-21", sessions: 1 });
+    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+
+    // A JSON driver root on disk still spawns the store worker even alongside a cached SQLite driver.
+    const reset = new DatabaseSync(dbPath);
+    reset.exec("DELETE FROM sessions");
+    reset.close();
+    await read(worker);
+    expect(await read("invalid-worker")).toEqual(warm);
+    await NodeFSP.mkdir(`${home}/.drive`);
+    await expect(read(transcriptOnly, cacheDir, [sqliteDriver, jsonDriver])).rejects.toThrow(
+      "This worker reads no stores",
+    );
   });
 
   it("rejects missing and duplicate store ids instead of reading another store", async () => {
