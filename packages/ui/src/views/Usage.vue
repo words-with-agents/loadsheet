@@ -236,6 +236,9 @@ const rateLabel = (key: Rate, value: number | undefined) =>
       : key === "followUps"
         ? value.toFixed(1)
         : `${value}%`;
+const PULLS_TOP = 20;
+const PULLS_STEP = 40;
+const pullsShown = ref(PULLS_TOP);
 const pullSort = useSort<PullCol>("pulls");
 const pullEntries = computed(() =>
   (pulls.value?.models ?? []).map((row) => ({ row, rates: pullRates(row) })),
@@ -247,6 +250,9 @@ const pullValue = ({ row, rates }: (typeof pullEntries.value)[number]) => {
   return rates[key] ?? (pullSort.sort.dir === "desc" ? -Infinity : Infinity);
 };
 const models = computed(() => [...pullEntries.value].sort(compareBy(pullValue, pullSort.sort.dir)));
+const pullsNext = computed(() =>
+  Math.min(PULLS_STEP, Math.max(0, models.value.length - pullsShown.value)),
+);
 const pullMax = computed(() =>
   pullEntries.value.reduce((max, { row }) => Math.max(max, row.pulls), 0),
 );
@@ -523,7 +529,7 @@ const compactHelpId = useId();
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="{ row, rates } in models" :key="row.name">
+                  <tr v-for="{ row, rates } in models.slice(0, pullsShown)" :key="row.name">
                     <td>
                       <span class="nm">{{ row.name }}</span>
                     </td>
@@ -559,6 +565,18 @@ const compactHelpId = useId();
                     <td class="r num">{{ fmt(pulls.all.merged) }}</td>
                     <td v-for="(_, key) in RATES" :key="key" class="r num">
                       {{ rateLabel(key, pullAll?.[key]) }}
+                    </td>
+                  </tr>
+                  <tr v-if="models.length > PULLS_TOP" class="more-row">
+                    <td colspan="7">
+                      <button
+                        type="button"
+                        class="more-b"
+                        @click="pullsShown = pullsNext ? pullsShown + PULLS_STEP : PULLS_TOP"
+                      >
+                        <span class="mi" :class="{ up: !pullsNext }"><TableArrow down /></span>
+                        {{ pullsNext ? `Show ${pullsNext} more` : "Show less" }}
+                      </button>
                     </td>
                   </tr>
                 </tbody>

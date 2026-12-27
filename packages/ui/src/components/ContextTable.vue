@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { useEventListener } from "@vueuse/core";
-import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useEventListener, useResizeObserver } from "@vueuse/core";
+import {
+  computed,
+  nextTick,
+  onBeforeMount,
+  onMounted,
+  ref,
+  shallowReactive,
+  useTemplateRef,
+  watch,
+} from "vue";
 import {
   type CItem,
   type Segment,
@@ -149,63 +158,81 @@ const barWidth = (v: number) => `${Math.max((v / max.value) * 100, v ? 0.4 : 0)}
 const win = computed(() => view.ctx().window);
 const doc = computed(() => HDOC[view.harness()]);
 
-const CHUNK_THRESHOLD = 120;
-const INITIAL_CHUNK = 100;
-const FRAME_CHUNK = 140;
-
-const cap = ref(rows.value.length);
-let rafId = 0;
-
-function cancelChunking() {
-  if (rafId && typeof cancelAnimationFrame === "function") {
-    cancelAnimationFrame(rafId);
-  }
-  rafId = 0;
-}
-
-function scheduleChunks() {
-  if (typeof requestAnimationFrame !== "function") return;
-  cancelChunking();
-  const step = () => {
-    rafId = 0;
-    const len = rows.value.length;
-    if (cap.value >= len) return;
-    cap.value = Math.min(len, cap.value + FRAME_CHUNK);
-    if (cap.value < len) rafId = requestAnimationFrame(step);
-  };
-  if (cap.value < rows.value.length) rafId = requestAnimationFrame(step);
-}
-
-watch(
-  () => rows.value.length,
-  (len) => {
-    cancelChunking();
-    if (len <= CHUNK_THRESHOLD || cap.value >= len) {
-      cap.value = len;
-      return;
-    }
-    cap.value = Math.max(cap.value, INITIAL_CHUNK);
-    scheduleChunks();
-  },
-);
-
-// Hydrate every server row in place. A fresh client mount can paint the first screen immediately.
+const body = useTemplateRef<HTMLTableSectionElement>("body");
+const client = ref(false);
+const windowed = computed(() => client.value && rows.value.length > 120);
+// Hydrate the complete server table before removing offscreen rows.
 onBeforeMount(() => {
-  if (
-    !room.value &&
-    cap.value > CHUNK_THRESHOLD &&
-    typeof requestAnimationFrame === "function" &&
-    typeof document !== "undefined" &&
-    !document.querySelector(".setup-table tbody tr")
-  )
-    cap.value = INITIAL_CHUNK;
+  client.value = !import.meta.env.SSR && !document.querySelector(".setup-table tbody tr");
 });
-onMounted(scheduleChunks);
-onBeforeUnmount(cancelChunking);
+onMounted(() => {
+  client.value = !import.meta.env.SSR;
+});
 
-const visibleRows = computed(() =>
-  rows.value.length <= cap.value ? rows.value : rows.value.slice(0, cap.value),
+const first = ref(0);
+const height = ref(29);
+const viewport = ref(0);
+const count = computed(() => Math.max(45, Math.ceil(viewport.value / height.value) + 16));
+const start = computed(() =>
+  windowed.value ? Math.min(first.value, Math.max(0, rows.value.length - count.value)) : 0,
 );
+const visibleRows = computed(() =>
+  windowed.value ? rows.value.slice(start.value, start.value + count.value) : rows.value,
+);
+
+// Collapsed items are a single line. Remember taller rows even while they are offscreen.
+const measured = shallowReactive(new Map<string, number>());
+const offsets = computed(() => {
+  const edges = [0];
+  if (windowed.value)
+    for (const r of rows.value) {
+      const size = r.t === "it" && !r.open ? height.value : (measured.get(r.key) ?? height.value);
+      edges.push(edges.at(-1)! + size);
+    }
+  return edges;
+});
+const before = computed(() => offsets.value[start.value]!);
+const after = computed(() =>
+  windowed.value
+    ? offsets.value.at(-1)! - offsets.value[start.value + visibleRows.value.length]!
+    : 0,
+);
+
+let revealing = false;
+function updateWindow() {
+  if (!windowed.value || !body.value || revealing) return;
+  viewport.value = window.innerHeight;
+  const top = -body.value.getBoundingClientRect().top;
+  const edges = offsets.value;
+  let lo = 0;
+  let hi = edges.length - 1;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (edges[mid]! <= top) lo = mid;
+    else hi = mid;
+  }
+  first.value = Math.max(0, lo - 8);
+}
+useEventListener(["scroll", "resize"], updateWindow, { passive: true });
+function measureRows() {
+  if (!windowed.value || !body.value) return;
+  const elements = body.value.children;
+  const skip = before.value ? 1 : 0;
+  let sampled = false;
+  visibleRows.value.forEach((r, i) => {
+    if (r.t === "it" && !r.open) {
+      // A spacer has no cells, so the adjacent row can lose half a collapsed border.
+      if (sampled || i === 0 || i === visibleRows.value.length - 1) return;
+      sampled = true;
+      const size = elements[i + skip]!.getBoundingClientRect().height;
+      if (size) height.value = size;
+    } else {
+      measured.set(r.key, elements[i + skip]!.getBoundingClientRect().height);
+    }
+  });
+  updateWindow();
+}
+useResizeObserver(body, measureRows);
 
 function toggleGrp(s: Segment, canOpen: boolean) {
   if (!canOpen) {
@@ -218,7 +245,7 @@ function toggleGrp(s: Segment, canOpen: boolean) {
   st.sel = st.open.has(s.id) ? s.id : null;
 }
 function toggle(set: Set<string>, key: string) {
-  st.all = false;
+  if (!windowed.value || set !== st.desc) st.all = false;
   st.flash = null;
   if (set.has(key)) set.delete(key);
   else set.add(key);
@@ -243,27 +270,30 @@ watch(
     const flash = !!st.flash;
     lit.value = flash;
     room.value = true;
-    if (flash && cap.value < rows.value.length) {
+    revealing = true;
+    if (rows.value.length > 120) {
       const target = rows.value.findIndex((r) =>
-        r.t === "src"
-          ? r.key.slice(4) === st.flash
-          : r.t === "it" && `item:${r.s.id}:${r.i.id}` === st.flash,
+        !flash
+          ? r.t === "grp" && r.s.id === st.sel
+          : r.t === "src"
+            ? r.key.slice(4) === st.flash
+            : r.t === "it" && `item:${r.s.id}:${r.i.id}` === st.flash,
       );
-      if (target >= cap.value) {
-        cap.value = target + 1;
-        scheduleChunks();
-      }
+      first.value = Math.max(0, target - Math.floor(count.value / 2));
     }
     // The router scrolls to the top once the switch to the table has rendered; wait it out.
     await nextTick();
     await new Promise((done) => requestAnimationFrame(done));
+    if (windowed.value) {
+      measureRows();
+      await nextTick();
+    }
     // The tile that sent you here is gone with the map, so a keyboard carries on from its row, or a "+N more"
     // tile from its group's.
-    const row = document.querySelector<HTMLElement>(
-      flash ? ".ctable tr.flash" : ".ctable tr.grp.on",
-    );
+    const row = body.value?.querySelector<HTMLElement>(flash ? "tr.flash" : "tr.grp.on");
     row?.scrollIntoView({ block: "center" });
     row?.focus({ preventScroll: true });
+    revealing = false;
   },
   { immediate: true, flush: "post" },
 );
@@ -281,7 +311,8 @@ watch(
           <th class="r c-n">Count</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody ref="body">
+        <tr v-if="before" aria-hidden="true" :style="{ height: before + 'px' }" />
         <template v-for="r in visibleRows" :key="r.key">
           <tr
             v-if="r.t === 'grp'"
@@ -460,6 +491,7 @@ watch(
             <td colspan="5" class="muted empty">Nothing loaded matches “{{ st.q }}”.</td>
           </tr>
         </template>
+        <tr v-if="after" aria-hidden="true" :style="{ height: after + 'px' }" />
       </tbody>
     </table>
   </div>

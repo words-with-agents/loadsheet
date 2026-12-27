@@ -785,6 +785,10 @@ export function mountCells(parent: HTMLElement, o: CellsOptions) {
   function wake() {
     if (!anim.raf) anim.raf = requestAnimationFrame(tick);
   }
+  function stop() {
+    cancelAnimationFrame(anim.raf);
+    anim.raf = 0;
+  }
   render(nodes, anim.flood, true);
   parent.append(svg);
 
@@ -819,9 +823,9 @@ export function mountCells(parent: HTMLElement, o: CellsOptions) {
     highlight(i: number | null) {
       nodes.forEach((n, j) => n.g.classList.toggle("hl", j === i));
     },
+    stop,
     destroy() {
-      cancelAnimationFrame(anim.raf);
-      anim.raf = 0;
+      stop();
       svg.remove();
     },
   };

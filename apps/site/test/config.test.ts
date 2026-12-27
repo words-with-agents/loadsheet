@@ -62,6 +62,7 @@ describe("site performance configuration", () => {
     });
     const families = nuxtConfig.fonts?.families ?? [];
     expect(families.map((f) => f.name)).toEqual(["Geist", "Geist Mono", "Geist Pixel Square"]);
+    expect(families[2]?.preload).toBe(false);
     expect(families.map((f) => f.src)).toEqual([
       "/fonts/geist.woff2",
       "/fonts/geist-mono.woff2",
@@ -151,9 +152,14 @@ describe("site performance configuration", () => {
         [
           "@layer theme, base, kit, comark, components, utilities;",
           '@import "/nm/tailwindcss/index.css";',
+          '@import "/nm/@nuxt/ui/dist/runtime/index.css";',
           '@import "/nm/@vite-hub/kit/dist/styles/default.scoped.css" layer(kit);',
           '@import "/nm/@vite-hub/docs/dist/runtime/theme/design.css";',
         ].join("\n"),
+    };
+    const uiTemplate: typeof docsCssTemplate = {
+      filename: "ui.css",
+      getContents: () => '@source "/site/app/**/*";\n@source "./ui";',
     };
     const fakeNuxt = {
       options: {
@@ -163,7 +169,7 @@ describe("site performance configuration", () => {
           "#build/nuxt-fonts-global.css",
           "/nm/@vite-hub/ui/dist/styles.css",
         ],
-        build: { templates: [docsCssTemplate] },
+        build: { templates: [docsCssTemplate, uiTemplate] },
       },
       hook: (name: string, fn: () => void) => {
         if (name === "modules:done") doneHook = fn;
@@ -175,7 +181,18 @@ describe("site performance configuration", () => {
     expect(fakeNuxt.options.css).toEqual([]);
     const renderedDocsCss = await docsCssTemplate.getContents({});
     expect(renderedDocsCss).not.toContain("default.scoped.css");
-    expect(renderedDocsCss).toContain("tailwindcss/index.css");
+    expect(renderedDocsCss).toContain('tailwindcss/index.css" source(none)');
+    const index = renderedDocsCss.match(/"([^"]+nuxt-ui-index.css)"/)![1]!;
+    const sources = readFileSync(index, "utf8");
+    expect(sources).toContain("/components/prose/Kbd.vue");
+    expect(sources).toContain("/components/Kbd.vue");
+    expect(sources).not.toContain("EditorToolbar.vue");
+    const ui = await uiTemplate.getContents({});
+    expect(ui).toContain("/site/app/layouts/docs*.vue");
+    expect(ui).not.toContain('@source "./ui";');
+    for (const name of ["kbd", "prose/kbd", "command-palette", "modal", "slideover"])
+      expect(ui).toContain(`@source "./ui/${name}.ts";`);
+    expect(ui).not.toContain("editor-toolbar.ts");
     expect(renderedDocsCss).toContain("design.css");
 
     const plugin = (nuxtConfig.vite?.plugins ?? []).find(
@@ -522,6 +539,13 @@ describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
       const html = readFileSync(join(outputPublicDir, file), "utf8");
       const links = html.match(/<link\b[^>]+>/g) ?? [];
       const docs = file === "docs.html" || file.startsWith("docs/");
+      if (docs || ["index.html", "report.html", "skills.html"].includes(file))
+        expect(
+          links.filter(
+            (tag) => tag.includes('rel="preload"') && tag.includes("geist-pixel-square.woff2"),
+          ),
+          file,
+        ).toHaveLength(docs ? 0 : 1);
       const styles = links.filter((tag) => code.some((name) => tag.includes(name)));
       expect(styles, file).toHaveLength(docs ? 1 : 0);
       if (docs) expect(styles[0]).toContain('rel="stylesheet"');
@@ -549,7 +573,7 @@ describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
       combinedCss += `${css}\n`;
     }
 
-    expect(totalBytes).toBeLessThan(380_000);
+    expect(totalBytes).toBeLessThan(240_000);
     expect(combinedCss).toContain("copy-button");
     expect(combinedCss).toContain("copy-button-spin");
     expect(combinedCss).toContain(".ck-bar");

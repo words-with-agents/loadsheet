@@ -75,6 +75,17 @@ function mountPair() {
 }
 
 describe("mountCells", () => {
+  it("stops a swell without removing the fading SVG", () => {
+    const cells = mountPair();
+    cells.swell(true, 500);
+    expect(frames).toHaveLength(1);
+    cells.stop();
+    expect(frames).toHaveLength(0);
+    expect(cells.svg.isConnected).toBe(true);
+    cells.destroy();
+    expect(cells.svg.isConnected).toBe(false);
+  });
+
   it("draws isolated cells with arcs and switches to 32 curves when they touch", () => {
     const cells = mountPair();
     const path = cells.svg.querySelector(".shape")!;

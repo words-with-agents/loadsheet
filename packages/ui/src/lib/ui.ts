@@ -1,4 +1,4 @@
-import { useClipboard, useTimeoutFn } from "@vueuse/core";
+import { useTimeoutFn } from "@vueuse/core";
 import { reactive, ref } from "vue";
 
 /** Flips on the first toast so Overlays can keep `@ui-sdk/vue/toast` off the initial bundle. */
@@ -13,12 +13,57 @@ export const say = (text: string) => {
 };
 /** The key of whatever was copied last, for 1.5s, so its button can show a check. */
 export const copied = reactive({ key: "" });
-// One clipboard and one timer for the whole page: every copy button shares `copied`.
-// `legacy` copies through a hidden textarea where the Clipboard API is missing, as on a file:// page.
-const clipboard = useClipboard({ legacy: true });
+
+/** On disk or when clipboard access is denied, send plain text without laying out a long prompt. */
+function legacyCopy(text: string) {
+  const result = { written: false };
+  function transfer(event: ClipboardEvent) {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    result.written = true;
+  }
+  document.addEventListener("copy", transfer);
+  try {
+    if (document.execCommand("copy") && result.written) return true;
+  } finally {
+    document.removeEventListener("copy", transfer);
+  }
+
+  const focus = document.activeElement;
+  const field = document.createElement("textarea");
+  field.style.cssText =
+    "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;white-space:pre;contain:strict;pointer-events:none";
+  field.value = text;
+  document.body.append(field);
+  try {
+    field.select();
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    if (focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+  }
+}
+
 const forget = useTimeoutFn(() => (copied.key = ""), 1500, { immediate: false });
-export function copy(text: string, said = "Copied", key = text) {
-  void clipboard.copy(text);
+export async function copy(text: string, said = "Copied", key = text) {
+  let written = false;
+  if (location.protocol !== "file:" && "clipboard" in navigator) {
+    try {
+      await navigator.clipboard.writeText(text);
+      written = true;
+    } catch {
+      // The browser can deny clipboard access even on a secure page.
+    }
+  }
+  if (!written) {
+    try {
+      written = legacyCopy(text);
+    } catch {
+      // Some browsers also disable execCommand.
+    }
+    if (!written) return say("Couldn’t copy");
+  }
   say(said);
   copied.key = key;
   forget.start();

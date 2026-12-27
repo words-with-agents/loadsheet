@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import "@loadsheet/ui/styles.css";
 import Overlays from "@loadsheet/ui/components/Overlays.vue";
+
+useHead({
+  link: [
+    {
+      rel: "preload",
+      as: "font",
+      crossorigin: "anonymous",
+      href: "/fonts/geist-pixel-square.woff2",
+    },
+  ],
+});
 </script>
 
 <template>

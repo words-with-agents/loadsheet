@@ -2,7 +2,7 @@
 import type { Coverage, Line, Report as ReportData, Sheet, Usage } from "@loadsheet/schema";
 import { type Component, createApp, h, nextTick, reactive, ref } from "vue";
 import { RouterView, createMemoryHistory, createRouter } from "vue-router";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import SkillCoverage from "../src/components/SkillCoverage.vue";
 import SkillSunburst from "../src/components/SkillSunburst.vue";
 import ContextTable from "../src/components/ContextTable.vue";
@@ -176,7 +176,10 @@ it("pages fix groups independently and copies the full prompt before expanding",
       [...root.querySelectorAll(".fxg")].map((g) => g.querySelectorAll("li").length);
     expect(counts()).toEqual([40, 40]);
     root.querySelector<HTMLButtonElement>(".ph button")!.click();
-    expect(copied.key).toBe(agentPrompt(fixesOn(report, "claude-code"), report));
+    await vi.waitFor(() => expect(copied.key).toBe("agent-prompt"));
+    expect(await navigator.clipboard.readText()).toBe(
+      agentPrompt(fixesOn(report, "claude-code"), report),
+    );
     const button = foldButton(root)!;
     expect(button.textContent!.trim()).toBe("Show 80 more of 83");
     button.click();
@@ -246,13 +249,18 @@ describe("a list opened past its top five keeps its fold row as Show less", () =
     await toggles(foldButton(root, 1), () => root.querySelectorAll("tr.sb-dead").length, 7);
   });
 
-  it("in the usage page's projects and threads tables", async () => {
+  it("in the usage page's projects, threads and pull request tables", async () => {
     const orgs = Array.from({ length: 8 }, (_, i) => `org${i}/repo`);
     const base = exampleReport.usage!;
     const report: ReportData = {
       ...exampleReport,
       usage: {
         ...base,
+        pulls: Array.from({ length: 62 }, (_, i) => ({
+          ...base.pulls![0]!,
+          model: `model-${i}`,
+          pulls: i + 20,
+        })),
         sessions: orgs.map((project) => ({
           ...base.sessions.find((c) => c.thread === "main")!,
           project,
@@ -303,6 +311,26 @@ describe("a list opened past its top five keeps its fold row as Show less", () =
     const projects = await page("/report/usage");
     // Each org's row names it in `.nm`; the All harnesses row is one more.
     await toggles(foldButton(projects), () => projects.querySelectorAll(".nm").length - 1, 8);
+
+    const pulls = await page("/report/usage?tab=pulls");
+    const models = () => pulls.querySelectorAll(".pt tr:not(.all) .nm").length;
+    const total = pulls.querySelector(".pt .all")!.textContent;
+    expect(total).toContain("All models");
+    expect(models()).toBe(20);
+    const more = foldButton(pulls)!;
+    expect(more.textContent).toContain("Show 40 more");
+    more.click();
+    await nextTick();
+    expect(models()).toBe(60);
+    expect(more.textContent).toContain("Show 2 more");
+    more.click();
+    await nextTick();
+    expect(models()).toBe(62);
+    expect(more.textContent).toContain("Show less");
+    more.click();
+    await nextTick();
+    expect(models()).toBe(20);
+    expect(pulls.querySelector(".pt .all")!.textContent).toBe(total);
 
     const threads = await page("/report/usage?tab=threads");
     await toggles(

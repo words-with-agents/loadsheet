@@ -622,6 +622,7 @@ export function dropCells(st: Story) {
 export function leaveCells(st: Story) {
   const c = st.cells;
   if (!c) return;
+  c.stop();
   st.cells = null;
   playEffect(c.svg, [{ opacity: 1 }, { opacity: 0 }], {
     duration: 320,
