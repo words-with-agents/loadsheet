@@ -11,6 +11,7 @@
     "skipLibCheck": true,
     "types": ["vite-plus/client"],
     "paths": {
+      "@loadsheet/schema/report": ["../schema/src/report.ts"],
       "@loadsheet/schema": ["../schema/src/index.ts"],
       "@loadsheet/core/setup": ["../core/src/setup.ts"],
       "@loadsheet/core": ["../core/src/index.ts"]

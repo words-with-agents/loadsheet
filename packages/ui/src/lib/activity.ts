@@ -1,5 +1,10 @@
 import { pad } from "@loadsheet/core";
-import { ACTIVITY_SECONDS, joinRuns, type Report, type UsageActivityCell } from "@loadsheet/schema";
+import {
+  ACTIVITY_SECONDS,
+  joinRuns,
+  type Report,
+  type UsageActivityCell,
+} from "@loadsheet/schema/report";
 import { projectOf } from "./report";
 
 export const MIN = 60_000;

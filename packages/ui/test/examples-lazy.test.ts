@@ -1,18 +1,18 @@
-import { parseReport } from "@loadsheet/schema";
+import { parseReport } from "@loadsheet/schema/report";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import rawExample from "../../../examples/report.example.json";
 
 afterEach(() => {
   vi.resetModules();
-  vi.doUnmock("@loadsheet/schema");
+  vi.doUnmock("@loadsheet/schema/report");
 });
 
 describe("lazy exampleReport and bundledPacks", () => {
   it("does not run parseReport on report.ts import or createLoadsheet with a provided report", async () => {
     vi.resetModules();
     const parseSpy = vi.fn(parseReport);
-    vi.doMock("@loadsheet/schema", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("@loadsheet/schema")>();
+    vi.doMock("@loadsheet/schema/report", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@loadsheet/schema/report")>();
       return { ...actual, parseReport: parseSpy };
     });
 

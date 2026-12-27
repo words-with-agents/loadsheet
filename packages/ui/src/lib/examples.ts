@@ -1,4 +1,4 @@
-import { parseReport, type Report } from "@loadsheet/schema";
+import { parseReport, type Report } from "@loadsheet/schema/report";
 import example from "../../../../examples/report.example.json";
 import packExample from "../../../../examples/report.pack.example.json";
 import mattpocock from "../data/pack.mattpocock-skills.json";
