@@ -7,6 +7,9 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
+      "@loadsheet/schema/report": fileURLToPath(
+        new URL("../schema/src/report.ts", import.meta.url),
+      ),
       "@loadsheet/schema": fileURLToPath(new URL("../schema/src/index.ts", import.meta.url)),
       "@loadsheet/core/setup": fileURLToPath(new URL("../core/src/setup.ts", import.meta.url)),
       "@loadsheet/core": fileURLToPath(new URL("../core/src/index.ts", import.meta.url)),

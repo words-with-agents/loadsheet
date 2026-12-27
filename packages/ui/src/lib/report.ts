@@ -6,7 +6,7 @@ import {
   type Line,
   type Report,
   type Sheet,
-} from "@loadsheet/schema";
+} from "@loadsheet/schema/report";
 import {
   day,
   fmt,

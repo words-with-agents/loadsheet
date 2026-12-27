@@ -1,5 +1,5 @@
 import { NO_REPOSITORY, type UsageRow, type UsageTotals } from "@loadsheet/core";
-import { orgOf, type Usage } from "@loadsheet/schema";
+import { orgOf, type Usage } from "@loadsheet/schema/report";
 import { harnessName, projectOf } from "./report";
 import { folds } from "./table";
 

@@ -257,48 +257,56 @@ function singleFile(): Plugin {
   return {
     name: "loadsheet:single-file",
     enforce: "post",
-    generateBundle(_, bundle) {
-      if (!("index.html" in bundle)) return;
-      const page = bundle["index.html"];
-      if (page.type !== "asset") return;
+    generateBundle: {
+      order: "post",
+      handler(_, bundle) {
+        if (!("index.html" in bundle)) return;
+        const page = bundle["index.html"];
+        if (page.type !== "asset") return;
 
-      const families = new Set<string>();
-      for (const id of this.getModuleIds()) {
-        const match = id.match(/@ui-sdk\/vue\/(?:dist\/)?([a-z][a-z0-9-]*)(?:\/|\.)/);
-        if (match && match[1] !== "index") families.add(match[1]);
-      }
-      const exactSlots = new Set<string>();
-      for (const file of Object.values(bundle)) {
-        if (file.type !== "chunk") continue;
-        for (const match of file.code.matchAll(/"data-slot":\s*["'`]([a-z0-9-]+)["'`]/g))
-          exactSlots.add(match[1]);
-      }
-      const keepSlot = (slot: string) => {
-        if (exactSlots.has(slot)) return true;
-        for (const family of families) {
-          if (slot === family || slot.startsWith(`${family}-`)) return true;
+        const families = new Set<string>();
+        for (const id of this.getModuleIds()) {
+          const match = id.match(/@ui-sdk\/vue\/(?:dist\/)?([a-z][a-z0-9-]*)(?:\/|\.)/);
+          if (match && match[1] !== "index") families.add(match[1]);
         }
-        return false;
-      };
+        const exactSlots = new Set<string>();
+        for (const file of Object.values(bundle)) {
+          if (file.type !== "chunk") continue;
+          for (const match of file.code.matchAll(/"data-slot":\s*["'`]([a-z0-9-]+)["'`]/g))
+            exactSlots.add(match[1]);
+        }
+        const keepSlot = (slot: string) => {
+          if (exactSlots.has(slot)) return true;
+          for (const family of families) {
+            if (slot === family || slot.startsWith(`${family}-`)) return true;
+          }
+          return false;
+        };
 
-      let html = String(page.source);
-      for (const [name, file] of Object.entries(bundle)) {
-        const tag = new RegExp(
-          `<(script|link)[^>]*?(src|href)="[^"]*${name.replace(/[.]/g, "\\.")}"[^>]*>(</script>)?`,
-        );
-        if (file.type === "chunk" && file.isEntry) {
-          html = html.replace(
-            tag,
-            () =>
-              `<script type="module">${file.code.replaceAll("</script", "<\\/script")}</script>`,
+        let html = String(page.source);
+        for (const [name, file] of Object.entries(bundle)) {
+          const tag = new RegExp(
+            `<(script|link)[^>]*?(src|href)="[^"]*${name.replace(/[.]/g, "\\.")}"[^>]*>(</script>)?`,
           );
-        } else if (file.type === "asset" && name.endsWith(".css")) {
-          const css = pruneUiSdkLayer(String(file.source), keepSlot);
-          html = html.replace(tag, () => `<style>${css}</style>`);
-        } else continue;
-        delete bundle[name];
-      }
-      page.source = html;
+          if (file.type === "chunk" && file.isEntry) {
+            html = html.replace(
+              tag,
+              () =>
+                `<script type="module">${file.code.replaceAll("</script", "<\\/script")}</script>`,
+            );
+          } else if (file.type === "asset" && name.endsWith(".css")) {
+            const css = pruneUiSdkLayer(String(file.source), keepSlot);
+            html = html.replace(tag, () => `<style>${css}</style>`);
+          } else continue;
+          delete bundle[name];
+        }
+        if (html.includes("__VITE_PRELOAD__")) {
+          this.error(
+            "singleFile: built index.html still contains unresolved __VITE_PRELOAD__ references",
+          );
+        }
+        page.source = html;
+      },
     },
   };
 }
@@ -312,6 +320,9 @@ export default defineConfig({
     dedupe: ["vue", "vue-router"],
     // Read the contract from source so the app needs no package build.
     alias: {
+      "@loadsheet/schema/report": fileURLToPath(
+        new URL("../../packages/schema/src/report.ts", import.meta.url),
+      ),
       "@loadsheet/schema": fileURLToPath(
         new URL("../../packages/schema/src/index.ts", import.meta.url),
       ),
@@ -324,9 +335,11 @@ export default defineConfig({
     },
   },
   // Assets inline as data URIs and the CSS stays one sheet, so singleFile leaves nothing behind in assets/.
+  // modulePreload must be off: singleFile inlines the sole entry chunk before Vite rewrites __VITE_PRELOAD__.
   build: {
     assetsInlineLimit: 1_000_000,
     cssCodeSplit: false,
+    modulePreload: false,
     rolldownOptions: { output: { codeSplitting: false } },
   },
 });

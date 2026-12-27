@@ -1,4 +1,4 @@
-import { parseReport, shareableReport, type Report } from "@loadsheet/schema";
+import { parseReport, shareableReport, type Report } from "@loadsheet/schema/report";
 
 /*
   A shared report rides in the URL: `#/report?r=<deflate-raw, base64url>`.
