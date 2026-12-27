@@ -434,9 +434,13 @@ function planText(rows: TextRow[], at: number) {
   return plan;
 }
 
-export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
+export function prepareText(st: Story, S: Slide) {
   const rows = S.text.map((it) => makeText(st, it, S));
   layoutText(st, rows);
+  return rows;
+}
+
+export function animateText(st: Story, S: Slide, rows: TextRow[], at: number, instant: boolean) {
   for (const [{ it, el }, delay] of planText(rows, at)) {
     const count = it.k === "num" ? it.count : undefined;
     st.liveText.push(el);
@@ -467,9 +471,17 @@ export function enterText(st: Story, S: Slide, at: number, instant: boolean) {
   enterHits(st, S);
 }
 
-function brandTarget(st: Story, S: Slide) {
+type BrandTarget = { t: string; bg: number };
+
+const brandState = new WeakMap<Story, BrandTarget>();
+
+export function brandTarget(st: Story, S: Slide, rows?: readonly TextRow[]): BrandTarget {
   const { markEl } = st;
-  const hint = S.brand ? st.liveText.find((el) => el.dataset.tid === S.brand) : undefined;
+  const hint = S.brand
+    ? rows
+      ? rows.find((row) => row.it.id === S.brand)?.el
+      : st.liveText.find((el) => el.dataset.tid === S.brand)
+    : undefined;
   if (!hint) return { t: "none", bg: 1 };
   // the logo's left edge on the hint's left edge, the chip's ground faded out so it reads as a credit line
   const r = hint.getBoundingClientRect(),
@@ -479,27 +491,34 @@ function brandTarget(st: Story, S: Slide) {
   return { t: `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) scale(${k})`, bg: 0 };
 }
 
-export function placeBrand(st: Story, S: Slide, instant: boolean, delay = 0) {
+export function placeBrand(
+  st: Story,
+  S: Slide,
+  instant: boolean,
+  delay = 0,
+  target: BrandTarget = brandTarget(st, S),
+) {
   const { markEl, markBgEl } = st;
-  const T = brandTarget(st, S),
-    from = instant ? "" : getComputedStyle(markEl).transform,
-    fromBg = instant ? 0 : +getComputedStyle(markBgEl).opacity;
+  const prev = brandState.get(st);
+  const from = instant ? "" : (prev?.t ?? "none");
+  const fromBg = instant ? 0 : (prev?.bg ?? 1);
+  brandState.set(st, target);
   st.brandAnims.forEach((a) => a.cancel());
   st.brandAnims = [];
-  markEl.style.transform = T.t;
-  markBgEl.style.opacity = String(T.bg);
+  markEl.style.transform = target.t;
+  markBgEl.style.opacity = String(target.bg);
   if (instant) return;
   // the chip travels with the blocks' move; its ground fades out early on the way in, back in late on the way out
   st.brandAnims = [
-    markEl.animate([{ transform: from }, { transform: T.t }], {
+    markEl.animate([{ transform: from }, { transform: target.t }], {
       duration: DUR,
       delay,
       easing: CSS_EZ,
       fill: "backwards",
     }),
-    markBgEl.animate([{ opacity: fromBg }, { opacity: T.bg }], {
+    markBgEl.animate([{ opacity: fromBg }, { opacity: target.bg }], {
       duration: DUR * 0.5,
-      delay: delay + (T.bg ? DUR * 0.45 : 0),
+      delay: delay + (target.bg ? DUR * 0.45 : 0),
       easing: "linear",
       fill: "backwards",
     }),

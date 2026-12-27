@@ -59,9 +59,21 @@ const pulls = computed(() => pullTotals(report.value.usage));
 const tabs = computed(() =>
   [
     { id: "projects", label: "Projects", has: counted.value },
-    { id: "threads", label: "Threads", has: counted.value && threads.value.length > 0 },
-    { id: "skills", label: "Skill calls", has: counted.value && skillCalls.value > 0 },
-    { id: "pulls", label: "Pull requests", has: !!pulls.value },
+    {
+      id: "threads",
+      label: "Threads",
+      has: counted.value && (report.value.usage?.threads?.length ?? 0) > 0,
+    },
+    {
+      id: "skills",
+      label: "Skill calls",
+      has: counted.value && (report.value.usage?.skills?.some((cell) => cell.calls > 0) ?? false),
+    },
+    {
+      id: "pulls",
+      label: "Pull requests",
+      has: report.value.usage?.pulls?.some((cell) => cell.pulls > 0) ?? false,
+    },
   ].filter((t) => t.has),
 );
 /** One tab is no tab list: Projects renders on its own, with no tabpanel naming a tab that isn't there. */
@@ -451,87 +463,93 @@ const compactHelpId = useId();
             :span="span"
           />
         </component>
-        <component :is="panel" v-if="pulls && has('pulls')" v-bind="panelOf('pulls')">
-          <PullScatter v-if="scatter.length" :points="scatter" />
-          <div class="ccard">
-            <table class="ctable pt">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <SortHeader col="pulls" :sort="pullSort.sort" right @sort="pullSort.by('pulls')"
-                    >Opened</SortHeader
-                  >
-                  <SortHeader col="merged" :sort="pullSort.sort" right @sort="pullSort.by('merged')"
-                    >Merged</SortHeader
-                  >
-                  <SortHeader col="inDay" :sort="pullSort.sort" right @sort="pullSort.by('inDay')"
-                    >In a day</SortHeader
-                  >
-                  <SortHeader
-                    col="toMerge"
-                    :sort="pullSort.sort"
-                    right
-                    @sort="pullSort.by('toMerge')"
-                    >To merge</SortHeader
-                  >
-                  <SortHeader
-                    col="followUps"
-                    :sort="pullSort.sort"
-                    right
-                    @sort="pullSort.by('followUps')"
-                    >Follow-ups</SortHeader
-                  >
-                  <SortHeader
-                    col="oneShot"
-                    :sort="pullSort.sort"
-                    right
-                    @sort="pullSort.by('oneShot')"
-                    >One-shot</SortHeader
-                  >
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in models" :key="row.name">
-                  <td>
-                    <span class="nm">{{ row.name }}</span>
-                  </td>
-                  <td class="r">
-                    <TableBar :value="row.pulls" :max="pullMax" :label="fmt(row.pulls)" />
-                  </td>
-                  <td class="r">
-                    <TableSplit
-                      :parts="[row.merged, row.closed, row.open]"
-                      :label="fmt(row.merged)"
+        <component :is="panel" v-if="has('pulls')" v-bind="panelOf('pulls')">
+          <template v-if="pulls">
+            <PullScatter v-if="scatter.length" :points="scatter" />
+            <div class="ccard">
+              <table class="ctable pt">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <SortHeader col="pulls" :sort="pullSort.sort" right @sort="pullSort.by('pulls')"
+                      >Opened</SortHeader
+                    >
+                    <SortHeader
+                      col="merged"
+                      :sort="pullSort.sort"
+                      right
+                      @sort="pullSort.by('merged')"
+                      >Merged</SortHeader
+                    >
+                    <SortHeader col="inDay" :sort="pullSort.sort" right @sort="pullSort.by('inDay')"
+                      >In a day</SortHeader
+                    >
+                    <SortHeader
+                      col="toMerge"
+                      :sort="pullSort.sort"
+                      right
+                      @sort="pullSort.by('toMerge')"
+                      >To merge</SortHeader
+                    >
+                    <SortHeader
+                      col="followUps"
+                      :sort="pullSort.sort"
+                      right
+                      @sort="pullSort.by('followUps')"
+                      >Follow-ups</SortHeader
+                    >
+                    <SortHeader
+                      col="oneShot"
+                      :sort="pullSort.sort"
+                      right
+                      @sort="pullSort.by('oneShot')"
+                      >One-shot</SortHeader
+                    >
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in models" :key="row.name">
+                    <td>
+                      <span class="nm">{{ row.name }}</span>
+                    </td>
+                    <td class="r">
+                      <TableBar :value="row.pulls" :max="pullMax" :label="fmt(row.pulls)" />
+                    </td>
+                    <td class="r">
+                      <TableSplit
+                        :parts="[row.merged, row.closed, row.open]"
+                        :label="fmt(row.merged)"
+                      />
+                    </td>
+                    <TableHeat
+                      v-for="(spec, key) in RATES"
+                      :key="key"
+                      :label="rateLabel(key, pullRates(row)[key])"
+                      :value="pullRates(row)[key] ?? 0"
+                      :all="pullAll?.[key] ?? 0"
+                      :spread="pullSpread[key]"
+                      :better="spec.better"
+                      :digits="spec.digits"
+                      :unit="spec.unit"
+                      :low="
+                        rateLow(row, key) ||
+                        pullRates(row)[key] === undefined ||
+                        pullAll?.[key] === undefined
+                      "
                     />
-                  </td>
-                  <TableHeat
-                    v-for="(spec, key) in RATES"
-                    :key="key"
-                    :label="rateLabel(key, pullRates(row)[key])"
-                    :value="pullRates(row)[key] ?? 0"
-                    :all="pullAll?.[key] ?? 0"
-                    :spread="pullSpread[key]"
-                    :better="spec.better"
-                    :digits="spec.digits"
-                    :unit="spec.unit"
-                    :low="
-                      rateLow(row, key) ||
-                      pullRates(row)[key] === undefined ||
-                      pullAll?.[key] === undefined
-                    "
-                  />
-                </tr>
-                <tr v-if="pulls.models.length > 1" class="all">
-                  <td><span class="nm">All models</span></td>
-                  <td class="r num">{{ fmt(pulls.all.pulls) }}</td>
-                  <td class="r num">{{ fmt(pulls.all.merged) }}</td>
-                  <td v-for="(_, key) in RATES" :key="key" class="r num">
-                    {{ rateLabel(key, pullAll?.[key]) }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+                  </tr>
+                  <tr v-if="pulls.models.length > 1" class="all">
+                    <td><span class="nm">All models</span></td>
+                    <td class="r num">{{ fmt(pulls.all.pulls) }}</td>
+                    <td class="r num">{{ fmt(pulls.all.merged) }}</td>
+                    <td v-for="(_, key) in RATES" :key="key" class="r num">
+                      {{ rateLabel(key, pullAll?.[key]) }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
         </component>
       </component>
     </template>
