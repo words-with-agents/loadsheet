@@ -904,14 +904,13 @@ describe("Claude Code auto memory", () => {
     const repeatedNlMd = `${"/commands/".repeat(5000)}\n.md`;
     const sample = { "~/.claude/commands/git/push.md": "---\ndescription: Pushes.\n---\nSteps." };
     await machine.inventory(memoryFiles(sample));
+    const files = memoryFiles({
+      [repeatedNoMd]: "x",
+      [repeatedNlMd]: "x",
+      ...sample,
+    });
     const t0 = performance.now();
-    const items = await machine.inventory(
-      memoryFiles({
-        [repeatedNoMd]: "x",
-        [repeatedNlMd]: "x",
-        ...sample,
-      }),
-    );
+    const items = await machine.inventory(files);
     expect(performance.now() - t0).toBeLessThan(200);
     expect(items.map((item) => item.id)).toEqual(["skill:git:push"]);
   });
