@@ -5,6 +5,7 @@
 // index is one Item, with counts only: no memory's text or file name leaves this file.
 import type { Files, Place } from "@loadsheet/kit";
 import { sha256 } from "@loadsheet/kit";
+import { pathsWithPrefix } from "./inventory.ts";
 import { normalPath } from "./path.ts";
 import type { Item, MemoryStats } from "@loadsheet/schema";
 import {
@@ -155,7 +156,8 @@ export const claudeMemoryItems = async (
   now = Date.now(),
 ): Promise<Item[]> => {
   const folders = new Map<string, { root: string; files: string[] }>();
-  for (const path of files.paths) {
+  const paths = config === undefined ? files.paths : pathsWithPrefix(files, `${config}/projects/`);
+  for (const path of paths) {
     if (!path.includes("/memory/")) continue;
     const match = MEMORY.exec(path);
     if (!match || (config !== undefined && match[1] !== config)) continue;

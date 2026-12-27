@@ -69,7 +69,10 @@ const componentsOf = (path: string) => path.split("/").filter((part) => part && 
 const undecoded = (text: string) => text.includes("\uFFFD");
 
 /** `lstat`, `readlink` and `readdir`, each asked once per path. */
-const memoDisk = (preReadDirs?: ReadonlyMap<string, Dirent[]>) => {
+const memoDisk = (
+  preReadDirs?: ReadonlyMap<string, Dirent[]>,
+  preReadLinks?: ReadonlyMap<string, string>,
+) => {
   const memo = <T>(read: (path: string) => T) => {
     const known = new Map<string, T | Unknown>();
     return (path: string): T => {
@@ -111,7 +114,7 @@ const memoDisk = (preReadDirs?: ReadonlyMap<string, Dirent[]>) => {
   const readlink = memo((path) => {
     let target;
     try {
-      target = readlinkSync(path);
+      target = preReadLinks?.get(path) ?? readlinkSync(path);
     } catch {
       throw UNKNOWN;
     }
@@ -235,6 +238,8 @@ const follow = (
     const next = childOf(cur, name);
     const found = disk.lstat(next);
     if (!found) return walked;
+    // Only parents traversed by an Item path can contain a file root.
+    if (prefixes) disk.wayDirs.add(entry.id);
     way.add(found.id);
     if (last) walked.at = found;
     if (found.kind === "link") {
@@ -332,7 +337,6 @@ const reachOfPath = (disk: Disk, path: string): Reach | undefined => {
     const way = new Set<string>();
     const prefixes: Prefix[] = [];
     const { at, place } = follow(disk, "/", path, way, prefixes);
-    for (const id of way) disk.wayDirs.add(id);
     if (place?.entry.linkedFile) disk.hasHardLinks = true;
     const roots =
       at && place && at.id !== place.entry.id
@@ -357,8 +361,9 @@ export const reachesOf = (
   paths: Iterable<string>,
   home: string,
   preReadDirs?: ReadonlyMap<string, Dirent[]>,
+  preReadLinks?: ReadonlyMap<string, string>,
 ): Map<string, string[] | undefined> => {
-  const disk = memoDisk(preReadDirs);
+  const disk = memoDisk(preReadDirs, preReadLinks);
   const trees = new Map<string, Set<string> | undefined>();
   const reaches = new Map<string, Reach | undefined>();
   for (const path of paths) {
@@ -450,7 +455,9 @@ export const reachesOf = (
 
 /** An Item with what removing it reaches, from `reachesOf`, or without `reaches` when that is not known. */
 export const withReach = (item: Item, reaches: Map<string, string[] | undefined>): Item => {
-  const { reaches: _old, ...rest } = item;
   const found = reaches.get(item.path);
-  return found === undefined ? rest : { ...rest, reaches: found };
+  if (found !== undefined) return { ...item, reaches: found };
+  if (item.reaches === undefined) return item;
+  const { reaches: _old, ...rest } = item;
+  return rest;
 };

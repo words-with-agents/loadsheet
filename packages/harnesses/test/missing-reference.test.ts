@@ -32,6 +32,34 @@ const inventory = (files: Record<string, string>) =>
   claudeCode.machine!.inventory(memoryFiles(files));
 
 describe("missing references", () => {
+  it.each([
+    ["skills/a/SKILL.md", "skills/a/", "skills/a/docs\\win.md"],
+    ["skills//b/../a/SKILL.md", "skills/a/", "skills/a/docs\\win.md"],
+    ["C:/skills/a/SKILL.md", "C:/skills/a/", "C:/skills/a/docs/win.md"],
+  ])("normalizes relative references from %s before deduplication", async (file, prefix, win) => {
+    const paths: string[] = [];
+    const files = {
+      ...memoryFiles({}),
+      exists: async (path: string) => {
+        paths.push(path);
+        return true;
+      },
+    };
+    const links = [
+      "docs/guide.md",
+      "./docs/guide.md",
+      "docs//guide.md",
+      "docs/./guide.md",
+      "../a/docs/guide.md",
+      "docs%5Cwin.md",
+      "docs/",
+      "./",
+      "D:/ignore.md",
+    ];
+    await promptScan(files, file, links.map((path) => `[link](${path})`).join(" "));
+    expect(paths).toEqual([`${prefix}docs/guide.md`, win, `${prefix}docs`, prefix.slice(0, -1)]);
+  });
+
   it("counts the relative paths a skill or instruction file names that are not there", async () => {
     const items = await inventory({
       "~/.claude/CLAUDE.md": "Follow [the rule](rules/clean.md) and [the gone one](rules/gone.md).",
