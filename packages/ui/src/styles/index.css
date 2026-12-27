@@ -8,5 +8,3 @@
 @import "@vite-hub/kit/styles/default.scoped.css";
 @import "./tokens.css";
 @import "./app.css";
-@import "./skills.css";
-@import "./activity.css";

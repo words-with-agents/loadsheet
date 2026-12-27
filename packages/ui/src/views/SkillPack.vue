@@ -22,6 +22,7 @@ import {
   packTotals,
   skillCompareRoute,
 } from "../lib/skills";
+import "../styles/skills.css";
 
 /**
   One reviewed pack: its estimated listing against the budget, the review, and its files. The route's `slug`
