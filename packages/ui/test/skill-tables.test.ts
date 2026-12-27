@@ -126,7 +126,7 @@ it("groups plugin skills in both views and measures every tile before hiding ove
   try {
     await nextTick();
     resize!(1000);
-    await nextTick();
+    await new Promise((done) => requestAnimationFrame(done));
     expect(
       [...root.querySelectorAll(".src")].map((tr) => [
         tr.querySelector("td:nth-child(2)")?.textContent,
@@ -171,14 +171,62 @@ it("groups plugin skills in both views and measures every tile before hiding ove
       });
     });
     resize!(1100);
-    await nextTick();
+    await new Promise((done) => requestAnimationFrame(done));
     // Already-visible labels skip redundant hidden = false writes; all reads finish before hiding.
     expect(events).toEqual(["read0", "read1", "hide0"]);
     events.length = 0;
     resize!(1200);
-    await nextTick();
+    await new Promise((done) => requestAnimationFrame(done));
     // A previously hidden label is revealed before any layout read, while visible ones stay untouched.
     expect(events).toEqual(["show0", "read0", "read1", "hide0"]);
+  } finally {
+    app.unmount();
+  }
+});
+
+it("keeps the largest personal and project skills visible and opens their overflow in the table", async () => {
+  const lines = (["user", "project"] as const).flatMap((scope) =>
+    Array.from({ length: 40 }, (_, i) => ({
+      ...skill(`${scope}-${i}`, 1, i ? 1 : 1000),
+      scope,
+    })),
+  );
+  const context = contextOf({ ...base, lines });
+  const st = reactive(freshView());
+  const reveal = vi.fn();
+  let resize: (width: number) => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(
+        callback: (entries: { contentRect: { width: number; height: number } }[]) => void,
+      ) {
+        resize = (width) => callback([{ contentRect: { width, height: 600 } }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const root = document.createElement("div");
+  const app = createApp(ContextMap).provide(VIEW, {
+    st,
+    ctx: () => context,
+    harness: () => "codex",
+    reveal,
+  });
+  app.mount(root);
+  try {
+    await nextTick();
+    resize!(100);
+    resize!(1000);
+    await new Promise((done) => requestAnimationFrame(done));
+    expect(root.querySelectorAll(".tile.jumps")).toHaveLength(2);
+    const tiles = root.querySelectorAll<HTMLElement>('.more-tile[aria-label*="+39 more"]');
+    expect(tiles).toHaveLength(2);
+    for (const tile of tiles) tile.click();
+    expect(reveal).toHaveBeenCalledWith("skill", { group: "personal" });
+    expect(st.more.has("skill:personal")).toBe(true);
+    expect(reveal).toHaveBeenCalledWith("pskill", { more: true });
   } finally {
     app.unmount();
   }

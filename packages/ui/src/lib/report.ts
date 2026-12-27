@@ -417,7 +417,7 @@ export function agentPrompt(fs: Finding[], r: Report): string {
       if (!line) continue;
       const target =
         (finding.rule === "expensive-description" && managedSource(fix)?.source) || fix.path;
-      const key = JSON.stringify([line, target, fix.machine]);
+      const key = `${line}\0${target}\0${fix.machine ?? ""}`;
       const change = changes.get(key) ?? {
         line,
         target,
@@ -430,7 +430,7 @@ export function agentPrompt(fs: Finding[], r: Report): string {
   });
   const shared = new Map<string, { line: string; findings: Set<number>; machines: string[] }>();
   for (const { line, target, machine, findings: matches } of changes.values()) {
-    const key = JSON.stringify([line, target, Boolean(machine), [...matches]]);
+    const key = `${line}\0${target}\0${!!machine}\0${[...matches].join(",")}`;
     const change = shared.get(key) ?? { line, findings: matches, machines: [] };
     if (machine) change.machines.push(machine);
     shared.set(key, change);

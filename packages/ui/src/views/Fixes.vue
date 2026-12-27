@@ -87,7 +87,13 @@ const notes = computed(() => coverage(report.value));
           data-slot="button"
           data-variant="solid"
           data-size="lg"
-          @click="copy(agentPrompt(exactFixes, report), 'Copied. Paste it into your agent')"
+          @click="
+            copy(
+              agentPrompt(exactFixes, report),
+              'Copied. Paste it into your agent',
+              'agent-prompt',
+            )
+          "
         >
           Copy prompt for your agent
         </button>

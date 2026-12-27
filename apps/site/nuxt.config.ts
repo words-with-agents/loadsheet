@@ -1,6 +1,6 @@
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
 import viteHubNuxt from "vite-hub/nuxt";
@@ -352,6 +352,60 @@ const emptyComponentSuffixes = [
   "/@vite-hub/docs/dist/runtime/app/components/DocsPlayground.vue",
 ];
 
+const stubbedComponent = (file: string) =>
+  emptyComponentSuffixes.some((suffix) => file.endsWith(suffix));
+
+/** Trace docs' Nuxt UI components and their generated themes. Comark may render any prose tag. */
+function docsUiSources() {
+  const index = fileURLToPath(import.meta.resolve("@nuxt/ui/runtime/index.css"));
+  const runtime = dirname(index);
+  const components = new Map<string, string>();
+  const files = new Set<string>();
+  const themes = new Set<string>();
+  for (const file of globSync(join(runtime, "components/**/*.vue"))) {
+    if (stubbedComponent(file)) continue;
+    if (file.includes("/prose/")) files.add(file);
+    else components.set(basename(file, ".vue"), file);
+  }
+  function scan(file: string) {
+    const source = readFileSync(file, "utf8");
+    for (const [, name] of source.matchAll(/\b(?:Lazy)?U([A-Z]\w*)/g)) {
+      const component = components.get(name!);
+      if (component) files.add(component);
+    }
+    for (const [, path] of source.matchAll(/["'](\.[^"']*?\.vue)["']/g)) {
+      const component = resolve(dirname(file), path!);
+      if (component.startsWith(runtime + "/components/") && !stubbedComponent(component))
+        files.add(component);
+    }
+    for (const [, theme] of source.matchAll(/#build\/ui\/([\w/-]+)/g))
+      themes.add(`./ui/${theme}.ts`);
+  }
+  for (const file of globSync([
+    join(import.meta.dirname, "app/layouts/docs*.vue"),
+    join(import.meta.dirname, "content/**/*.*"),
+    join(docsDir, "dist/runtime/app/**/*.{vue,js,ts}"),
+  ])) {
+    if (!stubbedComponent(file)) scan(file);
+  }
+  // Iterating the set also visits components added by the preceding imports.
+  for (const file of files) scan(file);
+  const sources = (paths: Set<string>) =>
+    [...paths]
+      .sort()
+      .map((path) => `@source "${path}";`)
+      .join("\n");
+  const cached = join(dirname(prunedKitCssPath), "nuxt-ui-index.css");
+  mkdirSync(dirname(cached), { recursive: true });
+  writeFileSync(
+    cached,
+    readFileSync(index, "utf8")
+      .replace("./keyframes.css", join(runtime, "keyframes.css"))
+      .replace('@source "./components";', sources(files)),
+  );
+  return { cached, themes: sources(themes) };
+}
+
 /** Extracts an imported member's exported key from an ESM named-import clause (`r as startRelativeClock` -> `r`). */
 function exportedKeyOf(clause: string, localName: string): string | undefined {
   for (const part of clause.split(",")) {
@@ -403,6 +457,7 @@ const siteFonts = [
     name: "Geist Pixel Square",
     src: "/fonts/geist-pixel-square.woff2",
     weight: "400",
+    preload: false,
     global: true,
   },
 ] as const;
@@ -452,7 +507,19 @@ export default defineNuxtConfig({
         );
         if (docsCssTemplate && typeof docsCssTemplate.getContents === "function") {
           const orig = docsCssTemplate.getContents;
-          docsCssTemplate.getContents = async (data) => stripDocsKitImport(await orig(data));
+          const { cached, themes } = docsUiSources();
+          docsCssTemplate.getContents = async (data) =>
+            stripDocsKitImport(await orig(data))
+              .replace('tailwindcss/index.css";', 'tailwindcss/index.css" source(none);')
+              .replace(/"[^"]*\/@nuxt\/ui\/dist\/runtime\/index\.css"/, JSON.stringify(cached));
+          const ui = nuxt.options.build.templates.find((t) => t.filename === "ui.css");
+          if (ui?.getContents) {
+            const contents = ui.getContents;
+            ui.getContents = async (data) =>
+              (await contents(data))
+                .replace('/app/**/*";', '/app/layouts/docs*.vue";')
+                .replace('@source "./ui";', themes);
+          }
         }
       });
     },
@@ -517,6 +584,16 @@ export default defineNuxtConfig({
     // The packs /api/resolve keeps for five minutes live in each Worker's memory: a Report is some tens of kilobytes, so
     // this holds hundreds and drops the least recently used. A Report past the limit is not kept.
     cache: { memory: { maxBytes: 8 * 1024 * 1024, maxSize: 500 } },
+    hooks: {
+      // Client-only shells have no layout during prerender.
+      "prerender:generate"(route) {
+        if (spaShellRoutes.includes(route.route) && route.contents)
+          route.contents = route.contents.replace(
+            "</head>",
+            `<link rel="preload" as="font" crossorigin href="${siteFonts[2].src}"></head>`,
+          );
+      },
+    },
     prerender: {
       routes: [...staticPageRoutes, ...spaShellRoutes],
     },
@@ -531,8 +608,7 @@ export default defineNuxtConfig({
           const stubbed = exactStubAliases.get(source);
           if (stubbed) return stubbed;
           const clean = source.split("?")[0];
-          if (clean && emptyComponentSuffixes.some((suffix) => clean.endsWith(suffix)))
-            return stub("empty-component.ts");
+          if (clean && stubbedComponent(clean)) return stub("empty-component.ts");
         },
         transform(code, id) {
           const cleanId = id.split("?")[0];

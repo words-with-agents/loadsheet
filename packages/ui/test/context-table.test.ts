@@ -23,7 +23,7 @@ function makeSkills(count: number) {
   return contextOf({ ...sheet, lines });
 }
 
-describe("ContextTable DOM and progressive chunking", () => {
+describe("ContextTable scroll window", () => {
   it("uses single-element mini bars and CSS chevrons without per-row SVGs", async () => {
     const context = makeSkills(8);
     const st = reactive(freshView());
@@ -51,7 +51,7 @@ describe("ContextTable DOM and progressive chunking", () => {
     }
   });
 
-  it("focuses a map target beyond the first two batches on mount", async () => {
+  it("focuses a map target outside the initial window on mount", async () => {
     const context = makeSkills(300);
     const st = reactive(freshView());
     st.src.add("skill:personal");
@@ -76,30 +76,22 @@ describe("ContextTable DOM and progressive chunking", () => {
     }
   });
 
-  it("renders <=120 rows synchronously and chunks >120 rows across animation frames with clean cancellation", async () => {
-    const pending = new Map<number, FrameRequestCallback>();
-    let nextId = 1;
-    const cancelSpy = vi.fn((id: number) => {
-      pending.delete(id);
-    });
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-      const id = nextId++;
-      pending.set(id, cb);
-      return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
-
-    const flushFrame = async () => {
-      const batch = [...pending.entries()];
-      pending.clear();
-      for (const [, cb] of batch) cb(performance.now());
-      await nextTick();
-    };
-
+  it("keeps a bounded slice while scrolling past an expanded description", async () => {
     const context = makeSkills(300);
     const st = reactive(freshView());
     const root = document.createElement("div");
-    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+    let measure: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          measure = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const app = createApp(ContextTable).provide(VIEW, {
       st,
       ctx: () => context,
       harness: () => "codex",
@@ -108,67 +100,50 @@ describe("ContextTable DOM and progressive chunking", () => {
     app.mount(root);
     try {
       await nextTick();
-      // Folded view has far fewer than 120 rows: synchronous, no rAF scheduled.
-      expect(pending.size).toBe(0);
-
-      // Expanding 300+ rows renders the first 100 rows synchronously, then appends remaining chunks.
+      expect(root.querySelector("tbody tr[aria-hidden]")).toBeNull();
       st.all = true;
       await nextTick();
-      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
-      expect(pending.size).toBe(1);
-
-      await flushFrame();
-      expect(root.querySelectorAll("tbody tr")).toHaveLength(240);
-      expect(pending.size).toBe(1);
-
-      // Collapsing mid-chunking cancels the queued rAF cleanly.
+      const body = root.querySelector("tbody")!;
+      const items = () => body.querySelectorAll("tr.it");
+      const first = body.querySelector<HTMLElement>("tr.it")!;
+      const name = first.querySelector(".nm")!.textContent;
+      expect(items().length).toBeLessThan(50);
+      first.click();
+      await nextTick();
+      expect(first.querySelector(".dfull")).toBeTruthy();
+      let top = 0;
+      body.getBoundingClientRect = () => new DOMRect(0, top, 900, 0);
+      for (const row of body.children)
+        row.getBoundingClientRect = () => new DOMRect(0, 0, 900, row === first ? 129 : 29);
+      measure!();
+      await nextTick();
+      top = -(150 * 29 + 100);
+      window.dispatchEvent(new Event("scroll"));
+      await nextTick();
+      expect(body.querySelector("tr")!.style.height).toBe(`${142 * 29 + 100}px`);
+      expect(body.querySelectorAll("tr[aria-hidden]")).toHaveLength(2);
+      expect(items()).toHaveLength(45);
+      const edge = items()[0]!;
+      for (const row of items())
+        row.getBoundingClientRect = () => new DOMRect(0, 0, 900, row === edge ? 28.5 : 29);
+      measure!();
+      await nextTick();
+      expect(body.querySelector("tr")!.style.height).toBe(`${142 * 29 + 100}px`);
+      top = 0;
+      window.dispatchEvent(new Event("scroll"));
+      await nextTick();
+      expect(items()[0]!.querySelector(".nm")!.textContent).toBe(name);
+      expect(items()[0]!.querySelector(".dfull")).toBeTruthy();
       st.all = false;
       await nextTick();
-      expect(cancelSpy).toHaveBeenCalled();
-      expect(pending.size).toBe(0);
-      expect(root.querySelectorAll("tbody tr").length).toBeLessThan(20);
-
-      // Expanding again mounts all rows across animation frames.
-      st.all = true;
-      await nextTick();
-      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
-      let frames = 0;
-      while (pending.size > 0 && frames < 10) {
-        await flushFrame();
-        frames++;
-      }
-      expect(frames).toBeLessThanOrEqual(4);
-      // 300 skills + grp + src + free = 303 rows.
-      expect(root.querySelectorAll("tbody tr")).toHaveLength(303);
+      expect(body.querySelector("tr[aria-hidden]")).toBeNull();
     } finally {
       app.unmount();
       vi.unstubAllGlobals();
     }
   });
 
-  it("cancels pending chunking when unmounted mid-expansion", async () => {
-    const cancelSpy = vi.fn();
-    vi.stubGlobal("requestAnimationFrame", () => 42);
-    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
-
-    const context = makeSkills(200);
-    const st = reactive(freshView());
-    const root = document.createElement("div");
-    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
-      st,
-      ctx: () => context,
-      harness: () => "codex",
-      reveal: () => {},
-    });
-    app.mount(root);
-    st.all = true;
-    await nextTick();
-    app.unmount();
-    expect(cancelSpy).toHaveBeenCalledWith(42);
-    vi.unstubAllGlobals();
-  });
-
-  it("streams a large initial mount but hydrates the complete table in place", async () => {
+  it("hydrates the complete table in place before windowing it", async () => {
     const context = makeSkills(150);
     const view = {
       st: reactive({ ...freshView(), all: true }),
@@ -176,32 +151,20 @@ describe("ContextTable DOM and progressive chunking", () => {
       harness: () => "codex",
       reveal: () => {},
     };
-    const root = document.createElement("div");
-    document.body.append(root);
-    const frame = vi.fn();
-    vi.stubGlobal("requestAnimationFrame", frame);
-    const client = createApp(ContextTable).provide(VIEW, view);
+    const root = document.body.appendChild(document.createElement("div"));
     const server = () => createSSRApp(ContextTable).provide(VIEW, view);
     const hydrated = server();
     try {
-      client.mount(root);
-      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
-      frame.mock.calls[0]![0]();
-      await nextTick();
-      expect(root.querySelectorAll("tr.it")).toHaveLength(150);
-      client.unmount();
-      frame.mockClear();
       root.innerHTML = await renderToString(server());
       const last = root.querySelectorAll("tr.it")[149];
       expect(last).toBeTruthy();
       hydrated.mount(root);
-      await nextTick();
       expect(root.querySelectorAll("tr.it")[149]).toBe(last);
-      expect(frame).not.toHaveBeenCalled();
-      hydrated.unmount();
+      await nextTick();
+      expect(root.querySelectorAll("tr.it").length).toBeLessThan(50);
     } finally {
+      hydrated.unmount();
       root.remove();
-      vi.unstubAllGlobals();
     }
   });
 

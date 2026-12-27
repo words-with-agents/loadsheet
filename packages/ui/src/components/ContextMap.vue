@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useResizeObserver } from "@vueuse/core";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   type CItem,
   type Segment,
@@ -24,12 +24,18 @@ const st = view.st;
 const el = ref<HTMLElement>();
 const W = ref(0);
 const H = ref(0);
+let frame = 0;
+let size: DOMRectReadOnly;
 useResizeObserver(el, (entries) => {
-  for (const e of entries) {
-    W.value = Math.round(e.contentRect.width);
-    H.value = Math.round(e.contentRect.height);
-  }
+  size = entries[0]!.contentRect;
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    W.value = Math.round(size.width);
+    H.value = Math.round(size.height);
+  });
 });
+onBeforeUnmount(() => cancelAnimationFrame(frame));
 
 const G = 6;
 const STRIP = 36;
@@ -93,50 +99,40 @@ function title(s: Segment, w: number) {
 function inner(s: Segment, w: number, h: number): Tile[] {
   const ih = h - TOP;
   const k = (w * ih) / s.tokens;
-  const items: ItemNode[] = s.items
-    .filter((i) => i.tokens > 0)
-    .map((i) => ({ value: i.tokens, item: i }));
-  let nodes: Node[] = items;
-  let side: RestNode[] = [];
-  if (s.id === "skill") {
-    const by = new Map<string, CItem[]>();
-    nodes = [];
-    for (const node of items) {
-      const { item } = node;
-      if (item.group === "personal") {
-        nodes.push(node);
-        continue;
-      }
-      let group = by.get(item.group);
-      if (!group) by.set(item.group, (group = []));
-      group.push(item);
+  const items: ItemNode[] = [];
+  const by = new Map<string, CItem[]>();
+  for (const item of s.items) {
+    if (!item.tokens) continue;
+    if (s.id !== "skill" || item.group === "personal") {
+      items.push({ value: item.tokens, item });
+      continue;
     }
-    nodes.sort((a, b) => b.value - a.value);
-    side = [...by]
-      .map(([g, rest]) => ({
-        rest,
-        group: g,
-        name: groupName(g),
-        value: rest.reduce((n, i) => n + i.tokens, 0),
-      }))
-      .sort((a, b) => b.value - a.value);
-    if (!nodes.length) [nodes, side] = [side, []];
-  } else {
-    const small = items
-      .filter((n, j) => !n.item.project && (j >= 30 || n.value * k < MIN_AREA))
-      .map((n) => n.item);
-    if (small.length > 1) {
-      const folded = new Set(small);
-      nodes = [
-        ...items.filter((n) => !folded.has(n.item)),
-        {
-          rest: small,
-          name: `+${small.length} more`,
-          value: small.reduce((n, i) => n + i.tokens, 0),
-        },
-      ];
-    }
+    let group = by.get(item.group);
+    if (!group) by.set(item.group, (group = []));
+    group.push(item);
   }
+  let side: RestNode[] = [...by]
+    .map(([g, rest]) => ({
+      rest,
+      group: g,
+      name: groupName(g),
+      value: rest.reduce((n, i) => n + i.tokens, 0),
+    }))
+    .sort((a, b) => b.value - a.value);
+  const small = items
+    .filter((n, j) => j >= 30 || (j > 0 && n.value * k < MIN_AREA))
+    .map((n) => n.item);
+  let nodes: Node[] = items;
+  if (small.length > 1) {
+    const folded = new Set(small);
+    nodes = items.filter((n) => !folded.has(n.item));
+    nodes.push({
+      rest: small,
+      name: `+${small.length} more`,
+      value: small.reduce((sum, i) => sum + i.tokens, 0),
+    });
+  }
+  if (!nodes.length) [nodes, side] = [side, []];
   const sv = side.reduce((n, i) => n + i.value, 0);
   const nv = nodes.reduce((n, i) => n + i.value, 0);
   const sw = side.length ? Math.round((w * sv) / (sv + nv)) : 0;
@@ -154,7 +150,7 @@ function inner(s: Segment, w: number, h: number): Tile[] {
     };
     const tiny = c.w < 12 || c.h < 12;
     if ("rest" in n) {
-      const many = s.id === "skill";
+      const many = !!n.group;
       const tokens = tok(n.value);
       const label = many ? `${tokens} · ${count(n.rest.length, s.id)}` : tokens;
       const corner = c.w >= 300 && c.h >= 58;
@@ -171,7 +167,13 @@ function inner(s: Segment, w: number, h: number): Tile[] {
         sub: corner || (center && c.h >= 74) ? (corner || c.w >= 150 ? label : tokens) : undefined,
         open: corner ? "corner" : center ? "mid" : undefined,
         tip: `<b>${esc(n.name)}</b> · ${count(n.rest.length, s.id)} · ${tokens}<br><span class="dim">${top5}${n.rest.length > 5 ? "<br>…" : ""}</span>`,
-        click: () => view.reveal(s.id, many ? { group: n.group } : { more: true }),
+        click: () => {
+          if (n.group) view.reveal(s.id, { group: n.group });
+          else if (s.id === "skill") {
+            st.more.add("skill:personal");
+            view.reveal(s.id, { group: "personal" });
+          } else view.reveal(s.id, { more: true });
+        },
         label: `${n.name}, ${count(n.rest.length, s.id)}, ${tokens}`,
       };
     }
