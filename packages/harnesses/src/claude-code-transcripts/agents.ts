@@ -2,9 +2,20 @@
 import { isRecord, threadHash, type Fact, type UsageTokensFact } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
 import { NAME } from "../claude-code-names.ts";
+import { instantOf } from "../store-facts.ts";
 import { activeSince, timelineAt } from "../transcript-usage.ts";
 import type { ClaudeState } from "../claude-code-transcripts.ts";
 import { type Json, MINUTE_MS, REWRITE_MINUTES, count, idHash } from "./records.ts";
+
+// A transcript normally repeats one session id. Keep the raw id out of serialized state.
+const sessions = new WeakMap<ClaudeState, { id: string; hash: string }>();
+export const sessionHash = (state: ClaudeState, id: string): string => {
+  const last = sessions.get(state);
+  if (last?.id === id) return last.hash;
+  const hash = threadHash(id);
+  sessions.set(state, { id, hash });
+  return hash;
+};
 
 /**
  * Tracks entry counts for plain-JSON pending maps (`state.agents`, `state.calls`) outside the
@@ -49,17 +60,17 @@ export const usageTokens = (
   thread: Thread,
   threadId: string | undefined,
   agent: string | undefined,
+  requestDay = instantOf(time)?.day,
 ): UsageTokensFact => {
   const cacheWrite = count(usage.cache_creation_input_tokens);
   const split = isRecord(usage.cache_creation) ? usage.cache_creation : {};
   const cacheWrite5m = count(split.ephemeral_5m_input_tokens);
   const modelName = typeof model === "string" && NAME.test(model) ? model : undefined;
   const details = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : {};
-  let day = state.day!;
+  const day = requestDay ?? state.day!;
   let cacheRewrite = 0;
   let activeSeconds: number | undefined;
   if (!Number.isNaN(time)) {
-    day = new Date(time).toISOString().slice(0, 10);
     activeSeconds = activeSince(state, time);
     const minute = Math.floor(time / MINUTE_MS);
     if (state.minute !== undefined && modelName !== undefined && modelName === state.requestModel) {

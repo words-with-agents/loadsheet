@@ -41,7 +41,8 @@ import {
   turnFact,
   turnStart,
 } from "./store-facts.ts";
-import { BACKSLASH, QUOTE, stringEnd } from "./transcript-usage.ts";
+import { nextUnicode, projectRecord } from "./json-bytes.ts";
+import { BACKSLASH, QUOTE } from "./transcript-usage.ts";
 
 /** What the reader keeps of one request: numbers and hashes. */
 interface ChatRequest {
@@ -412,10 +413,32 @@ const requestAt = (state: CopilotChatState, index: number) => {
   return id === undefined ? undefined : state.requests[id];
 };
 
-const needsUtf8 = (value: unknown) => typeof value === "string" && /[^\x20-\x7e]/u.test(value);
+const RESPONSE = {
+  kind: true,
+  k: true,
+  v: [
+    {
+      kind: true,
+      toolCallId: true,
+      toolId: true,
+      subAgentInvocationId: true,
+      startedAt: true,
+      source: { type: true, label: true },
+    },
+  ],
+} as const;
+const RESULT = {
+  kind: true,
+  k: true,
+  v: { metadata: { resolvedModel: true, toolCallRounds: [{ timestamp: true }] } },
+} as const;
 
 const MAX_ESCAPED_TOKEN = 150;
-const LETTER_U = 0x75;
+const escaped = (bytes: Uint8Array, at: number): boolean => {
+  let start = at;
+  while (bytes[start - 1] === BACKSLASH) start--;
+  return (at - start) % 2 !== 0;
+};
 
 /**
  * True when any `\u` escape sits inside a JSON string of at most `MAX_ESCAPED_TOKEN` bytes.
@@ -423,21 +446,16 @@ const LETTER_U = 0x75;
  * `\u` inside a longer markdown or code string body cannot spell it.
  */
 const hasShortUnicodeToken = (bytes: Uint8Array): boolean => {
-  let at = 0;
-  for (;;) {
-    const open = bytes.indexOf(QUOTE, at);
-    if (open === -1) return false;
-    const close = stringEnd(bytes, open);
-    if (close === -1) return false;
-    if (close - open - 1 <= MAX_ESCAPED_TOKEN) {
-      for (let i = open + 1; i < close - 1; i += 1) {
-        if (bytes[i] !== BACKSLASH) continue;
-        if (bytes[i + 1] === LETTER_U) return true;
-        i += 1;
-      }
-    }
-    at = close + 1;
+  for (let at = nextUnicode(bytes, 0); at !== -1; at = nextUnicode(bytes, at + 2)) {
+    if (escaped(bytes, at)) continue;
+    const min = Math.max(0, at - MAX_ESCAPED_TOKEN - 1);
+    let open = at - 1;
+    while (open >= min && (bytes[open] !== QUOTE || escaped(bytes, open))) open--;
+    if (open < min) continue;
+    const max = Math.min(bytes.length - 1, open + MAX_ESCAPED_TOKEN + 1);
+    for (let i = at + 2; i <= max; i++) if (bytes[i] === QUOTE && !escaped(bytes, i)) return true;
   }
+  return false;
 };
 
 const FIELDS = new Set([
@@ -472,48 +490,24 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
     if (!field) return false;
     if (field[2] === ",") return true;
     if (field[1] === "response")
-      return (
-        !line.includes('"toolInvocationSerialized"') &&
-        (!line.includes("\\u") || !hasShortUnicodeToken(line.bytes))
-      );
+      return !line.includes('"toolInvocationSerialized"') && !hasShortUnicodeToken(line.bytes);
     return op[1] !== "1" || !FIELDS.has(field[1]!);
   },
   quick(line, state) {
-    if (line.length < 4096 || !state.valid || !LARGE_UPDATE.test(line.slice(0, 128)))
-      return undefined;
-    // Parse the whole operation as latin1. Check every field we use before changing
-    // the request, so a UTF-8 fallback never sees a partially applied operation.
-    const entry = jsonRecord(line.slice(0));
+    if (line.length < 4096 || !state.valid) return undefined;
+    const head = line.slice(0, 128);
+    if (!LARGE_UPDATE.test(head)) return undefined;
+    const response = head.startsWith('{"kind":2');
+    const entry = projectRecord(line, response ? RESPONSE : RESULT);
     if (!entry || !Array.isArray(entry.k) || entry.k.length !== 3) return undefined;
     const [top, index, name]: unknown[] = entry.k;
     if (top !== "requests" || typeof index !== "number") return undefined;
     const request = requestAt(state, index);
     if (!request) return [];
-    if (entry.kind === 2 && name === "response" && Array.isArray(entry.v)) {
-      for (const part of entry.v) {
-        if (!isRecord(part) || part.kind !== "toolInvocationSerialized") continue;
-        if (
-          needsUtf8(part.toolCallId) ||
-          needsUtf8(part.toolId) ||
-          needsUtf8(part.subAgentInvocationId) ||
-          needsUtf8(part.startedAt) ||
-          (isRecord(part.source) && needsUtf8(part.source.label))
-        )
-          return undefined;
-      }
+    if (response && entry.kind === 2 && name === "response" && Array.isArray(entry.v))
       return parts(state, request, entry.v);
-    }
-    if (entry.kind === 1 && name === "result" && isRecord(entry.v)) {
-      const metadata = entry.v.metadata;
-      if (!isRecord(metadata)) return [];
-      if (needsUtf8(metadata.resolvedModel)) return undefined;
-      if (
-        Array.isArray(metadata.toolCallRounds) &&
-        metadata.toolCallRounds.some((round) => isRecord(round) && needsUtf8(round.timestamp))
-      )
-        return undefined;
+    if (!response && entry.kind === 1 && name === "result" && isRecord(entry.v))
       return field(state, request, name, entry.v);
-    }
     return undefined;
   },
   provisional: provisionalUsage,

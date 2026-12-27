@@ -6,6 +6,7 @@
 import { byAgent, threadHash, viaHost, wakeKind, type LineBytes } from "@loadsheet/kit";
 import type { MessageContext, MessageLine, MessageWindow, TurnMark } from "@loadsheet/kit/messages";
 import {
+  readUserImage,
   codexRoots,
   codexSession,
   codexSessionId,
@@ -189,7 +190,7 @@ const activity = (item: Record<string, unknown>, state: CodexMessagesState): voi
 const parseCodexRecord = (
   raw: unknown,
   state: CodexMessagesState,
-  { place, source, tail }: MessageContext,
+  { place, source, tail }: Omit<MessageContext, "lineIndex">,
 ): readonly MessageLine[] => {
   const value = recordOf(raw);
   const payload = recordOf(value?.payload);
@@ -586,6 +587,11 @@ export const codexMessages: RecordMessageFormat<CodexMessagesState> = {
     },
   },
   skip: skipCodexLine,
+  quick(line, state, context) {
+    if (line.length < 4096) return undefined;
+    const entry = readUserImage(line);
+    return entry && parseCodexRecord(entry, state, context);
+  },
   parseRecord: parseCodexRecord,
   parse(line, state, context) {
     if (COMPACTED.test(line.slice(0, 256))) return [];

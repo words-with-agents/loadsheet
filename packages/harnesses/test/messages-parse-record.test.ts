@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { Place } from "@loadsheet/kit";
@@ -68,5 +69,81 @@ describe("parseRecord", () => {
     const piFile = NodePath.join(import.meta.dirname, "fixtures/pi/session.jsonl");
     const piLines = [...NodeFS.readFileSync(piFile, "utf8").split("\n"), ...malformed];
     checkRecordParity(piMessages, piLines, PLACE, piFile);
+  });
+});
+
+it("reads prompts, writes and results without decoding large bodies or changing fallback keys", () => {
+  const timestamp = "2026-01-10T10:00:00.000Z";
+  const data = "A".repeat(2 * 1024 * 1024);
+  const image = { type: "image", source: { data } };
+  const text = { type: "text", text: 'café 🚀 "ok"\n' };
+  const check = <State>(format: RecordMessageFormat<State>, row: object, fast = true) => {
+    const line = JSON.stringify({ timestamp, ...row });
+    const context = { place: PLACE, file: "f", lineIndex: 37 };
+    const quick = (source: string, state: State) => {
+      const bytes = Buffer.from(source);
+      return format.quick!(
+        {
+          bytes,
+          length: bytes.length,
+          includes: (name) => bytes.includes(name),
+          slice: (start, end) => bytes.toString("latin1", start, end),
+        },
+        state,
+        context,
+      );
+    };
+    const state = format.initial();
+    const expected = format.initial();
+    const result = quick(line, state);
+    expect(result !== undefined).toBe(fast);
+    expect(result ?? format.parse(line, state, context)).toStrictEqual(
+      format.parse(line, expected, context),
+    );
+    expect(state).toStrictEqual(expected);
+    const clean = format.initial();
+    expect(quick(line.slice(0, -1), clean)).toBeUndefined();
+    expect(clean).toStrictEqual(format.initial());
+  };
+  const user = { type: "user", message: { role: "user", content: [image, text] } };
+  check(claudeMessages, { ...user, uuid: "a" });
+  check(claudeMessages, user, false);
+  check(claudeMessages, {
+    type: "user",
+    uuid: "b",
+    message: { content: [{ type: "tool_result", content: [image] }] },
+    toolUseResult: { interrupted: true },
+  });
+  check(claudeMessages, {
+    type: "assistant",
+    uuid: "c",
+    message: { content: [text, { type: "tool_use", name: "Write", input: { content: data } }] },
+  });
+  check(piMessages, {
+    type: "message",
+    id: "p",
+    timestamp: Date.parse(timestamp),
+    message: user.message,
+  });
+  check(piMessages, { type: "message", message: user.message }, false);
+  check(piMessages, {
+    type: "message",
+    id: "q",
+    message: {
+      role: "assistant",
+      content: [text, { type: "toolCall", name: "write", arguments: { data } }],
+    },
+  });
+  check(piMessages, { type: "compaction", id: "r", summary: data });
+  check(codexMessages, {
+    type: "response_item",
+    payload: {
+      type: "message",
+      role: "user",
+      content: [
+        { type: "input_image", image_url: data },
+        { type: "input_text", text: text.text },
+      ],
+    },
   });
 });

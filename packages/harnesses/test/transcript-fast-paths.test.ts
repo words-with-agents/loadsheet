@@ -1,3 +1,4 @@
+import { valueEnd } from "../src/json-bytes.ts";
 import { plainEnd, stringEnd } from "../src/transcript-usage.ts";
 import { Buffer } from "node:buffer";
 import * as NodeFSP from "node:fs/promises";
@@ -5,6 +6,7 @@ import * as NodePath from "node:path";
 import type { LineBytes, TranscriptFormat } from "@loadsheet/kit";
 import { expect, it } from "vite-plus/test";
 import {
+  claudeTranscripts,
   codexTranscripts,
   copilotChatTranscripts,
   copilotTranscripts,
@@ -487,7 +489,7 @@ it("uses byte-level quick parsing for Codex turn_context, apply_patch and safe t
   ]);
   expect(unlisted.quick).toBe(2);
 
-  // With listed skills & MCP server: safe calls hit quick; SKILL.md, \u, exec, mcp__, numeric ts, malformed bail cleanly.
+  // Escapes that can spell SKILL.md require the argument text. ANSI escapes do not.
   const listed = compare(codexTranscripts, [
     row("session_meta", { timestamp, id: "s1", source: "cli" }),
     listedWorld,
@@ -501,13 +503,14 @@ it("uses byte-level quick parsing for Codex turn_context, apply_patch and safe t
     escapedSkill,
     codeExec,
     mcpCall,
+    execCmd.replace("echo", "\\u001becho"),
+    skillRead.replace("SKILL.md", "\\u0053KILL.md"),
     numericTs,
     ...variants(execCmd),
     execCmd.replace('"c1"', '"c1","n":01'),
     execCmd.replace('"payload":{', '"payload":{"type":"function_call"},"payload":{'),
   ]);
-  // tcDup + execCmd + spawnCall + namespacedCall + patchWithSkill + valid variant of execCmd = 6
-  expect(listed.quick).toBe(6);
+  expect(listed.quick).toBe(8);
 
   // Verify quick bails with zero state mutation on malformed lines and copying state.
   const baseState = codexTranscripts.initial();
@@ -550,4 +553,142 @@ it("finds closing quotes after even runs of escapes and skips escaped quotes", (
     expect(stringEnd(bytes, 0)).toBe(-1);
     expect(plainEnd(bytes, 0)).toBe(-1);
   }
+});
+
+it("validates controls, quotes and escapes at all word alignments", () => {
+  for (let offset = 0; offset < 4; offset++) {
+    for (const body of [
+      "abc",
+      "a\\u001b",
+      "\\u00ff",
+      "\\uFFFF",
+      "\\u123z",
+      "\\u00",
+      "\\q",
+      "\t",
+      "\0",
+      '\\"',
+      "\\\\",
+      "café🚀",
+    ]) {
+      const text = '"abcdefgh' + body + 'ijklmnop"';
+      const encoded = Buffer.from(text);
+      const bytes = new Uint8Array(offset + encoded.length).subarray(offset);
+      bytes.set(encoded);
+      if (["\\u123z", "\\u00", "\\q", "\t", "\0"].includes(body)) {
+        expect(() => valueEnd(bytes, 0)).toThrow();
+      } else {
+        expect(valueEnd(bytes, 0)).toBe(encoded.length);
+      }
+    }
+  }
+});
+
+it("validates large Copilot chat responses and results, including escaped tool names", () => {
+  const start = JSON.stringify({
+    kind: 0,
+    v: {
+      version: 3,
+      creationDate: timestamp,
+      sessionId: "s",
+      requests: [{ requestId: "r", timestamp }],
+    },
+  });
+  const data = "é" + "A".repeat(2 * 1024 * 1024);
+  const response = JSON.stringify({
+    kind: 2,
+    k: ["requests", 0, "response"],
+    v: [
+      { kind: "markdownContent", value: data },
+      {
+        kind: "toolInvocationSerialized",
+        toolCallId: "a",
+        startedAt: timestamp,
+        source: { type: "mcp", label: "café" },
+        resultDetails: data,
+      },
+    ],
+  }).replace("toolInvocationSerialized", "\\u0074oolInvocationSerialized");
+  const result = JSON.stringify({
+    kind: 1,
+    k: ["requests", 0, "result"],
+    v: { metadata: { resolvedModel: "test", toolCallRounds: [{ timestamp }] }, response: data },
+  });
+  const counts = compare(copilotChatTranscripts, [
+    start,
+    ...variants(response),
+    ...variants(result),
+  ]);
+  expect(counts.quick).toBe(2);
+});
+
+it("handles large Copilot prompts, Codex images and numeric Pi entries", () => {
+  const data = "A".repeat(2 * 1024 * 1024);
+  const cli = compare(copilotTranscripts, [
+    JSON.stringify({ type: "session.start", data: { sessionId: "s" }, timestamp }),
+    JSON.stringify({
+      type: "session.tool_baseline",
+      data: { tools: [{ name: "read" }, { name: "read" }] },
+      timestamp,
+    }),
+    JSON.stringify({ type: "user.message", data: { content: data }, timestamp }),
+    JSON.stringify({
+      type: "tool.execution_start",
+      data: { toolName: "read", arguments: { data } },
+      timestamp,
+    }),
+  ]);
+  expect(cli.quick).toBe(2);
+  const codex = compare(codexTranscripts, [
+    JSON.stringify({
+      timestamp,
+      type: "session_meta",
+      payload: { id: "s", source: "cli", timestamp },
+    }),
+    JSON.stringify({
+      timestamp,
+      type: "event_msg",
+      payload: { type: "task_started", started_at: Date.parse(timestamp) / 1000 },
+    }),
+    JSON.stringify({
+      timestamp,
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "café" },
+          { type: "input_image", image_url: data },
+        ],
+      },
+    }),
+  ]);
+  expect(codex.quick).toBe(1);
+  const pi = compare(piTranscripts, [
+    JSON.stringify({ type: "session", version: 3, id: "s", timestamp }),
+    JSON.stringify({
+      type: "message",
+      timestamp: Date.parse(timestamp),
+      message: { role: "toolResult", content: data },
+    }),
+    JSON.stringify({
+      type: "message",
+      timestamp: Date.parse(timestamp),
+      message: { role: "user", content: "x".repeat(600) },
+    }),
+  ]);
+  expect(pi).toStrictEqual({ skipped: 1, quick: 1 });
+});
+
+it("leaves ordinary Claude prompts and escaped tool results to the parser", () => {
+  const base = { type: "user", entrypoint: "cli", sessionId: "s", timestamp };
+  const lines = [
+    JSON.stringify({ ...base, message: { content: "hi" } }),
+    JSON.stringify({ ...base, message: { content: "ordinary prompt" } }),
+    JSON.stringify({
+      ...base,
+      message: { content: [{ type: "tool_result", tool_use_id: "id", content: "ok" }] },
+    }).replace("tool_result", "\\u0074ool_result"),
+  ];
+  expect(compare(claudeTranscripts, lines).quick).toBe(0);
 });
