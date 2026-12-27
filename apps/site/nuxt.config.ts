@@ -255,8 +255,29 @@ const schemaFiles = {
   "config.v1.json": "config.v1.json",
 };
 
+const siteFonts = [
+  { name: "Geist", src: "/fonts/geist.woff2", weight: "100 900", global: true },
+  { name: "Geist Mono", src: "/fonts/geist-mono.woff2", weight: "100 900", global: true },
+  {
+    name: "Geist Pixel Square",
+    src: "/fonts/geist-pixel-square.woff2",
+    weight: "400",
+    global: true,
+  },
+] as const;
+
+const siteFontsCss = siteFonts
+  .map(
+    (font) =>
+      `@font-face{font-family:'${font.name}';src:url("${font.src}") format("woff2");font-display:swap;font-weight:${font.weight}}`,
+  )
+  .join("");
+
 export default defineNuxtConfig({
   compatibilityDate: "2026-11-01",
+  // Serve edge-cached immutable `<link rel="stylesheet">` assets instead of inlining 100–430 KB of CSS
+  // into every prerendered HTML document and bundling 570 KB of `*-styles*.mjs` into the Worker.
+  features: { inlineStyles: false },
   alias: {
     "#docs-base-layout": join(docsDir, "dist/runtime/app/layouts/docs.vue"),
     "#vitehub-ui-styles": viteHubUiStyles,
@@ -268,14 +289,18 @@ export default defineNuxtConfig({
     viteHubNuxt,
     "vite-hub/docs/nuxt",
     // Keep `.nuxt/docs/docs.css` (Tailwind, Nuxt UI, docs theme) and `@vite-hub/ui/dist/styles.css`
-    // out of the global entry CSS; `layouts/docs.vue` and `layouts/docs-article.vue` import them instead.
+    // out of the global entry CSS (`layouts/docs.vue` and `layouts/docs-article.vue` import them),
+    // and drop `#build/nuxt-fonts-global.css` (inlined in `app.head.style` below) so Vite emits no
+    // render-blocking `entry.*.css` request.
     function scopeDocsCss(_, nuxt) {
       nuxt.hook("modules:done", () => {
         nuxt.options.css = nuxt.options.css.filter(
           (entry) =>
             !(
               typeof entry === "string" &&
-              (entry.endsWith("/docs/docs.css") || entry.endsWith("/@vite-hub/ui/dist/styles.css"))
+              (entry.endsWith("/docs/docs.css") ||
+                entry.endsWith("/@vite-hub/ui/dist/styles.css") ||
+                entry.endsWith("nuxt-fonts-global.css"))
             ),
         );
       });
@@ -313,16 +338,7 @@ export default defineNuxtConfig({
   // Geist, Geist Mono and Geist Pixel Square, the fonts loadsheet's pages draw in, for every page and the docs'
   // OG images. Left to its provider, @nuxt/fonts would serve static cuts from Google and strip the stylesheet's own.
   fonts: {
-    families: [
-      { name: "Geist", src: "/fonts/geist.woff2", weight: "100 900", global: true },
-      { name: "Geist Mono", src: "/fonts/geist-mono.woff2", weight: "100 900", global: true },
-      {
-        name: "Geist Pixel Square",
-        src: "/fonts/geist-pixel-square.woff2",
-        weight: "400",
-        global: true,
-      },
-    ],
+    families: siteFonts.map((font) => ({ ...font })),
   },
   // Keep only the local `vitehub` icon collection in the server bundle instead of 220+ remote jsdelivr JSON fetches
   // that time out during SSR/prerender; missing lucide icons resolve on demand via Iconify API (~1.5 KB) and inline
@@ -389,6 +405,126 @@ export default defineNuxtPlugin(() => {
       : {},
   )
 })
+`;
+          }
+          // Scope `@nuxt/ui`'s `<style id="nuxt-ui-colors">` (~6.5 KB) to `/docs` routes so app pages
+          // neither inline unused Tailwind palette tokens nor fetch `tailwindcss/colors` on boot.
+          if (cleanId?.endsWith("/@nuxt/ui/dist/runtime/plugins/colors.js")) {
+            return `import { computed, shallowRef } from "vue";
+import { colors as bundledColors, loadColors } from "#build/ui-colors";
+import { defineNuxtPlugin, injectHead, useAppConfig, useHead, useNuxtApp, useRoute, useRouter } from "#imports";
+const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/");
+const shades = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+function getColor(colors, color, shade) {
+  if (colors && color in colors && typeof colors[color] === "object" && shade in colors[color]) {
+    return colors[color][shade];
+  }
+  return "";
+}
+function generateShades(colors, key, value, prefix) {
+  const prefixStr = prefix ? \`\${prefix}-\` : "";
+  return shades
+    .map(
+      (shade) =>
+        \`--ui-color-\${key}-\${shade}: var(--\${prefixStr}color-\${value === "neutral" ? "old-neutral" : value}-\${shade}, \${getColor(colors, value, shade)});\`,
+    )
+    .join("\\n  ");
+}
+function generateColor(key, shade) {
+  return \`--ui-\${key}: var(--ui-color-\${key}-\${shade});\`;
+}
+function generateRoot(colors, uiColors, prefix) {
+  const { neutral, ...rest } = uiColors;
+  return \`@layer theme {
+  :root, :host {
+  \${Object.entries(uiColors).map(([key, value]) => generateShades(colors, key, value, prefix)).join("\\n  ")}
+  }
+  :root, :host, .light {
+  \${Object.keys(rest).map((key) => generateColor(key, 500)).join("\\n  ")}
+  }
+  .dark {
+  \${Object.keys(rest).map((key) => generateColor(key, 400)).join("\\n  ")}
+  }
+}\`;
+}
+const FALLBACK_RE = /(var\\(--[^,;]+,) [^;]*\\);/g;
+function logLoadError(error) {
+  console.error("[@nuxt/ui] Failed to load the colors palette:", error);
+}
+function removeTemporaryColorsStyle() {
+  document.querySelector("[data-nuxt-ui-colors]")?.remove();
+}
+export default defineNuxtPlugin(async () => {
+  const appConfig = useAppConfig();
+  const nuxtApp = useNuxtApp();
+  const head = injectHead();
+  const route = useRoute();
+  const onDocs = isDocsPath(route.path);
+  const ssrStyle =
+    import.meta.client && !bundledColors && onDocs && nuxtApp.isHydrating && nuxtApp.payload.serverRendered
+      ? (document.getElementById("nuxt-ui-colors")?.textContent ?? void 0)
+      : void 0;
+  const ssrSkeleton = ssrStyle?.replace(FALLBACK_RE, "$1 );");
+  const colors = shallowRef(bundledColors);
+  let loading;
+  const ensureColors = () => {
+    if (colors.value) return Promise.resolve(colors.value);
+    return (loading ??= loadColors().then(
+      (loaded) => {
+        colors.value = loaded;
+        return loaded;
+      },
+      (error) => {
+        loading = void 0;
+        logLoadError(error);
+      },
+    ));
+  };
+  if (onDocs && ssrStyle === void 0) {
+    await ensureColors();
+  }
+  const hydrated = shallowRef(false);
+  if (ssrStyle !== void 0) {
+    nuxtApp.hooks.hookOnce("app:suspense:resolve", () => {
+      hydrated.value = true;
+    });
+  }
+  if (import.meta.client) {
+    useRouter().beforeResolve(async (to) => {
+      if (isDocsPath(to.path) && !colors.value && ssrStyle === void 0) {
+        await ensureColors();
+      }
+    });
+  }
+  const root = computed(() => {
+    if (!isDocsPath(route.path)) return "";
+    const prefix = appConfig.ui.prefix;
+    if (ssrStyle === void 0 || colors.value) {
+      return generateRoot(colors.value, appConfig.ui.colors, prefix);
+    }
+    if (hydrated.value && generateRoot(void 0, appConfig.ui.colors, prefix) !== ssrSkeleton) {
+      void ensureColors();
+    }
+    return ssrStyle;
+  });
+  if (import.meta.client && onDocs && nuxtApp.isHydrating && !nuxtApp.payload.serverRendered) {
+    const style = document.createElement("style");
+    style.textContent = root.value;
+    style.setAttribute("data-nuxt-ui-colors", "");
+    document.head.appendChild(style);
+    const unhook = head.hooks?.hook("dom:rendered", () => {
+      removeTemporaryColorsStyle();
+      unhook?.();
+    });
+  }
+  useHead(
+    () =>
+      isDocsPath(route.path)
+        ? { style: [{ innerHTML: root.value, tagPriority: "critical", id: "nuxt-ui-colors" }] }
+        : {},
+    { head },
+  );
+});
 `;
           }
           // Lazy-load `@vite-hub/ui`'s spring motion engine & relative clock only on `/docs` routes
@@ -475,6 +611,11 @@ export default defineNuxtPlugin(async (nuxtApp) => {
           textContent:
             "@layer properties, theme, base, kit, ui-sdk, comark, components, utilities;",
           tagPriority: "critical",
+        },
+        {
+          id: "site-fonts",
+          textContent: siteFontsCss,
+          tagPriority: "low",
         },
       ],
     },

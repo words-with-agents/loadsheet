@@ -58,12 +58,17 @@ describe("site performance configuration", () => {
     ]);
   });
 
-  test("scopes docs CSS, <UApp>, and @vite-hub/ui plugin to docs layouts and prunes kit CSS for app pages", () => {
+  test("disables inlineStyles, scopes docs CSS, <UApp>, colors, and @vite-hub/ui plugin to docs layouts, and prunes kit CSS for app pages", () => {
+    expect(nuxtConfig.features?.inlineStyles).toBe(false);
     expect(nuxtConfig.css ?? []).not.toContain("@loadsheet/ui/styles.css");
     const layerStyle = nuxtConfig.app?.head?.style?.find((s) => s.id === "ui-sdk-layer-order");
     expect(layerStyle?.textContent).toBe(
       "@layer properties, theme, base, kit, ui-sdk, comark, components, utilities;",
     );
+    const fontStyle = nuxtConfig.app?.head?.style?.find((s) => s.id === "site-fonts");
+    expect(fontStyle?.textContent).toContain("/fonts/geist.woff2");
+    expect(fontStyle?.textContent).toContain("/fonts/geist-mono.woff2");
+    expect(fontStyle?.textContent).toContain("/fonts/geist-pixel-square.woff2");
 
     const appVue = readFileSync(new URL("../app/app.vue", import.meta.url), "utf8");
     expect(appVue).not.toContain("<UApp");
@@ -86,7 +91,8 @@ describe("site performance configuration", () => {
     );
     expect(packPage).not.toMatch(/from\s+["']@loadsheet\/ui["']/);
 
-    // Inline module removes global docs.css and @vite-hub/ui styles.css while keeping fonts CSS.
+    // Inline module removes global docs.css, @vite-hub/ui styles.css, and nuxt-fonts-global.css
+    // so Vite emits no empty/extra render-blocking `entry.*.css` stylesheet.
     const cssFilterMod = (nuxtConfig.modules ?? []).find(
       (m) => typeof m === "function" && m.name === "scopeDocsCss",
     ) as
@@ -102,6 +108,7 @@ describe("site performance configuration", () => {
         css: [
           "/app/.nuxt/docs/docs.css",
           "/app/.nuxt/nuxt-fonts-global.css",
+          "#build/nuxt-fonts-global.css",
           "/nm/@vite-hub/ui/dist/styles.css",
         ],
       },
@@ -112,7 +119,7 @@ describe("site performance configuration", () => {
     cssFilterMod!(undefined, fakeNuxt);
     expect(doneHook).toBeTypeOf("function");
     doneHook!();
-    expect(fakeNuxt.options.css).toEqual(["/app/.nuxt/nuxt-fonts-global.css"]);
+    expect(fakeNuxt.options.css).toEqual([]);
 
     const plugin = (nuxtConfig.vite?.plugins ?? []).find(
       (p) => p && typeof p === "object" && "name" in p && p.name === "loadsheet-site-css-dedupe",
@@ -159,6 +166,23 @@ describe("site performance configuration", () => {
     expect(comarkTransformed).toContain(
       'route.path === "/docs" || route.path.startsWith("/docs/")',
     );
+
+    const colorsTransformed = plugin!.transform!(
+      "export default defineNuxtPlugin(async () => {})",
+      "/node_modules/@nuxt/ui/dist/runtime/plugins/colors.js",
+    );
+    expect(colorsTransformed).toContain(
+      'const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")',
+    );
+    expect(colorsTransformed).toContain("isDocsPath(route.path)");
+    expect(colorsTransformed).toContain("useRouter().beforeResolve");
+
+    const skillPackPage = readFileSync(
+      new URL("../app/pages/skills/[...slug].vue", import.meta.url),
+      "utf8",
+    );
+    expect(skillPackPage).not.toContain("useAsyncData");
+    expect(skillPackPage).toContain("await filesOf(");
 
     const vhuiTransformed = plugin!.transform!(
       `import { r as startRelativeClock, t as provideRelativeNow } from "../relative-time-ABC.js";
