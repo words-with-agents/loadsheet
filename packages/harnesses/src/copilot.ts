@@ -25,6 +25,7 @@ import {
   instructionItem,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   NO_USAGE,
   oneByKey,
   pathsWithPrefix,
@@ -140,15 +141,14 @@ export const agentItems = async (
   dir: string,
   owner?: { scope: Scope; pack: string },
   pattern = /\.md$/u,
-): Promise<Item[]> => {
-  const items: Item[] = [];
-  for (const { path: file } of filesDirectlyIn(files, dir, pattern)) {
+): Promise<Item[]> =>
+  mapInventory(filesDirectlyIn(files, dir, pattern), async ({ path: file }) => {
     const source = await files.text(file);
-    if (source === undefined) continue;
+    if (source === undefined) return undefined;
     const md = readSkillMd(source);
     const base = agentName(file, md.name);
     const name = owner ? `${owner.pack}:${base}` : base;
-    items.push({
+    return {
       id: `subagent:${name}`,
       ref: { kind: "subagent", name },
       harnesses: [harness],
@@ -161,19 +161,18 @@ export const agentItems = async (
       modelInvocable: true,
       ...(md.description ? { description: md.description } : {}),
       ...frontmatterOf(md),
-    });
-  }
-  return items;
-};
+    };
+  });
 
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
   const home = keyOf(copilotHome(place), place);
-  const settings = await readJsonc(files, `${home}/settings.json`);
-  const config = await readJsonc(files, `${home}/config.json`);
+  const [settings, config] = await Promise.all([
+    readJsonc(files, `${home}/settings.json`),
+    readJsonc(files, `${home}/config.json`),
+  ]);
   const plugins = installedPlugins(config, settings, home, place);
-  const manifests = new Map<string, Record<string, unknown>>();
-  for (const plugin of plugins) {
+  const manifestEntries = await mapInventory(plugins, async (plugin) => {
     let manifest: Record<string, unknown> = {};
     for (const at of MANIFESTS) {
       const read = await readJsonc(files, `${plugin.dir}/${at}`);
@@ -182,60 +181,61 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
         break;
       }
     }
-    manifests.set(plugin.name, manifest);
-  }
-  const items: Item[] = [];
+    return [plugin.name, manifest] as const;
+  });
+  const manifests = new Map<string, Record<string, unknown>>(manifestEntries);
 
   // Skills: personal (Copilot's home, then `~/.agents` unless `COPILOT_HOME` moves the home), then
   // the plugins', then `COPILOT_SKILLS_DIRS`. The first of a name wins.
-  const found: { skill: FoundSkill; location: string; plugin?: string }[] = [];
   const personal = [home, ...(place.env.COPILOT_HOME?.trim() ? [] : [userKey(place, ".agents")])];
-  for (const dir of personal) {
-    for (const skill of await findSkills(files, { dir: `${dir}/skills`, depth: 1 })) {
-      found.push({ skill, location: "user" });
-    }
-  }
-  for (const plugin of plugins) {
-    for (const dir of manifestDirs(manifests.get(plugin.name)?.skills, "skills")) {
-      for (const skill of await findSkills(files, { dir: `${plugin.dir}/${dir}`, depth: 1 })) {
-        const name = `${plugin.name}:${skill.name}`;
-        found.push({ skill: { ...skill, name }, location: "plugin", plugin: plugin.name });
-      }
-    }
-  }
-  for (const dir of envSkillDirs(place)) {
-    for (const skill of await findSkills(files, { dir: keyOf(dir, place), depth: 1 })) {
-      found.push({ skill, location: "user" });
-    }
-  }
+  const skillSources: { dir: string; location: string; plugin?: string }[] = [
+    ...personal.map((dir) => ({ dir: `${dir}/skills`, location: "user" })),
+    ...plugins.flatMap((plugin) =>
+      manifestDirs(manifests.get(plugin.name)?.skills, "skills").map((dir) => ({
+        dir: `${plugin.dir}/${dir}`,
+        location: "plugin",
+        plugin: plugin.name,
+      })),
+    ),
+    ...envSkillDirs(place).map((dir) => ({ dir: keyOf(dir, place), location: "user" })),
+  ];
+  const found = (
+    await mapInventory(skillSources, async ({ dir, location, plugin }) => {
+      const skills = await findSkills(files, { dir, depth: 1 });
+      return skills.map((skill): { skill: FoundSkill; location: string; plugin?: string } => ({
+        skill: plugin ? { ...skill, name: `${plugin}:${skill.name}` } : skill,
+        location,
+        ...(plugin ? { plugin } : {}),
+      }));
+    })
+  ).flat();
   const disabled = new Set(stringList(settings.disabledSkills));
-  for (const { skill, location, plugin } of oneByKey(found, (entry) => entry.skill.name, "first")) {
-    const off = disabled.has(skill.name) || skill.skill.disableModelInvocation;
-    // A skill without a description is listed with an empty one.
-    const listed = off ? 0 : copilotListedChars(skill.name, skill.skill.description, location);
-    items.push(
-      await skillItem(
+  const skillItems = await mapInventory(
+    oneByKey(found, (entry) => entry.skill.name, "first"),
+    ({ skill, location, plugin }) => {
+      const off = disabled.has(skill.name) || skill.skill.disableModelInvocation;
+      // A skill without a description is listed with an empty one.
+      const listed = off ? 0 : copilotListedChars(skill.name, skill.skill.description, location);
+      return skillItem(
         files,
         HARNESS,
         skill,
         { listed, modelInvocable: !off },
         plugin ? { scope: "plugin", pack: plugin } : undefined,
-      ),
-    );
-  }
+      );
+    },
+  );
 
   // Custom agents: personal, then the plugins'.
-  items.push(...(await agentItems(HARNESS, files, `${home}/agents`)));
-  for (const plugin of plugins) {
-    for (const dir of manifestDirs(manifests.get(plugin.name)?.agents, "agents")) {
-      items.push(
-        ...(await agentItems(HARNESS, files, `${plugin.dir}/${dir}`, {
-          scope: "plugin",
-          pack: plugin.name,
-        })),
-      );
-    }
-  }
+  const agentDirs: { dir: string; owner?: { scope: Scope; pack: string } }[] = [
+    { dir: `${home}/agents` },
+    ...plugins.flatMap((plugin) =>
+      manifestDirs(manifests.get(plugin.name)?.agents, "agents").map((dir) => ({
+        dir: `${plugin.dir}/${dir}`,
+        owner: { scope: "plugin" as const, pack: plugin.name },
+      })),
+    ),
+  ];
 
   // Personal instructions: `copilot-instructions.md`, and every `*.instructions.md` below `instructions/`.
   const instructionFiles = [
@@ -244,31 +244,31 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       path.endsWith(".instructions.md"),
     ),
   ];
-  for (const path of instructionFiles) {
-    const source = await files.text(path);
-    if (source === undefined) continue;
-    items.push(await instructionItem(files, HARNESS, { name: path, path, source }));
-  }
 
   // MCP servers: `mcp-config.json`, then the plugins in load order. The last definition wins.
   const off = new Set(stringList(settings.disabledMcpServers));
   const keep = (name: string) => !off.has(name);
   const mcpPath = `${home}/mcp-config.json`;
-  const mcp = await jsonMcpItems(
-    HARNESS,
-    (await readJsonc(files, mcpPath)).mcpServers,
-    mcpPath,
-    keep,
-  );
-  for (const plugin of plugins) {
-    const declared = manifests.get(plugin.name)?.mcpServers;
-    const path = `${plugin.dir}/${typeof declared === "string" ? normalPath(declared.replace(/^\.\//u, "")) : ".mcp.json"}`;
-    const servers = isRecord(declared) ? declared : (await readJsonc(files, path)).mcpServers;
-    const owner = { scope: "plugin" as const, pack: plugin.name };
-    mcp.push(...(await jsonMcpItems(HARNESS, servers, path, keep, owner)));
-  }
-  items.push(...oneByKey(mcp, (item) => item.id, "last"));
-  return items;
+
+  const [agentGroups, instructionItems, ownMcp, pluginMcpGroups] = await Promise.all([
+    mapInventory(agentDirs, ({ dir, owner }) => agentItems(HARNESS, files, dir, owner)),
+    mapInventory(instructionFiles, async (path) => {
+      const source = await files.text(path);
+      return source === undefined
+        ? undefined
+        : instructionItem(files, HARNESS, { name: path, path, source });
+    }),
+    readJsonc(files, mcpPath).then((json) => jsonMcpItems(HARNESS, json.mcpServers, mcpPath, keep)),
+    mapInventory(plugins, async (plugin) => {
+      const declared = manifests.get(plugin.name)?.mcpServers;
+      const path = `${plugin.dir}/${typeof declared === "string" ? normalPath(declared.replace(/^\.\//u, "")) : ".mcp.json"}`;
+      const servers = isRecord(declared) ? declared : (await readJsonc(files, path)).mcpServers;
+      const owner = { scope: "plugin" as const, pack: plugin.name };
+      return jsonMcpItems(HARNESS, servers, path, keep, owner);
+    }),
+  ]);
+  const mcpItems = oneByKey([...ownMcp, ...pluginMcpGroups.flat()], (item) => item.id, "last");
+  return [...skillItems, ...agentGroups.flat(), ...instructionItems, ...mcpItems];
 };
 
 /**

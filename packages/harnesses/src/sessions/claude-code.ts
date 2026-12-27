@@ -11,6 +11,7 @@ import {
   userText,
 } from "../claude-code-transcripts/records.ts";
 import { stringOf } from "../json.ts";
+import { instantOf } from "../store-facts.ts";
 import {
   addUsage,
   eachJsonLine,
@@ -51,15 +52,21 @@ const queuedPrompt = (attachment: unknown): { text: string } | undefined => {
   return { text: textOf(message.content) };
 };
 
-const placeOf = (
+const userStep = (
   at: number,
   thread: Thread,
   agent: string | undefined,
-): Pick<SessionToolCall, "at" | "thread" | "agent"> => ({
-  ...(Number.isNaN(at) ? {} : { at }),
-  thread,
-  ...(agent === undefined ? {} : { agent }),
-});
+  text: string,
+): SessionStep => {
+  if (!Number.isNaN(at)) {
+    return agent === undefined
+      ? { at, thread, type: "user", text }
+      : { at, thread, agent, type: "user", text };
+  }
+  return agent === undefined
+    ? { thread, type: "user", text }
+    : { thread, agent, type: "user", text };
+};
 
 /** One Claude Code transcript file's text, read into a session. Unmarked fork copies cannot be distinguished. */
 export const readClaudeCodeSession = (text: string): Session => {
@@ -80,7 +87,10 @@ export const readClaudeCodeSession = (text: string): Session => {
 
   session.unreadLines = eachJsonLine(text, (record) => {
     if (isRecord(record.forkedFrom)) return;
-    const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+    const at =
+      typeof record.timestamp === "string"
+        ? (instantOf(record.timestamp)?.ms ?? Number.NaN)
+        : Number.NaN;
     if (!Number.isNaN(at)) {
       session.startedAt ??= at;
       session.endedAt = at;
@@ -95,9 +105,7 @@ export const readClaudeCodeSession = (text: string): Session => {
     else seen.subagent = true;
     const agent = thread === "subagent" ? stringOf(record.agentId) : undefined;
     if (queued !== undefined) {
-      if (queued.text.trim()) {
-        session.steps.push({ ...placeOf(at, thread, agent), type: "user", text: queued.text });
-      }
+      if (queued.text.trim()) session.steps.push(userStep(at, thread, agent, queued.text));
       if (thread === "main") delete session.error;
       return;
     }
@@ -132,9 +140,7 @@ export const readClaudeCodeSession = (text: string): Session => {
       }
       if (resultCount === 0 && notPrompt(record) === undefined) {
         const prompt = textOf(message?.content);
-        if (prompt.trim()) {
-          session.steps.push({ ...placeOf(at, thread, agent), type: "user", text: prompt });
-        }
+        if (prompt.trim()) session.steps.push(userStep(at, thread, agent, prompt));
         if (thread === "main") delete session.error;
       } else if (thread === "main" && stopsTurn(record)) {
         session.error = { kind: "aborted" };
@@ -166,11 +172,10 @@ export const readClaudeCodeSession = (text: string): Session => {
       else if (model !== SYNTHETIC_MODEL) delete session.error;
     }
     if (model === SYNTHETIC_MODEL || content.length === 0) return;
-    const place = placeOf(at, thread, agent);
     for (let i = 0; i < content.length; i += 1) {
       const block = content[i];
       if (!isRecord(block)) continue;
-      const step = stepOf(block, id, place, failed);
+      const step = stepOf(block, id, at, thread, agent, failed);
       if (step === undefined) continue;
       session.steps.push(step);
       if (step.type === "tool" && step.id !== undefined) calls.set(step.id, step);
@@ -187,25 +192,40 @@ export const readClaudeCodeSession = (text: string): Session => {
 const stepOf = (
   block: Record<string, unknown>,
   id: string | undefined,
-  place: Pick<SessionToolCall, "at" | "thread" | "agent">,
+  at: number,
+  thread: Thread,
+  agent: string | undefined,
   failed: boolean,
 ): SessionStep | undefined => {
   if (block.type === "tool_use") {
     const callId = stringOf(block.id);
-    return {
-      ...place,
+    const name = stringOf(block.name) ?? "tool";
+    if (!Number.isNaN(at) && agent === undefined && callId !== undefined) {
+      return { at, thread, type: "tool", id: callId, name, input: block.input };
+    }
+    const step: SessionToolCall = {
+      ...(Number.isNaN(at) ? {} : { at }),
+      thread,
+      ...(agent === undefined ? {} : { agent }),
       type: "tool",
       ...(callId === undefined ? {} : { id: callId }),
-      name: stringOf(block.name) ?? "tool",
+      name,
       input: block.input,
     };
+    return step;
   }
   if (failed || (block.type !== "text" && block.type !== "thinking")) return undefined;
   const text = stringOf(block.type === "thinking" ? block.thinking : block.text);
   if (!text?.trim()) return undefined;
+  const type = block.type === "thinking" ? "reasoning" : "assistant";
+  if (!Number.isNaN(at) && agent === undefined && id !== undefined) {
+    return { at, thread, type, id, text };
+  }
   return {
-    ...place,
-    type: block.type === "thinking" ? "reasoning" : "assistant",
+    ...(Number.isNaN(at) ? {} : { at }),
+    thread,
+    ...(agent === undefined ? {} : { agent }),
+    type,
     ...(id === undefined ? {} : { id }),
     text,
   };

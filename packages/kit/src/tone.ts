@@ -50,10 +50,15 @@ const READ = 4000;
 
 // What is not the user's own voice: code, quoted words and pasted or tagged blocks, then any word
 // that is a link, a path or an identifier such as HEAVY_WAIT, v2 or SHA256.
-const CODE_NOT_VOICE = [/```[\s\S]*?(?:```|$)/gu, /`[^`\n]*`/gu];
-const TAIL_NOT_VOICE = [/^>.*$/gmu, /"[^"\n]{1,200}"/gu, /“[^”\n]{1,200}”/gu];
+const FENCED_CODE = /```[\s\S]*?(?:```|$)/gu;
+const INLINE_CODE = /`[^`\n]*`/gu;
+const QUOTE_LINE = /^>.*$/gmu;
+const DOUBLE_QUOTED = /"[^"\n]{1,200}"/gu;
+const CURLY_QUOTED = /“[^”\n]{1,200}”/gu;
 const TAG_OPEN = /<([A-Za-z][\w-]*)(?![\w-])/gu;
 const NOT_A_WORD = /^(?:https?:\/\/|~?\/|\.{1,2}\/)|[_\d]/u;
+const UNICODE_LETTER = /\p{L}/gu;
+const SHOUT_RUN = /(?:(?<!\p{L})\p{Lu}{2,}(?!\p{L})[\s,.!?']*){3,}/gu;
 
 /** Linear replacement for `/<([A-Za-z][\w-]*)(?![\w-])[^>]*>[\s\S]*?<\/\1>/gu`. */
 const stripTagPairs = (text: string): string => {
@@ -113,10 +118,15 @@ const stripAngle = (text: string): string => {
 };
 
 const voice = (text: string): string => {
-  let rest = text.slice(0, READ);
-  for (const pattern of CODE_NOT_VOICE) rest = rest.replace(pattern, " ");
-  rest = stripAngle(stripTagPairs(rest));
-  for (const pattern of TAIL_NOT_VOICE) rest = rest.replace(pattern, " ");
+  let rest = text.length > READ ? text.slice(0, READ) : text;
+  if (rest.includes("`")) {
+    if (rest.includes("```")) rest = rest.replace(FENCED_CODE, " ");
+    if (rest.includes("`")) rest = rest.replace(INLINE_CODE, " ");
+  }
+  if (rest.includes("<")) rest = stripAngle(stripTagPairs(rest));
+  if (rest.includes(">")) rest = rest.replace(QUOTE_LINE, " ");
+  if (rest.includes('"')) rest = rest.replace(DOUBLE_QUOTED, " ");
+  if (rest.includes("“")) rest = rest.replace(CURLY_QUOTED, " ");
   return rest
     .split(/\s+/u)
     .filter((word) => word && !NOT_A_WORD.test(word))
@@ -128,13 +138,42 @@ const voice = (text: string): string => {
  * words in capitals with 12 letters or more between them, such as "WHY IS THIS STILL BROKEN".
  */
 const shouts = (text: string): boolean => {
-  const letters = text.match(/\p{L}/gu) ?? [];
-  if (letters.length >= 12) {
-    const upper = letters.filter((letter) => letter !== letter.toLowerCase()).length;
-    if (upper / letters.length >= 0.8) return true;
+  let letters = 0;
+  let upper = 0;
+  let ascii = true;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 128) {
+      ascii = false;
+      break;
+    }
+    if (code >= 65 && code <= 90) {
+      letters += 1;
+      upper += 1;
+    } else if (code >= 97 && code <= 122) {
+      letters += 1;
+    }
   }
-  for (const run of text.match(/(?:(?<!\p{L})\p{Lu}{2,}(?!\p{L})[\s,.!?']*){3,}/gu) ?? []) {
-    if ((run.match(/\p{L}/gu) ?? []).length >= 12) return true;
+  if (ascii) {
+    if (upper < 10) return false;
+    if (letters >= 12 && upper / letters >= 0.8) return true;
+    if (upper < 12) return false;
+    for (const run of text.match(SHOUT_RUN) ?? []) {
+      if ((run.match(UNICODE_LETTER) ?? []).length >= 12) return true;
+    }
+    return false;
+  }
+  const all = text.match(UNICODE_LETTER) ?? [];
+  if (all.length >= 12) {
+    let u = 0;
+    for (let i = 0; i < all.length; i += 1) {
+      const letter = all[i]!;
+      if (letter !== letter.toLowerCase()) u += 1;
+    }
+    if (u / all.length >= 0.8) return true;
+  }
+  for (const run of text.match(SHOUT_RUN) ?? []) {
+    if ((run.match(UNICODE_LETTER) ?? []).length >= 12) return true;
   }
   return false;
 };
@@ -153,7 +192,15 @@ const BRIEFS = hosts.flatMap(({ sessions }) => sessions.briefs);
  */
 export const byAgent = (text: string, driven: boolean): boolean => {
   const start = text.trimStart();
-  return [...WRAPPERS, ...(driven ? BRIEFS : [])].some((pattern) => pattern.test(start));
+  for (let i = 0; i < WRAPPERS.length; i += 1) {
+    if (WRAPPERS[i]!.test(start)) return true;
+  }
+  if (driven) {
+    for (let i = 0; i < BRIEFS.length; i += 1) {
+      if (BRIEFS[i]!.test(start)) return true;
+    }
+  }
+  return false;
 };
 
 /** Whether a session's `via` (Claude Code's entrypoint, Codex's originator) names a host that drives agents. */

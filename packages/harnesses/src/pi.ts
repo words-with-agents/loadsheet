@@ -17,9 +17,11 @@ import {
   absoluteOf,
   baseOf,
   findSkills,
+  hasPath,
   instructionItem,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   NO_USAGE,
   oneByKey,
   placeOr,
@@ -60,57 +62,61 @@ const piName = (found: FoundSkill) =>
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
   const dir = keyOf(agentDir(place), place);
-  const items: Item[] = [];
 
   // Skills: the agent folder's (its top-level `.md` files too), then `~/.agents/skills`. A skill
   // without a description does not load, and the first of a name wins.
-  const found = [
-    ...(await findSkills(files, { dir: `${dir}/skills`, depth: Infinity, flat: true })),
-    ...(await findSkills(files, {
+  const [ownSkills, sharedSkills] = await Promise.all([
+    findSkills(files, { dir: `${dir}/skills`, depth: Infinity, flat: true }),
+    findSkills(files, {
       dir: keyOf(`${trimSlash(place.home)}/.agents/skills`, place),
       depth: Infinity,
-    })),
-  ].filter((skill) => skill.skill.description !== undefined);
-  for (const skill of oneByKey(found, piName, "first")) {
-    const hidden = skill.skill.disableModelInvocation;
-    const listed = hidden
-      ? 0
-      : xmlListedChars(
-          piName(skill),
-          skill.skill.description!,
-          absoluteOf(skill.file, place),
-          true,
-        );
-    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
-  }
+    }),
+  ]);
+  const found = [...ownSkills, ...sharedSkills].filter(
+    (skill) => skill.skill.description !== undefined,
+  );
 
   // Instructions: the first context file, then SYSTEM.md and APPEND_SYSTEM.md.
   const named = instructionFiles(place);
   const context = named.context
     .map((path) => keyOf(path, place))
-    .find((path) => files.paths.includes(path));
-  for (const path of [
+    .find((path) => hasPath(files, path));
+  const instructionPaths = [
     ...(context ? [context] : []),
     ...named.system.map((path) => keyOf(path, place)),
-  ]) {
-    const source = await files.text(path);
-    if (source === undefined) continue;
-    const name = `~/.pi/agent/${baseOf(path)}`;
-    items.push(await instructionItem(files, HARNESS, { name, path, source }));
-  }
+  ];
 
   // MCP servers: `mcp.json`'s `mcpServers`, but those set `enabled: false`.
   const mcpPath = `${dir}/mcp.json`;
-  const servers = (await readJsonc(files, mcpPath)).mcpServers;
-  items.push(
-    ...(await jsonMcpItems(
-      HARNESS,
-      servers,
-      mcpPath,
-      (_name, config) => !isRecord(config) || config.enabled !== false,
-    )),
-  );
-  return items;
+  const [skillItems, instructionItems, mcpItems] = await Promise.all([
+    mapInventory(oneByKey(found, piName, "first"), (skill) => {
+      const hidden = skill.skill.disableModelInvocation;
+      const listed = hidden
+        ? 0
+        : xmlListedChars(
+            piName(skill),
+            skill.skill.description!,
+            absoluteOf(skill.file, place),
+            true,
+          );
+      return skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden });
+    }),
+    mapInventory(instructionPaths, async (path) => {
+      const source = await files.text(path);
+      if (source === undefined) return undefined;
+      const name = `~/.pi/agent/${baseOf(path)}`;
+      return instructionItem(files, HARNESS, { name, path, source });
+    }),
+    readJsonc(files, mcpPath).then((json) =>
+      jsonMcpItems(
+        HARNESS,
+        json.mcpServers,
+        mcpPath,
+        (_name, config) => !isRecord(config) || config.enabled !== false,
+      ),
+    ),
+  ]);
+  return [...skillItems, ...instructionItems, ...mcpItems];
 };
 
 /** Pi: what it has installed for the user, and its sessions' usage. */

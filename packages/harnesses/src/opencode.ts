@@ -20,9 +20,12 @@ import type { Item } from "@loadsheet/schema";
 import {
   envFlag,
   findSkills,
+  frontmatterText,
+  hasPath,
   instructionItem,
   instructionName,
   keyOf,
+  mapInventory,
   mcpConfigDigest,
   mcpItem,
   NO_USAGE,
@@ -55,6 +58,10 @@ const configDir = (place: Place) => agentLocations(HARNESS, place).home;
  * boolean, which takes precedence, else not `disable-model-invocation`.
  */
 const autoinvoke = (found: FoundSkill) => {
+  const yaml = frontmatterText(found.source);
+  if (yaml === undefined || (!yaml.includes("opencode/autoinvoke") && !yaml.includes("\\"))) {
+    return !found.skill.disableModelInvocation;
+  }
   const metadata = splitFrontmatter(found.source).data.metadata;
   const own = isRecord(metadata) ? metadata["opencode/autoinvoke"] : undefined;
   return typeof own === "boolean" ? own : !found.skill.disableModelInvocation;
@@ -96,8 +103,10 @@ const mcpServers = async (files: Files, paths: readonly string[]): Promise<Item[
     string,
     { name: string; v1: boolean; runs: boolean; path: string; config: Record<string, unknown> }
   >();
-  for (const path of paths) {
-    for (const [key, server] of await configServers(files, path)) {
+  const configs = await Promise.all(paths.map((path) => configServers(files, path)));
+  for (let i = 0; i < paths.length; i += 1) {
+    const path = paths[i]!;
+    for (const [key, server] of configs[i]!) {
       const known = merged.get(key);
       // A V1 entry may only set fields, such as `enabled`, of a server another file defines.
       merged.set(key, {
@@ -108,13 +117,11 @@ const mcpServers = async (files: Files, paths: readonly string[]): Promise<Item[
       });
     }
   }
-  const items: Item[] = [];
-  for (const { name, v1, runs, path, config } of merged.values()) {
-    if (!runs) continue;
-    if (v1 ? config.enabled === false : config.disabled === true) continue;
-    items.push(mcpItem(HARNESS, name, path, await mcpConfigDigest(config)));
-  }
-  return items;
+  return mapInventory([...merged.values()], async ({ name, v1, runs, path, config }) => {
+    if (!runs) return undefined;
+    if (v1 ? config.enabled === false : config.disabled === true) return undefined;
+    return mcpItem(HARNESS, name, path, await mcpConfigDigest(config));
+  });
 };
 
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
@@ -123,47 +130,50 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   const noClaudeSkills = envFlag(place, "OPENCODE_DISABLE_CLAUDE_CODE") === true;
   const noClaudePrompt =
     noClaudeSkills || envFlag(place, "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT") === true;
-  const items: Item[] = [];
 
   // Skills, lowest precedence first: `~/.claude/skills`, `~/.agents/skills`, the config folder's.
   // A skill's id is its folder or file name, and a later source's skill of an id replaces it.
-  const found: FoundSkill[] = [];
-  for (const dir of [
+  const skillDirs = [
     ...(noClaudeSkills ? [] : [userKey(place, ".claude/skills")]),
     userKey(place, ".agents/skills"),
     `${config}/skills`,
-  ]) {
-    found.push(...(await findSkills(files, { dir, depth: DEPTH, flat: true })));
-  }
-  for (const skill of oneByKey(found, (entry) => entry.folder, "last")) {
-    // Listed: a skill with a description that does not opt out of the list.
-    const description = skill.skill.description;
-    const listed =
-      description && autoinvoke(skill) ? plainListedChars(skill.folder, description) : 0;
-    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: listed > 0 }));
-  }
+  ];
+  const found = (
+    await Promise.all(skillDirs.map((dir) => findSkills(files, { dir, depth: DEPTH, flat: true })))
+  ).flat();
+  const skillItems = await mapInventory(
+    oneByKey(found, (entry) => entry.folder, "last"),
+    (skill) => {
+      // Listed: a skill with a description that does not opt out of the list.
+      const description = skill.skill.description;
+      const listed =
+        description && autoinvoke(skill) ? plainListedChars(skill.folder, description) : 0;
+      return skillItem(files, HARNESS, skill, { listed, modelInvocable: listed > 0 });
+    },
+  );
 
   // Instructions: the config folder's AGENTS.md, or without one `~/.claude/CLAUDE.md`.
   const agents = `${config}/AGENTS.md`;
   const claude = userKey(place, ".claude/CLAUDE.md");
-  for (const [path, name] of [
-    [agents, "~/.config/opencode/AGENTS.md"],
-    [claude, instructionName(claude)],
-  ] as const) {
-    if (path === claude && (noClaudePrompt || files.paths.includes(agents))) continue;
-    const source = await files.text(path);
-    if (source !== undefined)
-      items.push(await instructionItem(files, HARNESS, { name, path, source }));
-  }
-
-  const configs = agentLocations(HARNESS, place).mcp!.files;
-  items.push(
-    ...(await mcpServers(
+  const instructionEntries = (
+    [
+      [agents, "~/.config/opencode/AGENTS.md"],
+      [claude, instructionName(claude)],
+    ] as const
+  ).filter(([path]) => !(path === claude && (noClaudePrompt || hasPath(files, agents))));
+  const [instructionItems, mcpItems] = await Promise.all([
+    mapInventory(instructionEntries, async ([path, name]) => {
+      const source = await files.text(path);
+      return source === undefined
+        ? undefined
+        : instructionItem(files, HARNESS, { name, path, source });
+    }),
+    mcpServers(
       files,
-      configs.map((path) => keyOf(path, place)),
-    )),
-  );
-  return items;
+      agentLocations(HARNESS, place).mcp!.files.map((path) => keyOf(path, place)),
+    ),
+  ]);
+  return [...skillItems, ...instructionItems, ...mcpItems];
 };
 
 /** OpenCode: what it has installed for the user; inventory only. */

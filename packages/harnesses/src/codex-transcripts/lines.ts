@@ -245,7 +245,7 @@ const tokenCount = (
     const cacheRead = Math.min(cached, input);
     const cacheWrite = Math.min(write, input - cacheRead);
     if (input + output > 0) {
-      const time = Date.parse(String(timestamp));
+      const time = typeof timestamp === "string" ? moment.ms : Date.parse(String(timestamp));
       const activeSeconds = Number.isNaN(time) ? undefined : activeSince(state, time);
       const active = activeSeconds === undefined ? {} : { activeSeconds };
       facts.push({
@@ -396,38 +396,53 @@ export const toolCall = (
   if (payload.name === "apply_patch") return facts;
   const text = toolText(payload) ?? "";
   // The model opens a skill by reading its SKILL.md; a search or listing that names one does not.
-  const references =
-    payload.name === "read_file"
-      ? [...text.matchAll(SKILL_REF)].map((match) => match[0])
-      : skillReadPaths(text);
-  if (references.length > 0) {
-    const seen = turnSetOf(state.turn);
-    for (const reference of references) {
-      for (const path of expandBraces(reference)) {
-        const name = skillAt(path, state);
-        if (name === undefined || seen.has(name)) continue;
-        seen.add(name);
-        state.turn.push(name);
-        usedSkill(read, name, "model");
+  if (state.listed.length > 0 && text.includes("SKILL.md")) {
+    const references =
+      payload.name === "read_file"
+        ? [...text.matchAll(SKILL_REF)].map((match) => match[0])
+        : skillReadPaths(text);
+    if (references.length > 0) {
+      const seen = turnSetOf(state.turn);
+      for (const reference of references) {
+        for (const path of expandBraces(reference)) {
+          const name = skillAt(path, state);
+          if (name === undefined || seen.has(name)) continue;
+          seen.add(name);
+          state.turn.push(name);
+          usedSkill(read, name, "model");
+        }
       }
     }
   }
-  const servers = new Set<string>();
-  const namespace = payload.namespace;
-  if (typeof namespace === "string" && namespace.startsWith("mcp__")) {
-    const server = serverOf(namespace.slice(5), state);
-    if (server !== undefined) servers.add(server);
-  }
-  const code = payload.type === "custom_tool_call" && payload.name === CODE_TOOL;
-  const tokens = [code ? text : "", typeof payload.name === "string" ? payload.name : ""];
-  for (const source of tokens) {
-    for (const match of source.matchAll(MCP_REF)) {
-      const server = serverOf(match[1]!, state);
-      if (server !== undefined) servers.add(server);
+  if (state.servers.length > 0) {
+    const namespace = payload.namespace;
+    const hasNs = typeof namespace === "string" && namespace.startsWith("mcp__");
+    const code = payload.type === "custom_tool_call" && payload.name === CODE_TOOL;
+    const hasCode = code && text.includes("mcp__");
+    const name = typeof payload.name === "string" ? payload.name : "";
+    const hasName = name.includes("mcp__");
+    if (hasNs || hasCode || hasName) {
+      const servers = new Set<string>();
+      if (hasNs) {
+        const server = serverOf(namespace.slice(5), state);
+        if (server !== undefined) servers.add(server);
+      }
+      if (hasCode) {
+        for (const match of text.matchAll(MCP_REF)) {
+          const server = serverOf(match[1]!, state);
+          if (server !== undefined) servers.add(server);
+        }
+      }
+      if (hasName) {
+        for (const match of name.matchAll(MCP_REF)) {
+          const server = serverOf(match[1]!, state);
+          if (server !== undefined) servers.add(server);
+        }
+      }
+      for (const server of servers) {
+        facts.push({ type: "used", day, via, item: `mcp:${server}`, by: "model" });
+      }
     }
-  }
-  for (const server of servers) {
-    facts.push({ type: "used", day, via, item: `mcp:${server}`, by: "model" });
   }
   return facts;
 };

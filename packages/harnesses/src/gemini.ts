@@ -25,6 +25,7 @@ import {
   instructionItem,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   mcpConfigDigest,
   mcpItem,
   NO_USAGE,
@@ -155,80 +156,92 @@ interface Extension {
 const extensions = async (files: Files, home: string, place: Place): Promise<Extension[]> => {
   const root = `${home}/extensions`;
   const enablement = await readJsonc(files, `${root}/extension-enablement.json`);
-  const found: Extension[] = [];
+  const candidates: { path: string; dir: string }[] = [];
   for (const path of pathsWithPrefix(files, `${root}/`)) {
     if (!path.endsWith(`/${EXTENSION_MANIFEST}`)) continue;
     const dir = path.slice(0, -EXTENSION_MANIFEST.length - 1);
     if (dir.slice(root.length + 1).includes("/")) continue;
+    candidates.push({ path, dir });
+  }
+  const folder = trimSlash(place.home);
+  return mapInventory(candidates, async ({ path, dir }) => {
     const manifest = await readJsonc(files, path);
     const name = typeof manifest.name === "string" && manifest.name ? manifest.name : undefined;
-    if (name && enabledIn(enablement, name, trimSlash(place.home)))
-      found.push({ name, dir, manifest });
-  }
-  return found;
+    return name && enabledIn(enablement, name, folder) ? { name, dir, manifest } : undefined;
+  });
 };
 
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
   const home = keyOf(geminiHome(place), place);
-  const settings = await readJsonc(files, `${home}/settings.json`);
-  const installed = await extensions(files, home, place);
-  const items: Item[] = [];
+  const [settings, installed] = await Promise.all([
+    readJsonc(files, `${home}/settings.json`),
+    extensions(files, home, place),
+  ]);
 
   // Skills, lowest precedence first: each extension's, `~/.gemini/skills`, `~/.agents/skills`.
   // One without a name or description does not load, and a later skill of a name replaces it.
-  const found: { skill: FoundSkill; extension?: Extension }[] = [];
-  const add = async (dir: string, extension?: Extension) => {
+  const skillRoots: { dir: string; extension?: Extension }[] = [
+    ...installed.map((extension) => ({ dir: `${extension.dir}/skills`, extension })),
+    { dir: `${home}/skills` },
+    { dir: keyOf(sharedSkills(place), place) },
+  ];
+  const skillGroups = await mapInventory(skillRoots, async ({ dir, extension }) => {
+    const entries: { skill: FoundSkill; extension?: Extension }[] = [];
     for (const skill of await findSkills(files, { dir, depth: 1, self: true })) {
-      if (skill.skill.name && skill.skill.description)
-        found.push({ skill, ...(extension ? { extension } : {}) });
+      if (skill.skill.name && skill.skill.description) {
+        entries.push({ skill, ...(extension ? { extension } : {}) });
+      }
     }
-  };
-  for (const extension of installed) await add(`${extension.dir}/skills`, extension);
-  await add(`${home}/skills`);
-  await add(keyOf(sharedSkills(place), place));
+    return entries;
+  });
+  const found = skillGroups.flat();
   const skillSettings = isRecord(settings.skills) ? settings.skills : {};
   const skillsOff = skillSettings.enabled === false;
   const disabled = new Set(stringList(skillSettings.disabled).map((name) => name.toLowerCase()));
-  for (const { skill, extension } of oneByKey(found, (entry) => geminiName(entry.skill), "last")) {
-    const name = geminiName(skill);
-    const off = skillsOff || disabled.has(name.toLowerCase());
-    const listed = off
-      ? 0
-      : xmlListedChars(name, skill.skill.description!, absoluteOf(skill.file, place), false);
-    const owner = extension ? { scope: "plugin" as const, pack: extension.name } : undefined;
-    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !off }, owner));
-  }
+  const skillItems = await mapInventory(
+    oneByKey(found, (entry) => geminiName(entry.skill), "last"),
+    ({ skill, extension }) => {
+      const name = geminiName(skill);
+      const off = skillsOff || disabled.has(name.toLowerCase());
+      const listed = off
+        ? 0
+        : xmlListedChars(name, skill.skill.description!, absoluteOf(skill.file, place), false);
+      const owner = extension ? { scope: "plugin" as const, pack: extension.name } : undefined;
+      return skillItem(files, HARNESS, skill, { listed, modelInvocable: !off }, owner);
+    },
+  );
 
   // Context: the global files `context.fileName` names (default GEMINI.md), then each
   // extension's `contextFileName`, or its GEMINI.md when it names none.
   const context = isRecord(settings.context) ? settings.context.fileName : undefined;
   const names = typeof context === "string" ? [context] : stringList(context);
+  const contextSpecs: {
+    name: string;
+    path: string;
+    scope?: "plugin";
+    pack?: string;
+  }[] = [];
   for (const name of names.length > 0 ? names : ["GEMINI.md"]) {
     if (!CONTEXT_FILES.includes(name)) continue;
-    const path = `${home}/${name}`;
-    const source = await files.text(path);
-    if (source === undefined) continue;
-    items.push(await instructionItem(files, HARNESS, { name: `~/.gemini/${name}`, path, source }));
+    contextSpecs.push({ name: `~/.gemini/${name}`, path: `${home}/${name}` });
   }
   for (const extension of installed) {
     const declared = extension.manifest.contextFileName;
     const fileNames = typeof declared === "string" ? [declared] : stringList(declared);
     for (const name of fileNames.length > 0 ? fileNames : ["GEMINI.md"]) {
-      const path = `${extension.dir}/${name}`;
-      const source = await files.text(path);
-      if (source === undefined) continue;
-      items.push(
-        await instructionItem(files, HARNESS, {
-          name: `${extension.name}:${name}`,
-          path,
-          source,
-          scope: "plugin",
-          pack: extension.name,
-        }),
-      );
+      contextSpecs.push({
+        name: `${extension.name}:${name}`,
+        path: `${extension.dir}/${name}`,
+        scope: "plugin",
+        pack: extension.name,
+      });
     }
   }
+  const instructionItems = await mapInventory(contextSpecs, async (spec) => {
+    const source = await files.text(spec.path);
+    return source === undefined ? undefined : instructionItem(files, HARNESS, { ...spec, source });
+  });
 
   // MCP servers: settings.json's, then each extension's of a name settings does not define, kept
   // by `mcp.allowed` when set and dropped by `mcp.excluded`.
@@ -238,20 +251,31 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   const userServers = isRecord(settings.mcpServers) ? settings.mcpServers : {};
   const keep = (name: string) =>
     (allowed === undefined || allowed.has(name)) && !excluded.has(name);
-  items.push(...(await jsonMcpItems(HARNESS, userServers, `${home}/settings.json`, keep)));
   const seen = new Set(Object.keys(userServers));
+  const extServers: {
+    server: string;
+    config: unknown;
+    path: string;
+    owner: { scope: "plugin"; pack: string };
+  }[] = [];
   for (const extension of installed) {
     const servers = extension.manifest.mcpServers;
     if (!isRecord(servers)) continue;
+    const path = `${extension.dir}/${EXTENSION_MANIFEST}`;
+    const owner = { scope: "plugin" as const, pack: extension.name };
     for (const [server, config] of Object.entries(servers)) {
       if (seen.has(server) || !keep(server)) continue;
       seen.add(server);
-      const path = `${extension.dir}/${EXTENSION_MANIFEST}`;
-      const owner = { scope: "plugin" as const, pack: extension.name };
-      items.push(mcpItem(HARNESS, server, path, await mcpConfigDigest(config), owner));
+      extServers.push({ server, config, path, owner });
     }
   }
-  return items;
+  const [userMcpItems, extMcpItems] = await Promise.all([
+    jsonMcpItems(HARNESS, userServers, `${home}/settings.json`, keep),
+    mapInventory(extServers, async ({ server, config, path, owner }) =>
+      mcpItem(HARNESS, server, path, await mcpConfigDigest(config), owner),
+    ),
+  ]);
+  return [...skillItems, ...instructionItems, ...userMcpItems, ...extMcpItems];
 };
 
 /** Gemini CLI: what it has installed for the user; inventory only. */

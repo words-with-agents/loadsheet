@@ -2,12 +2,18 @@ import { memoryFiles, sha256 } from "@loadsheet/kit";
 import { expect, it } from "vite-plus/test";
 import {
   findSkills,
+  hasPath,
+  hasPathsWithPrefix,
   jsonMcpItems,
   pathsWithPrefix,
   readJsonc,
   skillItem,
 } from "../src/inventory.ts";
+import { copilotChat } from "../src/copilot-chat.ts";
+import { grok } from "../src/grok.ts";
+import { opencode } from "../src/opencode.ts";
 import { packInventory } from "../src/pack.ts";
+import { windsurf } from "../src/windsurf.ts";
 
 it("keeps quoted comment markers and escapes when removing comments and trailing commas", async () => {
   const config = String.raw`{
@@ -19,6 +25,12 @@ it("keeps quoted comment markers and escapes when removing comments and trailing
     text: 'quote "// /* ,} */',
     nested: [1, { list: ["\\"] }],
   });
+  expect(await readJsonc(memoryFiles({ plain: '{"ok":true,"n":2}' }), "plain")).toEqual({
+    ok: true,
+    n: 2,
+  });
+  expect(await readJsonc(memoryFiles({ arr: "[1,2,3]" }), "arr")).toEqual({});
+  expect(await readJsonc(memoryFiles({ bad: "{broken" }), "bad")).toEqual({});
 });
 
 it("selects just the matching prefix in the supplied order, including unsorted lists", () => {
@@ -29,8 +41,69 @@ it("selects just the matching prefix in the supplied order, including unsorted l
       expect(pathsWithPrefix(files, prefix)).toEqual(
         order.filter((path) => path.startsWith(prefix)),
       );
+      expect(hasPathsWithPrefix(files, prefix)).toBe(order.some((path) => path.startsWith(prefix)));
+      expect(hasPath(files, prefix)).toBe(order.includes(prefix));
     }
   }
+});
+
+it("finds self, nested and flat skills while skipping non-skill files and hidden folders", async () => {
+  const files = memoryFiles({
+    "skills/SKILL.md": "---\nname: root-skill\ndescription: Root\n---\nBody",
+    "skills/flat.md": "---\nname: flat-skill\ndescription: Flat\n---\nBody",
+    "skills/.hidden.md": "---\nname: hidden\ndescription: Hidden\n---\nBody",
+    "skills/alpha/SKILL.md": "---\nname: alpha\ndescription: Alpha\n---\nBody",
+    "skills/alpha/notes.md": "not a skill",
+    "skills/alpha/nested/SKILL.md": "---\nname: nested\ndescription: Ignored\n---\nBody",
+    "skills/node_modules/pkg/SKILL.md": "---\nname: nm\ndescription: Ignored\n---\nBody",
+  });
+  const selfFound = await findSkills(files, { dir: "skills", depth: 1, self: true });
+  expect(selfFound.map((s) => s.file)).toEqual(["skills/SKILL.md", "skills/alpha/SKILL.md"]);
+  const flatFound = await findSkills(files, { dir: "skills", depth: 2, flat: true });
+  expect(flatFound.map((s) => s.file)).toEqual(["skills/alpha/SKILL.md", "skills/flat.md"]);
+});
+
+it("preserves item ordering and frontmatter flags across batched inventory harnesses", async () => {
+  const record: Record<string, string> = {};
+  for (let i = 0; i < 40; i += 1) {
+    const id = String(i).padStart(2, "0");
+    record[`~/.agents/skills/s-${id}/SKILL.md`] =
+      `---\nname: s-${id}\ndescription: Skill ${id}\n---\nBody ${id}\n`;
+    record[`~/.grok/rules/r-${id}.md`] = `Rule ${id}`;
+    record[`~/.config/Code/User/prompts/p-${id}.prompt.md`] = `Prompt ${id}`;
+  }
+  record["~/.grok/rules/.hidden.md"] = "Hidden rule";
+  record["~/.agents/skills/quiet/SKILL.md"] =
+    "---\nname: quiet\ndescription: Off\nmetadata:\n  opencode/autoinvoke: false\n---\nBody";
+  record["~/.agents/skills/user-only/SKILL.md"] =
+    "---\nname: user-only\ndescription: User\ntriggers:\n  - user\n---\nBody";
+
+  const files = memoryFiles(record);
+  const place = { home: "/home/u", env: {} };
+
+  const ocItems = await opencode.machine!.inventory(files, place);
+  const ocSkills = ocItems.filter((i) => i.ref.kind === "skill");
+  expect(ocSkills.map((i) => i.ref.name)).toEqual([
+    "quiet",
+    ...Array.from({ length: 40 }, (_, i) => `s-${String(i).padStart(2, "0")}`),
+    "user-only",
+  ]);
+  expect(ocSkills.find((i) => i.ref.name === "quiet")?.modelInvocable).toBe(false);
+
+  const wsItems = await windsurf.machine!.inventory(files, place);
+  expect(wsItems.find((i) => i.ref.name === "user-only")?.modelInvocable).toBe(false);
+  expect(wsItems.find((i) => i.ref.name === "s-00")?.modelInvocable).toBe(true);
+
+  const grokItems = await grok.machine!.inventory(files, place);
+  const grokRules = grokItems.filter((i) => i.ref.kind === "instructions");
+  expect(grokRules.map((i) => i.path)).toContain("~/.grok/rules/.hidden.md");
+  expect(grokRules).toHaveLength(41);
+
+  const ccItems = await copilotChat.machine!.inventory(files, place);
+  const promptItems = ccItems.filter((i) => i.path.endsWith(".prompt.md"));
+  expect(promptItems.map((i) => i.ref.name)).toEqual(
+    Array.from({ length: 40 }, (_, i) => `p-${String(i).padStart(2, "0")}`),
+  );
 });
 
 it("limits simultaneous reads and preserves skill order across batches and missing files", async () => {

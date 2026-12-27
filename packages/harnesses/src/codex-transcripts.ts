@@ -146,11 +146,13 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
   }),
   skip,
   quick(line, state) {
+    if (state.day === undefined || state.via === undefined) return undefined;
+    if (line.length < 2048 && !line.includes('"compacted"')) return undefined;
     const { bytes } = line;
     const head = readHead(bytes.subarray(0, HEAD_BYTES));
     // A compaction's line holds the whole history it replaced, megabytes of it: avoid decoding it.
     if (head.type === "compacted") return compaction(state);
-    if (line.length < 2048 || state.day === undefined || state.via === undefined) return undefined;
+    if (line.length < 2048) return undefined;
     const isTurnCtx = head.type === "turn_context";
     const isCallItem =
       head.type === "response_item" &&

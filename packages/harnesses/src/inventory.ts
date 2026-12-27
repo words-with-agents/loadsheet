@@ -5,7 +5,7 @@ import { once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Grade, Item, Scope, Signal } from "@loadsheet/schema";
 import { mcpToolName } from "./claude-code-names.ts";
 import { baseOf, dirOf, envDir, normalPath, trimSlash } from "whohosts/paths";
-import { jsonObject } from "./json.ts";
+import { jsonObject, parseJson } from "./json.ts";
 import { readManagers, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
@@ -50,24 +50,58 @@ export const userKey = (place: Place, path: string) =>
 
 const sortedPaths = new WeakMap<readonly string[], boolean>();
 
-/** Kit sorts paths by code unit. Preserve the order of custom file lists too. */
-export const pathsWithPrefix = ({ paths }: Files, prefix: string): string[] => {
+const isSortedPaths = (paths: readonly string[]): boolean => {
   let sorted = sortedPaths.get(paths);
   if (sorted === undefined) {
     sorted = paths.every((path, i) => i === 0 || paths[i - 1]! <= path);
     sortedPaths.set(paths, sorted);
   }
-  if (!sorted) return paths.filter((path) => path.startsWith(prefix));
+  return sorted;
+};
 
+const lowerBound = (paths: readonly string[], target: string): number => {
   let start = 0;
   let end = paths.length;
   while (start < end) {
-    const mid = Math.floor((start + end) / 2);
-    if (paths[mid]! < prefix) start = mid + 1;
+    const mid = (start + end) >>> 1;
+    if (paths[mid]! < target) start = mid + 1;
     else end = mid;
   }
+  return start;
+};
+
+/** Whether `files.paths` contains `target`, using binary search on sorted path lists. */
+export const hasPath = ({ paths }: Files, target: string): boolean => {
+  if (!isSortedPaths(paths)) return paths.includes(target);
+  const at = lowerBound(paths, target);
+  return at < paths.length && paths[at] === target;
+};
+
+/** Whether `files.paths` has any entry starting with `prefix`, using binary search on sorted path lists. */
+export const hasPathsWithPrefix = ({ paths }: Files, prefix: string): boolean => {
+  if (!isSortedPaths(paths)) return paths.some((path) => path.startsWith(prefix));
+  const at = lowerBound(paths, prefix);
+  return at < paths.length && paths[at]!.startsWith(prefix);
+};
+
+/** Kit sorts paths by code unit. Preserve the order of custom file lists too. */
+export const pathsWithPrefix = ({ paths }: Files, prefix: string): string[] => {
+  if (!isSortedPaths(paths)) return paths.filter((path) => path.startsWith(prefix));
+  const start = lowerBound(paths, prefix);
+  let end = start;
   while (end < paths.length && paths[end]!.startsWith(prefix)) end++;
   return paths.slice(start, end);
+};
+
+const FRONTMATTER_SLICE = /^---[ \t]*\n([\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/u;
+
+/** The raw YAML frontmatter slice of a Markdown file, without parsing YAML. */
+export const frontmatterText = (source: string): string | undefined => {
+  const start = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  if (!source.startsWith("---", start)) return undefined;
+  let normalized = start === 1 ? source.slice(1) : source;
+  if (normalized.includes("\r")) normalized = normalized.replace(/\r\n?/gu, "\n");
+  return FRONTMATTER_SLICE.exec(normalized)?.[1];
 };
 
 /** Read up to 32 entries at a time, keeping source order and skipping unreadable files. */
@@ -157,7 +191,10 @@ const stripJsonc = (text: string): string => {
 /** A JSON or JSONC file's top object; empty when it is missing or unreadable. */
 export const readJsonc = async (files: Files, path: string): Promise<Record<string, unknown>> => {
   const text = await files.text(path);
-  return jsonObject(text === undefined ? undefined : stripJsonc(text));
+  if (text === undefined) return {};
+  const parsed = parseJson(text);
+  if (parsed !== undefined) return isRecord(parsed) ? parsed : {};
+  return jsonObject(stripJsonc(text));
 };
 
 /**
@@ -231,8 +268,12 @@ const hiddenSegment = (segment: string) => segment.startsWith(".") || segment ==
  */
 export const findSkills = async (files: Files, root: SkillRoot): Promise<FoundSkill[]> => {
   const prefix = `${root.dir}/`;
+  const selfFile = root.self ? `${prefix}SKILL.md` : undefined;
   const candidates: { file: string; path: string; folder: string; top: string }[] = [];
   for (const file of pathsWithPrefix(files, prefix)) {
+    const isSkill = file.endsWith("/SKILL.md") || (selfFile !== undefined && file === selfFile);
+    if (!isSkill && !(root.flat && file.endsWith(".md") && file.indexOf("/", prefix.length) === -1))
+      continue;
     const segments = file.slice(prefix.length).split("/");
     if (segments.some(hiddenSegment)) continue;
     const base = segments.at(-1)!;
@@ -332,19 +373,25 @@ export const instructionItem = async (
   entry: { name: string; path: string; source: string; scope?: Scope; pack?: string },
   chars: { listed: number; body: number } = { listed: entry.source.length, body: 0 },
   modelInvocable = true,
-): Promise<Item> => ({
-  id: `instructions:${entry.name}`,
-  ref: { kind: "instructions", name: entry.name },
-  harnesses: [harness],
-  scope: entry.scope ?? "user",
-  ...(entry.pack === undefined ? {} : { pack: entry.pack }),
-  managedBy: entry.pack === undefined ? "hand" : "plugin",
-  path: entry.path,
-  digest: await once(files, sha256, entry.source),
-  chars,
-  modelInvocable,
-  ...(await promptScan(files, entry.path, entry.source)),
-});
+): Promise<Item> => {
+  const [digest, scan] = await Promise.all([
+    once(files, sha256, entry.source),
+    promptScan(files, entry.path, entry.source),
+  ]);
+  return {
+    id: `instructions:${entry.name}`,
+    ref: { kind: "instructions", name: entry.name },
+    harnesses: [harness],
+    scope: entry.scope ?? "user",
+    ...(entry.pack === undefined ? {} : { pack: entry.pack }),
+    managedBy: entry.pack === undefined ? "hand" : "plugin",
+    path: entry.path,
+    digest,
+    chars,
+    modelInvocable,
+    ...scan,
+  };
+};
 
 /**
  * The name an instruction file under `~/.claude` has in the Claude Code adapter, relative to that

@@ -396,6 +396,29 @@ describe("findCanaryInDir", () => {
       "unicode.jsonl",
     ]);
   });
+
+  it("catches \\uXXXX escaped keys and values across batched clean and JSONL files", async () => {
+    await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        NodeFSP.writeFile(
+          NodePath.join(dir, `clean-${String(i).padStart(2, "0")}.jsonl`),
+          '{"ok":"line \\"quoted\\"\\n"}\n{"plain":"no escape"}\n',
+        ),
+      ),
+    );
+    await NodeFSP.writeFile(NodePath.join(dir, "key-escape.json"), '{\n  "\\u0073ecret": 1\n}\n');
+    await NodeFSP.writeFile(
+      NodePath.join(dir, "late-jsonl.jsonl"),
+      `${Array.from({ length: 50 }, (_, i) => `{"i":${i}}`).join("\n")}\n{"v":"\\u0073ecret"}\n`,
+    );
+    await NodeFSP.writeFile(NodePath.join(dir, "secret-name.txt"), "harmless body");
+
+    expect(await findCanaryInDir(dir, ["secret"])).toEqual([
+      "key-escape.json",
+      "late-jsonl.jsonl",
+      "secret-name.txt",
+    ]);
+  });
 });
 
 describe("sanitize CLI", () => {

@@ -1,5 +1,5 @@
 // The helpers a harness adapter calls as it makes Facts, re-exported by kit's main entry.
-import type { Thread } from "@loadsheet/schema";
+import type { Day, Thread } from "@loadsheet/schema";
 import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
 import type { Files, UsageHourFact } from "./index.ts";
 
@@ -25,9 +25,14 @@ export const memoryFiles = (record: Record<string, string>, name?: string): File
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const encoder = new TextEncoder();
+const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
 export const sha256 = async (text: string): Promise<string> => {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) hex += HEX[bytes[i]!]!;
+  return hex;
 };
 
 /** The longest title a Scan keeps, in characters. */
@@ -95,30 +100,72 @@ export const lengthsPassed = (fromMs: number | undefined, toMs: number): number[
 };
 
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const dayNames = new Map<number, Day>();
+
+const dayName = (epochDay: number): Day => {
+  let day = dayNames.get(epochDay);
+  if (day === undefined) {
+    day = new Date(epochDay * DAY_MS).toISOString().slice(0, 10);
+    if (dayNames.size >= 4096) dayNames.clear();
+    dayNames.set(epochDay, day);
+  }
+  return day;
+};
 
 /**
  * A request's hour Facts: the request in the UTC hour it was made, and its `activeGap` seconds
  * in the hours the gap before it spans, so a gap across an hour or midnight gives each hour its part.
  */
 export const requestHours = (time: number, thread: Thread, activeSeconds = 0): UsageHourFact[] => {
-  const hourOf = (ms: number) => {
-    const date = new Date(ms);
-    return { day: date.toISOString().slice(0, 10), hour: date.getUTCHours() };
-  };
-  let own: UsageHourFact = { type: "usage-hour", ...hourOf(time), thread, requests: 1 };
-  const before: UsageHourFact[] = [];
+  const whole = Math.trunc(time);
+  const ownEpochDay = Math.floor(whole / DAY_MS);
+  const ownHour = Math.floor((whole - ownEpochDay * DAY_MS) / HOUR_MS);
+  const ownDay = dayName(ownEpochDay);
+  if (activeSeconds <= 0) {
+    return [{ type: "usage-hour", day: ownDay, hour: ownHour, thread, requests: 1 }];
+  }
+  const ownHourStart = ownEpochDay * DAY_MS + ownHour * HOUR_MS;
+  if (time >= ownHourStart + 1) {
+    const inOwn = Math.max(1, Math.round((time - ownHourStart) / 1000));
+    if (activeSeconds <= inOwn) {
+      return [
+        { type: "usage-hour", day: ownDay, hour: ownHour, thread, requests: 1, activeSeconds },
+      ];
+    }
+  }
+  const result: UsageHourFact[] = [
+    { type: "usage-hour", day: ownDay, hour: ownHour, thread, requests: 1 },
+  ];
   let end = time;
   let left = activeSeconds;
   while (left > 0) {
     const start = Math.floor((end - 1) / HOUR_MS) * HOUR_MS;
     const seconds = Math.min(left, Math.max(1, Math.round((end - start) / 1000)));
-    const at = hourOf(start);
-    if (own.day === at.day && own.hour === at.hour) own = { ...own, activeSeconds: seconds };
-    else before.push({ type: "usage-hour", ...at, thread, activeSeconds: seconds });
+    const startDay = Math.floor(start / DAY_MS);
+    const startHour = (start - startDay * DAY_MS) / HOUR_MS;
+    if (startDay === ownEpochDay && startHour === ownHour) {
+      result[0] = {
+        type: "usage-hour",
+        day: ownDay,
+        hour: ownHour,
+        thread,
+        requests: 1,
+        activeSeconds: seconds,
+      };
+    } else {
+      result.push({
+        type: "usage-hour",
+        day: startDay === ownEpochDay ? ownDay : dayName(startDay),
+        hour: startHour,
+        thread,
+        activeSeconds: seconds,
+      });
+    }
     left -= seconds;
     end = start;
   }
-  return [own, ...before];
+  return result;
 };
 
 /** A tool's name as usage keeps it: letters, digits, `_`, `.`, `:` and `-`, at most 64. */

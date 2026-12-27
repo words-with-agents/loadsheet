@@ -224,3 +224,24 @@ it("strips tag pairs and angle brackets linearly on adversarial 4KB prompts", ()
   }
   expect(performance.now() - t0).toBeLessThan(300);
 });
+
+it("matches ASCII and Unicode shouting thresholds and voice quote stripping", () => {
+  // ASCII thresholds: 11 letters (<12), 9/12 (75%), 10/12 (83%), 3-word run >= 12 letters vs < 12.
+  expect(promptTone("ABCDEFGHIJK").shouted).toBe(false);
+  expect(promptTone("ABCDEFGHIJKL").shouted).toBe(true);
+  expect(promptTone("ABCDEFGHIjkl").shouted).toBe(false);
+  expect(promptTone("ABCDEFGHIJkl").shouted).toBe(true);
+  expect(promptTone("please check why THIS STILL FAILS right now").shouted).toBe(true);
+  expect(promptTone("please check why AA BB CC fails right now").shouted).toBe(false);
+  expect(promptTone("please check why REALLY LONG fails right now").shouted).toBe(false);
+
+  // Unicode uppercase: accented Spanish, Cyrillic, and mixed non-ASCII + ASCII shout runs.
+  expect(promptTone("¿QUÉ ESTÁ PASANDO AQUÍ?").shouted).toBe(true);
+  expect(promptTone("ПОЧЕМУ ЭТО НЕ РАБОТАЕТ").shouted).toBe(true);
+  expect(promptTone("café please check WHY THIS FAILS NOW").shouted).toBe(true);
+  expect(promptTone("café normal text with áéíóú").shouted).toBe(false);
+
+  // Curly quotes stripped like straight quotes.
+  expect(promptTone("the reviewer said “this looks stupid” about it").swore).toBe(false);
+  expect(promptTone("the reviewer said “WHY IS THIS BROKEN” about it").shouted).toBe(false);
+});
