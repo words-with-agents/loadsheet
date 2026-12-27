@@ -829,12 +829,17 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     covers?: number[];
     fixes?: Fix[];
   }
-  type Cover = CoverEntry | Map<string | undefined, CoverEntry>;
-  const coveredByBody = new Map<string, Cover>();
+  interface PendingCover {
+    firstIdx: number;
+    fixes: Fix[];
+    map?: Map<string | undefined, CoverEntry>;
+  }
+  const coveredByBody = new Map<string, PendingCover>();
   const sharedKeyByFix = new Map<Fix, string>();
   const groupsByRule = new Map<string, Finding[]>();
   const minLevelByRule = new Map<string, number>();
   const rules: string[] = [];
+  let hasSharedCandidates = false;
 
   for (let findingIdx = 0; findingIdx < report.findings.length; findingIdx++) {
     const finding = report.findings[findingIdx]!;
@@ -851,25 +856,46 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
     group.push(finding);
     let previous: Fix | undefined;
     let body = "";
-    let cover: Cover | undefined;
+    let cover: PendingCover | undefined;
     for (const fix of finding.fixes) {
       if (!previous || !sameFixBody(previous, fix)) {
         previous = fix;
         body = bodyKey(fix);
         cover = coveredByBody.get(body);
+        if (!cover) {
+          cover = { firstIdx: findingIdx, fixes: [fix] };
+          coveredByBody.set(body, cover);
+          continue;
+        }
       }
-      if (cover && !(cover instanceof Map) && cover.fix.machine !== fix.machine) {
-        cover = new Map([[cover.fix.machine, cover]]);
-        coveredByBody.set(body, cover);
-      }
-      const entry = cover instanceof Map ? cover.get(fix.machine) : cover;
-      if (!entry) {
-        const first = { fix, first: findingIdx, last: findingIdx };
-        if (cover instanceof Map) cover.set(fix.machine, first);
-        else coveredByBody.set(body, (cover = first));
+      if (!cover!.map && cover!.firstIdx === findingIdx) {
+        cover!.fixes.push(fix);
         continue;
       }
-      // A duplicate in the first finding also belongs to the shared fix if another finding follows.
+      let map = cover!.map;
+      if (!map) {
+        hasSharedCandidates = true;
+        map = new Map();
+        for (const firstFix of cover!.fixes) {
+          const existing = map.get(firstFix.machine);
+          if (!existing) {
+            map.set(firstFix.machine, {
+              fix: firstFix,
+              first: cover!.firstIdx,
+              last: cover!.firstIdx,
+            });
+          } else {
+            // A duplicate in the first finding also belongs to the shared fix if another finding follows.
+            (existing.fixes ??= [existing.fix]).push(firstFix);
+          }
+        }
+        cover!.map = map;
+      }
+      const entry = map.get(fix.machine);
+      if (!entry) {
+        map.set(fix.machine, { fix, first: findingIdx, last: findingIdx });
+        continue;
+      }
       (entry.fixes ??= [entry.fix]).push(fix);
       if (entry.last !== findingIdx) {
         (entry.covers ??= [entry.first]).push(findingIdx);
@@ -879,24 +905,26 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
   }
 
   const shared = new Map<string, { entry: FixEntry; covers: Finding[]; rule?: string }>();
-  const share = (body: string, entry: CoverEntry) => {
-    if (!entry.covers) return;
-    const key = `${body}|${entry.covers.join(",")}`;
-    for (const fix of entry.fixes!) sharedKeyByFix.set(fix, key);
-    let known = shared.get(key);
-    if (!known) {
-      known = {
-        entry: { machines: [], fix: entry.fix },
-        covers: entry.covers.map((index) => report.findings[index]!),
-      };
-      shared.set(key, known);
+  if (hasSharedCandidates) {
+    const share = (body: string, entry: CoverEntry) => {
+      if (!entry.covers) return;
+      const key = `${body}|${entry.covers.join(",")}`;
+      for (const fix of entry.fixes!) sharedKeyByFix.set(fix, key);
+      let known = shared.get(key);
+      if (!known) {
+        known = {
+          entry: { machines: [], fix: entry.fix },
+          covers: entry.covers.map((index) => report.findings[index]!),
+        };
+        shared.set(key, known);
+      }
+      addMachine(known.entry, entry.fix.machine);
+    };
+    for (const [body, cover] of coveredByBody) {
+      if (cover.map) {
+        for (const entry of cover.map.values()) share(body, entry);
+      }
     }
-    addMachine(known.entry, entry.fix.machine);
-  };
-  for (const [body, cover] of coveredByBody) {
-    if (cover instanceof Map) {
-      for (const entry of cover.values()) share(body, entry);
-    } else share(body, cover);
   }
 
   rules.sort((a, b) => minLevelByRule.get(a)! - minLevelByRule.get(b)!);
