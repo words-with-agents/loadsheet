@@ -590,6 +590,19 @@ describe("a host's Scan", () => {
     expect(JSON.stringify(scan)).not.toContain("dropped");
   });
 
+  it("attributes coverage to a uniquely named peer even when its rows name another machine", async () => {
+    const { scans } = await fleetScans(parseScan(example), [
+      {
+        host: "box",
+        reachable: true,
+        exitCode: 0,
+        stdout: JSON.stringify({ ...example, machine: "remote" }),
+        stderr: "",
+      },
+    ]);
+    expect(new Set(scans[1]!.coverage.map((row) => row.machine))).toEqual(new Set(["remote"]));
+  });
+
   it("handles mixed 20-host fleets with bad hosts and rejects malformed scans cleanly", async () => {
     const okJson = JSON.stringify(example);
     const okGzip = `${gzipSync(okJson).toString("base64")}\n`;

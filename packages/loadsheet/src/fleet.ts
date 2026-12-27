@@ -103,7 +103,9 @@ export const fleetScans = async (here: Scan, results: readonly RunResult[]) => {
       continue;
     }
     const machine = unique(result.host, scan.machine, `${scan.machine} (${result.host})`);
-    scans.push(machine === scan.machine ? scan : renameScan(scan, machine));
+    const aligned =
+      machine === scan.machine && scan.coverage.every((row) => row.machine === machine);
+    scans.push(aligned ? scan : renameScan(scan, machine));
   }
   return { scans, machines };
 };
