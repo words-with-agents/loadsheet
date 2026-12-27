@@ -1,8 +1,38 @@
 // What the session stores and transcript readers share: reading a row's counters and days, naming
 // a project, a model or a harness, and a turn's Facts.
-import { threadHash, type Fact, type UsageTokensFact, type UsageTurnFact } from "@loadsheet/kit";
+import {
+  threadHash,
+  type Fact,
+  type Place,
+  type SqliteStore,
+  type StoreFact,
+  type StoreRow,
+  type UsageTokensFact,
+  type UsageTurnFact,
+} from "@loadsheet/kit";
 import type { Day } from "@loadsheet/schema";
 export { projectOfCwd } from "./path.ts";
+
+/** A store that consumes its query once, while the statement is open. */
+export interface StreamingStore extends SqliteStore {
+  readonly stream: true;
+  facts(rows: Iterable<StoreRow>, place: Place, expires?: (ms: number) => void): StoreFact[];
+}
+
+/** Consecutive rows often share a model, folder or provider. Keep just the last lookup. */
+export const lastLookup = <K, V>(lookup: (key: K) => V) => {
+  let previous: K;
+  let result: V;
+  let ready = false;
+  return (key: K) => {
+    if (!ready || key !== previous) {
+      result = lookup(key);
+      previous = key;
+      ready = true;
+    }
+    return result;
+  };
+};
 
 /** Keep raw thread ids only for the lifetime of one store read. */
 export const threadHashes = () => {
@@ -19,10 +49,8 @@ export const threadHashes = () => {
 
 /** A column as a count: a whole number of 0 or more, else 0. */
 export const count = (value: unknown): number => {
-  const number = typeof value === "bigint" ? Number(value) : value;
-  return typeof number === "number" && Number.isFinite(number) && number > 0
-    ? Math.floor(number)
-    : 0;
+  const number = typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : 0;
+  return number > 0 && Number.isFinite(number) ? Math.floor(number) : 0;
 };
 
 /**
@@ -48,6 +76,7 @@ const dayName = (number: number): Day => {
   return day;
 };
 
+let lastDay: { day: string; start: number } | undefined;
 const dayEpoch = new Map<string, number>();
 
 /** Only remember calendar days that round-trip. Date.parse rolls some dates into the next month. */
@@ -113,9 +142,13 @@ const parseUtcIso = (value: string): { ms: number; day: Day; hour: number } | un
       }
     }
   }
-  const day = value.slice(0, 10);
-  const start = midnight(day);
-  if (start === undefined) return undefined;
+  if (!lastDay || !value.startsWith(lastDay.day)) {
+    const day = value.slice(0, 10);
+    const start = midnight(day);
+    if (start === undefined) return undefined;
+    lastDay = { day, start };
+  }
+  const { day, start } = lastDay;
   const seconds = hour * 3600 + (m1 * 10 + m2) * 60 + (s1 * 10 + s2);
   return { ms: start + seconds * 1000 + fraction, day, hour };
 };

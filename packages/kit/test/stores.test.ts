@@ -108,6 +108,49 @@ const scanStores = (...stores: SqliteStore[]) =>
   );
 
 describe("SQLite handles in one scan", () => {
+  it("streams a joined query once in query-only mode with in-memory temporary tables", async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+    makeDb(false).close();
+    const seen: StoreRow[] = [];
+    const store = {
+      ...sqliteStore({
+        query: `SELECT at, temp_store, query_only FROM sessions, pragma_temp_store, pragma_query_only
+          WHERE at >= $since ORDER BY at DESC`,
+      }),
+      stream: true,
+      *join(rows: Iterable<StoreRow>) {
+        expect(Array.isArray(rows)).toBe(false);
+        yield* rows;
+      },
+      facts(rows: Iterable<StoreRow>, _place: unknown, expires?: (ms: number) => void) {
+        for (const row of rows) seen.push(row);
+        expires?.(Number(seen.at(-1)?.at));
+        return [];
+      },
+    };
+    expect(await readStore(store, place(), SINCE)).toEqual({ facts: [], validUntilMs: IN });
+    expect(seen).toEqual([
+      { at: IN + 1000, temp_store: 2, query_only: 1 },
+      { at: IN, temp_store: 2, query_only: 1 },
+    ]);
+  });
+
+  it("discards partial facts if SQLite fails after yielding a row", async () => {
+    await NodeFSP.mkdir(`${home}/.db`);
+    makeDb(false).close();
+    const seen: StoreRow[] = [];
+    const store = {
+      ...sqliteStore({ query: "SELECT $since AS at UNION ALL SELECT json_extract('bad', '$.at')" }),
+      stream: true,
+      facts(rows: Iterable<StoreRow>) {
+        for (const row of rows) seen.push(row);
+        return [tokens(dayOf(IN), "~/app", 1, 2)];
+      },
+    };
+    expect(await readStore(store, place(), SINCE)).toEqual({ unread: true });
+    expect(seen).toEqual([{ at: SINCE }]);
+  });
+
   it("binds the cutoff, native ids and cache presence without serializing joined inputs", async () => {
     await NodeFSP.mkdir(`${home}/.db`);
     makeDb(false).close();

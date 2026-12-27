@@ -59,17 +59,9 @@ export const hostThreads = async (place: Place): Promise<ReadonlyMap<string, Hos
   const hash = threadHashes();
   for (const adapter of hostAdapters) {
     const { harnessOf, statePath, sessions } = hostStores(adapter);
-    const providers = new Map<string, string | undefined>();
     const rows = await readDatabase(statePath(place), sessions.queries.lineage);
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i]!;
-      const provider = row.provider;
-      if (typeof provider !== "string") continue;
-      let harness = providers.get(provider);
-      if (harness === undefined && !providers.has(provider)) {
-        harness = harnessOf(provider);
-        providers.set(provider, harness);
-      }
+    for (const row of rows) {
+      const harness = harnessOf(row.provider);
       if (!harness) continue;
       const native = text(row.id);
       const id = native && harness === "pi" ? piSessionId(native) : native;

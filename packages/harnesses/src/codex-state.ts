@@ -18,26 +18,41 @@ import {
   repoOfRemote,
   threadTitle,
   type Place,
-  type SqliteStore,
   type StoreFact,
   type StoreRow,
 } from "@loadsheet/kit";
 import { codexSessionId, codexVia } from "./codex-transcripts.ts";
 import { trimSlash } from "./inventory.ts";
-import { count, modelName, noTokens, projectOfCwd, threadHashes, utcDay } from "./store-facts.ts";
+import {
+  type StreamingStore,
+  count,
+  lastLookup,
+  modelName,
+  noTokens,
+  projectOfCwd,
+  threadHashes,
+  utcDay,
+} from "./store-facts.ts";
 import { hostAdapters } from "./host-code.ts";
 
 // `source` is a client name such as `vscode`, or JSON such as `{"subagent":...}` for a spawned
 // subagent; only the name, flag and parent id leave SQLite. `json_type` throws on text that is not JSON,
 // so it runs only under `json_valid`. A thread is a subagent's as its rollout says:
 // spawned, or started with `thread_source` `subagent`, as a host's subagent threads are.
-const QUERY = `SELECT id, COALESCE(created_at_ms, created_at * 1000) AS at, originator,
-  CASE WHEN json_valid(source) THEN json_extract(source, '$.subagent.thread_spawn.parent_thread_id') END AS parent,
-  CASE WHEN json_valid(source) THEN NULL ELSE source END AS source,
-  CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NOT NULL ELSE 0 END AS spawned,
+// OFFSET 0 prevents SQLite from flattening the subquery and repeating json_valid for each column.
+const QUERY = `SELECT id, at, originator,
+  CASE WHEN vj THEN json_extract(source, '$.subagent.thread_spawn.parent_thread_id') END AS parent,
+  CASE WHEN NOT vj AND length(source) BETWEEN 1 AND 64
+    AND source NOT GLOB '*[^a-zA-Z0-9_. -]*' AND instr(source, char(0)) = 0
+    THEN source END AS source,
+  CASE WHEN vj THEN json_type(source, '$.subagent') IS NOT NULL ELSE 0 END AS spawned,
   thread_source = 'subagent' AS subagentSource,
-  git_origin_url AS remote, cwd FROM threads
-  WHERE $hasCache = 1 OR COALESCE(created_at_ms, created_at * 1000) >= $since`;
+  git_origin_url AS remote, cwd FROM (
+    SELECT id, COALESCE(created_at_ms, created_at * 1000) AS at, originator, source,
+      json_valid(source) AS vj, thread_source, git_origin_url, cwd FROM threads
+    WHERE $hasCache = 1 OR COALESCE(created_at_ms, created_at * 1000) >= $since
+    LIMIT -1 OFFSET 0
+  )`;
 
 const MAX_DEPTH = 16;
 // The first host that keeps such a cache; whohosts lists one.
@@ -52,24 +67,25 @@ const codexCacheFile = (path: string) => {
 
 // With cached usage keep every parent link, even when a rollout counts that thread or it predates the
 // window. A cycle, like a deeper tree, stops at exactly the sixteenth parent.
-const joinState = (
-  rows: readonly StoreRow[],
+function* joinState(
+  rows: Iterable<StoreRow>,
   sinceMs: number,
   native: ReadonlySet<string>,
   driven: ReadonlyMap<string, string>,
   [value]: readonly unknown[],
-): StoreRow[] => {
-  const threads = new Map<string, StoreRow>();
-  const joined: StoreRow[] = [];
+): Iterable<StoreRow> {
+  const standalone = cache.standalone(value, sinceMs, "codex");
+  const threads = standalone.length ? new Map<string, StoreRow>() : undefined;
   for (const row of rows) {
     if (typeof row.id !== "string") continue;
-    threads.set(row.id, row);
+    threads?.set(row.id, row);
     if (!native.has(row.id) && Number(row.at) >= sinceMs) {
       const via = driven.get(row.id);
-      joined.push(via === undefined ? row : { ...row, via });
+      yield via === undefined ? row : { ...row, via };
     }
   }
-  for (const cached of cache.standalone(value, sinceMs, "codex")) {
+  if (!threads) return;
+  for (const cached of standalone) {
     const id = cached.threadId;
     if (typeof id !== "string" || native.has(id)) continue;
     const thread = threads.get(id);
@@ -91,44 +107,46 @@ const joinState = (
     row.subagentSource = thread?.subagentSource ?? null;
     row.remote = thread?.remote ?? null;
     row.cwd = thread?.cwd ?? null;
-    joined.push(row);
+    yield row;
   }
-  return joined;
-};
+}
 
-const rowFacts = (row: StoreRow, place: Place, hash: (id: string) => string): StoreFact[] => {
-  // Epoch milliseconds from the state database, a UTC day from the cache.
-  const day = utcDay(row.at);
-  if (!day) return [];
-  const spawned = count(row.spawned) > 0;
-  const remote = typeof row.remote === "string" ? repoOfRemote(row.remote) : undefined;
-  const base = {
-    day,
-    via: typeof row.via === "string" ? row.via : codexVia(row.originator, row.source, spawned),
-    project:
-      remote === undefined
-        ? projectOfCwd(row.cwd, place)
-        : recordedProject(remote, projectOfCwd(row.cwd, place)),
-    thread: spawned || count(row.subagentSource) ? "subagent" : "main",
-  } as const;
-  if (row.kind === "cached") {
-    // The cache's input is without what was read from and written to the cache, as the rollout
-    // reader counts it.
-    const output = count(row.output);
-    const tokens = {
-      input: count(row.input),
-      output,
-      reasoning: Math.min(count(row.reasoning), output),
-      cacheRead: count(row.cacheRead),
-      cacheWrite: count(row.cacheWrite),
-      cacheWrite5m: 0,
-      cacheWrite1h: 0,
-      cacheRewrite: 0,
-    };
-    if (noTokens(tokens)) return [];
-    const activeSeconds = count(row.active);
-    return [
-      {
+const stateFacts = (rows: Iterable<StoreRow>, place: Place) => {
+  const hash = threadHashes();
+  const repo = lastLookup(repoOfRemote);
+  const facts: StoreFact[] = [];
+  for (const row of rows) {
+    // Epoch milliseconds from the state database, a UTC day from the cache.
+    const day = utcDay(row.at);
+    if (!day) continue;
+    const spawned = count(row.spawned) > 0;
+    const remote = typeof row.remote === "string" ? repo(row.remote) : undefined;
+    const base = {
+      day,
+      via: typeof row.via === "string" ? row.via : codexVia(row.originator, row.source, spawned),
+      project:
+        remote === undefined
+          ? projectOfCwd(row.cwd, place)
+          : recordedProject(remote, projectOfCwd(row.cwd, place)),
+      thread: spawned || count(row.subagentSource) ? "subagent" : "main",
+    } as const;
+    if (row.kind === "cached") {
+      // The cache's input is without what was read from and written to the cache, as the rollout
+      // reader counts it.
+      const output = count(row.output);
+      const tokens = {
+        input: count(row.input),
+        output,
+        reasoning: Math.min(count(row.reasoning), output),
+        cacheRead: count(row.cacheRead),
+        cacheWrite: count(row.cacheWrite),
+        cacheWrite5m: 0,
+        cacheWrite1h: 0,
+        cacheRewrite: 0,
+      };
+      if (noTokens(tokens)) continue;
+      const activeSeconds = count(row.active);
+      facts.push({
         type: "usage-tokens",
         ...base,
         model: modelName(row.model),
@@ -138,15 +156,10 @@ const rowFacts = (row: StoreRow, place: Place, hash: (id: string) => string): St
         ...(typeof row.threadId === "string" && row.threadId
           ? { threadId: hash(row.threadId) }
           : {}),
-      },
-    ];
+      });
+    } else facts.push({ type: "usage-session", ...base });
   }
-  return [{ type: "usage-session", ...base }];
-};
-
-const stateFacts = (rows: readonly StoreRow[], place: Place) => {
-  const hash = threadHashes();
-  return rows.flatMap((row) => rowFacts(row, place, hash));
+  return facts;
 };
 
 /** The threads' titles, as Codex names them in its list of threads. */
@@ -157,8 +170,9 @@ ORDER BY coalesce(updated_at_ms, updated_at * 1000), id`;
  * The titles of Codex's threads, from its state database: a store of its own, so a database
  * without the `name` column leaves the backfill read.
  */
-export const codexNames = (home: (place: Place) => string): SqliteStore => ({
+export const codexNames = (home: (place: Place) => string): StreamingStore => ({
   kind: "sqlite",
+  stream: true,
   name: "codex-state-titles",
   titles: true,
   path: (place) => ({ dir: home(place), pattern: /^state_(\d+)\.sqlite$/ }),
@@ -166,20 +180,22 @@ export const codexNames = (home: (place: Place) => string): SqliteStore => ({
   since: "none",
   facts: (rows) => {
     const hash = threadHashes();
-    return rows.flatMap((row): StoreFact[] => {
+    const facts: StoreFact[] = [];
+    for (const row of rows) {
       const title = threadTitle(row.name);
-      return typeof row.id === "string" && row.id && title
-        ? [{ type: "usage-title", threadId: hash(row.id), title }]
-        : [];
-    });
+      if (typeof row.id === "string" && row.id && title)
+        facts.push({ type: "usage-title", threadId: hash(row.id), title });
+    }
+    return facts;
   },
 });
 
 /** Codex's state database under its home, read for the threads whose rollouts are gone. */
 export const codexStateDb = (
   home: (place: Place) => string,
-): SqliteStore & { join: typeof joinState } => ({
+): StreamingStore & { join: typeof joinState } => ({
   kind: "sqlite",
+  stream: true,
   name: "codex-state",
   path: (place) => ({ dir: home(place), pattern: /^state_(\d+)\.sqlite$/ }),
   query: QUERY,
