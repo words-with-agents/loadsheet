@@ -782,6 +782,7 @@
 /* ─── The report: top bar, page head ─── */
 /* The logo and the pages left, the harness switch centred on the page, Wrapped, share and theme right. */
 :where(.loadsheet) .bar {
+  contain: layout style;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -2582,8 +2583,13 @@
 :where(.loadsheet) .cv .m {
   color: var(--muted-foreground);
 }
+:where(.loadsheet) .cv-veil {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  background: color-mix(in oklch, var(--background) 65%, transparent);
+}
 :where(.loadsheet) .cv .dim,
-:where(.loadsheet) .cv-has-col .cv-x:not(.cv-col-on) i,
 :where(.loadsheet)
   .cv-g
   tbody.cv-has-pick

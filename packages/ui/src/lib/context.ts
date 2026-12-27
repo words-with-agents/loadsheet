@@ -1,4 +1,4 @@
-import { DEFAULT_WINDOW, harnessTokens, setupTokens } from "@loadsheet/core";
+import { DEFAULT_WINDOW } from "@loadsheet/core";
 import type { Line, Sheet } from "@loadsheet/schema";
 import { inject, type InjectionKey } from "vue";
 import { harnessName, lastSegment } from "./report";
@@ -54,7 +54,6 @@ const HARNESS: Kind = {
   about: "The agent’s own instructions and tools. They load in every chat.",
 };
 const KINDS: Kind[] = [
-  HARNESS,
   {
     id: "instructions",
     label: "Instructions",
@@ -123,32 +122,35 @@ function segOf(l: Line): SegId | "memory" {
 }
 
 export function contextOf(sheet: Sheet): Context {
-  // A line with no scope is no longer installed anywhere: it would not load now.
-  const lines = sheet.lines.filter((l) => l.scope);
+  const buckets = new Map<SegId, Segment>();
+  for (const kind of KINDS) buckets.set(kind.id, { ...kind, items: [], tokens: 0 });
+  let setup = 0;
+  for (const l of sheet.lines) {
+    if (l.scope === undefined) continue;
+    setup += l.tokens.value;
+    const id = segOf(l);
+    if (id === "memory") continue;
+    const segment = buckets.get(id)!;
+    segment.tokens += l.tokens.value;
+    segment.items.push({
+      id: l.item,
+      name: l.ref.name,
+      tokens: l.tokens.value,
+      group: groupOf(l),
+      project: l.scope === "project",
+      path: l.path,
+      description: l.description,
+    });
+  }
+  if (buckets.get("pskill")!.items.length) buckets.get("skill")!.label = "Global skills";
   const segments: Segment[] = [];
-  for (const k of KINDS) {
-    if (k.id === "harness") continue;
-    const items = lines
-      .filter((l) => segOf(l) === k.id)
-      .map((l): CItem => ({
-        id: l.item,
-        name: l.ref.name,
-        tokens: l.tokens.value,
-        group: groupOf(l),
-        project: l.scope === "project",
-        path: l.path,
-        description: l.description,
-      }))
-      .sort((a, b) => Number(b.project) - Number(a.project) || b.tokens - a.tokens);
-    const tokens = items.reduce((n, i) => n + i.tokens, 0);
-    if (items.length) segments.push({ ...k, tokens, items });
+  for (const segment of buckets.values()) {
+    if (!segment.items.length) continue;
+    segment.items.sort((a, b) => Number(b.project) - Number(a.project) || b.tokens - a.tokens);
+    segments.push(segment);
   }
-  if (segments.some((s) => s.id === "pskill")) {
-    const skills = segments.find((s) => s.id === "skill");
-    if (skills) skills.label = "Global skills";
-  }
-  const setup = setupTokens(sheet);
-  const harness = harnessTokens(sheet);
+  const harness =
+    sheet.fixedTokens === undefined ? undefined : Math.max(0, sheet.fixedTokens.value - setup);
   if (harness !== undefined && harness > 0) {
     segments.unshift({
       ...HARNESS,
@@ -178,12 +180,28 @@ export function groupNote(k: string, items: CItem[]): string {
   if (k === "system") return "ship with Codex";
   if (k.startsWith("plugin:")) return "installed plugin";
   if (k !== "personal") return "";
-  const dirs = new Map<string, number>();
-  for (const i of items) {
-    const d = i.path?.replace(/\/[^/]+\/?$/, "");
-    if (d) dirs.set(d, (dirs.get(d) ?? 0) + 1);
+  const dirs = new Map<string, { count: number; order: number }>();
+  let bestDir = "",
+    bestCount = 0,
+    bestOrder = 0;
+  for (const { path } of items) {
+    if (!path) continue;
+    const slash = path.lastIndexOf("/", path.length - 2);
+    const dir = slash < 0 ? path : path.slice(0, slash);
+    if (!dir) continue;
+    let entry = dirs.get(dir);
+    if (!entry) {
+      entry = { count: 0, order: dirs.size };
+      dirs.set(dir, entry);
+    }
+    entry.count++;
+    if (entry.count > bestCount || (entry.count === bestCount && entry.order < bestOrder)) {
+      bestDir = dir;
+      bestCount = entry.count;
+      bestOrder = entry.order;
+    }
   }
-  return [...dirs].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  return bestDir;
 }
 
 /** The file a skill's or subagent's description is read from; a plugin's file by its place in the plugin. */

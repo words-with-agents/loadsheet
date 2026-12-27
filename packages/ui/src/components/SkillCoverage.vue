@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { NO_REPOSITORY } from "@loadsheet/core";
 import type { Coverage, Sheet, Usage } from "@loadsheet/schema";
+import { useResizeObserver } from "@vueuse/core";
 import { computed, ref, useTemplateRef, watch } from "vue";
 import { coverage, LEVELS, movePrompt, type CoverageSkill } from "../lib/coverage";
 import { fmt, harnessName, itemName, lastSegment, plural } from "../lib/report";
@@ -100,23 +101,32 @@ const maxima = computed(() => {
 /** Whether the grid folds after ROWS rows, or the move list after TOP; one more row is shown rather than folded. */
 const foldGrid = (n: number) => folds(n, ROWS);
 const foldMoves = (n: number) => folds(n, TOP);
-const rowsShown = computed(() => {
-  const projects = cov.value.projects;
-  const shown = foldGrid(rows.value.length) ? rows.value.slice(0, limit.value) : rows.value;
-  return shown.map((row) => {
+const rowCells = computed(() => {
+  const { projects, level } = cov.value;
+  const build = (row: CoverageSkill) => {
     const calls = new Map(row.projects);
-    return {
-      row,
-      cells: projects.map(({ id }) => {
-        const n = calls.get(id);
-        return {
-          id,
-          level: n === undefined ? undefined : `l${cov.value.level(n)}`,
-          sr: `${id}: ${plural(n ?? 0, "call")}`,
-        };
-      }),
-    };
-  });
+    return projects.map(({ id }) => {
+      const n = calls.get(id);
+      return {
+        id,
+        level: n === undefined ? undefined : `l${level(n)}`,
+        sr: `${id}: ${plural(n ?? 0, "call")}`,
+      };
+    });
+  };
+  const cache = new WeakMap<CoverageSkill, ReturnType<typeof build>>();
+  return (row: CoverageSkill) => {
+    let cells = cache.get(row);
+    if (!cells) {
+      cells = build(row);
+      cache.set(row, cells);
+    }
+    return cells;
+  };
+});
+const rowsShown = computed(() => {
+  const shown = foldGrid(rows.value.length) ? rows.value.slice(0, limit.value) : rows.value;
+  return shown.map((row) => ({ row, cells: rowCells.value(row) }));
 });
 const remaining = computed(() => rows.value.length - rowsShown.value.length);
 
@@ -126,17 +136,41 @@ const narrowSaves = computed(() => cov.value.narrow.reduce((n, s) => n + s.saves
 
 const dimCol = (p: string) => !!col.value && col.value !== p;
 
-// New rows get their column in the template. Memoized rows only need the two changed cells.
-const grid = useTemplateRef<HTMLTableSectionElement>("grid");
-watch(col, (next, prev) => {
-  const projects = cov.value.projects;
-  const before = projects.findIndex((p) => p.id === prev) + 1;
-  const after = projects.findIndex((p) => p.id === next) + 1;
-  for (const row of grid.value?.children ?? []) {
-    if (before) row.children[before]?.classList.remove("cv-col-on");
-    if (after) row.children[after]?.classList.add("cv-col-on");
-  }
-});
+// The veils scroll with the table. When a row is picked, the others are already dim.
+const grid = useTemplateRef<HTMLTableElement>("grid");
+const pickedIndex = computed(() => rowsShown.value.findIndex(({ row }) => row.s === pick.value));
+const leftVeil = useTemplateRef<HTMLElement>("leftVeil");
+const rightVeil = useTemplateRef<HTMLElement>("rightVeil");
+function positionVeils() {
+  const table = grid.value;
+  const left = leftVeil.value;
+  const right = rightVeil.value;
+  if (!table || !left || !right || !column.value) return;
+  const body = table.tBodies[0]!;
+  const row = body.children[0]!;
+  const wrapper = table.parentElement!;
+  const bounds = wrapper.getBoundingClientRect();
+  const origin = bounds.left - wrapper.scrollLeft;
+  const first = row.children[1]!.getBoundingClientRect();
+  const index = cov.value.projects.indexOf(column.value) + 1;
+  const active = row.children[index]!.firstElementChild!.getBoundingClientRect();
+  const last = row.children[np.value]!.firstElementChild!.getBoundingClientRect();
+  const selected = body.children[pickedIndex.value]?.getBoundingClientRect();
+  const top = selected?.top ?? first.top;
+  const bottom =
+    selected?.bottom ?? body.children[rowsShown.value.length - 1]!.getBoundingClientRect().bottom;
+  // Read geometry together, then move just the two overlays without rendering the grid again.
+  const place = (el: HTMLElement, start: number, end: number) => {
+    el.style.left = `${start - origin}px`;
+    el.style.top = `${top - bounds.top}px`;
+    el.style.width = `${end - start}px`;
+    el.style.height = `${bottom - top}px`;
+  };
+  place(left, first.left, active.left);
+  place(right, active.right, last.right);
+}
+watch([column, rowsShown, pick, grid], positionVeils, { flush: "post" });
+useResizeObserver(grid, positionVeils);
 
 function onCell(e: MouseEvent) {
   const cell = e.target instanceof Element && e.target.closest<HTMLElement>("td.cv-x");
@@ -222,7 +256,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
     </p>
 
     <div class="cv-gw">
-      <table class="ctable cv-g" :style="labels">
+      <table ref="grid" class="ctable cv-g" :style="labels">
         <thead>
           <tr>
             <th class="cv-hn">Skill</th>
@@ -254,8 +288,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           </tr>
         </thead>
         <tbody
-          ref="grid"
-          :class="{ 'cv-has-pick': !!pick, 'cv-has-col': !!column }"
+          :class="{ 'cv-has-pick': !!pick }"
           @mouseover="onCell"
           @mousemove="onCell"
           @mouseleave="hideTip"
@@ -276,14 +309,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
                 {{ itemName(row.s) }}
               </button>
             </th>
-            <td
-              v-for="p in cells"
-              :key="p.id"
-              class="cv-x"
-              :class="{ 'cv-col-on': col === p.id }"
-              :data-project="p.id"
-              :aria-label="p.sr"
-            >
+            <td v-for="p in cells" :key="p.id" class="cv-x" :data-project="p.id" :aria-label="p.sr">
               <i :class="[p.level, { sel: pick === row.s && col === p.id }]" />
             </td>
             <td class="r cv-v cv-k3" :class="{ go: filter === 'narrow' }">
@@ -334,6 +360,10 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           </tr>
         </tbody>
       </table>
+      <template v-if="column && rowsShown.length && (!pick || pickedIndex >= 0)">
+        <span ref="leftVeil" aria-hidden="true" class="cv-veil" />
+        <span ref="rightVeil" aria-hidden="true" class="cv-veil" />
+      </template>
     </div>
     <div class="cv-scale" aria-hidden="true">
       fewer calls

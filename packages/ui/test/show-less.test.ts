@@ -312,3 +312,38 @@ describe("a list opened past its top five keeps its fold row as Show less", () =
     );
   });
 });
+
+it("removes the skill grid before the tabs controller makes its panel inert", async () => {
+  const report = {
+    ...exampleReport,
+    usage: { ...exampleReport.usage!, skills: [call("o/a", "skill:review")] },
+  };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/report/usage", name: "usage", component: UsageView }],
+  });
+  await router.push("/report/usage?tab=skills");
+  const root = document.body.appendChild(document.createElement("div"));
+  const app = createApp(UsageView)
+    .use(router)
+    .use(createLoadsheet({ report, shareBase: () => "https://loadsheet.dev/" }));
+  app.mount(root);
+  try {
+    await nextTick();
+    const grid = root.querySelector(".cv-g")!;
+    const panel = grid.closest<HTMLElement>('[role="tabpanel"]')!;
+    const set = panel.setAttribute.bind(panel);
+    const gridAtExit: boolean[] = [];
+    panel.setAttribute = (name, value) => {
+      if (name === "inert") gridAtExit.push(panel.contains(grid));
+      set(name, value);
+    };
+    await router.replace("/report/usage");
+    await nextTick();
+    expect(gridAtExit).toEqual([false]);
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Projects");
+  } finally {
+    app.unmount();
+    root.remove();
+  }
+});

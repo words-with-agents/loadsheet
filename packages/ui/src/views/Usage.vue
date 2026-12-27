@@ -14,7 +14,7 @@ import {
   type UsageRow,
 } from "@loadsheet/core";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/vue/tabs";
-import { computed, reactive, ref, useId } from "vue";
+import { computed, reactive, ref, useId, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CopyButton from "../components/CopyButton.vue";
 import PullScatter from "../components/PullScatter.vue";
@@ -30,7 +30,7 @@ import TableSplit from "../components/TableSplit.vue";
 import { partialBy } from "../lib/coverage";
 import { fmt, harnessName, plural } from "../lib/report";
 import { useLoadsheet } from "../lib/state";
-import { LOW_SAMPLE, compareBy, spreadOf, useSort } from "../lib/table";
+import { LOW_SAMPLE, compareBy, useSort } from "../lib/table";
 import { esc, hideTip, onKey, showTip, tipBeside } from "../lib/ui";
 import { SPARK_DAYS, usageDaily, usageRows } from "../lib/usage";
 
@@ -78,9 +78,6 @@ const tabs = computed(() =>
 );
 /** One tab is no tab list: Projects renders on its own, with no tabpanel naming a tab that isn't there. */
 const multi = computed(() => tabs.value.length > 1);
-const tabsRoot = computed(() =>
-  multi.value ? { value: tab.value, "onUpdate:value": (id: string) => (tab.value = id) } : {},
-);
 const tab = computed({
   get: () => tabs.value.find((t) => t.id === route.query.tab)?.id ?? tabs.value[0]?.id,
   set: (id: string) =>
@@ -89,6 +86,20 @@ const tab = computed({
       hash: route.hash,
     }),
 });
+// Clear the outgoing panel before Tabs marks it inert and checks its descendants for animations.
+const selectedTab = ref(tab.value);
+watch(
+  tab,
+  (id) => {
+    selectedTab.value = id;
+  },
+  { flush: "post" },
+);
+const tabsRoot = computed(() =>
+  multi.value
+    ? { value: selectedTab.value, "onUpdate:value": (id: string) => (tab.value = id) }
+    : {},
+);
 /** A tab's panel: a tabpanel among several, else a plain block for the one tab there is. */
 const panel = computed(() => (multi.value ? TabsPanel : "div"));
 const panelOf = (id: string) => (multi.value ? { value: id } : {});
@@ -226,37 +237,39 @@ const rateLabel = (key: Rate, value: number | undefined) =>
         ? value.toFixed(1)
         : `${value}%`;
 const pullSort = useSort<PullCol>("pulls");
-const pullValue = (row: PullRow) => {
+const pullEntries = computed(() =>
+  (pulls.value?.models ?? []).map((row) => ({ row, rates: pullRates(row) })),
+);
+const pullValue = ({ row, rates }: (typeof pullEntries.value)[number]) => {
   const key = pullSort.sort.key;
   if (key === "pulls" || key === "merged") return row[key];
   // A model with nothing to read the rate from sorts last whichever way.
-  return pullRates(row)[key] ?? (pullSort.sort.dir === "desc" ? -Infinity : Infinity);
+  return rates[key] ?? (pullSort.sort.dir === "desc" ? -Infinity : Infinity);
 };
-const models = computed(() =>
-  [...(pulls.value?.models ?? [])].sort(compareBy(pullValue, pullSort.sort.dir)),
+const models = computed(() => [...pullEntries.value].sort(compareBy(pullValue, pullSort.sort.dir)));
+const pullMax = computed(() =>
+  pullEntries.value.reduce((max, { row }) => Math.max(max, row.pulls), 0),
 );
-const pullMax = computed(() => models.value.reduce((max, row) => Math.max(max, row.pulls), 0));
 const pullAll = computed(() => (pulls.value ? pullRates(pulls.value.all) : undefined));
-const pullSpread = computed((): Record<Rate, number> => {
-  const spread = (key: Rate) => {
-    const all = pullAll.value?.[key];
-    const values = models.value.flatMap((row) => {
-      const value = pullRates(row)[key];
-      return value === undefined || rateLow(row, key) ? [] : [value];
-    });
-    return all === undefined ? 0 : spreadOf(values, all);
-  };
-  return {
-    inDay: spread("inDay"),
-    toMerge: spread("toMerge"),
-    followUps: spread("followUps"),
-    oneShot: spread("oneShot"),
-  };
+// SAFETY: RATES is a local object literal with exactly the keys of Rate.
+const rateKeys = Object.keys(RATES) as Rate[];
+const pullSpread = computed(() => {
+  const spread = { inDay: 0, toMerge: 0, followUps: 0, oneShot: 0 };
+  const all = pullAll.value;
+  if (!all) return spread;
+  for (const { row, rates } of pullEntries.value) {
+    for (const key of rateKeys) {
+      const rate = rates[key],
+        mean = all[key];
+      if (rate !== undefined && mean !== undefined && !rateLow(row, key))
+        spread[key] = Math.max(spread[key], Math.abs(rate - mean));
+    }
+  }
+  return spread;
 });
 /** Models with enough pull requests behind both of their plotted rates, when at least two have. */
 const scatter = computed(() => {
-  const points = (pulls.value?.models ?? []).flatMap((row) => {
-    const r = pullRates(row);
+  const points = pullEntries.value.flatMap(({ row, rates: r }) => {
     return !rateLow(row, "followUps") &&
       !rateLow(row, "oneShot") &&
       r.followUps !== undefined &&
@@ -318,7 +331,7 @@ const compactHelpId = useId();
           <TabsTab v-for="t in tabs" :key="t.id" :value="t.id">{{ t.label }}</TabsTab>
         </TabsList>
         <component :is="panel" v-if="has('projects')" v-bind="panelOf('projects')">
-          <div class="ccard">
+          <div v-if="tab === 'projects'" class="ccard">
             <table class="ctable ut">
               <thead>
                 <tr>
@@ -404,7 +417,7 @@ const compactHelpId = useId();
           </div>
         </component>
         <component :is="panel" v-if="has('threads')" v-bind="panelOf('threads')">
-          <div class="ccard">
+          <div v-if="tab === 'threads'" class="ccard">
             <table class="ctable tt">
               <thead>
                 <tr>
@@ -453,18 +466,20 @@ const compactHelpId = useId();
           </div>
         </component>
         <component :is="panel" v-if="has('skills')" v-bind="panelOf('skills')">
-          <SkillSunburst v-model:harness="harness" :usage="report.usage" :sheets="report.sheet" />
-          <SkillCoverage
-            :usage="report.usage"
-            :sheets="report.sheet"
-            :harness="harness"
-            :readings="report.coverage"
-            :partial="partialBy(report.config).length > 0"
-            :span="span"
-          />
+          <template v-if="tab === 'skills'">
+            <SkillSunburst v-model:harness="harness" :usage="report.usage" :sheets="report.sheet" />
+            <SkillCoverage
+              :usage="report.usage"
+              :sheets="report.sheet"
+              :harness="harness"
+              :readings="report.coverage"
+              :partial="partialBy(report.config).length > 0"
+              :span="span"
+            />
+          </template>
         </component>
         <component :is="panel" v-if="has('pulls')" v-bind="panelOf('pulls')">
-          <template v-if="pulls">
+          <template v-if="tab === 'pulls' && pulls">
             <PullScatter v-if="scatter.length" :points="scatter" />
             <div class="ccard">
               <table class="ctable pt">
@@ -508,7 +523,7 @@ const compactHelpId = useId();
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="row in models" :key="row.name">
+                  <tr v-for="{ row, rates } in models" :key="row.name">
                     <td>
                       <span class="nm">{{ row.name }}</span>
                     </td>
@@ -524,8 +539,8 @@ const compactHelpId = useId();
                     <TableHeat
                       v-for="(spec, key) in RATES"
                       :key="key"
-                      :label="rateLabel(key, pullRates(row)[key])"
-                      :value="pullRates(row)[key] ?? 0"
+                      :label="rateLabel(key, rates[key])"
+                      :value="rates[key] ?? 0"
                       :all="pullAll?.[key] ?? 0"
                       :spread="pullSpread[key]"
                       :better="spec.better"
@@ -533,7 +548,7 @@ const compactHelpId = useId();
                       :unit="spec.unit"
                       :low="
                         rateLow(row, key) ||
-                        pullRates(row)[key] === undefined ||
+                        rates[key] === undefined ||
                         pullAll?.[key] === undefined
                       "
                     />

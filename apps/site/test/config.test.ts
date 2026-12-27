@@ -88,13 +88,17 @@ describe("site performance configuration", () => {
       expect(layoutSrc).toContain("<UApp>");
       expect(layoutSrc).toContain("#build/docs/docs.css");
       expect(layoutSrc).toContain("#vitehub-ui-styles");
+      expect(layoutSrc).toContain("comark-code/style.css");
     }
 
     const defaultLayout = readFileSync(
       new URL("../app/layouts/default.vue", import.meta.url),
       "utf8",
     );
-    expect(defaultLayout).toMatch(/^body\s*\{\s*margin:\s*0;/m);
+    expect(defaultLayout).not.toContain("<style");
+    expect(nuxtConfig.app?.head?.style).toContainEqual({
+      textContent: "body{margin:0}.loadsheet{min-height:100dvh}",
+    });
     expect(defaultLayout).not.toMatch(/from\s+["']@loadsheet\/ui["']/);
     const packPage = readFileSync(
       new URL("../app/pages/pack/[...slug].vue", import.meta.url),
@@ -248,12 +252,9 @@ describe("site performance configuration", () => {
       'useHead({ link: [{ rel: "stylesheet" }] })',
       "/node_modules/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts",
     );
-    expect(comarkTransformed).toContain("if (!isDocsPath(path)) return");
-    expect(comarkTransformed).toContain("await import(");
-    expect(comarkTransformed).not.toContain("import comarkCodeHref");
-    expect(comarkTransformed).toContain("comark-code");
-    expect(comarkTransformed).toContain('"data-comark-code": ""');
-    expect(comarkTransformed).not.toContain("#docs/comark-css");
+    expect(comarkTransformed).toContain("defineNuxtPlugin");
+    expect(comarkTransformed).not.toContain("import(");
+    expect(comarkTransformed).not.toContain("useHead");
 
     const searchPath = join(dirname(docsPkg), "dist/runtime/app/components/AppSearch.vue");
     const search = plugin!.transform!(readFileSync(searchPath, "utf8"), searchPath);
@@ -509,18 +510,26 @@ describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
     }
   });
 
-  test("only docs pages link or preload the code stylesheet", () => {
-    const docs = readFileSync(join(outputPublicDir, "docs.html"), "utf8");
-    const href = docs.match(/<link[^>]*href="([^"]+)"[^>]*data-comark-code/)?.[1];
-    expect(href).toBeTruthy();
+  test("loads code styles once on docs only and inlines the default layout", () => {
+    const code = readdirSync(outputNuxtDir).filter(
+      (file) =>
+        file.endsWith(".css") &&
+        readFileSync(join(outputNuxtDir, file), "utf8").includes(".ck[data-code-lines]"),
+    );
+    expect(code.length).toBeGreaterThan(0);
     for (const file of readdirSync(outputPublicDir, { recursive: true, encoding: "utf8" })) {
       if (!file.endsWith(".html")) continue;
       const html = readFileSync(join(outputPublicDir, file), "utf8");
       const links = html.match(/<link\b[^>]+>/g) ?? [];
+      const docs = file === "docs.html" || file.startsWith("docs/");
+      const styles = links.filter((tag) => code.some((name) => tag.includes(name)));
+      expect(styles, file).toHaveLength(docs ? 1 : 0);
+      if (docs) expect(styles[0]).toContain('rel="stylesheet"');
       expect(
-        links.filter((tag) => tag.includes(href!)),
+        links.some((tag) => /\/default\.[^"]+\.css/.test(tag)),
         file,
-      ).toHaveLength(file === "docs.html" || file.startsWith("docs/") ? 1 : 0);
+      ).toBe(false);
+      expect(html, file).toContain("body{margin:0}.loadsheet{min-height:100dvh}");
     }
   });
 
@@ -528,7 +537,6 @@ describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
     const docsHtml = readFileSync(join(outputPublicDir, "docs.html"), "utf8");
     const links = [...docsHtml.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
     expect(links.length).toBeGreaterThan(0);
-    expect(docsHtml).toContain("data-comark-code");
     expect(existsSync(join(outputPublicDir, "_docs"))).toBe(false);
 
     let totalBytes = 0;

@@ -149,6 +149,12 @@ function quadrantHead(st: Ctx, all: boolean): TextItem[] {
   ];
 }
 
+const compareNames = new Intl.Collator().compare;
+const countLabel = (n: number) => {
+  const count = Math.round(n);
+  return Math.abs(count) < 1000 ? String(count) : comma(count);
+};
+
 // 10 — skills, headline harness only: everything shrinks to dots that stack into two piles, used and never used
 export function quadrantSlide(st: Ctx): Slide {
   const { D, COPY, HD, CW, CH, U, installed } = st;
@@ -160,10 +166,10 @@ export function quadrantSlide(st: Ctx): Slide {
     sheetDays = Math.round((Date.parse(s1) - Date.parse(s0)) / 864e5) + 1;
   const used = inst
       .filter((s) => s.uses > 0)
-      .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name)),
+      .sort((a, b) => b.uses - a.uses || compareNames(a.name, b.name)),
     never = inst
       .filter((s) => s.uses === 0)
-      .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+      .sort((a, b) => b.tokens - a.tokens || compareNames(a.name, b.name));
   // both piles share columns and pitch, so their heights compare like bars; columns grow until the taller fits
   const PW = 3.0,
     BASE = 5.6,
@@ -185,6 +191,19 @@ export function quadrantSlide(st: Ctx): Slide {
   // square hit targets fill the pitch, even between round dots
   const reach = Math.min(px * CW, py * CH) / 2,
     last = D.window.report[1];
+  const usesLbl = esc(C.pop.uses);
+  const lastUsedLbl = esc(C.pop.lastUsed);
+  const perChatLbl = esc(C.pop.perChat);
+  const noneRow = popRow(usesLbl, fill(C.pop.none, { days: sheetDays }));
+  const dates = new Map<string, string>();
+  function lastUsedRow(day: string) {
+    let row = dates.get(day);
+    if (row === undefined) {
+      row = popRow(lastUsedLbl, esc(longDateIn(day, last)));
+      dates.set(day, row);
+    }
+    return row;
+  }
   for (const p of piles) {
     p.list.forEach((s, i) => {
       const x = p.x + ((i % cols) + 0.5) * px,
@@ -197,9 +216,9 @@ export function quadrantSlide(st: Ctx): Slide {
         dot: (d * U) / 2,
         html:
           `<div class="pd">${esc(s.name)}</div>` +
-          popRow(esc(C.pop.uses), s.uses ? comma(s.uses) : fill(C.pop.none, { days: sheetDays })) +
-          (s.lastUsed ? popRow(esc(C.pop.lastUsed), esc(longDateIn(s.lastUsed, last))) : "") +
-          popRow(esc(C.pop.perChat), comma(s.tokens)),
+          (s.uses ? popRow(usesLbl, countLabel(s.uses)) : noneRow) +
+          (s.lastUsed ? lastUsedRow(s.lastUsed) : "") +
+          popRow(perChatLbl, countLabel(s.tokens)),
       });
     });
   }

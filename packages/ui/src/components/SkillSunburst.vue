@@ -291,32 +291,32 @@ const fillClass = (n: SunNode) => {
   if (flip.value) return n.ring === "s" ? "sb-fa" : n.ring === "p" ? "sb-fp" : `sb-f${slot(n.id)}`;
   return `sb-${n.ring}${slot(n.harness)}`;
 };
-// Keep a separate target if it is wide enough at either end of a zoom (1.65px at the rim).
-const individual = (c: Arc) => shows(c) && (c.y0 === 1 || c.x1 - c.x0 >= 0.0055);
+type Entry = { n: SunNode; c: Arc; fill: string; tail: boolean };
 const arcs = computed(() => {
   const p = place.value;
   const b = focus.value;
   const isMoving = moving.value;
-  const out: { n: SunNode; c: Arc; fill: string; tail: boolean }[] = [];
+  // Keep a separate target if it is wide enough at either end of a zoom (1.65px at the rim).
+  const individual = (c: Arc) => shows(c) && (c.y0 === 1 || c.x1 - c.x0 >= 0.0055);
+  const out: Entry[] = [];
+  // Depth-first traversal interleaves adjacent arcs with their children.
+  const tails = new Map<string, Entry>();
   for (const n of visibleNodes.value) {
     const c = p(n);
     const end = isMoving ? arcIn(n, b) : c;
     if (!shows(c) && !shows(end)) continue;
     const fill = fillClass(n);
-    const tail = !n.children.length && !individual(c) && !individual(end);
-    const prev = out.at(-1);
-    if (
-      tail &&
-      prev?.tail &&
-      prev.n.parent === n.parent &&
-      prev.fill === fill &&
-      prev.n.x1 === n.x0
-    ) {
+    const tail = !individual(c) && !individual(end);
+    const key = tail ? `${n.depth}:${fill}` : "";
+    const prev = tail && tails.get(key);
+    if (prev && Math.abs(prev.n.x1 - n.x0) < 1e-6) {
       // Extend both the displayed arc and the source geometry used by the zoom tween.
       prev.n.x1 = n.x1;
       prev.c.x1 = c.x1;
     } else {
-      out.push({ n: tail ? { ...n } : n, c, fill, tail });
+      const entry = { n: tail ? { ...n } : n, c, fill, tail };
+      out.push(entry);
+      if (tail) tails.set(key, entry);
     }
   }
   return out;
