@@ -9,6 +9,7 @@ import {
   useEventListener,
   useMutationObserver,
   usePreferredDark,
+  useResizeObserver,
 } from "@vueuse/core";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import HarnessMark from "../components/HarnessMark.vue";
@@ -82,8 +83,20 @@ const conc = computed(() => concurrency(shown.value, act.value.since, act.value.
 const groups = computed(() => groupsOf(shown.value));
 const rows = computed(() => rowsOf(groups.value, view.closed, view.open));
 const OVERSCAN = 240;
-const scrollTop = ref(0);
-const viewHeight = ref(900);
+const HYSTERESIS = 120;
+let scrollTop = 0;
+let viewHeight = 900;
+const winFirst = ref(0);
+const winLast = ref(0);
+
+function updateWindow() {
+  const { list, height } = rows.value;
+  const y = Math.max(0, Math.min(scrollTop, height - viewHeight));
+  winFirst.value = rowIndexAtY(list, y - OVERSCAN);
+  winLast.value = Math.min(list.length, rowIndexAtY(list, y + viewHeight + OVERSCAN) + 1);
+}
+watch(rows, updateWindow, { immediate: true });
+
 const focusY = ref<number>();
 // Keep the focused button and both Tab destinations mounted, even across a long list of subagents.
 const tabStops = computed(() => {
@@ -98,11 +111,8 @@ const tabStops = computed(() => {
 });
 const visible = computed(() => {
   const { list, height } = rows.value;
-  const y = Math.max(0, Math.min(scrollTop.value, height - viewHeight.value));
-  const first = rowIndexAtY(list, y - OVERSCAN);
-  const end = y + viewHeight.value + OVERSCAN;
-  let last = first;
-  while (last < list.length && list[last]!.y < end) last++;
+  const first = winFirst.value;
+  const last = winLast.value;
   const shown = list.slice(first, last);
   for (const i of tabStops.value) {
     if (list[i] && (i < first || i >= last)) shown.push(list[i]);
@@ -165,8 +175,9 @@ function size() {
   box.w = c.clientWidth;
   const topH = top.value.offsetHeight;
   box.th = Math.max(80, scroller.value.clientHeight - topH);
-  viewHeight.value = box.th;
-  scrollTop.value = scroller.value.scrollTop;
+  viewHeight = box.th;
+  scrollTop = scroller.value.scrollTop;
+  updateWindow();
   c.style.minHeight = `${box.th}px`;
   tl.value.style.top = `${topH}px`;
   tl.value.style.height = `${box.th}px`;
@@ -352,7 +363,14 @@ function hoverAt(e: PointerEvent) {
 
 // ─── the list
 function scroll() {
-  scrollTop.value = scroller.value!.scrollTop;
+  scrollTop = scroller.value!.scrollTop;
+  // Redraw the canvas at every offset, but only move the list when its buffer runs low.
+  const { list } = rows.value;
+  if (
+    (winFirst.value > 0 && list[winFirst.value]!.y > scrollTop - HYSTERESIS) ||
+    (winLast.value < list.length && list[winLast.value]!.y < scrollTop + viewHeight + HYSTERESIS)
+  )
+    updateWindow();
   scheduleDraw();
   hideTip();
 }
@@ -360,8 +378,7 @@ function focusRow(row: Row) {
   focusY.value = row.y;
   const el = scroller.value!;
   if (row.y < el.scrollTop) el.scrollTop = row.y;
-  else if (row.y + row.h > el.scrollTop + viewHeight.value)
-    el.scrollTop = row.y + row.h - viewHeight.value;
+  else if (row.y + row.h > el.scrollTop + viewHeight) el.scrollTop = row.y + row.h - viewHeight;
 }
 function toggleGroup(project: string) {
   if (view.closed.has(project)) view.closed.delete(project);
@@ -408,7 +425,7 @@ onBeforeUnmount(() => {
   if (pending !== undefined) cancelAnimationFrame(pending);
   hideTip();
 });
-watch(() => rows.value.height, size, { flush: "post" });
+useResizeObserver(col, size);
 watch([t1, span, conc], () => scheduleDraw(true));
 watch([hover, rows], () => scheduleDraw());
 </script>

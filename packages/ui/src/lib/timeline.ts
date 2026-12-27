@@ -4,6 +4,7 @@ import {
   dayName,
   dur,
   hm,
+  rowIndexAtY,
   type Activity,
   type Burst,
   type Chat,
@@ -248,14 +249,10 @@ export function drawRows(
     c.fillRect(0, 0, xOf(f, since), h);
   }
   // Jump to the first row visible below `scroll`, then stop once past the viewport.
-  let loIdx = 0;
-  let hiIdx = rows.length;
-  while (loIdx < hiIdx) {
-    const mid = (loIdx + hiIdx) >>> 1;
-    const r = rows[mid]!;
-    if (r.y + r.h <= scroll) loIdx = mid + 1;
-    else hiIdx = mid;
-  }
+  const loIdx = rowIndexAtY(rows, scroll);
+  c.textBaseline = "middle";
+  const chatFont = `11px ${C.mono}`;
+  c.font = chatFont;
   for (let i = loIdx; i < rows.length; i++) {
     const r = rows[i]!;
     if (r.y >= scroll + h) break;
@@ -268,9 +265,18 @@ export function drawRows(
         c.fillRect(0, y, w, 1);
       }
       c.fillStyle = C.fgSoft;
-      for (const b of r.bursts) {
+      const bursts = r.bursts;
+      // Project bursts are merged, so their ends are sorted too.
+      let first = 0;
+      let end = bursts.length;
+      while (first < end) {
+        const mid = (first + end) >>> 1;
+        if (bursts[mid]!.b <= lo) first = mid + 1;
+        else end = mid;
+      }
+      for (let j = first; j < bursts.length; j++) {
+        const b = bursts[j]!;
         if (b.a >= hi) break;
-        if (b.b <= lo) continue;
         c.fillRect(xOf(f, b.a), y + r.h / 2 - 1, Math.max(1, xOf(f, b.b) - xOf(f, b.a)), 2);
       }
       continue;
@@ -280,7 +286,7 @@ export function drawRows(
       c.fillRect(0, y, w, r.h);
     }
     if (r.kind === "r") drawChat(c, f, r.c, y);
-    else drawSub(c, f, r.s, y);
+    else drawSub(c, f, r.s, y, chatFont);
   }
   const nx = xOf(f, now);
   if (nx >= 0 && nx <= w) {
@@ -291,11 +297,19 @@ export function drawRows(
 
 const inView = (f: Frame, b: Burst) => b.b >= f.t1 - f.span && b.a <= f.t1;
 
+const labels = new WeakMap<Chat, string>();
+function chatLabel(ch: Chat) {
+  let label = labels.get(ch);
+  if (!label) {
+    label = `${dur(ch.active)} active · ${plural(ch.requests, "request")}`;
+    labels.set(ch, label);
+  }
+  return label;
+}
+
 function drawChat(c: CanvasRenderingContext2D, f: Frame, ch: Chat, y: number) {
   const { C, w } = f;
   const now = f.act.now;
-  c.font = `11px ${C.mono}`;
-  c.textBaseline = "middle";
   if (ch.end < f.t1 - f.span || ch.start > f.t1) {
     c.fillStyle = C.dim;
     if (ch.end < f.t1 - f.span) c.fillText(`← ${hm(ch.end)}`, 6, y + 15);
@@ -312,12 +326,12 @@ function drawChat(c: CanvasRenderingContext2D, f: Frame, ch: Chat, y: number) {
   const sb = Math.min(xOf(f, ch.end), w + 5);
   c.fillRect(sa, by + bh / 2 - 0.5, sb - sa, 1);
   c.fillStyle = C.harness[ch.harness] ?? C.other;
+  c.beginPath();
   for (const b of ch.bursts) {
     if (!inView(f, b)) continue;
-    c.beginPath();
     c.roundRect(xOf(f, b.a), by, Math.max(2, xOf(f, b.b) - xOf(f, b.a)), bh, 3);
-    c.fill();
   }
+  c.fill();
   c.fillStyle = C.sub;
   for (const s of ch.subs) {
     const ly = by + bh + 4 + s.lane * 4;
@@ -325,10 +339,12 @@ function drawChat(c: CanvasRenderingContext2D, f: Frame, ch: Chat, y: number) {
       if (inView(f, b)) c.fillRect(xOf(f, b.a), ly, Math.max(2, xOf(f, b.b) - xOf(f, b.a)), 2.5);
   }
   const lx = Math.max(xOf(f, ch.end), ch.live ? xOf(f, now) + 4 : 0);
-  const txt = `${dur(ch.active)} active · ${plural(ch.requests, "request")}`;
-  if (lx + 8 + c.measureText(txt).width < w - 4) {
-    c.fillStyle = ch.live ? C.acc : C.muted;
-    c.fillText(txt, lx + 8, by + bh / 2 + 1);
+  if (lx + 12 < w - 4) {
+    const txt = chatLabel(ch);
+    if (lx + 8 + c.measureText(txt).width < w - 4) {
+      c.fillStyle = ch.live ? C.acc : C.muted;
+      c.fillText(txt, lx + 8, by + bh / 2 + 1);
+    }
   }
   if (ch.live) {
     c.fillStyle = C.acc;
@@ -338,24 +354,24 @@ function drawChat(c: CanvasRenderingContext2D, f: Frame, ch: Chat, y: number) {
   }
 }
 
-function drawSub(c: CanvasRenderingContext2D, f: Frame, s: Sub, y: number) {
+function drawSub(c: CanvasRenderingContext2D, f: Frame, s: Sub, y: number, chatFont: string) {
   const { C, w } = f;
   c.fillStyle = C.idle;
   const a = Math.max(xOf(f, s.start), -5);
   const b = Math.min(xOf(f, s.end), w + 5);
   if (b > a) c.fillRect(a, y + 13, b - a, 1);
   c.fillStyle = C.sub;
+  c.beginPath();
   for (const r of s.bursts) {
     if (!inView(f, r)) continue;
-    c.beginPath();
     c.roundRect(xOf(f, r.a), y + 9, Math.max(2, xOf(f, r.b) - xOf(f, r.a)), 8, 2);
-    c.fill();
   }
+  c.fill();
   if (xOf(f, s.end) < w - 40 && xOf(f, s.end) > 0) {
     c.font = `10.5px ${C.mono}`;
-    c.textBaseline = "middle";
     c.fillStyle = C.dim;
     c.fillText(dur(s.end - s.start), xOf(f, s.end) + 6, y + 13.5);
+    c.font = chatFont;
   }
 }
 

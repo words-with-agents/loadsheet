@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import { computed } from "vue";
+
 /**
   The copy glyph, or a chain link with `link` for a button that copies a link; `done` cross-fades it to a check for as
   long as the copy is confirmed.
 */
-defineProps<{ done?: boolean; link?: boolean }>();
+const props = defineProps<{ done?: boolean; link?: boolean }>();
+// Once rendered, keep the check mounted for the fade back to the copy glyph.
+const showCheck = computed<boolean>((previous) => previous || !!props.done);
 </script>
 
 <template>
@@ -32,6 +36,7 @@ defineProps<{ done?: boolean; link?: boolean }>();
       <path d="M10.5 5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5H5" />
     </svg>
     <svg
+      v-if="showCheck"
       class="ci-b"
       viewBox="0 0 16 16"
       fill="none"

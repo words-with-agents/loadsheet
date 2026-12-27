@@ -143,6 +143,43 @@ describe("ContextTable DOM and progressive chunking", () => {
     vi.unstubAllGlobals();
   });
 
+  it("streams a large initial mount but hydrates the complete table in place", async () => {
+    const context = makeSkills(150);
+    const view = {
+      st: reactive({ ...freshView(), all: true }),
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    };
+    const root = document.createElement("div");
+    document.body.append(root);
+    const frame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    const client = createApp(ContextTable).provide(VIEW, view);
+    const server = () => createSSRApp(ContextTable).provide(VIEW, view);
+    const hydrated = server();
+    try {
+      client.mount(root);
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
+      frame.mock.calls[0]![0]();
+      await nextTick();
+      expect(root.querySelectorAll("tr.it")).toHaveLength(150);
+      client.unmount();
+      frame.mockClear();
+      root.innerHTML = await renderToString(server());
+      const last = root.querySelectorAll("tr.it")[149];
+      expect(last).toBeTruthy();
+      hydrated.mount(root);
+      await nextTick();
+      expect(root.querySelectorAll("tr.it")[149]).toBe(last);
+      expect(frame).not.toHaveBeenCalled();
+      hydrated.unmount();
+    } finally {
+      root.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders every skill description in large server-rendered tables", async () => {
     vi.stubGlobal("requestAnimationFrame", undefined);
     try {
