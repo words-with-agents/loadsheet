@@ -110,6 +110,7 @@ export type FastCellCompiler = (
   checkCount: number,
   strip: boolean,
   fallbackKeep: FastParse,
+  checks: readonly ((value: Record<string, unknown>) => boolean)[],
 ) => FastParse | null;
 
 export const isValibotNode = (value: unknown): value is ValibotNode =>
@@ -448,6 +449,44 @@ const USAGE_THREAD_KEYS = ["day", "harness", "via", "project", "id", "requests",
 const USAGE_AGENT_KEYS = ["harness", "id", "agent", "type"] as const;
 const USAGE_AGENT_NODE_KEYS = ["harness", "id", "agent", "parent"] as const;
 const USAGE_TITLE_KEYS = ["harness", "id", "title"] as const;
+const LINE_KEYS = [
+  "item",
+  "ref",
+  "scope",
+  "pack",
+  "managedBy",
+  "machines",
+  "listings",
+  "path",
+  "chars",
+  "tokens",
+  "exposure",
+  "use",
+  "description",
+] as const;
+const FINDING_KEYS = [
+  "id",
+  "rule",
+  "level",
+  "item",
+  "pack",
+  "via",
+  "where",
+  "frontmatterFiles",
+  "evidence",
+  "savesTokens",
+  "fixes",
+] as const;
+const FIX_KEYS = [
+  "machine",
+  "harnesses",
+  "action",
+  "path",
+  "run",
+  "managedBy",
+  "pack",
+  "set",
+] as const;
 const WHERE_KEYS = ["machine", "harness"] as const;
 const LINE_LISTING_KEYS = ["machine", "scope", "path", "listed", "pack"] as const;
 const REF_KEYS = ["kind", "name"] as const;
@@ -464,6 +503,7 @@ const compileReportFastCell: FastCellCompiler = (
   checkCount,
   strip,
   fallbackKeep,
+  checks,
 ) => {
   const entryCheck = (key: string): FastCheck => entries.find((entry) => entry.key === key)!.check!;
 
@@ -877,6 +917,206 @@ const compileReportFastCell: FastCellCompiler = (
     };
   }
 
+  // The key match gives us a parser per field in schema order. Reuse these
+  // for nested copies and the schema's own checks for cross-field rules.
+  const fieldParsers = <K extends string>(fields: readonly K[]) =>
+    Object.fromEntries(fields.map((key, index) => [key, entries[index]!.parse])) as Record<
+      K,
+      FastParse
+    >;
+
+  if (checkCount === 2 && hasExactKeys(keys, LINE_KEYS)) {
+    const parse = fieldParsers(LINE_KEYS);
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const item = parse.item(input.item);
+      const ref = parse.ref(input.ref);
+      const scope = input.scope === undefined ? undefined : parse.scope(input.scope);
+      const pack = input.pack === undefined ? undefined : parse.pack(input.pack);
+      const managedBy =
+        input.managedBy === undefined ? undefined : parse.managedBy(input.managedBy);
+      const machines = parse.machines(input.machines);
+      const listings = input.listings === undefined ? undefined : parse.listings(input.listings);
+      const path = input.path === undefined ? undefined : parse.path(input.path);
+      const chars = parse.chars(input.chars);
+      const tokens = parse.tokens(input.tokens);
+      const exposure = parse.exposure(input.exposure);
+      const use = parse.use(input.use);
+      const description =
+        input.description === undefined ? undefined : parse.description(input.description);
+      if (
+        item === INVALID ||
+        ref === INVALID ||
+        scope === INVALID ||
+        pack === INVALID ||
+        managedBy === INVALID ||
+        machines === INVALID ||
+        listings === INVALID ||
+        path === INVALID ||
+        chars === INVALID ||
+        tokens === INVALID ||
+        exposure === INVALID ||
+        use === INVALID ||
+        description === INVALID
+      )
+        return INVALID;
+      const out: Record<string, unknown> = { item, ref };
+      let present = 7;
+      if (scope !== undefined) {
+        out.scope = scope;
+        present++;
+      }
+      if (pack !== undefined) {
+        out.pack = pack;
+        present++;
+      }
+      if (managedBy !== undefined) {
+        out.managedBy = managedBy;
+        present++;
+      }
+      out.machines = machines;
+      if (listings !== undefined) {
+        out.listings = listings;
+        present++;
+      }
+      if (path !== undefined) {
+        out.path = path;
+        present++;
+      }
+      out.chars = chars;
+      out.tokens = tokens;
+      out.exposure = exposure;
+      out.use = use;
+      if (description !== undefined) {
+        out.description = description;
+        present++;
+      }
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      return checks[0]!(out) && checks[1]!(out) ? out : INVALID;
+    };
+  }
+
+  if (checkCount === 1 && hasExactKeys(keys, FINDING_KEYS)) {
+    const parse = fieldParsers(FINDING_KEYS);
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const id = parse.id(input.id);
+      const rule = parse.rule(input.rule);
+      const level = parse.level(input.level);
+      const item = input.item === undefined ? undefined : parse.item(input.item);
+      const pack = input.pack === undefined ? undefined : parse.pack(input.pack);
+      const via = input.via === undefined ? undefined : parse.via(input.via);
+      const where = parse.where(input.where);
+      const frontmatterFiles =
+        input.frontmatterFiles === undefined
+          ? undefined
+          : parse.frontmatterFiles(input.frontmatterFiles);
+      const evidence = parse.evidence(input.evidence);
+      const savesTokens =
+        input.savesTokens === undefined ? undefined : parse.savesTokens(input.savesTokens);
+      const fixes = parse.fixes(input.fixes);
+      if (
+        id === INVALID ||
+        rule === INVALID ||
+        level === INVALID ||
+        item === INVALID ||
+        pack === INVALID ||
+        via === INVALID ||
+        where === INVALID ||
+        frontmatterFiles === INVALID ||
+        evidence === INVALID ||
+        savesTokens === INVALID ||
+        fixes === INVALID
+      )
+        return INVALID;
+      const out: Record<string, unknown> = { id, rule, level };
+      let present = 6;
+      if (item !== undefined) {
+        out.item = item;
+        present++;
+      }
+      if (pack !== undefined) {
+        out.pack = pack;
+        present++;
+      }
+      if (via !== undefined) {
+        out.via = via;
+        present++;
+      }
+      out.where = where;
+      if (frontmatterFiles !== undefined) {
+        out.frontmatterFiles = frontmatterFiles;
+        present++;
+      }
+      out.evidence = evidence;
+      if (savesTokens !== undefined) {
+        out.savesTokens = savesTokens;
+        present++;
+      }
+      out.fixes = fixes;
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      return checks[0]!(out) ? out : INVALID;
+    };
+  }
+
+  if (checkCount === 1 && hasExactKeys(keys, FIX_KEYS)) {
+    const parse = fieldParsers(FIX_KEYS);
+    return (input) => {
+      if (!isPlainObject(input)) return INVALID;
+      const machine = input.machine === undefined ? undefined : parse.machine(input.machine);
+      const harnesses =
+        input.harnesses === undefined ? undefined : parse.harnesses(input.harnesses);
+      const action = parse.action(input.action);
+      const path = parse.path(input.path);
+      const run = input.run === undefined ? undefined : parse.run(input.run);
+      const managedBy =
+        input.managedBy === undefined ? undefined : parse.managedBy(input.managedBy);
+      const pack = input.pack === undefined ? undefined : parse.pack(input.pack);
+      const set = input.set === undefined ? undefined : parse.set(input.set);
+      if (
+        machine === INVALID ||
+        harnesses === INVALID ||
+        action === INVALID ||
+        path === INVALID ||
+        run === INVALID ||
+        managedBy === INVALID ||
+        pack === INVALID ||
+        set === INVALID
+      )
+        return INVALID;
+      const out: Record<string, unknown> = {};
+      let present = 2;
+      if (machine !== undefined) {
+        out.machine = machine;
+        present++;
+      }
+      if (harnesses !== undefined) {
+        out.harnesses = harnesses;
+        present++;
+      }
+      out.action = action;
+      out.path = path;
+      if (run !== undefined) {
+        out.run = run;
+        present++;
+      }
+      if (managedBy !== undefined) {
+        out.managedBy = managedBy;
+        present++;
+      }
+      if (pack !== undefined) {
+        out.pack = pack;
+        present++;
+      }
+      if (set !== undefined) {
+        out.set = set;
+        present++;
+      }
+      if (!strip && !hasKeyCount(input, present)) return fallbackKeep(input);
+      return checks[0]!(out) ? out : INVALID;
+    };
+  }
+
   if (checkCount === 0 && hasExactKeys(keys, WHERE_KEYS)) {
     return (input) => {
       if (!isPlainObject(input)) return INVALID;
@@ -981,6 +1221,25 @@ export const compileNode = (
   strip: boolean,
   extraFastCell?: FastCellCompiler,
 ): CompiledNode | null => {
+  // A shared schema (e.g. count or day) needs one validator per compilation.
+  // Keep the cache local so Scan strip mode never shares parsers with Report.
+  const nodes = new Map<unknown, CompiledNode>();
+  const compile = (schema: unknown): CompiledNode | null => {
+    const cached = nodes.get(schema);
+    if (cached) return cached;
+    const node = compileSchema(schema, strip, extraFastCell, compile);
+    if (node) nodes.set(schema, node);
+    return node;
+  };
+  return compile(raw);
+};
+
+const compileSchema = (
+  raw: unknown,
+  strip: boolean,
+  extraFastCell: FastCellCompiler | undefined,
+  compile: (schema: unknown) => CompiledNode | null,
+): CompiledNode | null => {
   const check = compileCheck(raw);
   if (check) return { parse: (value) => (check(value) ? value : INVALID), check };
 
@@ -989,13 +1248,13 @@ export const compileNode = (
   const { base, actions } = unwrapped;
 
   if (base.type === "nullable" && actions.length === 0 && base.default === undefined) {
-    const inner = compileNode(base.wrapped, strip, extraFastCell);
+    const inner = compile(base.wrapped);
     if (!inner) return null;
     return { parse: (value) => (value === null ? null : inner.parse(value)) };
   }
 
   if (base.type === "array") {
-    const item = compileNode(base.item, strip, extraFastCell);
+    const item = compile(base.item);
     if (!item) return null;
     let minLen = 0;
     let maxLen: number | undefined;
@@ -1057,7 +1316,7 @@ export const compileNode = (
     const strictTuple = base.type === "strict_tuple";
     const items: CompiledNode[] = [];
     for (const entry of base.items) {
-      const compiled = compileNode(entry, strip, extraFastCell);
+      const compiled = compile(entry);
       if (!compiled) return null;
       items.push(compiled);
     }
@@ -1085,7 +1344,7 @@ export const compileNode = (
 
   if (base.type === "record") {
     const keyCheck = compileCheck(base.key);
-    const valueNode = compileNode(base.value, strip, extraFastCell);
+    const valueNode = compile(base.value);
     if (!keyCheck || !valueNode) return null;
     const checks: ((value: Record<string, unknown>) => boolean)[] = [];
     for (const action of actions) {
@@ -1126,11 +1385,7 @@ export const compileNode = (
         entryUnwrapped.base.type === "optional" &&
         entryUnwrapped.actions.length === 0;
       if (isOptional && entryUnwrapped.base.default !== undefined) return null;
-      const compiled = compileNode(
-        isOptional ? entryUnwrapped.base.wrapped : entrySchema,
-        strip,
-        extraFastCell,
-      );
+      const compiled = compile(isOptional ? entryUnwrapped.base.wrapped : entrySchema);
       if (!compiled) return null;
       keys.push(key);
       entries.push({ key, optional: isOptional, check: compiled.check, parse: compiled.parse });
@@ -1209,8 +1464,8 @@ export const compileNode = (
 
     if (!forbidUnknown) {
       const fastCell =
-        extraFastCell?.(keys, entries, checkCount, dropUnknown, genericParse) ??
-        compileReportFastCell(keys, entries, checkCount, dropUnknown, genericParse);
+        extraFastCell?.(keys, entries, checkCount, dropUnknown, genericParse, checks) ??
+        compileReportFastCell(keys, entries, checkCount, dropUnknown, genericParse, checks);
       if (fastCell) return { parse: fastCell };
     }
     return { parse: genericParse };
