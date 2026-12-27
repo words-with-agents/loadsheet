@@ -130,6 +130,11 @@ describe("renderSummary", () => {
     { names: ["x.1", "x+2", "kit:[a]"], text: "x.1 x01 x+2 xx2 kit:[a] [a]" },
     { names: ["idle", "name", "a"], text: "idle name a" },
     { names: ["ab", "bcd"], text: "abcd ab bcd" },
+    { names: ["pack:skill-1", "pack:skill-10"], text: "pack:skill-10/skill-1" },
+    { names: ["abc", "cde", "efg"], text: "abcdefg" },
+    { names: ["cde", "abc", "efg"], text: "abcdefg" },
+    { names: ["abcd", "bc", "cdefg"], text: "abcdefg" },
+    { names: ["xxx", "xx"], text: "xxxxxx" },
     { names: ["alpha", "x<"], text: "xalpha" },
   ])("masks $text in pack fixes in longest-name-first order", ({ names, text }) => {
     const report = local();

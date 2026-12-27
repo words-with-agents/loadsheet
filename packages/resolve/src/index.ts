@@ -218,6 +218,9 @@ const inBatches = async (paths: string[], run: (path: string) => Promise<unknown
   }
 };
 
+// Match the fences accepted by skills, including text after the closing dashes.
+const SKILL_FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---/u;
+
 const writeTree = async (dir: string, files: Files) => {
   const paths = files.paths.filter(
     (path) => (discoveryFiles.has(path) || path.endsWith("/SKILL.md")) && safePath(path),
@@ -227,7 +230,10 @@ const writeTree = async (dir: string, files: Files) => {
   await inBatches([...folders], (folder) => mkdir(folder, { recursive: true }));
   await inBatches(paths, async (path) => {
     const text = await files.text(path);
-    if (text !== undefined) await writeFile(join(dir, path), text);
+    if (text === undefined) return;
+    // Only discovery uses this temporary tree. Inventory reads the full bodies from files.
+    const skill = path === "SKILL.md" || path.endsWith("/SKILL.md");
+    await writeFile(join(dir, path), skill ? (SKILL_FRONTMATTER.exec(text)?.[0] ?? "") : text);
   });
 };
 

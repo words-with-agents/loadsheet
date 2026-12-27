@@ -21,8 +21,6 @@ export interface ThreadCandidate {
   last: number;
 }
 
-const keyOf = (harness: string, id: string) => `${harness} ${id}`;
-
 /**
  * The threads with tokens in the tables that `match` names: `hash` is `threadHash` of what the
  * user typed, so a native session id matches; else an id prefix of at least 6 characters, else a
@@ -122,13 +120,15 @@ const sumRows = (rows: readonly ThreadTokenRow[]): Sums => {
   return sums;
 };
 
+const append = <T>(groups: Map<string, T[]>, key: string, item: T) => {
+  const group = groups.get(key);
+  if (group) group.push(item);
+  else groups.set(key, [item]);
+};
+
 const groupBy = <T>(items: readonly T[], key: (item: T) => string) => {
   const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const group = groups.get(key(item));
-    if (group) group.push(item);
-    else groups.set(key(item), [item]);
-  }
+  for (const item of items) append(groups, key(item), item);
   return groups;
 };
 
@@ -171,63 +171,81 @@ const delegatesOf = (
     (link) => link.harness === thread.harness && link.id === thread.id,
   );
   if (!own) return [];
-  const children = groupBy(
-    tables.threadLinks.filter((link) => link.opener !== null && link.relation === "subagent"),
-    (link) => link.opener!,
-  );
+  const byThread = new Map<string, ThreadLinkRow[]>();
+  const children = new Map<string, Map<string, string | null>>();
+  for (const link of tables.threadLinks) {
+    append(byThread, link.thread, link);
+    if (link.opener === null || link.relation !== "subagent") continue;
+    let opened = children.get(link.opener);
+    if (!opened) children.set(link.opener, (opened = new Map()));
+    opened.set(link.thread, opened.get(link.thread) ?? link.title);
+  }
   if (!children.has(own.thread)) return [];
-  const byThread = groupBy(tables.threadLinks, (link) => link.thread);
-  const neededKeys = new Set<string>();
+  const byHarness = new Map<
+    string,
+    {
+      needed: Set<string>;
+      sessions: Map<string, ThreadTokenRow[]>;
+      agents: Map<string, ThreadTokenRow[]>;
+    }
+  >();
   const descendants: { sessions: ThreadLinkRow[]; title: string | null; depth: number }[] = [];
   const seen = new Set([own.thread]);
   let level = [own.thread];
   for (let depth = 1; level.length > 0; depth += 1) {
     const next: string[] = [];
     for (const parent of level) {
-      const opened = [...groupBy(children.get(parent) ?? [], (link) => link.thread)];
-      for (const [child, links] of opened) {
+      const opened = children.get(parent);
+      if (!opened) continue;
+      for (const [child, title] of opened) {
         if (seen.has(child)) continue;
         seen.add(child);
         next.push(child);
-        const sessions = byThread.get(child) ?? [];
-        for (const link of sessions) neededKeys.add(keyOf(link.harness, link.id));
-        descendants.push({
-          sessions,
-          depth,
-          title: links.find((link) => link.title !== null)?.title ?? null,
-        });
+        const sessions = byThread.get(child)!;
+        for (const { harness, id } of sessions) {
+          let index = byHarness.get(harness);
+          if (!index) {
+            index = { needed: new Set(), sessions: new Map(), agents: new Map() };
+            byHarness.set(harness, index);
+          }
+          index.needed.add(id);
+        }
+        descendants.push({ sessions, depth, title });
       }
     }
     level = next;
   }
 
   // A native subagent can also be a linked session. Keep both matches until we resolve it.
-  const bySession = new Map<string, ThreadTokenRow[]>();
-  const byAgent = new Map<string, ThreadTokenRow[]>();
-  const collect = (index: Map<string, ThreadTokenRow[]>, key: string, row: ThreadTokenRow) => {
-    if (!neededKeys.has(key)) return;
-    const rows = index.get(key);
-    if (rows) rows.push(row);
-    else index.set(key, [row]);
-  };
   for (const row of tables.threadTokens) {
-    collect(bySession, keyOf(row.harness, row.id), row);
-    if (row.agent !== null) collect(byAgent, keyOf(row.harness, row.agent), row);
+    const index = byHarness.get(row.harness);
+    if (!index) continue;
+    if (index.needed.has(row.id)) append(index.sessions, row.id, row);
+    if (row.agent !== null && index.needed.has(row.agent)) append(index.agents, row.agent, row);
   }
   const delegates: Delegate[] = [];
   const targets: { link: ThreadLinkRow; delegate: Delegate }[] = [];
+  type Match = { link: ThreadLinkRow; idKind: Delegate["idKind"]; rows: ThreadTokenRow[] };
   for (const { sessions, depth, title } of descendants) {
-    const matching = sessions.flatMap((link) => {
-      const key = keyOf(link.harness, link.id);
-      const agents = byAgent.get(key);
-      const rows = agents ?? bySession.get(key);
-      const idKind: Delegate["idKind"] = agents ? "agent" : "session";
-      return rows ? [{ link, idKind, rows }] : [];
-    });
+    const matching: Match[] = [];
+    for (const link of sessions) {
+      const index = byHarness.get(link.harness)!;
+      const agents = index.agents.get(link.id);
+      const rows = agents ?? index.sessions.get(link.id);
+      if (rows) matching.push({ link, idKind: agents ? "agent" : "session", rows });
+    }
     const primary = matching.find(({ idKind }) => idKind === "session") ?? matching[0];
     if (!primary) continue;
-    const rows = [...new Set(matching.flatMap((match) => match.rows))];
-    for (const row of rows) countedRows.add(row);
+    const rows = matching.length === 1 ? primary.rows : matching.flatMap((match) => match.rows);
+    const before = countedRows.size;
+    const model = rows[0]!.model;
+    let models: Set<string> | undefined;
+    for (const row of rows) {
+      countedRows.add(row);
+      if (row.model !== model) (models ??= new Set([model])).add(row.model);
+    }
+    // If every row was new, none can have appeared twice within this delegate.
+    const unique = countedRows.size - before === rows.length ? rows : [...new Set(rows)];
     const delegate: Delegate = {
       harness: primary.link.harness,
       id: primary.link.id,
@@ -235,8 +253,8 @@ const delegatesOf = (
       title,
       relation: "subagent",
       depth,
-      models: [...new Set(rows.map((row) => row.model))].sort(),
-      ...sumRows(rows),
+      models: models ? [...models].sort() : [model],
+      ...sumRows(unique),
     };
     delegates.push(delegate);
     for (const { link } of matching) targets.push({ link, delegate });

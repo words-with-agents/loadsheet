@@ -969,6 +969,35 @@ describe("one thread's stats", () => {
     ).toHaveLength(1);
   });
 
+  it("counts a resumed delegate's shared rows once and keeps harnesses separate", () => {
+    const root = { harness: "codex", id: "parent" };
+    const child = { harness: "codex", thread: "work", opener: "root", relation: "subagent" };
+    const row = { ...threads.threadTokens[0]!, harness: "codex", agent: null, requests: 1, usd: 1 };
+    const stats = threadStats(
+      {
+        ...threads,
+        threadLinks: [
+          { ...root, thread: "root", opener: null, relation: null, title: null },
+          { ...child, id: "agent", title: null },
+          { ...child, id: "session", title: "Work" },
+          { ...child, thread: "review", id: "session", harness: "claude-code", title: "Review" },
+        ],
+        threadTokens: [
+          { ...row, id: "parent" },
+          { ...row, id: "session", agent: "agent", model: "z" },
+          { ...row, id: "session", model: "a" },
+          { ...row, id: "session", harness: "claude-code", model: "b" },
+        ],
+      },
+      root,
+    );
+    expect(stats.delegates).toMatchObject([
+      { title: "Work", id: "session", idKind: "session", requests: 2, models: ["a", "z"] },
+      { title: "Review", harness: "claude-code", requests: 1, models: ["b"] },
+    ]);
+    expect(stats.usdWithDelegates).toBe(4);
+  });
+
   it("shows native delegate agent IDs without charging unrelated forks", () => {
     const native: TallyPart = {
       harness: "codex",
