@@ -812,7 +812,7 @@ let smallReadBuffer: Buffer | undefined;
 
 /**
  * Blocking read of a fresh small transcript into a thread-reused buffer, avoiding `fstat` and a
- * per-file Buffer allocation. Falls back to `readPlainSync` if the file grew past `knownSize`.
+ * per-file Buffer allocation. Falls back to `readPlainSync` on growth or a short read.
  */
 function readSmallSync<State, Entry>(
   path: string,
@@ -835,7 +835,7 @@ function readSmallSync<State, Entry>(
   } finally {
     NodeFS.closeSync(fd);
   }
-  if (bytesRead > knownSize) return readPlainSync(path, splitting, undefined, onRetry);
+  if (bytesRead !== knownSize) return readPlainSync(path, splitting, undefined, onRetry);
   let lines: LineSplitter<State, Entry> | undefined;
   try {
     const bytes = buf.subarray(0, bytesRead);

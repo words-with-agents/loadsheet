@@ -342,6 +342,9 @@ describe("parent priority scheduling", () => {
       // Tiny in-window parent (18 B) with a 50 KB subagent -> priority ~50 KB.
       await NodeFSP.writeFile(`${sessions}/tiny-parent.jsonl`, tinyLine);
       await NodeFSP.writeFile(`${sessions}/tiny-parent/subagents/agent-1.jsonl`, bigLine);
+      for (let i = 0; i < 10; i += 1) {
+        await NodeFSP.writeFile(`${sessions}/tiny-parent/subagents/extra-${i}.jsonl`, tinyLine);
+      }
       // Old external parent (18 B, outside listMs) with a 100 KB subagent -> priority ~100 KB.
       await NodeFSP.writeFile(`${sessions}/external-parent.jsonl`, tinyLine);
       await NodeFSP.utimes(
@@ -373,13 +376,21 @@ describe("parent priority scheduling", () => {
         Promise.resolve(undefined),
       ))!;
 
+      let active = 0;
+      let peak = 0;
       const submitted: { kind: "read" | "parent"; name: string; priority: number }[] = [];
       const pool: TranscriptPool = {
         size: 1,
         grow: () => undefined,
         read: async (job, priority) => {
           submitted.push({ kind: "read", name: NodePath.basename(job.path), priority });
-          return readTranscriptTally(parentFormat, job);
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            return await readTranscriptTally(parentFormat, job);
+          } finally {
+            active -= 1;
+          }
         },
         parent: async (job, priority) => {
           submitted.push({
@@ -394,6 +405,8 @@ describe("parent priority scheduling", () => {
 
       await readPlans([planned], { concurrency: 4, pool, place: { home: dir, env: {} } });
 
+      expect(submitted.filter(({ name }) => name.startsWith("extra-"))).toHaveLength(10);
+      expect(peak).toBeLessThanOrEqual(4);
       // Both parents must be submitted BEFORE the larger standalone files, with priorities including waiting bytes.
       const initial = submitted.slice(0, 4);
       expect(initial.map((entry) => entry.name)).toEqual([

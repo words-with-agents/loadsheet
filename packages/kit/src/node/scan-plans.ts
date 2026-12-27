@@ -813,6 +813,18 @@ export const planTranscripts = async (
     ]);
   }
 
+  const readRecentHit =
+    readRecentOnly &&
+    (baseTier2.length === 0 || tier2Hit !== undefined) &&
+    (baseTier3.length === 0 || tier3Hit !== undefined) &&
+    (tier2Hit !== undefined || tier3Hit !== undefined);
+
+  // Bounded scans fall back to ordinary sorting for every file on a partial hit.
+  if (readRecentOnly && !readRecentHit) {
+    tier2Hit = undefined;
+    tier3Hit = undefined;
+  }
+
   const ids = new Set<string>();
   const idsWithSessions = new Set<string>();
   let cachedCount = 0;
@@ -873,12 +885,6 @@ export const planTranscripts = async (
     (tier1Hit?.skipped.length ?? 0) +
     (tier2Hit?.skipped.length ?? 0) +
     (tier3Hit?.skipped.length ?? 0);
-  const readRecentHit =
-    readRecentOnly &&
-    (baseTier2.length === 0 || tier2Hit !== undefined) &&
-    (baseTier3.length === 0 || tier3Hit !== undefined) &&
-    (tier2Hit !== undefined || tier3Hit !== undefined);
-
   if (
     (useRollup && tier1Covered && tier2Covered && tier3Covered && skippedCount === 0) ||
     readRecentHit
@@ -1745,7 +1751,9 @@ export const readPlans = async (
   options.onProgress?.({ ...progress });
 
   const { pool } = options;
-  const limited = limiter(options.concurrency);
+  const pumpLimit = pool ? Math.max(1, pool.size) * 4 : Math.max(1, options.concurrency);
+  // Ready subagents share the same slots as pump lanes, after their context resolves.
+  const limited = limiter(pumpLimit);
   let unsavedBytes = 0;
   let checkpoint: Promise<unknown> | undefined;
   const checkpointAfter = (bytes: number) => {
@@ -1775,7 +1783,7 @@ export const readPlans = async (
       };
       const result = await (pool
         ? pool.read(job, priority)
-        : limited(() => readTranscriptTally(plan.format, job, { size: file.size })));
+        : readTranscriptTally(plan.format, job, { size: file.size }));
       // An unreadable parent names nothing, as `readParentContext` says of one.
       asParent?.({ names: new Set(result?.names) });
       if (result === null) {
@@ -1872,14 +1880,12 @@ export const readPlans = async (
     priority = found.file.size,
   ) => {
     const job = { harness: plan.harness, found };
-    done(
-      await (pool ? pool.parent(job, priority) : limited(() => readParentNames(plan.format, job))),
-    );
+    done(await (pool ? pool.parent(job, priority) : readParentNames(plan.format, job)));
   };
   const sortWaiting = async (plan: TranscriptPlan, { file, context }: Waiting) => {
     const read = plan.sort(file, await context);
     progress.doneBytes += file.size - (read?.bytes ?? 0);
-    if (read) return readOne(plan, read);
+    if (read) return limited(() => readOne(plan, read));
     progress.done += 1;
     options.onProgress?.({ ...progress });
   };
@@ -1905,7 +1911,6 @@ export const readPlans = async (
   work.sort((a, b) => b.priority - a.priority);
   // Bounded concurrency pump keeps workers saturated in largest-first order without allocating
   // thousands of async frames and TranscriptJobs at t=0.
-  const pumpLimit = pool ? Math.max(1, pool.size) * 4 : Math.max(1, options.concurrency);
   const pumpWork = async () => {
     if (work.length === 0) return;
     let next = 0;
@@ -1914,8 +1919,11 @@ export const readPlans = async (
       while (!failed && next < work.length) {
         const item = work[next++]!;
         try {
-          if ("read" in item) await readOne(item.plan, item.read, item.priority);
-          else await readAlone(item.plan, item.parent, item.priority);
+          await limited(() =>
+            "read" in item
+              ? readOne(item.plan, item.read, item.priority)
+              : readAlone(item.plan, item.parent, item.priority),
+          );
         } catch (error) {
           failed = true;
           throw error;

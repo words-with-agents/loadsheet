@@ -333,6 +333,7 @@ const runScan = async (
     transcriptDays?: number;
     queries?: QueryMode;
     drivers?: SessionDriver[];
+    onProgress?: (progress: { total: number }) => void;
     onTallies?: (parts: readonly { harness: string; tally: Tally }[]) => void;
   } = {},
 ) => {
@@ -349,6 +350,7 @@ const runScan = async (
     cacheDir: opts.cache === undefined ? cacheDir : opts.cache,
     ...(opts.queries ? { queries: opts.queries } : {}),
     ...(opts.drivers ? { drivers: opts.drivers } : {}),
+    ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
     ...(opts.onTallies ? { onTallies: opts.onTallies } : {}),
   });
 };
@@ -835,6 +837,31 @@ describe("two-tier scan rollup", () => {
     deepStrictEqual(await runScan(options), expected);
     expect(open.mock.calls.some(([path]) => path === cache)).toBe(true);
   });
+
+  it("counts settled files once when a bounded scan misses today's tier", async () => {
+    await populateSessions();
+    await runScan({ queries: "rules" });
+    await writeFileAt(NodePath.join(home, ".fake/sessions/new.jsonl"), "{}\n", NOW);
+    const totals: number[] = [];
+    await runScan({
+      usageDays: 30,
+      queries: "rules",
+      onProgress: ({ total }) => totals.push(total),
+    });
+    expect(totals.at(-1)).toBe(3);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "restores private permissions before republishing",
+    async () => {
+      await populateSessions();
+      await runScan();
+      await NodeFSP.chmod(cacheDir, 0o755);
+      await writeFileAt(NodePath.join(home, ".fake/sessions/new.jsonl"), "{}\n", NOW);
+      await runScan();
+      expect((await NodeFSP.stat(cacheDir)).mode & 0o777).toBe(0o700);
+    },
+  );
 
   it("hits Tier 2 read-only for bounded usage --days N without opening .cache or overwriting .rollup", async () => {
     await populateSessions();

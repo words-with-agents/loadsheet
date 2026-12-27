@@ -28,19 +28,11 @@ export type RollupTierNumber = 1 | 2 | 3;
 const sha256 = (data: string | Uint8Array): string =>
   createHash("sha256").update(data).digest("hex");
 
-const verifiedDirs = new Set<string>();
-
-/** Ensures `dir` exists with mode 0o700, skipping repeat `mkdir`/`chmod` per process. */
+/** Recheck before publishing because a directory can be replaced between scans. */
 export const ensureDir700 = async (dir: string): Promise<void> => {
-  if (verifiedDirs.has(dir)) return;
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const info = await stat(dir);
   if ((info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
-  verifiedDirs.add(dir);
-};
-
-export const forgetDir700 = (dir: string): void => {
-  verifiedDirs.delete(dir);
 };
 
 export const rollupSalt = (): string => randomBytes(16).toString("hex");
@@ -476,7 +468,6 @@ const writeTier = async (
       handle = await open(temporary, "w", 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      forgetDir700(dir);
       await ensureDir700(dir);
       handle = await open(temporary, "w", 0o600);
     }

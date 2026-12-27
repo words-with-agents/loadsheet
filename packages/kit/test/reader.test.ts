@@ -1,9 +1,10 @@
 import { deepStrictEqual } from "node:assert";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   lineGate,
   listTranscriptFiles,
@@ -1085,6 +1086,11 @@ describe("cold initial state", () => {
   });
 });
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof NodeFS>();
+  return { ...fs, readSync: vi.fn(fs.readSync) };
+});
+
 describe("readSmallSync reusable buffer and growth fallback", () => {
   it("matches plain reads across empty, exact-size, grown, shrunk and wiped files", async () => {
     const empty = NodePath.join(dir, "empty.jsonl");
@@ -1103,6 +1109,11 @@ describe("readSmallSync reusable buffer and growth fallback", () => {
 
     const baseline = await readTranscript(small, counting, undefined, { sync: false });
     // Exact knownSize uses reusable readSmallSync buffer.
+    expect(
+      await readTranscript(small, counting, undefined, { sync: true, size: actualSize }),
+    ).toEqual(baseline);
+    // A short read on an unchanged file must not truncate the cached tally.
+    vi.mocked(NodeFS.readSync).mockReturnValueOnce(32);
     expect(
       await readTranscript(small, counting, undefined, { sync: true, size: actualSize }),
     ).toEqual(baseline);

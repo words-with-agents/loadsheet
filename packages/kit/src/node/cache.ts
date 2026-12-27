@@ -26,7 +26,7 @@ import {
   type EncodedTally,
 } from "./cache-tally.ts";
 import type { ParentContext, ReadPosition } from "./reader.ts";
-import { ensureDir700, forgetDir700 } from "./rollup.ts";
+import { ensureDir700 } from "./rollup.ts";
 
 /** What the cache keeps for one transcript file. */
 export interface CachedFile {
@@ -781,7 +781,6 @@ export const openCache = async (
         handle = await open(temporary, "w", 0o600);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        forgetDir700(dir);
         await ensureDir700(dir);
         handle = await open(temporary, "w", 0o600);
       }
