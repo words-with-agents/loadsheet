@@ -19,6 +19,7 @@ import type { Fact } from "./index.ts";
 import { byKey, SEP } from "./sum-cells.ts";
 import {
   Accumulator,
+  type QueryMode,
   addSession,
   addCell,
   addUsageSession,
@@ -206,8 +207,12 @@ export interface Tally {
  * Folds one harness's Facts into counters: `session` and `tokens` into SessionCells, `listed` and
  * `used` into Cells, the usage Facts into the usage part.
  */
-export const foldFacts = (harness: string, facts: Iterable<Fact>): Tally => {
-  const accumulator = new Accumulator();
+export const foldFacts = (
+  harness: string,
+  facts: Iterable<Fact>,
+  queries: QueryMode = "all",
+): Tally => {
+  const accumulator = new Accumulator(undefined, undefined, undefined, queries);
   for (const fact of facts) accumulator.fact(harness, fact);
   return accumulator.result();
 };

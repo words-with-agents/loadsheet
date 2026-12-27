@@ -5,10 +5,9 @@ import {
   type Harness,
   type Place,
   type SessionDriver,
-  type Tally,
   type TranscriptFormat,
 } from "../index.ts";
-import { Accumulator, type QueryMode } from "../sum.ts";
+import type { QueryMode } from "../sum.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
 import {
@@ -71,43 +70,6 @@ export interface TranscriptRead {
   readonly names?: string[];
 }
 
-const DISCARD_RUNS: number[] = [];
-
-/** Drops query-only sections during `--no-cache` reads so unused tables are never built or cloned. */
-class QueryFilteredAccumulator extends Accumulator {
-  constructor(queries: "none" | "rules") {
-    super(undefined, undefined, undefined, queries);
-  }
-
-  override addThreadTokens(): void {}
-  override addThreadTools(): void {}
-  override addThreadCompactions(): void {}
-  override first(): void {}
-
-  override runs(
-    kind: "activity" | "spend",
-    harness: string,
-    id: string,
-    via: string,
-    agent: string | undefined,
-    project: string,
-    model: string,
-  ): number[] {
-    if (kind === "spend" && this.queries === "none") {
-      DISCARD_RUNS.length = 0;
-      return DISCARD_RUNS;
-    }
-    return super.runs(kind, harness, id, via, agent, project, model);
-  }
-}
-
-const foldForJob = (harness: string, facts: readonly Fact[], queries: QueryMode): Tally => {
-  if (queries === "all") return foldFacts(harness, facts);
-  const acc = new QueryFilteredAccumulator(queries);
-  for (const fact of facts) acc.fact(harness, fact);
-  return acc.result();
-};
-
 /**
  * Reads one transcript file and folds its Facts, from the job's position when its guard matches
  * and else in full. Returns null when the file cannot be read.
@@ -129,9 +91,9 @@ export const readTranscriptTally = async (
   const queries = job.queries ?? "all";
   const table = new StringTable();
   return {
-    fresh: encodeTally(foldForJob(job.harness, read.records, queries), table),
+    fresh: encodeTally(foldFacts(job.harness, read.records, queries), table),
     ...(read.tail.length > 0
-      ? { tail: encodeTally(foldForJob(job.harness, read.tail, queries), table) }
+      ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
       : {}),
     strings: table.strings,
     position: read.position,

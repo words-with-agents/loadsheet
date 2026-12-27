@@ -32,13 +32,14 @@ const addUsageTokens = (sum: Accumulator, harness: string, fact: FactOf<"usage-t
   const { threadId: id, via, agent, project, model, at } = fact;
   if (!fact.offTimeline)
     sum.runs("activity", harness, id, via, agent, project, model).push(at, at, requests);
-  if (!sum.keepUsage(fact.day)) return;
+  if (sum.queries === "none" || !sum.keepUsage(fact.day)) return;
   const context = fact.input + fact.cacheRead + fact.cacheWrite;
   // -1 when the harness records no prompts, so the turn is unknown.
   if (!fact.offTimeline)
     sum
       .runs("spend", harness, id, via, agent, project, model)
       .push(at, at, requests, tokens, context, fact.since ?? -1);
+  if (sum.queries !== "all") return;
   sum.addThreadTokens({
     harness,
     id,
@@ -109,7 +110,12 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       const cell = sum.session(fact.day, harness, fact.via);
       cell.fixedTokens += fact.tokens;
       cell.measured += 1;
-      if (fact.threadId !== undefined && fact.at !== undefined && fact.project !== undefined) {
+      if (
+        sum.queries === "all" &&
+        fact.threadId !== undefined &&
+        fact.at !== undefined &&
+        fact.project !== undefined
+      ) {
         const { day, via, project, at, tokens } = fact;
         sum.first({ day, harness, via, project, id: fact.threadId, at, tokens });
       }
@@ -140,7 +146,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       cell.compactions += 1;
       if (fact.first) cell.compacted += 1;
       if (fact.manual) cell.manualCompactions += 1;
-      if (fact.threadId !== undefined && sum.keepUsage(fact.day)) {
+      if (sum.queries === "all" && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
         const { day, threadId: id, thread, agent } = fact;
         sum.addThreadCompactions(
           { day, harness, id, thread, ...(agent === undefined ? {} : { agent }) },
@@ -185,7 +191,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-tool":
-      if (fact.threadId !== undefined && sum.keepUsage(fact.day)) {
+      if (sum.queries === "all" && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
         const { day, threadId: id, agent } = fact;
         if (fact.named !== undefined) {
           sum.addThreadTools(day, harness, id, agent, fact.tool, -1);
