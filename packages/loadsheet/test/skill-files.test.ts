@@ -31,6 +31,8 @@ it("reuses a local scan's installed lines and checks fleet paths against this ma
   mkdirSync(join(root, "other"));
   const local = await localSkills(report, place);
   expect([...local.keys()]).toEqual(["~/kit"]);
+  expect(await localSkills({ ...report, mode: "fleet" }, place, new Set(["~/kit"]))).toEqual(local);
+  expect((await localSkills({ ...report, mode: "fleet" }, place, new Set())).size).toBe(0);
   expect(machineItems).not.toHaveBeenCalled();
   const fleet = await localSkills({ ...report, mode: "fleet" }, place);
   expect(machineItems).toHaveBeenCalledOnce();
@@ -43,12 +45,16 @@ it("reuses unchanged text and sees same-size edits even with the modification ti
   const skills = new Map([["kit", { path: root, folder: true }]]);
   writeFileSync(file, "brew");
   utimesSync(file, 100, 100);
-  expect(await readSkillMains(skills)).toEqual({ kit: "brew" });
-  expect(await readSkillMains(skills)).toEqual({ kit: "brew" });
+  const first = await readSkillMains(skills);
+  expect(first).toEqual({ kit: "brew" });
+  expect(await readSkillMains(skills, first)).toBe(first);
   expect(readFile).toHaveBeenCalledOnce();
   writeFileSync(file, "pour");
   utimesSync(file, 100, 100);
-  expect(await readSkillMains(skills)).toEqual({ kit: "pour" });
+  const edited = await readSkillMains(skills, first);
+  expect(edited).toEqual({ kit: "pour" });
+  // Another request still has the old snapshot even though the file cache has been updated.
+  expect(await readSkillMains(skills, first)).toEqual(edited);
   expect(readFile).toHaveBeenCalledTimes(2);
 });
 

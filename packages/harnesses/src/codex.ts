@@ -9,7 +9,7 @@ import {
   codexSessionId,
   codexTranscripts,
 } from "./codex-transcripts.ts";
-import { baseOf, dirOf, pathsWithPrefix, singleLine } from "./inventory.ts";
+import { baseOf, dirOf, mapInventory, pathsWithPrefix, singleLine } from "./inventory.ts";
 import { agentLocations } from "whohosts/paths";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";
@@ -102,8 +102,7 @@ const skillItem = async (
   manager: Manager,
   pack: string | undefined,
   disabled: Disabled,
-  rejectSkill?: RejectSkill,
-): Promise<Item | undefined> => {
+): Promise<Item | { rejected: Id; path: string } | undefined> => {
   const source = await files.text(entry.file);
   if (source === undefined) return undefined;
   const skill = once(files, readSkillMd, source);
@@ -113,7 +112,8 @@ const skillItem = async (
   const own = skill.name ? singleLine(skill.name) : folder;
   const name = entry.plugin ? `${entry.plugin}:${own}` : own;
   if (description === undefined) {
-    if (skill.frontmatter === "invalid") rejectSkill?.(`skill:${name}`, dir || entry.file);
+    if (skill.frontmatter === "invalid")
+      return { rejected: `skill:${name}`, path: dir || entry.file };
     return undefined;
   }
   const hidden =
@@ -173,28 +173,22 @@ const skillItems = async (
 ) => {
   const aliases = new Map<string, string>();
   const managers = new Map<string, (name: string) => Manager>();
-  const items: Item[] = [];
-  for (const entry of entries) {
-    if (!aliases.has(entry.root)) aliases.set(entry.root, `r${aliases.size}`);
+  for (const { root, plugin } of entries) {
+    if (!aliases.has(root)) aliases.set(root, `r${aliases.size}`);
+    if (root && !plugin && !managers.has(root)) managers.set(root, await readManagers(files, root));
+  }
+  const results = await mapInventory(entries, (entry) => {
     let manager: Manager = { managedBy: "hand" };
-    if (entry.plugin) {
-      manager = { managedBy: "plugin", pack: entry.plugin };
-    } else if (entry.root) {
-      if (!managers.has(entry.root)) {
-        managers.set(entry.root, await readManagers(files, entry.root));
-      }
+    if (entry.plugin) manager = { managedBy: "plugin", pack: entry.plugin };
+    else if (entry.root) {
       manager = managers.get(entry.root)!(entry.file.slice(entry.root.length + 1).split("/")[0]!);
     }
-    const item = await skillItem(
-      files,
-      entry,
-      aliases.get(entry.root)!,
-      manager,
-      pack,
-      disabled,
-      rejectSkill,
-    );
-    if (item) items.push(item);
+    return skillItem(files, entry, aliases.get(entry.root)!, manager, pack, disabled);
+  });
+  const items: Item[] = [];
+  for (const result of results) {
+    if ("rejected" in result) rejectSkill?.(result.rejected, result.path);
+    else items.push(result);
   }
   return items;
 };

@@ -439,9 +439,9 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
     expect(sshCalls()).toBe(false);
   });
 
-  it("leaves a fleet name to the host that has it, whatever another host calls itself", () => {
+  it("leaves a fleet name to the host that has it, whatever another host calls itself", async () => {
     const scan = JSON.parse(loadsheet(["--scan", "--days", "3650"]).stdout);
-    const { scans, machines } = fleetScans(parseScan({ ...scan, machine: "desk" }), [
+    const { scans, machines } = await fleetScans(parseScan({ ...scan, machine: "desk" }), [
       {
         host: "alias",
         reachable: true,
@@ -459,7 +459,7 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
     ]);
   });
 
-  it("leaves a peer its fleet name even when this machine has the same hostname", () => {
+  it("leaves a peer its fleet name even when this machine has the same hostname", async () => {
     const here = parseScan({
       schema: 1,
       tool: "loadsheet@0.0.1",
@@ -471,17 +471,17 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
       sessions: [],
       cells: [],
     });
-    const { scans, machines } = fleetScans(here, [
+    const { scans, machines } = await fleetScans(here, [
       { host: "build", reachable: false, stdout: "", stderr: "", error: "refused" },
     ]);
     expect(scans[0]?.machine).toBe("build (local)");
     expect(machines).toEqual([{ name: "build", reachable: false, error: "offline" }]);
   });
 
-  it("reads no Scan from the end of an output that was cut", () => {
+  it("reads no Scan from the end of an output that was cut", async () => {
     const scan = JSON.parse(loadsheet(["--scan", "--days", "3650"]).stdout);
     const sent = { reachable: true, exitCode: 0, stdout: JSON.stringify(scan), stderr: "" };
-    const { scans, machines } = fleetScans(parseScan({ ...scan, machine: "desk" }), [
+    const { scans, machines } = await fleetScans(parseScan({ ...scan, machine: "desk" }), [
       { host: "whole", ...sent },
       { host: "cut", ...sent, truncated: true },
     ]);
@@ -533,7 +533,7 @@ describe("a host's Scan", () => {
     readFileSync(new URL("../../../examples/scan.example.json", import.meta.url), "utf8"),
   ) as Record<string, unknown>;
 
-  it("reads a gzipped Scan as the JSON it holds, and no Scan from a cut, corrupted or oversized one", () => {
+  it("reads a gzipped Scan as the JSON it holds, and no Scan from a cut, corrupted or oversized one", async () => {
     const json = JSON.stringify(example);
     const sent = (stdout: string, extra: object = {}) => ({
       host: "box",
@@ -559,6 +559,15 @@ describe("a host's Scan", () => {
     const bomb = gzipSync(Buffer.alloc(65 * 1024 * 1024, " ")).toString("base64");
     expect(bomb.length).toBeLessThan(200_000);
     expect(scanOf(sent(bomb))).toBe(unread);
+    const here = parseScan({ ...example, machine: "here" });
+    const good = sent(gzipped);
+    const { scans, machines } = await fleetScans(here, [
+      good,
+      { ...sent(bomb), host: "oversized" },
+      { ...sent(bytes.toString("base64")), host: "broken" },
+    ]);
+    expect(scans).toEqual([here, scanOf(good)]);
+    expect(machines.map(({ error }) => error)).toEqual([unread, unread]);
   });
 
   it("keeps usage, settings and both new signals, and drops keys the schema does not name", () => {
@@ -581,7 +590,20 @@ describe("a host's Scan", () => {
     expect(JSON.stringify(scan)).not.toContain("dropped");
   });
 
-  it("handles mixed 20-host fleets with bad hosts and rejects malformed scans cleanly", () => {
+  it("attributes coverage to a uniquely named peer even when its rows name another machine", async () => {
+    const { scans } = await fleetScans(parseScan(example), [
+      {
+        host: "box",
+        reachable: true,
+        exitCode: 0,
+        stdout: JSON.stringify({ ...example, machine: "remote" }),
+        stderr: "",
+      },
+    ]);
+    expect(new Set(scans[1]!.coverage.map((row) => row.machine))).toEqual(new Set(["remote"]));
+  });
+
+  it("handles mixed 20-host fleets with bad hosts and rejects malformed scans cleanly", async () => {
     const okJson = JSON.stringify(example);
     const okGzip = `${gzipSync(okJson).toString("base64")}\n`;
     const malformed = structuredClone(example) as Record<string, unknown>;
@@ -637,8 +659,13 @@ describe("a host's Scan", () => {
         error: "connection refused",
       },
     ];
-    const { scans, machines } = fleetScans(parseScan(example), results);
+    const { scans, machines } = await fleetScans(parseScan(example), results);
     expect(scans).toHaveLength(18);
+    expect(scans.slice(1).map((scan) => scan.machine)).toEqual(
+      results.slice(0, 17).map(({ host }) => `${String(example.machine)} (${host})`),
+    );
+    for (const scan of scans)
+      expect(scan.coverage.every((row) => row.machine === scan.machine)).toBe(true);
     expect(machines).toEqual([
       { name: "bad-trunc", reachable: false, error: "sent no Scan" },
       { name: "bad-schema", reachable: false, error: "sent no Scan" },

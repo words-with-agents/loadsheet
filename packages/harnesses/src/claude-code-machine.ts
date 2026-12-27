@@ -11,7 +11,7 @@ import {
   claudeCodeListedChars,
 } from "./claude-code-listing.ts";
 import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts";
-import { pathsWithPrefix } from "./inventory.ts";
+import { mapInventory, pathsWithPrefix } from "./inventory.ts";
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
@@ -384,10 +384,12 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
       await flush();
     }
 
-    for (const { key, roots } of await pluginCandidates(files, config, settings)) {
+    const plugins = await pluginCandidates(files, config, settings);
+    const groups = await mapInventory(plugins, async ({ key, roots }) => {
       const root = roots.find((path) => pathsWithPrefix(files, `${path}/`).length > 0);
-      if (root) items.push(...(await pluginItems(files, key, root)));
-    }
+      if (root) return pluginItems(files, key, root);
+    });
+    for (const group of groups) items.push(...group);
 
     // The project loadsheet runs in may turn its own memory off; another project's settings are
     // not read, so its index counts as on disk.

@@ -849,6 +849,40 @@ describe("codex machine", () => {
     "~/.codex/plugins/cache/market/off/1.0.0/skills/nope/SKILL.md": skillMd("nope", "Off."),
   });
 
+  it("batches skill reads and reports invalid skills in source order", async () => {
+    const names = Array.from({ length: 65 }, (_, i) => `s${String(i).padStart(2, "0")}`);
+    const invalid = "---\nname: x\ndescription: [Use when\n  bad: : indent\n---\nBody\n";
+    const source = memoryFiles(
+      Object.fromEntries(
+        names.map((name, i) => [
+          `~/.codex/skills/${name}/SKILL.md`,
+          i < 2 ? invalid : skillMd(name, name),
+        ]),
+      ),
+    );
+    let active = 0;
+    let peak = 0;
+    const rejected: string[] = [];
+    const items = await machine.inventory(
+      {
+        ...source,
+        async text(path) {
+          if (!path.endsWith("SKILL.md")) return source.text(path);
+          peak = Math.max(peak, ++active);
+          if (path === source.paths[0]) await new Promise((resolve) => setTimeout(resolve, 5));
+          const text = await source.text(path);
+          active--;
+          return text;
+        },
+      },
+      undefined,
+      (id) => rejected.push(id),
+    );
+    expect(peak).toBe(32);
+    expect(rejected).toEqual(["skill:s00", "skill:s01"]);
+    expect(items.map((item) => item.ref.name)).toEqual(names.slice(2));
+  });
+
   it("reads skills, plugin skills, AGENTS.md and MCP servers", async () => {
     const items = await machine.inventory(files);
     const summary = items.map((item) => [
