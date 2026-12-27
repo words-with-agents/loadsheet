@@ -1,5 +1,6 @@
 import type {
   Day,
+  Finding,
   Report,
   Sheet,
   UsageSessionCell,
@@ -36,23 +37,21 @@ import type {
 } from "./types.ts";
 import {
   add,
-  agentTimeOf,
+  agentTimeFrom,
+  conversationCounts,
   CAVEATS,
   groupBy,
-  limitsOf,
+  hourlyUsage,
+  limitsFrom,
   modelKey,
   pct,
   priceCost,
   priceOf,
   PRICES,
-  rhythmOf,
   round,
   share,
   sumTokens,
-  togetherOf,
-  toneOf,
   totalOf,
-  turnLengthsOf,
 } from "./usage.ts";
 
 // wrappedData: the Report's usage, sheets and findings summed into totals, dollars at list prices,
@@ -85,6 +84,8 @@ const saving = (found: { items: number; tokensPerChat: number }): WrappedSaving 
 });
 
 interface ModelAcc {
+  mIdx: number;
+  hMask: number;
   harnesses: Set<string>;
   tokens: number;
   requests: number;
@@ -98,6 +99,8 @@ interface ModelAcc {
 }
 
 interface HarnessAcc {
+  hIdx: number;
+  bit: number;
   days: Set<Day>;
   tokens: number;
   sessions: number;
@@ -111,8 +114,11 @@ interface HarnessAcc {
 
 interface DayAcc {
   row: WrappedDay;
-  h: Map<string, number> | undefined;
-  m: Map<string, number> | undefined;
+  hMask: number;
+  h: number[];
+  m: number[];
+  harnessOrder: number[];
+  modelOrder: number[];
 }
 
 interface ProjectAcc {
@@ -122,7 +128,10 @@ interface ProjectAcc {
   compactions: number;
 }
 
-const emptyHarnessAcc = (): HarnessAcc => ({
+const emptyHarnessAcc = (hIdx: number): HarnessAcc => ({
+  hIdx,
+  // Beyond 30 harnesses a zero bit always falls through to the Set.
+  bit: hIdx < 30 ? 1 << hIdx : 0,
   days: new Set(),
   tokens: 0,
   sessions: 0,
@@ -134,19 +143,34 @@ const emptyHarnessAcc = (): HarnessAcc => ({
   readTokens: 0,
 });
 
-const top2 = (map: Map<string, number>): [string, number][] => {
-  let first: [string, number] | undefined;
-  let second: [string, number] | undefined;
-  for (const entry of map) {
-    if (!first || entry[1] > first[1]) {
+// Keep each day's first-seen order for ties, even when a model debuted earlier on another day.
+const addToMix = (counts: number[], order: number[], index: number, tokens: number) => {
+  const prior = counts[index];
+  if (prior === undefined) order.push(index);
+  counts[index] = (prior ?? 0) + tokens;
+};
+
+const top2 = (counts: number[], order: number[], names: string[]): [string, number][] => {
+  let first = -1;
+  let second = -1;
+  for (const index of order) {
+    if (first < 0 || counts[index]! > counts[first]!) {
       second = first;
-      first = entry;
-    } else if (!second || entry[1] > second[1]) {
-      second = entry;
+      first = index;
+    } else if (second < 0 || counts[index]! > counts[second]!) {
+      second = index;
     }
   }
-  return second ? [first!, second] : first ? [first] : [];
+  const top: [string, number][] = [];
+  if (first >= 0) top.push([names[first]!, counts[first]!]);
+  if (second >= 0) top.push([names[second]!, counts[second]!]);
+  return top;
 };
+
+interface ModelInfo {
+  price: ModelPrice | undefined;
+  acc: ModelAcc;
+}
 
 /** Single pass over token, session and turn cells to compute totals, window, models, harnesses, days and projects. */
 const aggregateUsage = (
@@ -158,16 +182,76 @@ const aggregateUsage = (
   prices: PriceTable,
 ) => {
   const sum = sumTokens([]);
-  const modelCache = new Map<
-    string,
-    { key: string; price: ModelPrice | undefined; acc: ModelAcc }
-  >();
+  const modelCache = new Map<string, ModelInfo>();
   const projectCache = new Map<string, ProjectAcc>();
   const modelsMap = new Map<string, ModelAcc>();
   const harnessesMap = new Map<string, HarnessAcc>();
   const daysMap = new Map<Day, DayAcc>();
   const projectsMap = new Map<string, ProjectAcc>();
+  const conversations = conversationCounts();
+  const usdOn = new Map<Day, number>();
+  let mainSeconds = 0;
+  let subSeconds = 0;
   let unpricedTokens = 0;
+
+  let lastDayAcc: DayAcc | undefined;
+  const dayFor = (day: Day) => {
+    if (lastDayAcc?.row.day === day) return lastDayAcc;
+    let acc = daysMap.get(day);
+    if (!acc) {
+      acc = {
+        row: { day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 },
+        hMask: 0,
+        h: [],
+        m: [],
+        harnessOrder: [],
+        modelOrder: [],
+      };
+      daysMap.set(day, acc);
+    }
+    return (lastDayAcc = acc);
+  };
+
+  let lastHarness: string | undefined;
+  let lastHarnessAcc: HarnessAcc;
+  const harnessFor = (id: string, day: DayAcc) => {
+    if (id !== lastHarness) {
+      lastHarness = id;
+      let h = harnessesMap.get(id);
+      if (!h) {
+        h = emptyHarnessAcc(harnessesMap.size);
+        harnessesMap.set(id, h);
+      }
+      lastHarnessAcc = h;
+    }
+    const h = lastHarnessAcc;
+    if (!(day.hMask & h.bit)) {
+      day.hMask |= h.bit;
+      h.days.add(day.row.day);
+    }
+    return h;
+  };
+
+  let lastProject: string | undefined;
+  let lastProjectAcc: ProjectAcc;
+  const projectFor = (raw: string, hasTokens: boolean) => {
+    if (raw === lastProject) return lastProjectAcc;
+    lastProject = raw;
+    let p = projectCache.get(raw);
+    if (!p) {
+      const project = projectOf(raw);
+      p = projectsMap.get(project);
+      if (!p) {
+        p = { tokens: 0, hasTokens, sessions: 0, compactions: 0 };
+        projectsMap.set(project, p);
+      }
+      projectCache.set(raw, p);
+    }
+    return (lastProjectAcc = p);
+  };
+
+  let lastModel: string | undefined;
+  let lastInfo: ModelInfo;
 
   for (const cell of tokenCells) {
     const tokens = totalOf(cell);
@@ -183,12 +267,14 @@ const aggregateUsage = (
     sum.requests += cell.requests;
     sum.tokens += tokens;
 
-    let info = modelCache.get(cell.model);
+    let info = cell.model === lastModel ? lastInfo! : modelCache.get(cell.model);
     if (!info) {
       const key = modelKey(cell.model);
       let acc = modelsMap.get(key);
       if (!acc) {
         acc = {
+          mIdx: modelsMap.size,
+          hMask: 0,
           harnesses: new Set(),
           tokens: 0,
           requests: 0,
@@ -202,13 +288,20 @@ const aggregateUsage = (
         };
         modelsMap.set(key, acc);
       }
-      info = { key, price: priceOf(cell.model, prices), acc };
+      info = { price: priceOf(cell.model, prices), acc };
       modelCache.set(cell.model, info);
     }
-    const { key: mKey, price, acc: m } = info;
+    lastModel = cell.model;
+    lastInfo = info;
+    const { price, acc: m } = info;
     const cost = price ? priceCost(cell, price) : undefined;
 
-    m.harnesses.add(cell.harness);
+    const d = dayFor(cell.day);
+    const h = harnessFor(cell.harness, d);
+    if (!(m.hMask & h.bit)) {
+      m.hMask |= h.bit;
+      m.harnesses.add(cell.harness);
+    }
     m.tokens += tokens;
     m.requests += cell.requests;
     m.input += cell.input;
@@ -224,45 +317,25 @@ const aggregateUsage = (
       unpricedTokens += unsplit;
     }
 
-    let h = harnessesMap.get(cell.harness);
-    if (!h) {
-      h = emptyHarnessAcc();
-      harnessesMap.set(cell.harness, h);
-    }
-    h.days.add(cell.day);
     h.tokens += tokens;
-    if (cost !== undefined) h.usd += cost;
-    if (cell.thread === "main") h.mainRequests += cell.requests;
+    if (cost !== undefined) {
+      h.usd += cost;
+      if (cell.harness === "codex") add(usdOn, cell.day, cost);
+    }
+    if (cell.thread === "main") {
+      h.mainRequests += cell.requests;
+      mainSeconds += cell.activeSeconds ?? 0;
+    } else subSeconds += cell.activeSeconds ?? 0;
     if (price) {
       h.readUsd += cell.cacheRead * price.cacheRead;
       h.readTokens += cell.cacheRead;
     }
 
-    let d = daysMap.get(cell.day);
-    if (!d) {
-      d = {
-        row: { day: cell.day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 },
-        h: new Map(),
-        m: new Map(),
-      };
-      daysMap.set(cell.day, d);
-    }
     d.row.tokens += tokens;
     d.row.requests += cell.requests;
-    add(d.h!, cell.harness, tokens);
-    add(d.m!, mKey, tokens);
-
-    let p = projectCache.get(cell.project);
-    if (!p) {
-      const proj = projectOf(cell.project);
-      p = projectsMap.get(proj);
-      if (!p) {
-        p = { tokens: 0, hasTokens: true, sessions: 0, compactions: 0 };
-        projectsMap.set(proj, p);
-      }
-      projectCache.set(cell.project, p);
-    }
-    p.tokens += tokens;
+    addToMix(d.h, d.harnessOrder, h.hIdx, tokens);
+    addToMix(d.m, d.modelOrder, m.mIdx, tokens);
+    projectFor(cell.project, true).tokens += tokens;
   }
 
   // rows that add up to no tokens have nothing to tell; the page shows its empty state
@@ -285,38 +358,16 @@ const aggregateUsage = (
     compactions += cell.compactions;
     manualCompactions += cell.manualCompactions;
 
-    let h = harnessesMap.get(cell.harness);
-    if (!h) {
-      h = emptyHarnessAcc();
-      harnessesMap.set(cell.harness, h);
-    }
-    h.days.add(cell.day);
+    conversations.session(cell);
+    const d = dayFor(cell.day);
+    const h = harnessFor(cell.harness, d);
     if (isMain) h.sessions += cell.sessions;
     else if (isSub) h.subagentSessions += cell.sessions;
     h.compactions += cell.compactions;
-
-    let d = daysMap.get(cell.day);
-    if (!d) {
-      d = {
-        row: { day: cell.day, tokens: 0, sessions: 0, subagentSessions: 0, requests: 0 },
-        h: undefined,
-        m: undefined,
-      };
-      daysMap.set(cell.day, d);
-    }
     if (isMain) d.row.sessions += cell.sessions;
     else d.row.subagentSessions += cell.sessions;
 
-    let p = projectCache.get(cell.project);
-    if (!p) {
-      const proj = projectOf(cell.project);
-      p = projectsMap.get(proj);
-      if (!p) {
-        p = { tokens: 0, hasTokens: false, sessions: 0, compactions: 0 };
-        projectsMap.set(proj, p);
-      }
-      projectCache.set(cell.project, p);
-    }
+    const p = projectFor(cell.project, false);
     if (isMain) p.sessions += cell.sessions;
     p.compactions += cell.compactions;
   }
@@ -324,10 +375,13 @@ const aggregateUsage = (
   // a day counts once a harness used tokens, started a session or started a turn: a turn cancelled
   // before its first token still shows the day was worked. Turns count only for a harness with a row.
   for (const cell of turns) {
+    conversations.turn(cell);
     if (cell.turns > 0) harnessesMap.get(cell.harness)?.days.add(cell.day);
   }
 
-  const harnessIds = [...harnessesMap.keys()].sort();
+  const harnessNames = [...harnessesMap.keys()];
+  const modelNames = [...modelsMap.keys()];
+  const harnessIds = [...harnessNames].sort();
   const perHarness: WrappedWindow["perHarness"] = {};
   let firstDay = "";
   let lastDay = "";
@@ -432,8 +486,12 @@ const aggregateUsage = (
     perDay.reduce((best, day) => (day[key] > best[key] ? day : best));
   const dayMix: Record<Day, WrappedDayMix> = {};
   for (const day of perDay) {
-    const split = daysMap.get(day.day);
-    if (split?.h) dayMix[day.day] = { h: top2(split.h), m: top2(split.m!) };
+    const split = daysMap.get(day.day)!;
+    if (split.harnessOrder.length)
+      dayMix[day.day] = {
+        h: top2(split.h, split.harnessOrder, harnessNames),
+        m: top2(split.m, split.modelOrder, modelNames),
+      };
   }
 
   const tokenProjects: [string, ProjectAcc][] = [];
@@ -466,31 +524,45 @@ const aggregateUsage = (
     dayMix,
     projects,
     projectCount: tokenProjects.length,
+    agentTime: agentTimeFrom(mainSeconds, subSeconds),
+    usdOn,
+    ...conversations.result(),
   };
 };
 
-const skillsOf = (live: Sheet[]): WrappedSkill[] =>
-  live
-    .flatMap((sheet) =>
-      sheet.lines
-        .filter((line) => line.ref.kind === "skill")
-        .map((line) => ({
-          name: line.ref.name,
-          harness: sheet.harness,
-          ...(line.pack === undefined ? {} : { pack: line.pack }),
-          installed: line.scope !== undefined,
-          ...(line.managedBy === undefined ? {} : { managedBy: line.managedBy }),
-          tokens: line.tokens.value,
-          tokensBasis: line.tokens.basis,
-          uses: line.use.byModel + line.use.byUser,
-          byModel: line.use.byModel,
-          byUser: line.use.byUser,
-          ...(line.use.lastUsed === undefined ? {} : { lastUsed: line.use.lastUsed }),
-          sessionsExposed: line.exposure.sessions,
-          exposureShare: line.exposure.share,
-        })),
-    )
-    .sort((a, b) => b.uses - a.uses || b.tokens - a.tokens);
+const skillsOf = (live: Sheet[]) => {
+  const skills: WrappedSkill[] = [];
+  for (const sheet of live) {
+    for (const line of sheet.lines) {
+      if (line.ref.kind !== "skill") continue;
+      const skill: WrappedSkill = {
+        name: line.ref.name,
+        harness: sheet.harness,
+        installed: line.scope !== undefined,
+        tokens: line.tokens.value,
+        tokensBasis: line.tokens.basis,
+        uses: line.use.byModel + line.use.byUser,
+        byModel: line.use.byModel,
+        byUser: line.use.byUser,
+        sessionsExposed: line.exposure.sessions,
+        exposureShare: line.exposure.share,
+      };
+      if (line.pack !== undefined) skill.pack = line.pack;
+      if (line.managedBy !== undefined) skill.managedBy = line.managedBy;
+      if (line.use.lastUsed !== undefined) skill.lastUsed = line.use.lastUsed;
+      skills.push(skill);
+    }
+  }
+  skills.sort((a, b) => b.uses - a.uses || b.tokens - a.tokens);
+  const installed = new Map<string, WrappedSkill[]>();
+  for (const skill of skills) {
+    if (!skill.installed) continue;
+    const own = installed.get(skill.harness);
+    if (own) own.push(skill);
+    else installed.set(skill.harness, [skill]);
+  }
+  return { skills, installed };
+};
 
 /** The fixes summary.ts lists, each item counted once, priced at the cache-read rate. */
 const doctorOf = (
@@ -498,15 +570,46 @@ const doctorOf = (
   live: Sheet[],
   harnessesMap: Map<string, HarnessAcc>,
 ): WrappedDoctor => {
+  const byHarness = new Map<string, Finding[]>();
+  const settingsFixes: WrappedDoctor["settingsFixes"] = [];
+  const seen = new Set<string>();
+  for (const finding of report.findings) {
+    seen.clear();
+    const settings = SETTINGS.has(finding.rule) || finding.rule === "invisible-skill";
+    for (const { harness } of finding.where) {
+      if (seen.has(harness)) continue;
+      seen.add(harness);
+      const own = byHarness.get(harness);
+      if (own) own.push(finding);
+      else byHarness.set(harness, [finding]);
+      if (!settings) continue;
+      const set = [];
+      for (const fix of fixesFor(finding, harness)) {
+        if (fix.action !== "set" || !fix.set) continue;
+        if (
+          fix.machine === undefined ||
+          finding.where.some((where) => where.harness === harness && where.machine === fix.machine)
+        )
+          set.push(fix.set);
+      }
+      if (set.length)
+        settingsFixes.push({ rule: finding.rule, harness, evidence: finding.evidence, set });
+    }
+  }
   const perHarnessDoctor: WrappedDoctorHarness[] = live.map((sheet) => {
     const harness = sheet.harness;
-    const found = report.findings.filter((finding) => concerns(finding, sheet));
-    const fix = found.filter((finding) => fixesFor(finding, harness).length);
-    const ask = found
-      .filter((finding) => !fixesFor(finding, harness).length)
-      .map((finding) =>
-        finding.rule === "expensive-description" ? { ...finding, savesTokens: undefined } : finding,
-      );
+    const fix: Finding[] = [];
+    const ask: Finding[] = [];
+    for (const finding of byHarness.get(harness) ?? []) {
+      if (!concerns(finding, sheet)) continue;
+      if (fixesFor(finding, harness).length) fix.push(finding);
+      else
+        ask.push(
+          finding.rule === "expensive-description"
+            ? { ...finding, savesTokens: undefined }
+            : finding,
+        );
+    }
     const rows = groupBy(fix, (finding) =>
       finding.rule === "dead-pack" ? "dead-skill" : finding.rule,
     );
@@ -569,26 +672,7 @@ const doctorOf = (
       applyFixesPerRequest: totalUsd("applyFixesPerRequest"),
       allPerRequest: totalUsd("allPerRequest"),
     },
-    settingsFixes: report.findings
-      .filter((finding) => SETTINGS.has(finding.rule) || finding.rule === "invisible-skill")
-      .flatMap((finding) =>
-        [...new Set(finding.where.map((where) => where.harness))].flatMap((harness) => {
-          const machines = new Set(
-            finding.where
-              .filter((where) => where.harness === harness)
-              .map((where) => where.machine),
-          );
-          const set = fixesFor(finding, harness)
-            .filter(
-              (fix) =>
-                fix.action === "set" && (fix.machine === undefined || machines.has(fix.machine)),
-            )
-            .flatMap((fix) => (fix.set ? [fix.set] : []));
-          return set.length
-            ? [{ rule: finding.rule, harness, evidence: finding.evidence, set }]
-            : [];
-        }),
-      ),
+    settingsFixes,
   };
 };
 
@@ -617,12 +701,12 @@ const topSkills = (skills: WrappedSkill[], by: "tokens" | "uses") => {
 const derivedOf = (
   report: Report,
   doctor: WrappedDoctor,
-  skills: WrappedSkill[],
+  installed: Map<string, WrappedSkill[]>,
   harnesses: WrappedHarness[],
 ): WrappedDerived => {
   const derivedHarness: Record<string, WrappedDerivedHarness> = {};
   for (const doc of doctor.perHarness) {
-    const own = skills.filter((skill) => skill.harness === doc.harness && skill.installed);
+    const own = installed.get(doc.harness) ?? [];
     const never = own.filter((skill) => skill.uses === 0);
     const threshold = median(own.map((skill) => skill.tokens));
     const heavy = never.filter((skill) => skill.tokens > threshold);
@@ -697,19 +781,11 @@ export const wrappedData = (
   const aggregated = aggregateUsage(report, options, tokenCells, sessionCells, turns, prices);
   if (!aggregated) return undefined;
   const live = report.sheet.filter((sheet) => sheet.sessions > 0);
-  const skills = skillsOf(live);
+  const { skills, installed } = skillsOf(live);
   const doctor = doctorOf(report, live, aggregated.harnessesMap);
-  const rhythm = rhythmOf(report, options.timeZone);
-  const agentTime = agentTimeOf(tokenCells);
-  const limits = limitsOf(
-    report.usage?.limits ?? [],
-    tokenCells,
-    report.usage?.hours ?? [],
-    prices,
-  );
-  const together = togetherOf(report, options.timeZone);
-  const turnLengths = turnLengthsOf(turns);
-  const tone = toneOf(turns, sessionCells);
+  const { agentTime, turnLengths, tone, usdOn } = aggregated;
+  const { rhythm, together, requestsAt } = hourlyUsage(report.usage?.hours ?? [], options.timeZone);
+  const limits = limitsFrom(report.usage?.limits ?? [], usdOn, requestsAt);
   return {
     schema: "loadsheet-wrapped/1",
     generatedAt: report.generatedAt,
@@ -726,7 +802,7 @@ export const wrappedData = (
     harnesses: aggregated.harnesses,
     skills,
     doctor,
-    derived: derivedOf(report, doctor, skills, aggregated.harnesses),
+    derived: derivedOf(report, doctor, installed, aggregated.harnesses),
     ...(rhythm ? { rhythm } : {}),
     ...(agentTime ? { agentTime } : {}),
     ...(together ? { together } : {}),

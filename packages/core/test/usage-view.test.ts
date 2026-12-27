@@ -535,6 +535,46 @@ describe("threads", () => {
     }
   });
 
+  it("keeps single-project totals and splits tied projects across interleaved harnesses", () => {
+    const totals = threadTotals({
+      sessions: [],
+      tokens: [],
+      threads: [
+        thread("a", 30, "2026-11-22", "z/app"),
+        thread("a", 12, "2026-11-22", "z/app", "codex"),
+        thread("a", 10, "2026-11-21", "a/app"),
+        thread("a", 20, "2026-11-20", "z/app"),
+        thread("a", 40, "2026-11-23", "a/app"),
+        thread("a", 8, "2026-11-21", "z/app", "codex"),
+      ],
+      titles: [
+        { harness: "codex", id: "a", title: "First" },
+        { harness: "codex", id: "a", title: "Last" },
+      ],
+    });
+    expect(totals).toStrictEqual([
+      {
+        harness: "claude-code",
+        id: "a",
+        project: "a/app",
+        firstDay: "2026-11-20",
+        lastDay: "2026-11-23",
+        requests: 4,
+        tokens: 100,
+      },
+      {
+        harness: "codex",
+        id: "a",
+        title: "Last",
+        project: "z/app",
+        firstDay: "2026-11-21",
+        lastDay: "2026-11-22",
+        requests: 2,
+        tokens: 20,
+      },
+    ]);
+  });
+
   it("sums a thread over its days and projects, names it, and lists the heaviest first", () => {
     const totals = threadTotals({
       sessions: [],
