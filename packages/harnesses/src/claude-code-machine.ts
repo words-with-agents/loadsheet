@@ -127,10 +127,9 @@ const mcpItems = async (
   prefix = "",
 ): Promise<Item[]> => {
   if (!isRecord(servers)) return [];
-  const items: Item[] = [];
-  for (const [server, config] of Object.entries(servers)) {
+  return mapInventory(Object.entries(servers), async ([server, config]): Promise<Item> => {
     const name = mcpToolName(prefix + server);
-    items.push({
+    return {
       id: `mcp:${name}`,
       ref: { kind: "mcp", name },
       harnesses: [HARNESS],
@@ -142,9 +141,8 @@ const mcpItems = async (
       // Its instructions come from the server when a session starts; only transcripts know them.
       chars: { listed: 0, body: 0 },
       modelInvocable: true,
-    });
-  }
-  return items;
+    };
+  });
 };
 
 type Override = "on" | "name-only" | "user-invocable-only" | "off";
@@ -345,28 +343,33 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
     const settings = await readJson(files, `${config}/settings.json`);
     const overrides = skillOverrides(settings);
 
-    for (const file of [`${config}/CLAUDE.md`, ...pathsWithPrefix(files, `${config}/rules/`)]) {
-      if (!file.endsWith(".md")) continue;
-      const text = await files.text(file);
-      if (text === undefined) continue;
-      const name = file.slice(config.length + 1);
-      const [digest, scan] = await Promise.all([
-        once(files, sha256, text),
-        promptScan(files, file, text),
-      ]);
-      items.push({
-        id: `instructions:${name}`,
-        ref: { kind: "instructions", name },
-        harnesses: [HARNESS],
-        scope: "user",
-        managedBy: "hand",
-        path: file,
-        digest,
-        chars: { listed: text.length, body: 0 },
-        modelInvocable: true,
-        ...scan,
-      });
-    }
+    const ruleFiles = [
+      `${config}/CLAUDE.md`,
+      ...pathsWithPrefix(files, `${config}/rules/`).filter((file) => file.endsWith(".md")),
+    ];
+    items.push(
+      ...(await mapInventory(ruleFiles, async (file): Promise<Item | undefined> => {
+        const text = await files.text(file);
+        if (text === undefined) return undefined;
+        const name = file.slice(config.length + 1);
+        const [digest, scan] = await Promise.all([
+          once(files, sha256, text),
+          promptScan(files, file, text),
+        ]);
+        return {
+          id: `instructions:${name}`,
+          ref: { kind: "instructions", name },
+          harnesses: [HARNESS],
+          scope: "user",
+          managedBy: "hand",
+          path: file,
+          digest,
+          chars: { listed: text.length, body: 0 },
+          modelInvocable: true,
+          ...scan,
+        };
+      })),
+    );
 
     const folders = [
       { dir: `${config}/skills`, kind: "skill" as const, pattern: /^([^/]+)\/SKILL\.md$/u },

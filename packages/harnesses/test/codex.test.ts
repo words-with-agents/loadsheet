@@ -1079,6 +1079,94 @@ describe("codex machine", () => {
     expect(JSON.stringify(items)).not.toContain("/home/u");
   });
 
+  it("lets the last matching name or path rule win across dual [[skills.config]] selectors", async () => {
+    const items = await machine.inventory(
+      memoryFiles({
+        "~/.codex/config.toml": [
+          // a: name false -> path true => enabled
+          "[[skills.config]]",
+          'name = "a"',
+          "enabled = false",
+          "[[skills.config]]",
+          'path = "/home/u/.agents/skills/a/SKILL.md"',
+          "enabled = true",
+          // b: path false -> name true => enabled
+          "[[skills.config]]",
+          'path = "/home/u/.agents/skills/b/SKILL.md"',
+          "enabled = false",
+          "[[skills.config]]",
+          'name = "b"',
+          "enabled = true",
+          // c: name true -> path false => disabled
+          "[[skills.config]]",
+          'name = "c"',
+          "enabled = true",
+          "[[skills.config]]",
+          'path = "~/.agents/skills/c/SKILL.md"',
+          "enabled = false",
+          // d: path true -> name false => disabled
+          "[[skills.config]]",
+          'path = "/home/u/.agents/skills/d/SKILL.md"',
+          "enabled = true",
+          "[[skills.config]]",
+          'name = "d"',
+          "enabled = false",
+          // e: tilde path false -> absolute path true => enabled (trailing slashes on home)
+          "[[skills.config]]",
+          'path = "~/.agents/skills/e/SKILL.md"',
+          "enabled = false",
+          "[[skills.config]]",
+          'path = "/home/u/.agents/skills/e/SKILL.md"',
+          "enabled = true",
+        ].join("\n"),
+        "~/.agents/skills/a/SKILL.md": skillMd("a", "A."),
+        "~/.agents/skills/b/SKILL.md": skillMd("b", "B."),
+        "~/.agents/skills/c/SKILL.md": skillMd("c", "C."),
+        "~/.agents/skills/d/SKILL.md": skillMd("d", "D."),
+        "~/.agents/skills/e/SKILL.md": skillMd("e", "E."),
+      }),
+      { home: "/home/u///", env: {} },
+    );
+    expect(items.map((item) => [item.id, item.modelInvocable])).toEqual([
+      ["skill:a", true],
+      ["skill:b", true],
+      ["skill:c", false],
+      ["skill:d", false],
+      ["skill:e", true],
+    ]);
+  });
+
+  it("batches plugin manifest reads concurrently while preserving plugin order", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `plug-${String(i).padStart(2, "0")}`);
+    const record: Record<string, string> = {
+      "~/.codex/config.toml": names
+        .map((n) => `[plugins."${n}@market"]\nenabled = true`)
+        .join("\n"),
+    };
+    for (const name of names) {
+      const base = `~/.codex/plugins/cache/market/${name}/1.0.0`;
+      record[`${base}/.codex-plugin/plugin.json`] = JSON.stringify({ name });
+      record[`${base}/skills/s/SKILL.md`] = skillMd("s", `Skill of ${name}.`);
+    }
+    const source = memoryFiles(record);
+    let active = 0;
+    let peak = 0;
+    const items = await machine.inventory({
+      ...source,
+      async text(path) {
+        if (!path.endsWith("plugin.json")) return source.text(path);
+        active += 1;
+        peak = Math.max(peak, active);
+        if (path.includes("plug-00")) await new Promise((resolve) => setTimeout(resolve, 5));
+        const text = await source.text(path);
+        active -= 1;
+        return text;
+      },
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(items.map((item) => item.id)).toEqual(names.map((name) => `skill:${name}:s`));
+  });
+
   it("reads a plugin's skills from the roots its manifest declares, inside its folder", async () => {
     const base = "~/.codex/plugins/cache/market/kit/1.0.0";
     const items = await machine.inventory(

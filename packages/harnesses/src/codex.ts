@@ -157,19 +157,27 @@ type Disabled = (name: string, file: string) => boolean;
  * path, turns it off. A key under home (`~/…`) is the path under `home`, so a project's skill of
  * the same folder names is another file.
  */
-const disabledBy =
-  (rules: readonly SkillRule[], home: string | undefined): Disabled =>
-  (name, file) => {
-    const absolute =
-      home !== undefined && file.startsWith("~/")
-        ? `${home.replace(/\/+$/u, "")}${file.slice(1)}`
-        : file;
-    const at = (path: string) => path === file || path === absolute;
-    const rule = rules.findLast((entry) =>
-      entry.name === undefined ? at(entry.path!) : entry.name === name,
-    );
-    return rule?.enabled === false;
+const disabledBy = (rules: readonly SkillRule[], home: string | undefined): Disabled => {
+  if (rules.length === 0) return () => false;
+  const byName = new Map<string, { idx: number; enabled: boolean }>();
+  const byPath = new Map<string, { idx: number; enabled: boolean }>();
+  for (let idx = 0; idx < rules.length; idx += 1) {
+    const entry = rules[idx]!;
+    if (entry.name !== undefined) byName.set(entry.name, { idx, enabled: entry.enabled });
+    else if (entry.path !== undefined) byPath.set(entry.path, { idx, enabled: entry.enabled });
+  }
+  const trimmedHome = home !== undefined ? home.replace(/\/+$/u, "") : undefined;
+  return (name, file) => {
+    let best = byName.get(name);
+    const byFile = byPath.get(file);
+    if (byFile !== undefined && (best === undefined || byFile.idx > best.idx)) best = byFile;
+    if (trimmedHome !== undefined && file.startsWith("~/")) {
+      const byAbs = byPath.get(`${trimmedHome}${file.slice(1)}`);
+      if (byAbs !== undefined && (best === undefined || byAbs.idx > best.idx)) best = byAbs;
+    }
+    return best?.enabled === false;
   };
+};
 
 /** Skills in Codex order, one Item per SKILL.md, each with the `rN` alias of its root. */
 const skillItems = async (
@@ -253,9 +261,7 @@ const pluginEntries = async (files: Files, enabled: (id: string) => boolean) => 
       });
     }
   }
-  const entries: SkillEntry[] = [];
-  const seen = new Set<string>();
-  for (const { base, plugin: folder } of versions.values()) {
+  const plugins = await mapInventory([...versions.values()], async ({ base, plugin: folder }) => {
     let manifest: Record<string, unknown> | undefined;
     for (const path of PLUGIN_MANIFESTS) {
       const full = `${base}/${path}`;
@@ -263,8 +269,12 @@ const pluginEntries = async (files: Files, enabled: (id: string) => boolean) => 
       manifest = readManifest(await files.text(full));
       if (manifest) break;
     }
-    const name = pluginName(manifest) ?? folder;
-    for (const root of pluginSkillRoots(manifest)) {
+    return { base, name: pluginName(manifest) ?? folder, roots: pluginSkillRoots(manifest) };
+  });
+  const entries: SkillEntry[] = [];
+  const seen = new Set<string>();
+  for (const { base, name, roots } of plugins) {
+    for (const root of roots) {
       for (const path of pathsWithPrefix(files, `${base}/${root}/`)) {
         if (baseOf(path) !== "SKILL.md") continue;
         if (seen.has(path)) continue;
