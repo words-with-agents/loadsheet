@@ -4,7 +4,7 @@ import { createApp, createSSRApp, h, nextTick, reactive } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it, vi } from "vite-plus/test";
 import ContextTable from "../src/components/ContextTable.vue";
-import { VIEW, contextOf, freshView } from "../src/lib/context";
+import { VIEW, contextOf, freshView, groupNote } from "../src/lib/context";
 import { exampleReport } from "../src/index";
 
 function makeSkills(count: number) {
@@ -225,4 +225,13 @@ describe("ContextTable DOM and progressive chunking", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+it("keeps the first personal folder on a tie, including paths ending in a slash", () => {
+  const skill = makeSkills(1).segments.find((s) => s.id === "skill")!.items[0]!;
+  const items = ["~/a/one/", "~/b/two", "~/b/three", "~/a/four"].map((path) => ({
+    ...skill,
+    path,
+  }));
+  expect(groupNote("personal", items)).toBe("~/a");
 });

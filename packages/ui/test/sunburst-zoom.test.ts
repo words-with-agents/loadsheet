@@ -183,12 +183,12 @@ it("tweens zoom frames imperatively with exact SVG path and hub radius parity", 
   }
 });
 
-it("joins only adjacent tiny siblings and expands them as their project zooms in", async () => {
+it("joins adjacent tiny skills across projects and expands them as their project zooms in", async () => {
   const base = usage.skills![0]!;
   const small: Usage = {
     ...usage,
     skills: [
-      { ...base, item: "skill:main", calls: 5000 },
+      { ...base, item: "skill:main", calls: 2000 },
       ...["org/a", "org/b"].flatMap((project) =>
         ["skill:one", "skill:two"].map((item) => ({ ...base, project, item, calls: 1 })),
       ),
@@ -199,7 +199,7 @@ it("joins only adjacent tiny siblings and expands them as their project zooms in
   app.mount(host);
   try {
     const tails = host.querySelectorAll(".sb-tail");
-    expect(tails).toHaveLength(2);
+    expect(tails).toHaveLength(1);
     for (const path of tails) {
       expect(path.getAttribute("d")).toBeTruthy();
       expect(path.getAttribute("aria-hidden")).toBe("true");
@@ -214,6 +214,30 @@ it("joins only adjacent tiny siblings and expands them as their project zooms in
     await nextTick();
     expect(host.querySelectorAll(".sb-tail")).toHaveLength(0);
     expect(host.querySelectorAll(".sb-arcs path[tabindex]")).toHaveLength(2);
+  } finally {
+    app.unmount();
+  }
+});
+
+it("combines adjacent tiny projects across rings and expands them on zoom", async () => {
+  const skill = usage.skills![0]!;
+  const small = Array.from({ length: 30 }, (_, i) => ({
+    ...skill,
+    harness: "codex",
+    project: `org/p${i}`,
+    item: `skill:s${i}`,
+    calls: 1,
+  }));
+  const data = { ...usage, skills: [{ ...skill, calls: 10000 }, ...small] };
+  const host = document.createElement("div");
+  const app = createApp({ render: () => h(SkillSunburst, { usage: data, sheets: [] }) });
+  app.mount(host);
+  try {
+    await nextTick();
+    expect(host.querySelectorAll(".sb-arcs .sb-tail")).toHaveLength(2);
+    host.querySelector('.sb-arcs [aria-label^="Codex,"]')!.dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(host.querySelectorAll('.sb-arcs [aria-label^="org/p"]')).toHaveLength(30);
   } finally {
     app.unmount();
   }

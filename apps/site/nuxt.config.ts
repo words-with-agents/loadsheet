@@ -422,6 +422,7 @@ export default defineNuxtConfig({
   alias: {
     "#docs-base-layout": join(docsDir, "dist/runtime/app/layouts/docs.vue"),
     "#vitehub-ui-styles": viteHubUiStyles,
+    "comark-code/style.css": comarkCodeStyles,
   },
   modules: [
     "@nuxt/ui",
@@ -560,30 +561,10 @@ export default defineNuxtConfig({
           if (cleanId?.endsWith("/docs/docs.css")) return stripDocsKitImport(code);
           // Prune `#vitehub-ui-styles` on `/docs` to only `CopyButton` rules + keyframes.
           if (cleanId === viteHubUiStyles) return pruneViteHubUiCss(code);
-          // Load only `comark-code/style.css` (~11.9 KB instead of the 210 KB 49-package bundle) on `/docs`.
+          // The docs layouts import the code styles. A global URL import preloads them on every route.
           if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts")) {
-            return `import { shallowRef } from "vue"
-import { defineNuxtPlugin, useHead, useRoute, useRouter } from "#imports"
-
-const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")
-
-export default defineNuxtPlugin(async () => {
-  const route = useRoute()
-  const href = shallowRef()
-  async function load(path) {
-    if (!isDocsPath(path)) return
-    href.value ??= (await import(${JSON.stringify(`${comarkCodeStyles}?url`)})).default
-  }
-  useHead(() =>
-    isDocsPath(route.path) && href.value
-      ? { link: [{ rel: "stylesheet", href: href.value, crossorigin: "", tagPriority: "low",
-          "data-comark-code": "", "data-comark-icon": "" }] }
-      : {},
-  )
-  if (import.meta.client) useRouter().beforeResolve(to => load(to.path))
-  await load(route.path)
-})
-`;
+            return `import { defineNuxtPlugin } from "#imports"
+export default defineNuxtPlugin(() => {})`;
           }
           // The search component owns the shortcut once mounted. Until then the shell opens it.
           if (id.endsWith("/@vite-hub/docs/dist/runtime/app/components/AppSearch.vue")) {
@@ -872,6 +853,9 @@ export default defineNuxtPlugin(async (nuxtApp) => {
           textContent:
             "@layer properties, theme, base, kit, ui-sdk, comark, components, utilities;",
           tagPriority: "critical",
+        },
+        {
+          textContent: "body{margin:0}.loadsheet{min-height:100dvh}",
         },
         {
           id: "site-fonts",

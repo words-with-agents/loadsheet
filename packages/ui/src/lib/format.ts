@@ -40,7 +40,29 @@ export const day = (d: string) => {
   return `${Number(dd)} ${MON[Number(m) - 1]}`;
 };
 
-export const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+/** Rounded en-US counts without loading the locale formatter on the first render. */
+export function fmt(n: number): string {
+  const rounded = Math.round(n);
+  if (Object.is(rounded, -0)) return "-0";
+  if (Math.abs(rounded) < 1000) return String(rounded);
+  if (!Number.isFinite(rounded)) return Number.isNaN(rounded) ? "NaN" : rounded < 0 ? "-∞" : "∞";
+  let digits = String(Math.abs(rounded));
+  // String switches to exponential notation at 1e21.
+  if (Math.abs(rounded) >= 1e21) {
+    const e = digits.indexOf("e");
+    digits = digits
+      .slice(0, e)
+      .replace(".", "")
+      .padEnd(Number(digits.slice(e + 1)) + 1, "0");
+  }
+  let end = digits.length;
+  let groups = "";
+  while (end > 3) {
+    groups = "," + digits.slice(end - 3, end) + groups;
+    end -= 3;
+  }
+  return (rounded < 0 ? "-" : "") + digits.slice(0, end) + groups;
+}
 
 export const K = (n: number) =>
   n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(Math.round(n));
