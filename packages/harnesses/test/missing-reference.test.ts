@@ -1,6 +1,7 @@
-import { memoryFiles } from "@loadsheet/kit";
+import { memoryFiles, type Files } from "@loadsheet/kit";
 import { describe, expect, it } from "vite-plus/test";
 import { claudeCode } from "../src/index.ts";
+import { promptScan } from "../src/prompt-scan.ts";
 
 const SKILL = [
   "---",
@@ -87,5 +88,50 @@ describe("missing references", () => {
     // Ignored: hidden (HTML comment), indented (indented code), fenced (4-tick fence),
     // should-not-match (followed by undefined [missing] label).
     expect(items[0]?.missingReferences).toBe(2);
+  });
+
+  it("caches missingReferences per shared once for home/absolute paths and keeps relative paths separate", async () => {
+    const worked = new Map<(text: string) => unknown, Map<string, unknown>>();
+    const sharedOnce: NonNullable<Files["once"]> = <T>(work: (text: string) => T, text: string) => {
+      let map = worked.get(work);
+      if (!map) worked.set(work, (map = new Map()));
+      if (!map.has(text)) map.set(text, work(text));
+      return map.get(text) as T;
+    };
+    const body = "Read [a](ref/a.md), [a2](ref/a.md#sec), and [b](ref/missing.md).";
+    let probes = 0;
+    const makeFiles = (existing: Record<string, string>): Files => {
+      const mem = memoryFiles(existing);
+      return {
+        ...mem,
+        once: sharedOnce,
+        exists: async (path) => {
+          probes += 1;
+          return mem.exists(path);
+        },
+      };
+    };
+
+    const h1 = makeFiles({ "~/.agents/skills/s/ref/a.md": "ok" });
+    const h2 = makeFiles({ "~/.agents/skills/s/ref/a.md": "ok" });
+    const [r1, r2] = await Promise.all([
+      promptScan(h1, "~/.agents/skills/s/SKILL.md", body),
+      promptScan(h2, "~/.agents/skills/s/SKILL.md", body),
+    ]);
+    expect(r1).toEqual({ missingReferences: 1 });
+    expect(r2).toEqual({ missingReferences: 1 });
+    // Two unique relative paths (ref/a.md and ref/missing.md) probed once across both harnesses.
+    expect(probes).toBe(2);
+
+    // No relative links skips exists() altogether.
+    const before = probes;
+    expect(await promptScan(h1, "~/.agents/skills/s/NO_LINKS.md", "Plain prose only.")).toEqual({});
+    expect(probes).toBe(before);
+
+    // Relative paths (e.g. plugin subFiles) are not cached across different roots.
+    const pluginA = makeFiles({ "skills/s/ref/a.md": "ok", "skills/s/ref/missing.md": "present" });
+    const pluginB = makeFiles({});
+    expect(await promptScan(pluginA, "skills/s/SKILL.md", body)).toEqual({});
+    expect(await promptScan(pluginB, "skills/s/SKILL.md", body)).toEqual({ missingReferences: 2 });
   });
 });

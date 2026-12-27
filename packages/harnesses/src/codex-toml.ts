@@ -84,6 +84,7 @@ const closeOf = (line: string, triple: string, from = 0): number => {
  * past and a comment ends it, so a quote inside either opens nothing.
  */
 const leftOpen = (line: string, from = 0): string | undefined => {
+  if (!line.includes('"""', from) && !line.includes("'''", from)) return undefined;
   for (let at = from; at < line.length; at++) {
     const quote = line[at]!;
     if (quote === "#") return undefined;
@@ -151,7 +152,8 @@ export const readTomlFlags = (source: string): Map<string, boolean | string[]> =
   let table: string[] | undefined = [];
   let multiline: string | undefined;
   let array: { key: string; strings: string[] } | undefined;
-  for (const line of source.replace(/\r\n?/gu, "\n").split("\n")) {
+  const normalized = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
+  for (const line of normalized.split("\n")) {
     if (array) {
       if (arrayStrings(line, array.strings)) {
         flags.set(array.key, array.strings);
@@ -209,30 +211,41 @@ export const readCodexConfig = (source: string): CodexConfig => {
   let top = true;
   const numbers = new Map<string, number>();
 
-  for (const line of source.replace(/\r\n?/gu, "\n").split("\n")) {
+  const normalized = source.includes("\r") ? source.replace(/\r\n?/gu, "\n") : source;
+  for (const line of normalized.split("\n")) {
     if (multiline !== undefined) {
       multiline = stillOpen(line, multiline);
       continue;
     }
-    if (/^\s*#/u.test(line)) continue;
-    if (top && !HEADER.test(line) && !ARRAY_HEADER.test(line)) {
+    const trimmed = line.trimStart();
+    if (!trimmed || trimmed.charCodeAt(0) === 35) continue;
+    const startsBracket = trimmed.charCodeAt(0) === 91;
+    if (top && (!startsBracket || (!HEADER.test(line) && !ARRAY_HEADER.test(line)))) {
       const entry = TOP_NUMBER.exec(line);
       if (entry) numbers.set(entry[1]!, Number(entry[2]!.replaceAll("_", "")));
     } else top = false;
     // A string's text is never a header, a selector or a switch, so open strings are tracked first.
     multiline = leftOpen(line);
     if (multiline !== undefined) continue;
-    const array = ARRAY_HEADER.exec(line);
-    if (array) {
-      const [root, key, ...rest] = keyParts(array[1]!);
-      rule = root === "skills" && key === "config" && rest.length === 0 ? {} : undefined;
-      if (rule) rules.push(rule);
-      table = [];
-      target = undefined;
-      continue;
+    if (startsBracket) {
+      const array = ARRAY_HEADER.exec(line);
+      if (array) {
+        const raw = array[1]!.trim();
+        const ch = raw.charCodeAt(0);
+        if (ch !== 34 && ch !== 39 && !raw.startsWith("skills")) {
+          rule = undefined;
+        } else {
+          const [root, key, ...rest] = keyParts(raw);
+          rule = root === "skills" && key === "config" && rest.length === 0 ? {} : undefined;
+          if (rule) rules.push(rule);
+        }
+        table = [];
+        target = undefined;
+        continue;
+      }
     }
     if (rule) {
-      if (HEADER.test(line)) rule = undefined;
+      if (startsBracket && HEADER.test(line)) rule = undefined;
       else {
         const selector = SELECTOR.exec(line);
         const enabled = ENABLED.exec(line);
@@ -242,14 +255,29 @@ export const readCodexConfig = (source: string): CodexConfig => {
         continue;
       }
     }
-    const header = HEADER.exec(line);
-    if (header) {
-      table = keyParts(header[1]!);
-      const [root, key, ...rest] = table;
-      target = root === "mcp_servers" ? mcpServers : root === "plugins" ? plugins : undefined;
-      name = target && key !== undefined && rest.length === 0 ? key : undefined;
-      if (target && key !== undefined && !target.has(key)) target.set(key, true);
-      continue;
+    if (startsBracket) {
+      const header = HEADER.exec(line);
+      if (header) {
+        const raw = header[1]!.trim();
+        const ch = raw.charCodeAt(0);
+        if (
+          ch !== 34 &&
+          ch !== 39 &&
+          !raw.startsWith("mcp_servers") &&
+          !raw.startsWith("plugins")
+        ) {
+          table = [];
+          target = undefined;
+          name = undefined;
+          continue;
+        }
+        table = keyParts(raw);
+        const [root, key, ...rest] = table;
+        target = root === "mcp_servers" ? mcpServers : root === "plugins" ? plugins : undefined;
+        name = target && key !== undefined && rest.length === 0 ? key : undefined;
+        if (target && key !== undefined && !target.has(key)) target.set(key, true);
+        continue;
+      }
     }
     if (!target) continue;
     if (name === undefined && table.length === 1) {

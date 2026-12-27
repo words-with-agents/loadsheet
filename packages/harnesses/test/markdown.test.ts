@@ -127,3 +127,23 @@ it("scans large tables, unclosed HTML comments, and distinct backtick runs linea
   );
   expect(scanMarkdown("`unmatched \\```x``", true).prose).toBe("`unmatched \\` ");
 });
+
+it("handles plain-start paragraphs, quotes/parens/dots, and definition-only blocks accurately", () => {
+  const source = [
+    "Alpha paragraph",
+    '"Quoted start" and (paren start) and .dot start',
+    "'Single quoted' and [inline](a.md) plus [ref][r]",
+    "",
+    "No ticks or brackets in this whole block.",
+    "Still plain prose on line two.",
+    "",
+    "  [r]: b.md",
+    "[unused]: c.md",
+    "",
+    "> Quote line",
+    ">   [quoted](q.md)",
+  ].join("\n");
+  const res = scanMarkdown(source, true);
+  expect([...res.destinations]).toEqual(["a.md", "b.md", "q.md"]);
+  expect(res.prose).toBe(source);
+});

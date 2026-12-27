@@ -25,7 +25,7 @@
 // - hard links;
 // - anything that changes between the scan and the fix;
 // - what `npx skills remove` or `fleetrc remove` delete beyond the path named.
-import { accessSync, constants, lstatSync, readdirSync, readlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readlinkSync, type Dirent } from "node:fs";
 import type { Item } from "@loadsheet/schema";
 import { isMissing } from "./missing.ts";
 
@@ -46,10 +46,17 @@ interface Entry {
   readonly id: string;
   readonly kind: Kind;
   readonly linkedFile: boolean;
+  readonly ownerExec: boolean;
 }
 
 /** Thrown when an Item's needs cannot be worked out. */
 class Unknown extends Error {}
+const UNKNOWN = new Unknown();
+
+const euid =
+  process.platform !== "win32" && typeof process.geteuid === "function"
+    ? BigInt(process.geteuid())
+    : undefined;
 
 const childOf = (dir: string, name: string) => (dir === "/" ? `/${name}` : `${dir}/${name}`);
 const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), 1));
@@ -62,21 +69,25 @@ const componentsOf = (path: string) => path.split("/").filter((part) => part && 
 const undecoded = (text: string) => text.includes("\uFFFD");
 
 /** `lstat`, `readlink` and `readdir`, each asked once per path. */
-const memoDisk = () => {
+const memoDisk = (preReadDirs?: ReadonlyMap<string, Dirent[]>) => {
   const memo = <T>(read: (path: string) => T) => {
-    const known = new Map<string, { value: T } | { error: unknown }>();
+    const known = new Map<string, T | Unknown>();
     return (path: string): T => {
       let result = known.get(path);
-      if (!result) {
+      if (result === undefined && !known.has(path)) {
         try {
-          result = { value: read(path) };
+          result = read(path);
         } catch (error) {
-          result = { error };
+          if (error instanceof Unknown) {
+            known.set(path, UNKNOWN);
+            throw UNKNOWN;
+          }
+          throw error;
         }
         known.set(path, result);
       }
-      if ("error" in result) throw result.error;
-      return result.value;
+      if (result === UNKNOWN) throw UNKNOWN;
+      return result as T;
     };
   };
   const wayDirs = new Set<string>();
@@ -85,10 +96,16 @@ const memoDisk = () => {
     try {
       const info = lstatSync(path, { bigint: true });
       const kind = info.isDirectory() ? "dir" : info.isSymbolicLink() ? "link" : "other";
-      return { id: `${info.dev}:${info.ino}`, kind, linkedFile: info.isFile() && info.nlink > 1n };
+      const ownerExec = euid !== undefined && info.uid === euid && (info.mode & 0o100n) !== 0n;
+      return {
+        id: `${info.dev}:${info.ino}`,
+        kind,
+        linkedFile: info.isFile() && info.nlink > 1n,
+        ownerExec,
+      };
     } catch (error) {
       if (isMissing(error)) return undefined;
-      throw new Unknown();
+      throw UNKNOWN;
     }
   });
   const readlink = memo((path) => {
@@ -96,23 +113,32 @@ const memoDisk = () => {
     try {
       target = readlinkSync(path);
     } catch {
-      throw new Unknown();
+      throw UNKNOWN;
     }
-    if (undecoded(target)) throw new Unknown();
+    if (undecoded(target)) throw UNKNOWN;
     return target;
   });
-  const readdir = memo((path) => {
-    let names;
-    try {
-      names = readdirSync(path, { withFileTypes: true });
-      // Listing a folder can succeed even when looking up any child would fail.
-      if (names.length) accessSync(path, constants.X_OK);
-    } catch {
-      throw new Unknown();
+  const readdirCache = new Map<string, Dirent[] | Unknown>();
+  const readdir = (path: string, ownerExec: boolean): Dirent[] => {
+    let names = readdirCache.get(path);
+    if (names === undefined) {
+      try {
+        names = preReadDirs?.get(path) ?? readdirSync(path, { withFileTypes: true });
+        // Listing a folder can succeed even when looking up any child would fail.
+        if (names.length && !ownerExec) accessSync(path, constants.X_OK);
+      } catch {
+        readdirCache.set(path, UNKNOWN);
+        throw UNKNOWN;
+      }
+      if (names.some(({ name }) => undecoded(name))) {
+        readdirCache.set(path, UNKNOWN);
+        throw UNKNOWN;
+      }
+      readdirCache.set(path, names);
     }
-    if (names.some(({ name }) => undecoded(name))) throw new Unknown();
+    if (names instanceof Unknown) throw UNKNOWN;
     return names;
-  });
+  };
   return { lstat, readlink, readdir, wayDirs, dirWayCache, hasHardLinks: false };
 };
 type Disk = ReturnType<typeof memoDisk>;
@@ -241,7 +267,7 @@ const walkTree = (
     if (walked.has(folder.entry.id)) continue;
     walked.add(folder.entry.id);
     const needFiles = disk.hasHardLinks || disk.wayDirs.has(folder.entry.id);
-    for (const child of disk.readdir(folder.dir)) {
+    for (const child of disk.readdir(folder.dir, folder.entry.ownerExec)) {
       const { name } = child;
       if (child.isDirectory() && SKIPPED.has(name)) continue;
       // Only a directory on an Item's way can contain its file, barring hard links.
@@ -330,8 +356,9 @@ const reachOfPath = (disk: Disk, path: string): Reach | undefined => {
 export const reachesOf = (
   paths: Iterable<string>,
   home: string,
+  preReadDirs?: ReadonlyMap<string, Dirent[]>,
 ): Map<string, string[] | undefined> => {
-  const disk = memoDisk();
+  const disk = memoDisk(preReadDirs);
   const trees = new Map<string, Set<string> | undefined>();
   const reaches = new Map<string, Reach | undefined>();
   for (const path of paths) {

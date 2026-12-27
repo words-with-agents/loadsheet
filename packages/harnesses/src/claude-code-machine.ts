@@ -11,7 +11,7 @@ import {
   claudeCodeListedChars,
 } from "./claude-code-listing.ts";
 import { claudeMemoryItems, claudeProjectFolder } from "./claude-code-memory.ts";
-import { mapInventory, pathsWithPrefix } from "./inventory.ts";
+import { hasPath, hasPathsWithPrefix, mapInventory, pathsWithPrefix } from "./inventory.ts";
 import { jsonObject, stringList } from "./json.ts";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { packInventory } from "./pack.ts";
@@ -219,6 +219,7 @@ const subFiles = (files: Files, prefix: string, name: string): Files => ({
   paths: pathsWithPrefix(files, `${prefix}/`).map((path) => path.slice(prefix.length + 1)),
   text: (path) => files.text(`${prefix}/${path}`),
   exists: (path) => files.exists(`${prefix}/${path}`),
+  ...(files.once ? { once: (work, text) => files.once!(work, text) } : {}),
 });
 
 /** Only installed, enabled user or managed plugins can contribute items. */
@@ -254,7 +255,7 @@ claudeSources.extraSources = async (files: Files, place: Place) => {
   const home = claudeConfigDir(place);
   const config = filesKey(home, place.home);
   // The cache can be the only evidence for Claude's default context window.
-  if (!files.paths.some((path) => path.startsWith(`${config}/`))) {
+  if (!hasPathsWithPrefix(files, `${config}/`)) {
     return [[`${home}/plugins/cache`]];
   }
   const settings = await readJson(files, `${config}/settings.json`);
@@ -348,6 +349,10 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
       const text = await files.text(file);
       if (text === undefined) continue;
       const name = file.slice(config.length + 1);
+      const [digest, scan] = await Promise.all([
+        once(files, sha256, text),
+        promptScan(files, file, text),
+      ]);
       items.push({
         id: `instructions:${name}`,
         ref: { kind: "instructions", name },
@@ -355,10 +360,10 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
         scope: "user",
         managedBy: "hand",
         path: file,
-        digest: await sha256(text),
+        digest,
         chars: { listed: text.length, body: 0 },
         modelInvocable: true,
-        ...(await promptScan(files, file, text)),
+        ...scan,
       });
     }
 
@@ -386,7 +391,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
 
     const plugins = await pluginCandidates(files, config, settings);
     const groups = await mapInventory(plugins, async ({ key, roots }) => {
-      const root = roots.find((path) => pathsWithPrefix(files, `${path}/`).length > 0);
+      const root = roots.find((path) => hasPathsWithPrefix(files, `${path}/`));
       if (root) return pluginItems(files, key, root);
     });
     for (const group of groups) items.push(...group);
@@ -423,7 +428,7 @@ export const claudeInventory = async (files: Files, place?: Place): Promise<Item
 
   // User MCP servers: names and a digest only, since the file also holds their secrets.
   const mcpPath =
-    (config !== undefined && files.paths.includes(`${config}/.claude.json`)
+    (config !== undefined && hasPath(files, `${config}/.claude.json`)
       ? `${config}/.claude.json`
       : undefined) ??
     files.paths
@@ -467,7 +472,7 @@ const CACHING_OFF = /^DISABLE_PROMPT_CACHING(?:_[A-Z0-9]+)?$/u;
  */
 export const claudeSettings = async (files: Files, place: Place): Promise<Settings | undefined> => {
   const settingsPath = `${filesKey(claudeConfigDir(place), place.home)}/settings.json`;
-  const present = files.paths.includes(settingsPath);
+  const present = hasPath(files, settingsPath);
   const settings = present ? await readJson(files, settingsPath) : {};
   const block = isRecord(settings.env) ? settings.env : {};
   /** A variable's value and the knob it came from. */
@@ -562,7 +567,7 @@ export const claudeContextWindow = async (
 ): Promise<number | undefined> => {
   const config = place ? filesKey(claudeConfigDir(place), place.home) : findConfigDir(files.paths);
   if (config === undefined) return undefined;
-  if (place && !files.paths.some((path) => path.startsWith(`${config}/`))) return undefined;
+  if (place && !hasPathsWithPrefix(files, `${config}/`)) return undefined;
   const { model } = await readJson(files, `${config}/settings.json`);
   return typeof model === "string" && /\[1m\]$/iu.test(model.trim()) ? 1_000_000 : 200_000;
 };

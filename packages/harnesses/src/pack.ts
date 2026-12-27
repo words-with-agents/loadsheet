@@ -1,8 +1,8 @@
 import type { Files } from "@loadsheet/kit";
-import { sha256 } from "@loadsheet/kit";
+import { once, sha256 } from "@loadsheet/kit";
 import type { Item, Kind } from "@loadsheet/schema";
 import { baseOf, dirOf } from "whohosts/paths";
-import { mapInventory, plainListedChars } from "./inventory.ts";
+import { hasPath, mapInventory, plainListedChars } from "./inventory.ts";
 import { jsonRecord } from "./json.ts";
 import { promptScan } from "./prompt-scan.ts";
 import { frontmatterOf, readSkillMd, SKILL_NAME, type SkillMd } from "./skill-md.ts";
@@ -46,7 +46,7 @@ export const packInventory = async (
   listing: PackListing,
   installed?: string,
 ): Promise<Item[]> => {
-  const isPlugin = installed !== undefined || files.paths.includes(PLUGIN_MANIFEST);
+  const isPlugin = installed !== undefined || hasPath(files, PLUGIN_MANIFEST);
   const plugin =
     installed ??
     (isPlugin ? ((await pluginName(files)) ?? files.name?.split("/").pop()) : undefined);
@@ -76,7 +76,7 @@ export const packInventory = async (
   return mapInventory(entries, async ({ file, path, kind, fallback }) => {
     const source = await files.text(file);
     if (source === undefined) return undefined;
-    const skill = readSkillMd(source);
+    const skill = once(files, readSkillMd, source);
     const entry =
       baseOf(file) === "SKILL.md" ? listing.skillEntry?.(fallback, skill, source) : undefined;
     // Commands are named after their file; skills and subagents by their frontmatter name, and by
@@ -89,7 +89,7 @@ export const packInventory = async (
       listing.listedChars?.(name, skill, kind) ??
       plainListedChars(name, skill.description);
     const [digest, scan] = await Promise.all([
-      sha256(source),
+      once(files, sha256, source),
       kind === "skill" ? promptScan(files, file, source) : {},
     ]);
     const item: Item = {

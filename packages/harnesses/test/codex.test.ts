@@ -7,6 +7,7 @@ import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   codex,
+  codexDescription,
   codexListedChars,
   codexTranscripts,
   readCodexConfig,
@@ -1267,4 +1268,44 @@ it("hashes the Codex config once for all enabled servers", async () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+it("skips ignored project tables cleanly and handles quoted headers and CRLF in readCodexConfig", () => {
+  const lines = [
+    "project_doc_max_bytes = 65536",
+    ...Array.from(
+      { length: 200 },
+      (_, i) => `[projects."/home/u/repo-${i}"]\ntrust_level = "trusted"`,
+    ),
+    '["mcp_servers".quoted_srv]',
+    "enabled = true",
+    "['plugins'.\"kit@store\"]",
+    "enabled = true",
+    "[[skills.config]]",
+    'name = "demo"',
+    "enabled = false",
+  ];
+  const lf = readCodexConfig(lines.join("\n"));
+  const crlf = readCodexConfig(lines.join("\r\n"));
+  expect(lf).toEqual(crlf);
+  expect(lf.projectDocMaxBytes).toBe(65536);
+  expect([...lf.mcpServers]).toEqual([["quoted_srv", true]]);
+  expect([...lf.plugins]).toEqual([["kit@store", true]]);
+  expect(lf.skills).toEqual([{ name: "demo", enabled: false }]);
+});
+
+it("truncates codexDescription by Unicode scalar count past 1024 code units", () => {
+  const exact = "a".repeat(1024);
+  expect(
+    codexDescription({ description: exact, bodyChars: 0, disableModelInvocation: false }),
+  ).toBe(exact);
+  // 600 emoji = 1200 UTF-16 code units, but only 600 Unicode scalar values (<= 1024).
+  const emojis = "🚀".repeat(600);
+  expect(
+    codexDescription({ description: emojis, bodyChars: 0, disableModelInvocation: false }),
+  ).toBe(emojis);
+  const longEmojis = "🚀".repeat(1025);
+  expect(
+    codexDescription({ description: longEmojis, bodyChars: 0, disableModelInvocation: false }),
+  ).toBe(`${"🚀".repeat(1021)}...`);
 });

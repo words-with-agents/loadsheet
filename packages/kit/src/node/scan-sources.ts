@@ -102,20 +102,21 @@ const expandSource = async (source: string): Promise<ExpandedSource[]> => {
 };
 
 /** Each scan starts with empty caches so it sees edits since the previous scan. */
-export const scanReads = () => ({
-  ...diskReads(),
-  worked: new Map<(text: string) => unknown, Map<string, unknown>>(),
-});
-export type ScanReads = ReturnType<typeof scanReads>;
-
-const workOnce =
-  ({ worked }: ScanReads): NonNullable<Files["once"]> =>
-  <T>(work: (text: string) => T, text: string) => {
+export const scanReads = () => {
+  const worked = new Map<(text: string) => unknown, Map<string, unknown>>();
+  const once: NonNullable<Files["once"]> = <T>(work: (text: string) => T, text: string) => {
     let results = worked.get(work);
     if (!results) worked.set(work, (results = new Map()));
     if (!results.has(text)) results.set(text, work(text));
     return results.get(text) as T;
   };
+  return {
+    ...diskReads(),
+    worked,
+    once,
+  };
+};
+export type ScanReads = ReturnType<typeof scanReads>;
 
 /**
  * A harness's sources as one Files; a source that is missing or unreadable is left out. A source
@@ -227,7 +228,7 @@ const sourceFiles = async (
     size: async (path) => metadata(path)?.size,
     modified: async (path) => metadata(path)?.mtimeMs,
     isDirect: async (path) => readers.get(path)?.direct,
-    once: workOnce(reads),
+    once: reads.once,
     exists: async (path) =>
       reads.exists(path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path),
   };

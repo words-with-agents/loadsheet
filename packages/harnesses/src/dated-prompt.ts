@@ -89,7 +89,17 @@ const countNoFormat = (input: string): number => {
   return count;
 };
 
-const matches = (input: string, pattern: RegExp) => input.match(pattern)?.length ?? 0;
+const COMBINED_NO_STEP = new RegExp(
+  `(${PRESSURE_LOWER.source})|(${SCAFFOLDS_NO_STEP.source})|(?:${FOSSILS_COMMON.source})`,
+  "g",
+);
+
+const countMatches = (input: string, pattern: RegExp): number => {
+  let count = 0;
+  pattern.lastIndex = 0;
+  while (pattern.exec(input) !== null) count += 1;
+  return count;
+};
 
 /** A skill's or instruction file's dated prompt patterns, as counts; none when nothing matched. */
 export const datedPrompt = (
@@ -98,16 +108,30 @@ export const datedPrompt = (
 ): { dated?: DatedPrompt } => {
   if (!text) return {};
   const lower = text.toLowerCase();
-  const pressure =
-    matches(text, PRESSURE_EXACT) +
-    matches(lower, PRESSURE_LOWER) +
-    (lower.includes("be too ") ? matches(lower, PRESSURE_BE_TOO) : 0);
-  const scaffolds = lower.includes("step")
-    ? matches(lower, SCAFFOLDS_WITH_STEP) + matches(lower, SCAFFOLDS_OTHER)
-    : matches(lower, SCAFFOLDS_NO_STEP);
-  const fossils =
-    matches(lower, FOSSILS_COMMON) +
+  let pressure =
+    countMatches(text, PRESSURE_EXACT) +
+    (lower.includes("be too ") ? countMatches(lower, PRESSURE_BE_TOO) : 0);
+  let scaffolds = 0;
+  let fossils =
     (lower.includes("no bullet") || lower.includes("no header") ? countNoFormat(lower) : 0) +
-    (lower.includes("agent") || lower.includes("delegat") ? matches(lower, FOSSILS_DELEGATE) : 0);
+    (lower.includes("agent") || lower.includes("delegat")
+      ? countMatches(lower, FOSSILS_DELEGATE)
+      : 0);
+  if (lower.includes("step-by-step") || lower.includes("step by step")) {
+    pressure += countMatches(lower, PRESSURE_LOWER);
+    scaffolds += countMatches(lower, SCAFFOLDS_WITH_STEP) + countMatches(lower, SCAFFOLDS_OTHER);
+    fossils += countMatches(lower, FOSSILS_COMMON);
+  } else {
+    COMBINED_NO_STEP.lastIndex = 0;
+    for (
+      let match = COMBINED_NO_STEP.exec(lower);
+      match !== null;
+      match = COMBINED_NO_STEP.exec(lower)
+    ) {
+      if (match[1] !== undefined) pressure += 1;
+      else if (match[2] !== undefined) scaffolds += 1;
+      else fossils += 1;
+    }
+  }
   return pressure + scaffolds + fossils ? { dated: { pressure, scaffolds, fossils } } : {};
 };

@@ -15,7 +15,7 @@
 // GitHub MCP server it adds when signed in, which no file names. Before `COPILOT_HOME` existed the
 // CLI kept these files under `$XDG_CONFIG_HOME/.copilot` and `$XDG_STATE_HOME/.copilot`; it moves
 // them to its home when it starts, so only the home is read.
-import { defineHarness, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
+import { defineHarness, once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Item, Scope } from "@loadsheet/schema";
 import { copilotTranscripts } from "./copilot-transcripts.ts";
 import {
@@ -145,7 +145,7 @@ export const agentItems = async (
   mapInventory(filesDirectlyIn(files, dir, pattern), async ({ path: file }) => {
     const source = await files.text(file);
     if (source === undefined) return undefined;
-    const md = readSkillMd(source);
+    const md = once(files, readSkillMd, source);
     const base = agentName(file, md.name);
     const name = owner ? `${owner.pack}:${base}` : base;
     return {
@@ -156,7 +156,7 @@ export const agentItems = async (
       ...(owner ? { pack: owner.pack } : {}),
       managedBy: owner ? "plugin" : "hand",
       path: file,
-      digest: await sha256(source),
+      digest: await once(files, sha256, source),
       chars: { listed: plainListedChars(name, md.description), body: md.bodyChars },
       modelInvocable: true,
       ...(md.description ? { description: md.description } : {}),

@@ -758,4 +758,59 @@ describe("reaches, by hand", () => {
       "~/rules/b.md": [],
     });
   });
+
+  it("matches direct reachesOf with preReadDirs and still enforces X_OK on 0444/0644 directories", () => {
+    const base = join(tmp, "preread-parity");
+    build(base, [
+      ...skill("real/.agents/skills/a"),
+      ...skill("real/.agents/skills/b"),
+      relLink("real/.claude/skills/a", "real/.agents/skills/a"),
+      relLink("real/.codex/skills/a", "real/.agents/skills/a"),
+      relLink("real/.agents/skills/b/extra.md", "real/.agents/skills/a/SKILL.md"),
+    ]);
+    const home = join(base, "real");
+    const items = [
+      "~/.agents/skills/a",
+      "~/.agents/skills/b",
+      "~/.claude/skills/a",
+      "~/.codex/skills/a",
+    ];
+    const preRead = new Map([
+      [
+        join(home, ".agents/skills/a"),
+        readdirSync(join(home, ".agents/skills/a"), { withFileTypes: true }),
+      ],
+      [
+        join(home, ".agents/skills/a/ref"),
+        readdirSync(join(home, ".agents/skills/a/ref"), { withFileTypes: true }),
+      ],
+      [
+        join(home, ".agents/skills/b"),
+        readdirSync(join(home, ".agents/skills/b"), { withFileTypes: true }),
+      ],
+      [
+        join(home, ".agents/skills/b/ref"),
+        readdirSync(join(home, ".agents/skills/b/ref"), { withFileTypes: true }),
+      ],
+    ]);
+    expect(reachesOf(items, home, preRead)).toEqual(reachesOf(items, home));
+
+    if (process.getuid?.() !== 0) {
+      for (const mode of [0o444, 0o644]) {
+        const permHome = join(tmp, `perm-${mode.toString(8)}`);
+        const dir = join(permHome, "a/assets");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "file"), "");
+        const listing = readdirSync(dir, { withFileTypes: true });
+        chmodSync(dir, mode);
+        try {
+          expect(
+            reachesOf(["~/a"], permHome, new Map([[dir, listing]])).get("~/a"),
+          ).toBeUndefined();
+        } finally {
+          chmodSync(dir, 0o700);
+        }
+      }
+    }
+  });
 });
