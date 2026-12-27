@@ -14,7 +14,8 @@ export const pullWaiting = defineRule({
   run: ({ sheets, options }) => {
     const findings: Finding[] = [];
     for (const sheet of sheets) {
-      const threads = new Set<string>();
+      const byMachine = new Map<string, Set<string>>();
+      let threads = 0;
       const where: Where[] = [];
       let wakes = 0;
       let pulls = 0;
@@ -22,13 +23,17 @@ export const pullWaiting = defineRule({
       let tokens = 0;
       for (const machine of sheet.machines) {
         const usage = sheet.usageOn(machine);
+        let ids = byMachine.get(machine);
+        if (!ids) byMachine.set(machine, (ids = new Set()));
+        const previous = ids.size;
         let woke = false;
         for (const cell of usage?.wakes ?? []) {
           if (cell.kind !== "pull") continue;
-          threads.add(`${machine} ${cell.id}`);
+          ids.add(cell.id);
           wakes += cell.wakes;
           woke = true;
         }
+        threads += ids.size - previous;
         if (woke) where.push({ machine, harness: sheet.harness });
         for (const cell of usage?.pullSpend ?? []) {
           pulls += cell.pulls;
@@ -36,8 +41,8 @@ export const pullWaiting = defineRule({
           tokens += cell.tokens;
         }
       }
-      if (threads.size < Math.max(1, options.minThreads)) continue;
-      if (wakes <= options.maxWakes * threads.size) continue;
+      if (threads < Math.max(1, options.minThreads)) continue;
+      if (wakes <= options.maxWakes * threads) continue;
       findings.push({
         id: `pull-waiting:${sheet.harness}`,
         rule: "pull-waiting",
@@ -45,7 +50,7 @@ export const pullWaiting = defineRule({
         where,
         evidence: {
           wakes,
-          threads: threads.size,
+          threads,
           maxWakes: options.maxWakes,
           minThreads: options.minThreads,
           ...(pulls ? { pulls, joined, tokensAfterPull: tokens } : {}),

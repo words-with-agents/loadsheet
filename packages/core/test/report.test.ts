@@ -29,6 +29,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { listingBudgetFixes, shortenFixes } from "../src/fixes.ts";
 import { expensiveDescription } from "../src/rules/expensive-description.ts";
 import { rules } from "../src/rules/index.ts";
 import { NOTHING_UNFILTERED, type RuleSheet } from "../src/rules/rule.ts";
@@ -279,6 +280,82 @@ const findingsOf = (scans: Scan[], rule: string, config: Config = {}) => {
     findings: built.findings.filter((f) => f.rule === rule),
   };
 };
+
+describe("machine-specific fixes and wakes", () => {
+  const machines = ["server", "laptop", "server"];
+  const item = skill("hidden", { managedBy: "plugin", pack: "tools" });
+  const wake = {
+    day: LAST,
+    harness: "claude-code",
+    via: "cli",
+    id: "shared",
+    kind: "pull",
+    wakes: 9,
+  };
+  const sheet: RuleSheet = {
+    harness: "claude-code",
+    machines,
+    sessions: 60,
+    days: 30,
+    history: 30,
+    signals: EXACT,
+    sessionsOn: () => 30,
+    historyOn: () => 30,
+    lines: [],
+    installs: () => [],
+    itemsOn: () => [item],
+    loadsOn: () => 0,
+    settingsOn: () => undefined,
+    usageOn: () => ({ sessions: [], tokens: [], wakes: [wake, { ...wake, day: FIRST }] }),
+  };
+
+  it("keeps the first budget fix per machine even when names repeat out of order", () => {
+    const source = scan("desk", { items: [item], cells: [cell("hidden", 30, { bare: 30 })] });
+    const line = report([source]).sheet[0]!.lines[0]!;
+    const fixes = listingBudgetFixes(
+      sheet,
+      { ...line, machines },
+      {
+        ...NOTHING_UNFILTERED,
+        cells: () => source.cells,
+      },
+    );
+    expect(fixes.map((fix) => fix.machine)).toEqual(["server", "laptop"]);
+  });
+
+  it("keeps the same installer details when multiple installs share a file", () => {
+    const installs = ["laptop", "server"].map((machine) => ({ machine, item }));
+    const once = shortenFixes([{ sheet, installs }]);
+    expect(once).toStrictEqual(shortenFixes([{ sheet, installs: [...installs, ...installs] }]));
+    expect(once).toStrictEqual(
+      installs.map(({ machine }) => ({
+        machine,
+        action: "shorten",
+        harnesses: [sheet.harness],
+        path: item.path + "/SKILL.md",
+        managedBy: "plugin",
+        pack: "tools",
+      })),
+    );
+  });
+
+  it("counts a pull thread once per machine even when a machine repeats", () => {
+    const result = rules["pull-waiting"].run({
+      mode: "fleet",
+      sheets: [sheet],
+      options: { minThreads: 2, maxWakes: 8 },
+      config: resolveConfig(),
+      unfiltered: NOTHING_UNFILTERED,
+    });
+    expect(result[0]!.evidence).toStrictEqual({
+      wakes: 54,
+      threads: 2,
+      maxWakes: 8,
+      minThreads: 2,
+    });
+    expect(result[0]!.where.map((where) => where.machine)).toEqual(machines);
+  });
+});
 
 describe("invisible-skill", () => {
   const seen = [cell("used", 30, { byModel: 5 })];

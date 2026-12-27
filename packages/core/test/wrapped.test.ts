@@ -105,6 +105,33 @@ const data = wrappedData(report, {
 })!;
 
 describe("wrappedData", () => {
+  it("ranks tied skill names in locale order and counts every heavy unused skill", () => {
+    const sheet = report.sheet.find((row) => row.sessions > 0)!;
+    const base = sheet.lines.find((line) => line.ref.kind === "skill")!;
+    const names = ["z", "é", "x", "c", "a", "ñ", "b"];
+    const lines = [100, 10, 10].flatMap((value, i) =>
+      names.map((name) => ({
+        ...base,
+        scope: "user" as const,
+        ref: { kind: "skill" as const, name: name + i },
+        item: `skill:${name}${i}` as const,
+        tokens: { ...base.tokens, value },
+        use: { byModel: i, byUser: 0 },
+      })),
+    );
+    const wrapped = wrappedData({ ...report, sheet: [{ ...sheet, lines }], findings: [] })!;
+    const derived = wrapped.derived.perHarness[sheet.harness]!;
+    const top = names.sort((a, b) => a.localeCompare(b)).slice(0, 5);
+    expect(derived.heavyUnused).toStrictEqual({
+      count: 7,
+      tokensPerChat: 700,
+      top: top.map((name) => ({ name: name + "0", tokens: 100 })),
+    });
+    expect(derived.topUsedSkills).toStrictEqual(
+      top.map((name) => ({ name: name + "2", uses: 2, tokens: 10 })),
+    );
+  });
+
   it("sums tokens, sessions and compactions over every cell", () => {
     expect(data.totals).toMatchObject({
       tokens: 1_301_000 + 2000 + 500,
@@ -448,6 +475,19 @@ describe("wrappedData", () => {
       limit("2026-11-10", resetB, 1, peak),
       limit("2026-11-12", resetB, after),
     ];
+
+    it("keeps resets an hour apart and assigns an overlapping reading to the first seen", () => {
+      const later = limit("2026-11-05", resetA + 3600, 30);
+      const earlier = limit("2026-11-05", resetA, 40);
+      const overlap = limit("2026-11-05", resetA + 1, 80);
+      expect(limitsWith([later, earlier, overlap], [])!.perWeek).toStrictEqual([
+        { resetsAt: resetA, peakPct: 40, usd: 2 },
+        { resetsAt: resetA + 3600, peakPct: 80, usd: 4 },
+      ]);
+      expect(limitsWith([earlier, later, overlap], [])!.perWeek.map((w) => w.peakPct)).toEqual([
+        80, 30,
+      ]);
+    });
 
     it("gives a reset day's spend to the one window all its requests fell in", () => {
       const limits = limitsWith(straddle(), [codexHour(9, 3)])!;

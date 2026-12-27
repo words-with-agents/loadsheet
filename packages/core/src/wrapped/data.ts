@@ -42,6 +42,7 @@ import {
   limitsOf,
   modelKey,
   pct,
+  priceCost,
   priceOf,
   PRICES,
   rhythmOf,
@@ -132,18 +133,6 @@ const emptyHarnessAcc = (): HarnessAcc => ({
   readUsd: 0,
   readTokens: 0,
 });
-
-const priceCost = (cell: UsageTokenCell, price: ModelPrice): number => {
-  const rest = cell.cacheWrite - cell.cacheWrite5m - cell.cacheWrite1h;
-  return (
-    (cell.input * price.input +
-      cell.output * price.output +
-      cell.cacheRead * price.cacheRead +
-      (cell.cacheWrite5m + rest) * price.cacheWrite5m +
-      cell.cacheWrite1h * price.cacheWrite1h) /
-    1e6
-  );
-};
 
 const top2 = (map: Map<string, number>): [string, number][] => {
   let first: [string, number] | undefined;
@@ -603,6 +592,27 @@ const doctorOf = (
   };
 };
 
+let skillNames: Intl.Collator | undefined;
+
+const topSkills = (skills: WrappedSkill[], by: "tokens" | "uses") => {
+  const top: WrappedSkill[] = [];
+  const { compare: byName } = (skillNames ??= new Intl.Collator());
+  for (const skill of skills) {
+    let i = top.length;
+    while (i > 0) {
+      const prev = top[i - 1]!;
+      if (prev[by] > skill[by] || (prev[by] === skill[by] && byName(prev.name, skill.name) <= 0))
+        break;
+      i--;
+    }
+    if (i < TOP) {
+      top.splice(i, 0, skill);
+      if (top.length > TOP) top.pop();
+    }
+  }
+  return top;
+};
+
 /** Per harness, never summed across harnesses. */
 const derivedOf = (
   report: Report,
@@ -615,9 +625,7 @@ const derivedOf = (
     const own = skills.filter((skill) => skill.harness === doc.harness && skill.installed);
     const never = own.filter((skill) => skill.uses === 0);
     const threshold = median(own.map((skill) => skill.tokens));
-    const heavy = never
-      .filter((skill) => skill.tokens > threshold)
-      .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+    const heavy = never.filter((skill) => skill.tokens > threshold);
     const dead = doc.breakdown.find((row) => row.rule === "dead-skill") ?? { items: 0, tokens: 0 };
     const trim = doc.breakdown.find((row) => row.rule === "expensive-description");
     const tokensOf = (list: WrappedSkill[]) => list.reduce((a, skill) => a + skill.tokens, 0);
@@ -632,12 +640,13 @@ const derivedOf = (
       heavyUnused: {
         count: heavy.length,
         tokensPerChat: tokensOf(heavy),
-        top: heavy.slice(0, TOP).map(({ name, tokens }) => ({ name, tokens })),
+        top: topSkills(heavy, "tokens").map(({ name, tokens }) => ({ name, tokens })),
       },
-      topUsedSkills: [...own]
-        .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name))
-        .slice(0, TOP)
-        .map(({ name, uses, tokens }) => ({ name, uses, tokens })),
+      topUsedSkills: topSkills(own, "uses").map(({ name, uses, tokens }) => ({
+        name,
+        uses,
+        tokens,
+      })),
       // every one of them has to record both kinds of call, as the dead-skill rule asks
       usesMeasured:
         hosts.length > 0 &&

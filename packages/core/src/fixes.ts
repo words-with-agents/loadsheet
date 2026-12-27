@@ -12,7 +12,7 @@ import {
   type Line,
   type Settings,
 } from "@loadsheet/schema";
-import type { Install, RuleSheet, Unfiltered } from "./rules/rule.ts";
+import { distinctMachines, type Install, type RuleSheet, type Unfiltered } from "./rules/rule.ts";
 
 /** A word the shell reads as itself, or the text in single quotes. */
 const quote = (text: string) =>
@@ -551,16 +551,38 @@ export const dedupeFixes = (sheet: RuleSheet, installs: Install[], unfiltered: U
   );
 };
 
+const shorten = (
+  { machine, item }: Install,
+  harness: string,
+  path: string,
+): Fix & { harnesses: string[] } => ({
+  machine,
+  action: "shorten",
+  path,
+  harnesses: [harness],
+  ...(item.managedBy === "hand"
+    ? {}
+    : {
+        managedBy: item.managedBy,
+        ...(item.pack === undefined ? {} : { pack: item.pack }),
+      }),
+});
+
 /**
  * Shortens each installed skill file once, retaining the harnesses that need the edit. A file an
  * installer manages names it, and its source when known: the installer's next update or sync
  * copies the file afresh, so the change goes to the source and the local copy follows.
  */
 export const shortenFixes = (groups: { sheet: RuleSheet; installs: Install[] }[]): Fix[] => {
+  if (groups.length === 1 && distinctMachines(groups[0]!.installs)) {
+    const { sheet, installs } = groups[0]!;
+    return installs.map((install) => shorten(install, sheet.harness, skillFile(install.item.path)));
+  }
   const out: (Fix & { harnesses: string[] })[] = [];
   const byMachine = new Map<string, Map<string, Fix & { harnesses: string[] }>>();
   for (const { sheet, installs } of groups) {
-    for (const { machine, item } of installs) {
+    for (const install of installs) {
+      const { machine, item } = install;
       const path = skillFile(item.path);
       let byPath = byMachine.get(machine);
       if (!byPath) {
@@ -569,18 +591,7 @@ export const shortenFixes = (groups: { sheet: RuleSheet; installs: Install[] }[]
       }
       const fix = byPath.get(path);
       if (!fix) {
-        const created: Fix & { harnesses: string[] } = {
-          machine,
-          action: "shorten",
-          path,
-          harnesses: [sheet.harness],
-          ...(item.managedBy === "hand"
-            ? {}
-            : {
-                managedBy: item.managedBy,
-                ...(item.pack === undefined ? {} : { pack: item.pack }),
-              }),
-        };
+        const created = shorten(install, sheet.harness, path);
         byPath.set(path, created);
         out.push(created);
       } else if (!fix.harnesses.includes(sheet.harness)) {
@@ -725,20 +736,21 @@ export const listingBudgetFixes = (sheet: RuleSheet, line: Line, unfiltered: Unf
   if (sheet.harness !== "claude-code") return [];
   // The budget is the machine's setting, so every machine the line holds for gets it, also one
   // where the skill is installed nowhere loadsheet reads, such as a project's or a bundled skill.
-  return uniqueFixes(
-    line.machines.flatMap((machine) => {
-      const budget = listingBudget(sheet, machine, unfiltered);
-      if (budget === undefined) return [];
-      return [
-        {
-          machine,
-          action: "set" as const,
-          path: userSettingsPath(sheet, machine),
-          set: { key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET", value: String(budget) },
-        },
-      ];
-    }),
-  );
+  const { machines } = line;
+  const ordered = machines.every((machine, i) => i === 0 || machine > machines[i - 1]!);
+  const fixes: Fix[] = [];
+  for (const machine of ordered ? machines : new Set(machines)) {
+    const budget = listingBudget(sheet, machine, unfiltered);
+    if (budget !== undefined) {
+      fixes.push(
+        settingFix(userSettingsPath(sheet, machine), machine, {
+          key: "env.SLASH_COMMAND_TOOL_CHAR_BUDGET",
+          value: String(budget),
+        }),
+      );
+    }
+  }
+  return fixes;
 };
 
 /** The variable a knob such as `settings.env.NAME` or `env.NAME` names; undefined for a setting. */
