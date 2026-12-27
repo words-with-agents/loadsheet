@@ -41,8 +41,8 @@ const GAP = 4,
   GRAVITY = 0.016,
   EXP = 0.42,
   SQUISH = 0.1,
-  ANGLES = 64,
-  SMOOTH = 3,
+  ANGLES = 32,
+  SMOOTH = 2,
   GOO = 10,
   TAU = 96; // ms; a radius closes 16% of its distance per 60 Hz frame
 
@@ -371,11 +371,21 @@ function shapeOf(n: Disc, near: readonly CellNode[], nearLen: number) {
   return { rm: sumR / ANGLES, cx: cx / ANGLES, cy: cy / ANGLES };
 }
 
+const tenth = (v: number) => Math.round(v * 10) / 10;
+
+function circlePath(n: Disc) {
+  const r = tenth(n.r),
+    left = tenth(n.x - r),
+    right = tenth(n.x + r),
+    y = tenth(n.y);
+  return `M${left},${y}A${r},${r} 0 1,0 ${right},${y}A${r},${r} 0 1,0 ${left},${y}Z`;
+}
+
 // a closed Catmull-Rom curve through PTS_X / PTS_Y
 function pathOf() {
   const N = ANGLES;
   const mask = N - 1;
-  let d = `M${PTS_X[0]!.toFixed(1)},${PTS_Y[0]!.toFixed(1)}`;
+  let d = `M${tenth(PTS_X[0]!)},${tenth(PTS_Y[0]!)}`;
   for (let i = 0; i < N; i++) {
     const i0 = (i - 1 + N) & mask;
     const i2 = (i + 1) & mask;
@@ -388,7 +398,7 @@ function pathOf() {
       p2y = PTS_Y[i2]!;
     const p3x = PTS_X[i3]!,
       p3y = PTS_Y[i3]!;
-    d += `C${(p1x + (p2x - p0x) / 6).toFixed(1)},${(p1y + (p2y - p0y) / 6).toFixed(1)} ${(p2x - (p3x - p1x) / 6).toFixed(1)},${(p2y - (p3y - p1y) / 6).toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}`;
+    d += `C${tenth(p1x + (p2x - p0x) / 6)},${tenth(p1y + (p2y - p0y) / 6)} ${tenth(p2x - (p3x - p1x) / 6)},${tenth(p2y - (p3y - p1y) / 6)} ${tenth(p2x)},${tenth(p2y)}`;
   }
   return d + "Z";
 }
@@ -421,6 +431,8 @@ interface CellNode extends Disc {
   lastMem: string;
   wasHidden: boolean;
   lastName: string | null;
+  lastX: number;
+  lastY: number;
   lastTextOp: string;
   lastChipOp: string;
 }
@@ -547,6 +559,8 @@ function buildNode(
     lastMem: "",
     wasHidden: false,
     lastName: null,
+    lastX: NaN,
+    lastY: NaN,
     lastTextOp: "",
     lastChipOp: "",
   };
@@ -585,25 +599,33 @@ function placeLabel(n: CellNode, art: Art, cx: number, cy: number, rm: number) {
     n.lastName = nameStr;
     art.name.textContent = nameStr;
   }
-  const cxs = cx.toFixed(1);
-  art.name.setAttribute("x", cxs);
-  art.name.setAttribute("y", (cy - 1).toFixed(1));
-  art.share.setAttribute("x", cxs);
-  art.share.setAttribute("y", (cy + 16).toFixed(1));
+  const x = tenth(cx),
+    y = tenth(cy),
+    moved = x !== n.lastX || y !== n.lastY;
+  n.lastX = x;
+  n.lastY = y;
   const textOp = name && rm > 24 && settled ? "1" : "0";
+  if (textOp === "1" && (moved || n.lastTextOp !== textOp)) {
+    art.name.setAttribute("x", String(x));
+    art.name.setAttribute("y", String(tenth(cy - 1)));
+    art.share.setAttribute("x", String(x));
+    art.share.setAttribute("y", String(tenth(cy + 16)));
+  }
   if (n.lastTextOp !== textOp) {
     n.lastTextOp = textOp;
     art.text.style.opacity = textOp;
   }
   if (art.chip) {
-    const ok = rm > 70 && settled ? "1" : "0";
-    art.chip.box.setAttribute("x", (cx - 17).toFixed(1));
-    art.chip.box.setAttribute("y", (cy - 58).toFixed(1));
-    art.chip.img.setAttribute("x", (cx - 11).toFixed(1));
-    art.chip.img.setAttribute("y", (cy - 52).toFixed(1));
-    if (n.lastChipOp !== ok) {
-      n.lastChipOp = ok;
-      art.chip.box.style.opacity = art.chip.img.style.opacity = ok;
+    const chipOp = rm > 70 && settled ? "1" : "0";
+    if (chipOp === "1" && (moved || n.lastChipOp !== chipOp)) {
+      art.chip.box.setAttribute("x", String(tenth(cx - 17)));
+      art.chip.box.setAttribute("y", String(tenth(cy - 58)));
+      art.chip.img.setAttribute("x", String(tenth(cx - 11)));
+      art.chip.img.setAttribute("y", String(tenth(cy - 52)));
+    }
+    if (n.lastChipOp !== chipOp) {
+      n.lastChipOp = chipOp;
+      art.chip.box.style.opacity = art.chip.img.style.opacity = chipOp;
     }
   }
 }
@@ -654,6 +676,11 @@ function render(nodes: CellNode[], flood: number, shapesDirty: boolean, dirtyNod
       if (Math.abs(dx) < lim && dx * dx + dy * dy < lim * lim) {
         nearScratch[nearLen++] = m;
       }
+    }
+    if (!nearLen) {
+      art.shape.setAttribute("d", circlePath(n));
+      placeLabel(n, art, n.x, n.y, n.r);
+      continue;
     }
     const { rm, cx, cy } = shapeOf(n, nearScratch, nearLen);
     art.shape.setAttribute("d", pathOf());

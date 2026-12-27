@@ -1,5 +1,5 @@
 import { type Cells, mountCells } from "../cells.ts";
-import { later } from "./nav.ts";
+import { clearLayer, later, playEffect } from "./nav.ts";
 import { clamp, type Ctx, div, gridRect, lerp, need, rnd, type Story } from "./state.ts";
 import { col, CSS_EZ, cssEasing, EZ_Y, PAIR, SAMPLES, T_OUT, T_SET } from "./style.ts";
 import type {
@@ -83,6 +83,11 @@ export function createBlock(st: Ctx, id: string, parent: HTMLElement): Block {
 }
 
 export function applyStatic(B: Block) {
+  if (B.hidden) {
+    B.el.style.display = "none";
+    return;
+  }
+  B.el.style.display = "";
   setLayout(B.el, B.L);
   const V = B.rest;
   B.el.style.transform = tf(V, B.L);
@@ -140,7 +145,7 @@ export const isMoving = (B: Block) => B.tr !== null && progressOf(B.tr) < 1;
 
 /* ---------- fills: colour changes wipe across the block ---------- */
 export function setFillInstant(B: Block, c: string) {
-  B.fillsEl.replaceChildren();
+  clearLayer(B.fillsEl);
   const f = div("fill", B.fillsEl);
   f.style.background = col(c);
   B.color = c;
@@ -150,7 +155,8 @@ function wipeFill(B: Block, c: string, delay: number, dur: number, fade = false)
   const f = div("fill", B.fillsEl);
   f.style.background = col(c);
   B.color = c;
-  const a = f.animate(
+  const a = playEffect(
+    f,
     fade
       ? [{ opacity: 0 }, { opacity: 1 }]
       : [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
@@ -295,6 +301,7 @@ export function moveBlock(st: Story, B: Block, T: Target, o: Move, V0s: Record<s
   const VT: Visual = T.hidden
     ? { x: V0.x + V0.w * 0.5, y: V0.y + V0.h * 0.5, w: 0, h: 0, r: 0, op: 0 }
     : T.V;
+  B.el.style.display = "";
   B.L = L;
   setLayout(B.el, L);
   B.el.style.zIndex = String(T.hidden ? 0 : T.z);
@@ -335,6 +342,13 @@ export function moveBlock(st: Story, B: Block, T: Target, o: Move, V0s: Record<s
   B.tr = tr;
   B.rest = VT;
   B.hidden = T.hidden;
+  if (T.hidden) {
+    tr.anim.onfinish = () => {
+      if (B.tr !== tr || !B.hidden) return;
+      B.el.style.display = "none";
+      B.tr = null;
+    };
+  }
   const radius = easing ? (T.hidden ? V0.r : VT.r) : 0;
   B.el.style.transform = transform;
   B.el.style.clipPath = easing ? "none" : clip(VT, L);
@@ -494,7 +508,8 @@ export function enterParts(
       delay = 140 + (x / st.W) * 320 + r() * 140;
     const dx = (sx - x).toFixed(1),
       dy = (sy - y).toFixed(1);
-    const anim = el.animate(
+    const anim = playEffect(
+      el,
       [
         {
           transform: `translate(${dx}px,${dy}px) scale(.5)`,
@@ -512,11 +527,8 @@ export function enterParts(
 export function exitParts(st: Story, T: Record<string, Target>, instant: boolean) {
   const old = st.parts;
   st.parts = [];
+  if (instant) return clearLayer(st.partsEl);
   if (!old.length) return;
-  if (instant) {
-    old.forEach((p) => p.el.remove());
-    return;
-  }
   const dst = Object.values(T).flatMap((t) => (!t.hidden && t.L.w > 2 ? [t.L] : []));
   const r = rnd(11);
   for (const p of old) {
@@ -530,7 +542,8 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
     const opacity = Math.min(1, progress / 0.2);
     arrival?.anim.cancel();
     const [tx, ty] = randomPointIn(st, dst, r);
-    const a = p.el.animate(
+    const a = playEffect(
+      p.el,
       [
         { transform: from, opacity },
         {
@@ -546,7 +559,7 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
 
 export function setBgInstant(st: Story, c: string) {
   const { doc, bgEl } = st;
-  bgEl.replaceChildren();
+  clearLayer(bgEl);
   const d = div("", bgEl);
   d.style.background = col(c);
   st.bgColor = c;
@@ -578,10 +591,10 @@ export function wipeBg(
           { clipPath: `circle(0px at ${cx}px ${cy}px)` },
           { clipPath: `circle(${R}px at ${cx}px ${cy}px)` },
         ];
-  const a = d.animate(kf, { duration: dur, delay, easing: CSS_EZ, fill: "backwards" });
+  const a = playEffect(d, kf, { duration: dur, delay, easing: CSS_EZ, fill: "backwards" });
   a.onfinish = () => {
     while (d.previousSibling) d.previousSibling.remove();
-    doc.body.style.background = col(c);
+    if (d.parentNode === bgEl) doc.body.style.background = col(c);
   };
 }
 
@@ -602,7 +615,7 @@ export function leaveCells(st: Story) {
   const c = st.cells;
   if (!c) return;
   st.cells = null;
-  c.svg.animate([{ opacity: 1 }, { opacity: 0 }], {
+  playEffect(c.svg, [{ opacity: 1 }, { opacity: 0 }], {
     duration: 320,
     easing: T_OUT,
     fill: "forwards",
