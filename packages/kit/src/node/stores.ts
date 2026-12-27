@@ -6,6 +6,7 @@
 import {
   close as closeFile,
   closeSync,
+  fstat,
   fstatSync,
   open,
   openSync,
@@ -287,22 +288,50 @@ const readSqlite = async (
   };
 };
 
-const readSmall = async (path: string, known?: Stats): Promise<string | undefined> => {
-  const info = known ?? (await stat(path).catch(() => undefined));
-  if (!info?.isFile() || info.size > MAX_FOLDER_FILE_BYTES) return undefined;
-  // readFile would stat the file again. Bound the read to the size we checked, even if it grows.
+const SMALL_READ_BYTES = 64 * 1024;
+const smallBufferPool: Buffer[] = [];
+
+const acquireSmallBuffer = (): Buffer =>
+  smallBufferPool.pop() ?? Buffer.allocUnsafe(SMALL_READ_BYTES);
+
+const releaseSmallBuffer = (buffer: Buffer): void => {
+  if (smallBufferPool.length < FOLDER_CONCURRENCY) smallBufferPool.push(buffer);
+};
+
+const readFd = (fd: number, size: number, finish: (value: string | undefined) => void): void => {
+  if (size === 0) {
+    closeFile(fd, () => finish(""));
+    return;
+  }
+  const pooled = size <= SMALL_READ_BYTES;
+  const data = pooled ? acquireSmallBuffer() : Buffer.allocUnsafe(size);
+  const next = (offset: number): void => {
+    read(fd, data, offset, size - offset, null, (error, count) => {
+      const end = offset + count;
+      if (!error && count && end < size) return next(end);
+      const text = error ? undefined : data.toString("utf8", 0, end);
+      if (pooled) releaseSmallBuffer(data);
+      closeFile(fd, () => finish(text));
+    });
+  };
+  next(0);
+};
+
+const readSmall = (path: string, known?: Stats): Promise<string | undefined> => {
+  if (known !== undefined && (!known.isFile() || known.size > MAX_FOLDER_FILE_BYTES))
+    return Promise.resolve(undefined);
+  // Open once and fstat the descriptor instead of stat'ing the path first; bound the read to size.
   return new Promise((finish) => {
     open(path, "r", (openError, fd) => {
       if (openError) return finish(undefined);
-      const data = Buffer.allocUnsafe(info.size);
-      const next = (offset: number): void => {
-        read(fd, data, offset, data.length - offset, null, (error, count) => {
-          const end = offset + count;
-          if (!error && count && end < data.length) return next(end);
-          closeFile(fd, () => finish(error ? undefined : data.toString("utf8", 0, end)));
-        });
-      };
-      next(0);
+      if (known !== undefined) return readFd(fd, known.size, finish);
+      fstat(fd, (statError, info) => {
+        if (statError || !info.isFile() || info.size > MAX_FOLDER_FILE_BYTES) {
+          closeFile(fd, () => finish(undefined));
+          return;
+        }
+        readFd(fd, info.size, finish);
+      });
     });
   });
 };

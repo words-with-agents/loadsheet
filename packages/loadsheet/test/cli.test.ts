@@ -175,6 +175,31 @@ describe("loadsheet <dir>", () => {
     expect(result.stdout).toContain("~27  skill:log-digest  406 characters, over 300");
     expect(result.stdout).toContain("    shorten skills/log-digest/SKILL.md\n");
   });
+
+  it("weighs a ./pack directory identically via the fast pack path and checks disallowed flags", () => {
+    const bare = run("pack", "--json");
+    const dotted = run("./pack", "--json");
+    const bareExplicit = run("pack", "--harness", "claude-code", "--json");
+    const explicit = run("./pack", "--harness", "claude-code", "--json");
+    expect(dotted.status).toBe(0);
+    expect(dotted.stderr).toBe("");
+    expect(explicit.status).toBe(0);
+    const strip = (stdout: string) => {
+      const { generatedAt: _, ...rest } = parseReport(JSON.parse(stdout));
+      return rest;
+    };
+    expect(strip(dotted.stdout)).toEqual(strip(bare.stdout));
+    expect(strip(explicit.stdout)).toEqual(strip(bareExplicit.stdout));
+
+    const codex = run("./pack", "--harness", "codex", "--json");
+    expect(codex.status).toBe(0);
+    expect(parseReport(JSON.parse(codex.stdout)).sheet[0]?.harness).toBe("codex");
+
+    for (const flag of ["--all", "--fleet", "--scan"]) {
+      const rejected = run("./pack", flag);
+      expect(rejected.status).toBe(2);
+    }
+  });
 });
 
 // A home made up for the local run: the harnesses' fixture transcripts, two skills whose bodies

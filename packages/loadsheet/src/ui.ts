@@ -10,7 +10,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import type { Report } from "@loadsheet/schema";
 import pkg from "../package.json" with { type: "json" };
 import { answer, exit, fieldsOf, messageOf, reader, usageError } from "./common.ts";
-import { injectReport, tildify, webDir } from "./page.ts";
+import { injectReport, tildify, webDir, writeInjectedReport } from "./page.ts";
 import type { LocalSkills } from "./skill-files.ts";
 
 /** @internal */
@@ -110,9 +110,13 @@ const buildReport = async (forward: string[]): Promise<Report> => {
  * Writes the page into `out`, which must be missing, empty, or a folder this command wrote.
  * @internal
  */
-export const writeBuild = async (out: string, web: string, html: string) => {
+export const writeBuild = async (
+  out: string,
+  web: string,
+  html: string | { template: string; report: Report },
+) => {
   // The page's files are read before `out` is looked at, so one that cannot be read changes nothing.
-  let bodies: (readonly [string, string | Buffer])[];
+  let bodies: (readonly [string, string | Buffer | { template: string; report: Report }])[];
   try {
     bodies = distFiles(web).map(
       (file) => [file, file === "index.html" ? html : readFileSync(join(web, file))] as const,
@@ -220,7 +224,8 @@ export const writeBuild = async (out: string, web: string, html: string) => {
   for (const [file, body] of bodies) {
     const target = join(out, file);
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, body);
+    if (typeof body === "string" || Buffer.isBuffer(body)) await writeFile(target, body);
+    else await writeInjectedReport(target, body.template, body.report);
   }
 };
 
@@ -372,10 +377,10 @@ export async function run(argv: string[]): Promise<void> {
     exit("This build of loadsheet has no web UI, so it cannot run build or --ui.", 1);
 
   const report = await buildReport(forward);
-  const html = injectReport(readFileSync(join(web, "index.html"), "utf8"), report);
+  const template = readFileSync(join(web, "index.html"), "utf8");
   if (build) {
     const dir = out ?? "loadsheet-report";
-    await writeBuild(resolve(dir), web, html);
+    await writeBuild(resolve(dir), web, { template, report });
     const path = join(dir, "index.html");
     process.exitCode = answer(
       reader.profile.format === "json"
@@ -383,6 +388,7 @@ export async function run(argv: string[]): Promise<void> {
         : `Wrote the report to ${tildify(path)}\n`,
     );
   } else {
+    const html = injectReport(template, report);
     const { localSkills, readSkillFolder, readSkillMains } = await import("./skill-files.ts");
     const local = await localSkills(report);
     serve(

@@ -13,7 +13,7 @@
 //    host worktree whose folder is gone folds to the host's worktrees folder, since its name is a branch's.
 // The home's own `.git` (a dotfiles repository) is never read, and a remote that is a path on the
 // disk counts as none, so no result names an absolute path under the home.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { adapters } from "whohosts/adapters";
 import type { ProjectHint } from "../index.ts";
@@ -40,6 +40,35 @@ const MAX_GIT_FILE_BYTES = 4 * 1024 * 1024;
 /** Sibling worktrees tried when a deleted one names no repository. */
 const MAX_SIBLINGS = 32;
 
+/** Child `.git` misses under one parent before listing that parent on Linux to skip further misses. */
+const LIST_THRESHOLD = 4;
+
+const IS_POSIX = process.platform !== "win32";
+const IS_LINUX = process.platform === "linux";
+
+const READ_BUF_SIZE = 64 * 1024;
+const readBuffer = Buffer.allocUnsafe(READ_BUF_SIZE);
+
+const fastDirname = (path: string): string => {
+  if (!IS_POSIX) return dirname(path);
+  let end = path.length;
+  while (end > 1 && path.charCodeAt(end - 1) === 47) end -= 1;
+  const slash = path.lastIndexOf("/", end - 1);
+  if (slash < 0) return ".";
+  return slash === 0 ? "/" : path.slice(0, slash);
+};
+
+const fastBasename = (path: string): string => {
+  if (!IS_POSIX) return basename(path);
+  let end = path.length;
+  while (end > 1 && path.charCodeAt(end - 1) === 47) end -= 1;
+  const slash = path.lastIndexOf("/", end - 1);
+  return slash === -1 ? path.slice(0, end) : path.slice(slash + 1, end);
+};
+
+const joinChild = (dir: string, name: string): string =>
+  IS_POSIX ? (dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`) : join(dir, name);
+
 const nodeFs: ProjectFs = {
   kind: (path) => {
     try {
@@ -52,11 +81,29 @@ const nodeFs: ProjectFs = {
     return undefined;
   },
   read: (path) => {
+    let fd: number;
     try {
-      if (statSync(path).size > MAX_GIT_FILE_BYTES) return undefined;
-      return readFileSync(path, "utf8");
+      fd = openSync(path, "r");
     } catch {
       return undefined;
+    }
+    try {
+      const info = fstatSync(fd);
+      const { size } = info;
+      if (!info.isFile() || size > MAX_GIT_FILE_BYTES) return undefined;
+      if (size === 0) return "";
+      const data = size <= READ_BUF_SIZE ? readBuffer : Buffer.allocUnsafe(size);
+      let offset = 0;
+      while (offset < size) {
+        const count = readSync(fd, data, offset, size - offset, null);
+        if (!count) break;
+        offset += count;
+      }
+      return data.toString("utf8", 0, offset);
+    } catch {
+      return undefined;
+    } finally {
+      closeSync(fd);
     }
   },
   list: (path) => {
@@ -70,35 +117,79 @@ const nodeFs: ProjectFs = {
 
 const isPathKey = (key: string) => key === "~" || key.startsWith("~/") || isAbsolute(key);
 
-/** The remote URLs of a git config, `origin` first, then the others in file order. */
-const remoteUrls = (config: string): string[] => {
-  const urls = new Map<string, string>();
+const REMOTE_HEADER = /^\s*remote\s+"(.*)"\s*$/i;
+const URL_LINE = /^\s*url\s*=\s*(.*?)\s*$/i;
+
+/**
+ * `owner/repo` of `origin`, else the first other remote in `config` that names one, scanned line
+ * by line without splitting the whole file and returning as soon as `origin` resolves.
+ */
+const repoFromConfig = (config: string): string | undefined => {
   let remote: string | undefined;
-  for (const line of config.split(/\r?\n/)) {
-    const section = /^\s*\[([^\]]*)\]/.exec(line);
-    if (section) {
-      remote = /^\s*remote\s+"(.*)"\s*$/i.exec(section[1]!)?.[1];
-      continue;
+  let fallbackRepo: string | undefined;
+  let seenOrigin = false;
+  let seenRemotes: Set<string> | undefined;
+  const len = config.length;
+  let pos = 0;
+  while (pos < len) {
+    const nl = config.indexOf("\n", pos);
+    const rawEnd = nl === -1 ? len : nl;
+    const end = rawEnd > pos && config.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+    let start = pos;
+    while (start < end) {
+      const code = config.charCodeAt(start);
+      if (code !== 32 && code !== 9) break;
+      start += 1;
     }
-    if (remote === undefined || urls.has(remote)) continue;
-    const url = /^\s*url\s*=\s*(.*?)\s*$/i.exec(line)?.[1];
-    if (url) urls.set(remote, url.replace(/^"(.*)"$/, "$1"));
+    if (start < end) {
+      const first = config.charCodeAt(start);
+      if (first === 91) {
+        const close = config.indexOf("]", start + 1);
+        if (close !== -1 && close < end) {
+          const header = config.slice(start + 1, close);
+          remote = header.includes('"') ? REMOTE_HEADER.exec(header)?.[1] : undefined;
+        }
+      } else if (remote !== undefined && (first === 117 || first === 85)) {
+        const isOrigin = remote === "origin";
+        if (
+          (isOrigin && !seenOrigin) ||
+          (!isOrigin && fallbackRepo === undefined && !seenRemotes?.has(remote))
+        ) {
+          const rawUrl = URL_LINE.exec(config.slice(start, end))?.[1];
+          if (rawUrl) {
+            const unquoted =
+              rawUrl.length >= 2 &&
+              rawUrl.charCodeAt(0) === 34 &&
+              rawUrl.charCodeAt(rawUrl.length - 1) === 34
+                ? rawUrl.slice(1, -1)
+                : rawUrl;
+            const repo = repoOfRemote(unquoted);
+            if (isOrigin) {
+              seenOrigin = true;
+              if (repo !== undefined) return repo;
+            } else {
+              (seenRemotes ??= new Set()).add(remote);
+              if (repo !== undefined) fallbackRepo = repo;
+            }
+          }
+        }
+      }
+    }
+    pos = nl === -1 ? len : nl + 1;
   }
-  const origin = urls.get("origin");
-  urls.delete("origin");
-  return origin === undefined ? [...urls.values()] : [origin, ...urls.values()];
+  return fallbackRepo;
 };
 
 /** The config file that holds the remotes of the repository whose `.git` is at `dotGit`. */
 const configOf = (dotGit: string, fs: ProjectFs): string | undefined => {
   const kind = fs.kind(dotGit);
-  if (kind === "dir") return join(dotGit, "config");
+  if (kind === "dir") return joinChild(dotGit, "config");
   if (kind !== "file") return undefined;
   const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(fs.read(dotGit) ?? "")?.[1];
   if (!gitdir) return undefined;
-  const dir = resolve(dirname(dotGit), gitdir);
-  const common = fs.read(join(dir, "commondir"))?.trim();
-  return join(common ? resolve(dir, common) : dir, "config");
+  const dir = resolve(fastDirname(dotGit), gitdir);
+  const common = fs.read(joinChild(dir, "commondir"))?.trim();
+  return joinChild(common ? resolve(dir, common) : dir, "config");
 };
 
 /**
@@ -113,11 +204,12 @@ const repoOfDir = (
 ): string | undefined => {
   let current = dir;
   for (let level = 0; level < MAX_LEVELS; level += 1) {
-    if (current === home || current === dirname(current)) return undefined;
+    const parent = fastDirname(current);
+    if (current === home || current === parent) return undefined;
     const config = configOfDir(current);
     // The nearest repository decides: a folder inside one without a usable remote has none.
     if (config) return repoOfConfig(config);
-    current = dirname(current);
+    current = parent;
   }
   return undefined;
 };
@@ -133,7 +225,12 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 /** A host's worktrees: `<repo>-<branch>`, or a folder named after the repository holding them. */
 const HOST_ROOTS = adapters.flatMap((adapter) => adapter.paths("~").worktrees ?? []);
 const hostRootOf = (key: string) => HOST_ROOTS.find((root) => key.startsWith(`${root}/`));
-const hostWorktree = (key: string, root: string) => /^[^/]+/.exec(key.slice(root.length + 1))?.[0];
+const hostWorktree = (key: string, root: string): string | undefined => {
+  const start = root.length + 1;
+  if (start >= key.length || key.charCodeAt(start) === 47) return undefined;
+  const slash = key.indexOf("/", start);
+  return slash === -1 ? key.slice(start) : key.slice(start, slash);
+};
 
 /** Folders whose children are one-off scratch or temporary folders. */
 const SCRATCH = new RegExp(
@@ -141,11 +238,11 @@ const SCRATCH = new RegExp(
 );
 
 /** A worktree folder's key folded to the repository it was made from, a scratch folder to its parent. */
-const fold = (key: string): string => {
-  const root = hostRootOf(key);
-  const worktree =
-    root === undefined ? undefined : /^([^/]+)\//.exec(key.slice(root.length + 1))?.[1];
-  if (root !== undefined && worktree !== undefined) return `${root}/${worktree}`;
+const fold = (key: string, root: string | undefined): string => {
+  if (root !== undefined) {
+    const nextSlash = key.indexOf("/", root.length + 1);
+    if (nextSlash > root.length + 1) return key.slice(0, nextSlash);
+  }
   const claude = key.indexOf("/.claude/worktrees/");
   if (claude > 0) return key.slice(0, claude);
   const scratch = SCRATCH.exec(key);
@@ -167,6 +264,8 @@ export const createProjectResolver = ({
   fs?: ProjectFs;
 }): ((key: string) => string) => {
   const root = resolve(home);
+  const useNodeFs = fs === nodeFs;
+  const useLinuxListing = useNodeFs && IS_LINUX;
   const toKey = (path: string) =>
     path === root ? "~" : path.startsWith(`${root}/`) ? `~/${path.slice(root.length + 1)}` : path;
   const toPath = (key: string) =>
@@ -191,14 +290,58 @@ export const createProjectResolver = ({
   const remotes = new Map<string, string | undefined>();
   // Worktrees of one repository share its config, so each config is read and parsed once.
   const configs = new Map<string, string | undefined>();
-  const hostRoots = new Map(HOST_ROOTS.map((key) => [toPath(key), key]));
   const hosts = new Map<string, { names: Set<string>; matches: Map<string, string[]> }>();
   const byName = new Map<string, string | undefined>();
   const votesByPrefix = new Map<string, string | undefined>();
+
+  // Cached `readdirSync` results for `nodeFs`: Set of entries, `null` on ENOENT/ENOTDIR, `false` on EACCES.
+  const dirListings = new Map<string, Set<string> | null | false>();
+  const parentMisses = new Map<string, number>();
+  const listDir = (dir: string): Set<string> | null | false => {
+    const cached = dirListings.get(dir);
+    if (cached !== undefined) return cached;
+    let result: Set<string> | null | false;
+    try {
+      result = new Set(readdirSync(dir));
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      result = code === "ENOENT" || code === "ENOTDIR" ? null : false;
+    }
+    dirListings.set(dir, result);
+    return result;
+  };
+
+  const directories = new Map<string, boolean>();
+
+  /** True when in-memory listings or cached checks prove `dir` (or an ancestor) does not exist. */
+  const isProvenMissing = (dir: string): boolean => {
+    let cur = dir;
+    for (let level = 0; level < MAX_LEVELS; level += 1) {
+      if (directories.get(cur) === false) return true;
+      if (dirListings.get(cur) === null) return true;
+      const parent = fastDirname(cur);
+      if (parent === cur) break;
+      const parentListing = dirListings.get(parent);
+      if (parentListing === null) return true;
+      if (useLinuxListing && parentListing instanceof Set && !parentListing.has(fastBasename(cur)))
+        return true;
+      if (parent === root) break;
+      cur = parent;
+    }
+    return false;
+  };
+
   const hostIndex = (key: string) => {
     let index = hosts.get(key);
     if (index) return index;
-    const names = new Set(fs.list?.(toPath(key)));
+    const path = toPath(key);
+    let names: Set<string>;
+    if (useNodeFs) {
+      const listed = listDir(path);
+      names = listed instanceof Set ? listed : new Set();
+    } else {
+      names = new Set(fs.list?.(path));
+    }
     index = { names, matches: new Map() };
     for (const name of names) {
       for (const prefix of prefixes(name)) {
@@ -212,16 +355,15 @@ export const createProjectResolver = ({
     return index;
   };
 
-  const directories = new Map<string, boolean>();
   const dirExists = (dir: string, depth = 0): boolean => {
     const known = directories.get(dir);
     if (known !== undefined) return known;
-    const parent = dirname(dir);
-    const host = hostRoots.get(parent);
-    const names = host && process.platform === "linux" ? hostIndex(host).names : undefined;
-    // An empty listing may mean the folder is searchable but unreadable.
+    if (useNodeFs && isProvenMissing(dir)) {
+      directories.set(dir, false);
+      return false;
+    }
+    const parent = fastDirname(dir);
     const exists =
-      (!names?.size || names.has(basename(dir))) &&
       (depth === MAX_LEVELS - 1 ||
         parent === root ||
         parent === dir ||
@@ -230,21 +372,31 @@ export const createProjectResolver = ({
     directories.set(dir, exists);
     return exists;
   };
+
   const gitConfigs = new Map<string, string | undefined>();
   const configOfDir = (dir: string) => {
-    if (!gitConfigs.has(dir)) {
-      // A custom reader may expose just the git metadata, without its parent directories.
-      const config = fs !== nodeFs || dirExists(dir) ? configOf(join(dir, ".git"), fs) : undefined;
-      gitConfigs.set(dir, config);
+    if (gitConfigs.has(dir)) return gitConfigs.get(dir);
+    let config: string | undefined;
+    if (!useNodeFs || !isProvenMissing(dir)) {
+      config = configOf(joinChild(dir, ".git"), fs);
+      if (useLinuxListing && config === undefined) {
+        const parent = fastDirname(dir);
+        if (parent !== dir && !dirListings.has(parent)) {
+          const misses = (parentMisses.get(parent) ?? 0) + 1;
+          if (misses >= LIST_THRESHOLD) listDir(parent);
+          else parentMisses.set(parent, misses);
+        }
+      }
     }
-    return gitConfigs.get(dir);
+    gitConfigs.set(dir, config);
+    return config;
   };
 
   /** `owner/repo` of the first remote in `config` that names one. */
   const repoOfConfig = (config: string): string | undefined => {
     if (configs.has(config)) return configs.get(config);
     const text = fs.read(config);
-    const repo = text === undefined ? undefined : remoteUrls(text).map(repoOfRemote).find(Boolean);
+    const repo = text === undefined ? undefined : repoFromConfig(text);
     configs.set(config, repo);
     return repo;
   };
@@ -261,14 +413,30 @@ export const createProjectResolver = ({
   /** The repository of a deleted worktree, read from a live worktree beside it. */
   const repoOfFolded = (folded: string, normal: string): string | undefined => {
     // A Claude Code worktree sits inside its repository, which repoOfDir already walked through.
-    if (folded === normal || hostRootOf(normal) === undefined) return undefined;
+    if (folded === normal) return undefined;
     if (siblings.has(folded)) return siblings.get(folded);
     const dir = toPath(folded);
-    if (!dirExists(dir)) return undefined;
     let repo: string | undefined;
-    for (const name of (fs.list?.(dir) ?? []).slice(0, MAX_SIBLINGS)) {
-      repo = remoteOf(join(dir, name));
-      if (repo) break;
+    if (useNodeFs) {
+      if (isProvenMissing(dir)) {
+        siblings.set(folded, undefined);
+        return undefined;
+      }
+      const listed = listDir(dir);
+      if (listed instanceof Set) {
+        let tried = 0;
+        for (const name of listed) {
+          if (++tried > MAX_SIBLINGS) break;
+          repo = remoteOf(joinChild(dir, name));
+          if (repo) break;
+        }
+      }
+    } else {
+      if (!dirExists(dir)) return undefined;
+      for (const name of (fs.list?.(dir) ?? []).slice(0, MAX_SIBLINGS)) {
+        repo = remoteOf(joinChild(dir, name));
+        if (repo) break;
+      }
     }
     siblings.set(folded, repo);
     return repo;
@@ -279,17 +447,18 @@ export const createProjectResolver = ({
    * `<repo>-…` whose remote's repository is `<repo>`, the longest such prefix of `name` first.
    * When live worktrees disagree on the owner, the most of them decide, and a tie names none.
    */
-  const repoOfName = (root: string, name: string): string | undefined => {
-    const key = `${root}/${name}`;
+  const repoOfName = (hostRoot: string, name: string): string | undefined => {
+    const key = `${hostRoot}/${name}`;
     if (byName.has(key)) return byName.get(key);
-    const index = hostIndex(root);
+    const index = hostIndex(hostRoot);
     const live = index.names.has(name);
+    const hostPath = toPath(hostRoot);
     let winner: string | undefined;
     for (const prefix of prefixes(name)) {
       const matches = index.matches.get(prefix);
       if (!matches) continue;
       // Only a live worktree skips its own vote. Deleted worktrees share even a tied result.
-      const group = `${root}/${prefix}`;
+      const group = `${hostRoot}/${prefix}`;
       if (!live && votesByPrefix.has(group)) {
         winner = votesByPrefix.get(group);
         if (winner) break;
@@ -300,7 +469,7 @@ export const createProjectResolver = ({
       for (const each of matches) {
         if (each === name) continue;
         if (++tried > MAX_SIBLINGS) break;
-        const repo = remoteOf(join(toPath(root), each));
+        const repo = remoteOf(joinChild(hostPath, each));
         if (repo?.slice(repo.indexOf("/") + 1) === prefix.toLowerCase())
           votes.set(repo, (votes.get(repo) ?? 0) + 1);
       }
@@ -314,14 +483,18 @@ export const createProjectResolver = ({
   };
 
   /** A host worktree's repository when a live worktree names it, else what the key folds to. */
-  const ofHost = (folded: string, normal: string): string | undefined => {
-    const root = hostRootOf(normal);
-    const name = root === undefined ? undefined : hostWorktree(normal, root);
-    if (root === undefined || name === undefined) return undefined;
+  const ofHost = (
+    folded: string,
+    normal: string,
+    hostRoot: string | undefined,
+  ): string | undefined => {
+    if (hostRoot === undefined) return undefined;
+    const name = hostWorktree(normal, hostRoot);
+    if (name === undefined) return undefined;
     return (
       repoOfFolded(folded, normal) ??
-      repoOfName(root, name) ??
-      (dirExists(toPath(`${root}/${name}`)) ? folded : root)
+      repoOfName(hostRoot, name) ??
+      (dirExists(toPath(`${hostRoot}/${name}`)) ? folded : hostRoot)
     );
   };
 
@@ -337,11 +510,12 @@ export const createProjectResolver = ({
     } else if (isPathKey(key)) {
       const path = toPath(key);
       const normal = toKey(path);
-      const folded = fold(normal);
+      const hostRoot = hostRootOf(normal);
+      const folded = fold(normal, hostRoot);
       project =
         repoOfDir(path, root, configOfDir, repoOfConfig) ??
         hintOf(normal) ??
-        ofHost(folded, normal) ??
+        ofHost(folded, normal, hostRoot) ??
         folded;
     } else {
       project = key.toLowerCase();

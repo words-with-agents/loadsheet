@@ -164,23 +164,29 @@ const parseMainArgs = async (rawArgv: readonly string[]) => {
 
 type MainValues = Awaited<ReturnType<typeof parseMainArgs>>["values"];
 
+type ConfigRead = { ok: true; text: string } | { ok: false; error: unknown };
+
+const loadConfigText = (configPath: string | undefined): Promise<ConfigRead> =>
+  readFile(configPath ?? defaultConfigPath(), "utf8").then(
+    (text) => ({ ok: true, text }),
+    (error) => ({ ok: false, error }),
+  );
+
 /** The config file, or none when the default file is missing. */
-const readConfigFile = async (
+const parseConfigRead = (
   configPath: string | undefined,
+  result: ConfigRead,
   parseConfig: typeof import("@loadsheet/schema").parseConfig,
-): Promise<Config> => {
+): Config => {
   const path = configPath ?? defaultConfigPath();
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    const missing = codeOf(error) === "ENOENT";
+  if (!result.ok) {
+    const missing = codeOf(result.error) === "ENOENT";
     if (missing && configPath === undefined) return {};
-    exit(`Cannot read config ${path}: ${missing ? "no such file" : messageOf(error)}`);
+    exit(`Cannot read config ${path}: ${missing ? "no such file" : messageOf(result.error)}`);
   }
   let json: unknown;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(result.text);
   } catch (error) {
     exit(`Config ${path} is not JSON: ${messageOf(error)}`);
   }
@@ -232,14 +238,58 @@ const withFlags = (
   }
 };
 
+const JSON_FLUSH_CHARS = 256 * 1024;
+
+const writeStdout = (chunk: string): Promise<void> =>
+  process.stdout.write(chunk)
+    ? Promise.resolve()
+    : new Promise((resolveWrite, rejectWrite) => {
+        const onDrain = () => {
+          process.stdout.off("error", onError);
+          resolveWrite();
+        };
+        const onError = (error: Error) => {
+          process.stdout.off("drain", onDrain);
+          rejectWrite(error);
+        };
+        process.stdout.once("drain", onDrain);
+        process.stdout.once("error", onError);
+      });
+
 /**
- * The Report for `--json`, for an agent whose tool cuts long output or reads it back by line: findings come
- * first and usage last, and each object of a list starts a line. The pattern matches no string's text,
- * where a quote is either escaped or the string's end, so no word follows it.
+ * Streams the Report for `--json`, for an agent whose tool cuts long output or reads it back by
+ * line: findings come first and usage last, and each object of a list starts a line.
+ * @internal
  */
-const reportJson = (report: Report): string => {
+export const writeReportJson = async (
+  report: Report,
+  write: (chunk: string) => void | Promise<void>,
+): Promise<void> => {
+  const { streamReportJson } = await import("./page.ts");
   const { schema, skipped, findings, ...rest } = report;
-  return JSON.stringify({ schema, skipped, findings, ...rest }).replace(/\},\{(?="\w)/gu, "},\n{");
+  let pending = "";
+  const flush = async () => {
+    if (!pending) return;
+    const chunk = pending;
+    pending = "";
+    await write(chunk);
+  };
+  await streamReportJson(
+    { schema, skipped, findings, ...rest },
+    async (chunk) => {
+      if (pending.length + chunk.length >= JSON_FLUSH_CHARS) {
+        await flush();
+        if (chunk.length >= JSON_FLUSH_CHARS) {
+          await write(chunk);
+          return;
+        }
+      }
+      pending += chunk;
+    },
+    { newlineObjects: true },
+  );
+  pending += "\n";
+  await flush();
 };
 
 /**
@@ -258,7 +308,16 @@ const print = async (
 ) => {
   const { values, usageView, breakdown, fleetFlag } = context;
   if (reader.profile.format === "json") {
-    process.exitCode = answer(`${reportJson(report)}\n`);
+    if (reader.profile.verbosity === "verbose") {
+      let text = "";
+      await writeReportJson(report, (chunk) => {
+        text += chunk;
+      });
+      process.exitCode = answer(text);
+    } else {
+      await writeReportJson(report, writeStdout);
+      process.exitCode = reader.end();
+    }
     return;
   }
   const { renderSummary, renderText, renderUsage } = await import("@loadsheet/core");
@@ -378,6 +437,62 @@ type RunOutcome =
       fleetFlag: string | undefined;
     };
 
+const PACK_URL = /^[a-z][a-z\d+.-]*:\/\//iu;
+const isDefinitelyPack = (target: string): boolean =>
+  PACK_URL.test(target) ||
+  target === "." ||
+  target === ".." ||
+  target.includes("/") ||
+  target.includes("\\");
+
+const weighPack = async ({
+  target,
+  harness,
+  config,
+  packReport,
+  dirFiles,
+  githubFiles,
+  githubUrl,
+  values,
+  usageView,
+  fleetFlag,
+}: {
+  target: string;
+  harness: { id: string; inventory: (files: Files) => Promise<import("@loadsheet/schema").Item[]> };
+  config: ReturnType<typeof import("@loadsheet/schema").resolveConfig>;
+  packReport: typeof import("@loadsheet/core").packReport;
+  dirFiles: typeof import("@loadsheet/kit/node").dirFiles;
+  githubFiles: typeof import("@loadsheet/kit/node").githubFiles;
+  githubUrl: typeof import("@loadsheet/kit/node").githubUrl;
+  values: MainValues;
+  usageView: boolean;
+  fleetFlag: string | undefined;
+}): Promise<RunOutcome> => {
+  const isUrl = PACK_URL.test(target);
+  let files: Files;
+  try {
+    files = isUrl ? await githubFiles(target) : await dirFiles(target);
+  } catch (error) {
+    const reason = codeOf(error) === "ENOENT" ? "no such directory" : messageOf(error);
+    fail(`Cannot read ${target}: ${reason}`);
+  }
+  return {
+    kind: "report",
+    report: packReport({
+      items: await harness.inventory(files),
+      harness,
+      source: isUrl ? githubUrl(target) : basename(resolve(target)),
+      config,
+      now: new Date(),
+      tool: TOOL,
+    }),
+    values,
+    usageView,
+    breakdown: undefined,
+    fleetFlag,
+  };
+};
+
 const execute = async (
   rawArgv: readonly string[],
   options: {
@@ -398,10 +513,58 @@ const execute = async (
   }
   if (positionals.length > 1) fail(`Expected at most one pack, got ${positionals.length}`);
 
+  const [firstTarget] = positionals;
+  if (
+    firstTarget !== undefined &&
+    isDefinitelyPack(firstTarget) &&
+    (values.harness === undefined ||
+      (values.harness.length === 1 && values.harness[0] === "claude-code"))
+  ) {
+    if (values.all)
+      fail("--all lists every skill of one harness, such as loadsheet claude-code --all");
+    if (values.fleet && values.scan) fail("--scan prints this machine's Scan; it takes no --fleet");
+    for (const flag of ["fleet", "scan", "timeout", "github"] as const)
+      if (values[flag] !== undefined)
+        fail(`--${flag} is for this machine and its fleet, not a pack`);
+    const [
+      { claudeCode },
+      { parseConfig, resolveConfig },
+      { packReport },
+      { dirFiles, githubFiles, githubUrl },
+      configRead,
+    ] = await Promise.all([
+      import("@loadsheet/harnesses/pack"),
+      import("@loadsheet/schema"),
+      import("@loadsheet/core"),
+      import("@loadsheet/kit/node"),
+      loadConfigText(values.config),
+    ]);
+    const config = resolveConfig(
+      withFlags(parseConfigRead(values.config, configRead, parseConfig), values, parseConfig),
+    );
+    return weighPack({
+      target: firstTarget,
+      harness: claudeCode,
+      config,
+      packReport,
+      dirFiles,
+      githubFiles,
+      githubUrl,
+      values,
+      usageView,
+      fleetFlag,
+    });
+  }
+
   const [
     { claudeCode, findHarness, harnesses, sessionDrivers, sessionStores },
     { parseConfig, resolveConfig },
-  ] = await Promise.all([import("@loadsheet/harnesses"), import("@loadsheet/schema")]);
+    configRead,
+  ] = await Promise.all([
+    import("@loadsheet/harnesses"),
+    import("@loadsheet/schema"),
+    loadConfigText(values.config),
+  ]);
 
   /** The harness `loadsheet <harness>` breaks down: its id, or the part before its dash. */
   const breakdown = harnesses.find(
@@ -424,7 +587,7 @@ const execute = async (
     fail(`--timeout takes a whole number of seconds from 1 to 86400, got ${values.timeout}`);
 
   const config = resolveConfig(
-    withFlags(await readConfigFile(values.config, parseConfig), values, parseConfig),
+    withFlags(parseConfigRead(values.config, configRead, parseConfig), values, parseConfig),
   );
   // Usage history holds every day the machine has a record of, unless `loadsheet usage --days` bounds it.
   if (usageView && values.days !== undefined) config.usageWindow = config.window;
@@ -461,11 +624,11 @@ const execute = async (
       import("@loadsheet/kit/node"),
     ]);
     let scan;
-    let parts: TallyPart[] = [];
-    let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
     // A fleet host's --scan runs over ssh, where no one reads stderr.
     const progress = !options.showProgress || values.scan ? NO_PROGRESS : reader.progress(PROGRESS);
     try {
+      let parts: TallyPart[] = [];
+      let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
       // Every harness is read, whatever --harness says: whether a path is safe to remove depends on
       // every harness that loads it. The Report keeps only the wanted harnesses' sheets.
       scan = await scanMachine({
@@ -489,6 +652,8 @@ const execute = async (
       // What the rules over the named queries judge, from the same Tallies, for this machine and for
       // a fleet host's --scan alike.
       scan = withRuleUsage(scan, parts, pulls);
+      parts = [];
+      pulls = { pulls: [] };
     } catch (error) {
       progress.stop();
       exit(`Cannot scan this machine: ${messageOf(error)}`, 1);
@@ -525,30 +690,18 @@ const execute = async (
     import("@loadsheet/core"),
     import("@loadsheet/kit/node"),
   ]);
-  const isUrl = /^[a-z][a-z\d+.-]*:\/\//iu.test(target);
-  let files: Files;
-  try {
-    files = isUrl ? await githubFiles(target) : await dirFiles(target);
-  } catch (error) {
-    const reason = codeOf(error) === "ENOENT" ? "no such directory" : messageOf(error);
-    fail(`Cannot read ${target}: ${reason}`);
-  }
-
-  return {
-    kind: "report",
-    report: packReport({
-      items: await harness.inventory(files),
-      harness,
-      source: isUrl ? githubUrl(target) : basename(resolve(target)),
-      config,
-      now: new Date(),
-      tool: TOOL,
-    }),
+  return weighPack({
+    target,
+    harness,
+    config,
+    packReport,
+    dirFiles,
+    githubFiles,
+    githubUrl,
     values,
     usageView,
-    breakdown,
     fleetFlag,
-  };
+  });
 };
 
 /** Builds the Report in-process for commands such as `build`, `--ui` and `wrapped`. */
