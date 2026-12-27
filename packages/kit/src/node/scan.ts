@@ -54,6 +54,7 @@ import {
   type MachineHarness,
   type StoresRead,
 } from "./scan-stores.ts";
+import { probeDriver } from "./store-cache.ts";
 import {
   openStoreReader,
   openTranscriptPool,
@@ -493,11 +494,17 @@ export async function scanMachine(
   let resolve: ((key: string) => string) | undefined;
   const drivers = only && !only.transcripts ? [] : (options.drivers ?? []);
   const worker = options.storeWorker;
+  const driverTargets = worker
+    ? drivers.map((driver) => {
+        const path = "query" in driver ? driver.path(place) : driver.root(place);
+        return { driver, path, exists: existsSync(path) };
+      })
+    : [];
   let reader: StoreReader | undefined;
   if (
     worker &&
-    drivers.some((driver) =>
-      existsSync("query" in driver ? driver.path(place) : driver.root(place)),
+    driverTargets.some(
+      ({ driver, exists }) => exists && (!("query" in driver) || cacheDir === false),
     )
   ) {
     reader = openStoreReader(worker);
@@ -539,16 +546,38 @@ export async function scanMachine(
         }));
     if (needsCache && (!only || only.items || reader)) await setImmediate();
     const cache = { cacheDir, code: needsCache ? cacheCode(options) : "" } as const;
+    let pendingDrivers: readonly SessionDriver[] = drivers;
+    if (worker && driverTargets.length > 0) {
+      const remaining: SessionDriver[] = [];
+      let needsDriverWorker = Boolean(reader);
+      for (const { driver, path, exists } of driverTargets) {
+        if ("query" in driver && exists && cache.cacheDir) {
+          let hit = false;
+          try {
+            hit = probeDriver(driver, path, usage.sinceMs, cache).hit === true;
+          } catch {
+            // An uncertain stamp always needs a live read.
+          }
+          if (hit) continue;
+          needsDriverWorker = true;
+        }
+        remaining.push(driver);
+      }
+      pendingDrivers = remaining;
+      if (needsDriverWorker) reader ??= openStoreReader(worker);
+    }
     // The drivers' records are read on the store reader's thread, while the plans list the files;
     // a plan waits for them only when it sorts its files.
-    const driven = reader
+    const driven: Promise<DriversRead> = reader
       ? reader.drivers({
           cache,
-          names: drivers.map(({ name }) => name),
+          names: pendingDrivers.map(({ name }) => name),
           place,
           sinceMs: usage.sinceMs,
         })
-      : readDrivers(drivers, place, usage.sinceMs, { cache });
+      : pendingDrivers.length > 0
+        ? readDrivers(pendingDrivers, place, usage.sinceMs, { cache })
+        : Promise.resolve({ ids: new Map(), sessions: [], unread: new Map() });
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
     const concurrency = options.concurrency ?? 16;
@@ -603,7 +632,7 @@ export async function scanMachine(
             });
           }
         : undefined;
-      if (reader && inWorker) return inWorker();
+      if (read.driverHandle && inWorker) return inWorker();
       return readStores(owned, extra, place, usage, native, withSessions, read, cache, {
         onMiss: inWorker,
         titlesOnly,

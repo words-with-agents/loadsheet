@@ -3,6 +3,7 @@ import {
   type FolderStore,
   type Harness,
   type SessionDriver,
+  type SqliteSessionDriver,
 } from "../../src/index.ts";
 import type { MachineStore } from "../../src/node/index.ts";
 
@@ -66,4 +67,29 @@ export const jsonDriver: SessionDriver = {
       facts: [{ type: "usage-session", day, via: "driver", project: "~/code", thread: "main" }],
     };
   },
+};
+
+/** A SQLite driver at `<home>/.drive.sqlite` whose `sessions` table names sessions of `stored`. */
+export const sqliteDriver: SqliteSessionDriver = {
+  kind: "sqlite",
+  name: "sqlite-drive",
+  harness: "stored",
+  path: (at) => `${at.home}/.drive.sqlite`,
+  query: "SELECT id, day FROM sessions WHERE day >= substr($since, 1, 10)",
+  readRows: (rows) =>
+    rows.map((row) => ({
+      harness: "stored",
+      ids: [String(row.id)],
+      via: "driver",
+      fallback: "missing-transcript",
+      facts: [
+        {
+          type: "usage-session",
+          day: String(row.day),
+          via: "driver",
+          project: "~/code",
+          thread: "main",
+        },
+      ],
+    })),
 };

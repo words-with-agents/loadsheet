@@ -318,6 +318,13 @@ class LineView implements LineBytes {
   }
 }
 
+const canSeek = (path: string, size: number, limit: number, format: MessageFormat): boolean =>
+  format.seek !== undefined &&
+  size >= HEADER_BYTES &&
+  limit >= HEADER_BYTES &&
+  Number.isSafeInteger(limit) &&
+  path.endsWith(".jsonl");
+
 /** The same storage serves the header, probes, length checks and tail, and never escapes. */
 const readTail = (
   path: string,
@@ -326,17 +333,10 @@ const readTail = (
   format: MessageFormat,
   context: MessageContext,
   window: MessageWindow,
+  buffer: Buffer,
 ): MessageLine[] | undefined => {
   const { seek } = format;
-  if (
-    !seek ||
-    size < HEADER_BYTES ||
-    limit < HEADER_BYTES ||
-    !Number.isSafeInteger(limit) ||
-    !path.endsWith(".jsonl")
-  )
-    return;
-  const buffer = Buffer.allocUnsafe(HEADER_BYTES);
+  if (!seek) return;
   const view = new LineView();
   let fd: number | undefined;
   try {
@@ -349,7 +349,11 @@ const readTail = (
       retry: false,
     };
     const position: MessageContext & { lineIndex: number; tail?: typeof tail } = {
-      ...context,
+      place: context.place,
+      ...(context.source === undefined ? {} : { source: context.source }),
+      get file() {
+        return context.file;
+      },
       lineIndex: 0,
     };
     const records: MessageLine[] = [];
@@ -426,7 +430,6 @@ const readTail = (
     // Let the ordinary reader handle a read failure, deletion or parse error.
   } finally {
     view.bytes = EMPTY_BUFFER;
-    buffer.fill(0);
     if (fd !== undefined) NodeFS.closeSync(fd);
   }
 };
@@ -450,8 +453,8 @@ const exists = (path: string): boolean => {
  *
  * What it returns is the text of prompts, notifications, agent replies, and a subagent's brief
  * and result. It is handed to the caller in memory and kept nowhere: the walk reads in this
- * process, with no worker and no cache, writes no file, and zeroes its read buffer after each
- * file. What the caller does with the text is the caller's to answer for. No loadsheet command
+ * process, with no worker and no cache, writes no file, and zeroes its read buffers before
+ * returning. What the caller does with the text is the caller's to answer for. No loadsheet command
  * calls this.
  *
  * **The window is on each line's own timestamp, and two back-to-back windows can miss a line.**
@@ -506,152 +509,175 @@ export async function* readMessages(
     throw new TypeError("readMessages: since and until must be valid times");
   }
   const maxLineBytes = options.maxLineBytes ?? MAX_LINE_BYTES;
+  const minSeekBytes = options.minSeekBytes ?? 1024 * 1024;
   let files = 0;
   let skippedLines = 0;
   const skipped: SkippedLines[] = [];
-  for (const format of options.formats) {
-    const paths = new Map<string, { source: MessageSource | undefined; size: number }>();
-    for (const root of format.roots(options.place))
-      await listFiles(NodePath.resolve(root), since, paths, format, options.filter);
-    const context: {
-      readonly place: Place;
-      source?: MessageSource;
-      file: string;
-      lineIndex: number;
-    } = { place: options.place, file: "", lineIndex: 0 };
-    const window: {
-      readonly since: number;
-      readonly until: number;
-      source?: MessageSource;
-    } = { since, until };
-    const lineFormat: LineFormat<unknown, MessageLine> = {
-      markers: format.markers,
-      initial: () => format.initial(),
-      ...(format.skip ? { skip: (line, state) => format.skip!(line, state, window) } : {}),
-      parse: (line, state, _place, _parentNames, lineIndex = 0) => {
-        context.lineIndex = lineIndex;
-        return format.parse(line, state, context);
-      },
-    };
-    for (const path of [...paths.keys()].sort()) {
-      const { source, size } = paths.get(path)!;
-      if (source === undefined) {
-        delete context.source;
-        delete window.source;
-      } else {
-        context.source = source;
-        window.source = source;
-      }
-      context.file = threadHash(path);
-      const sought =
-        size >= (options.minSeekBytes ?? 1024 * 1024)
-          ? readTail(path, size, maxLineBytes, format, context, window)
-          : undefined;
-      const read = sought
-        ? { records: sought, tail: [], skippedLines: 0, skippedTail: false }
-        : await readTranscript(path, lineFormat, undefined, {
-            wipe: true,
-            // Small plain files need a smaller window to wipe after the full read.
-            chunkBytes: path.endsWith(".jsonl")
-              ? Math.max(4096, Math.min(size, HEADER_BYTES))
-              : undefined,
-            maxLineBytes,
-            sync: true,
-          });
-      if (!read) {
-        if (exists(path)) throw new Error(`readMessages: cannot read ${path}`);
-        continue;
-      }
-      files += 1;
-      const lines = read.skippedLines + (read.skippedTail ? 1 : 0);
-      skippedLines += lines;
-      if (lines > 0 && source?.thread !== undefined) {
-        skipped.push({
-          harness: format.harness,
-          child: source.child,
-          thread: source.thread,
-          ...(source.agent === undefined ? {} : { agent: source.agent }),
-          lines,
-        });
-      }
-      type MutableSession = { -readonly [K in keyof SessionMessages]: SessionMessages[K] } & {
-        messages: Message[];
+  let seekBuffer: Buffer | undefined;
+  try {
+    for (const format of options.formats) {
+      const paths = new Map<string, { source: MessageSource | undefined; size: number }>();
+      for (const root of format.roots(options.place))
+        await listFiles(NodePath.resolve(root), since, paths, format, options.filter);
+      let currentPath = "";
+      let currentFile: string | undefined;
+      const context: {
+        readonly place: Place;
+        source?: MessageSource;
+        readonly file: string;
+        lineIndex: number;
+      } = {
+        place: options.place,
+        get file() {
+          return (currentFile ??= threadHash(currentPath));
+        },
+        lineIndex: 0,
       };
-      const sessions = new Map<string, MutableSession>();
-      // The ids of the messages of this file that are in the window. A reader gives two records
-      // one id where the harness says they are one message; prefer a non-fallback in the window.
-      const handed = new Set<string>();
-      // An unterminated last line that parses is whole; one that does not gives no record.
-      const records = read.tail.length === 0 ? read.records : [...read.records, ...read.tail];
-      let primary: Set<string> | undefined;
-      for (let i = 0; i < records.length; i += 1) {
-        if (records[i]!.fallback) {
-          primary = new Set<string>();
-          for (let j = 0; j < records.length; j += 1) {
-            const { message, fallback } = records[j]!;
-            if (!fallback && message !== undefined && message.at >= since && message.at < until) {
-              primary.add(message.id);
-            }
-          }
-          break;
-        }
-      }
-      let lastChild = false;
-      let lastThread: string | undefined;
-      let lastAgent: string | undefined;
-      let lastSession: MutableSession | undefined;
-      for (let i = 0; i < records.length; i += 1) {
-        const line = records[i]!;
-        const said = line.message ?? line.reply ?? line.turn;
-        if (said === undefined || !(said.at >= since && said.at < until)) continue;
-        if (line.message !== undefined) {
-          if (handed.has(line.message.id) || (line.fallback && primary?.has(line.message.id)))
-            continue;
-          handed.add(line.message.id);
-        }
-        const { child } = line;
-        const thread = line.thread ?? UNKNOWN;
-        const agent = child ? line.agent : undefined;
-        let session: MutableSession | undefined;
-        if (
-          lastSession !== undefined &&
-          child === lastChild &&
-          thread === lastThread &&
-          agent === lastAgent
-        ) {
-          session = lastSession;
+      const window: {
+        readonly since: number;
+        readonly until: number;
+        source?: MessageSource;
+      } = { since, until };
+      const lineFormat: LineFormat<unknown, MessageLine> = {
+        markers: format.markers,
+        initial: () => format.initial(),
+        ...(format.skip ? { skip: (line, state) => format.skip!(line, state, window) } : {}),
+        parse: (line, state, _place, _parentNames, lineIndex = 0) => {
+          context.lineIndex = lineIndex;
+          return format.parse(line, state, context);
+        },
+      };
+      for (const path of [...paths.keys()].sort()) {
+        const { source, size } = paths.get(path)!;
+        if (source === undefined) {
+          delete context.source;
+          delete window.source;
         } else {
-          const key = `${child ? "1" : "0"}\u0000${thread.length}:${thread}\u0000${agent === undefined ? "0" : `1:${agent}`}`;
-          session = sessions.get(key);
-          if (session === undefined) {
-            session = {
-              harness: format.harness,
-              via: line.via,
-              project: line.project,
-              child,
-              thread,
-              ...(agent === undefined ? {} : { agent }),
-              messages: [],
-            };
-            sessions.set(key, session);
+          context.source = source;
+          window.source = source;
+        }
+        currentPath = path;
+        currentFile = undefined;
+        const sought =
+          size >= minSeekBytes && canSeek(path, size, maxLineBytes, format)
+            ? readTail(
+                path,
+                size,
+                maxLineBytes,
+                format,
+                context,
+                window,
+                (seekBuffer ??= Buffer.allocUnsafe(HEADER_BYTES)),
+              )
+            : undefined;
+        const read = sought
+          ? { records: sought, tail: [], skippedLines: 0, skippedTail: false }
+          : await readTranscript(path, lineFormat, undefined, {
+              wipe: true,
+              // Small plain files need a smaller window to wipe after the full read.
+              chunkBytes: path.endsWith(".jsonl")
+                ? Math.max(4096, Math.min(size, HEADER_BYTES))
+                : undefined,
+              maxLineBytes,
+              sync: true,
+            });
+        if (!read) {
+          if (exists(path)) throw new Error(`readMessages: cannot read ${path}`);
+          continue;
+        }
+        files += 1;
+        const lines = read.skippedLines + (read.skippedTail ? 1 : 0);
+        skippedLines += lines;
+        if (lines > 0 && source?.thread !== undefined) {
+          skipped.push({
+            harness: format.harness,
+            child: source.child,
+            thread: source.thread,
+            ...(source.agent === undefined ? {} : { agent: source.agent }),
+            lines,
+          });
+        }
+        type MutableSession = { -readonly [K in keyof SessionMessages]: SessionMessages[K] } & {
+          messages: Message[];
+        };
+        const sessions = new Map<string, MutableSession>();
+        // The ids of the messages of this file that are in the window. A reader gives two records
+        // one id where the harness says they are one message; prefer a non-fallback in the window.
+        const handed = new Set<string>();
+        // An unterminated last line that parses is whole; one that does not gives no record.
+        const records = read.tail.length === 0 ? read.records : [...read.records, ...read.tail];
+        let primary: Set<string> | undefined;
+        for (let i = 0; i < records.length; i += 1) {
+          if (records[i]!.fallback) {
+            primary = new Set<string>();
+            for (let j = 0; j < records.length; j += 1) {
+              const { message, fallback } = records[j]!;
+              if (!fallback && message !== undefined && message.at >= since && message.at < until) {
+                primary.add(message.id);
+              }
+            }
+            break;
           }
-          lastChild = child;
-          lastThread = thread;
-          lastAgent = agent;
-          lastSession = session;
         }
-        if (line.message !== undefined) session.messages.push(line.message);
-        else if (line.reply !== undefined) session.lastReply = line.reply;
-        else if (line.turn !== undefined) {
-          session.turnAt = line.turn.at;
-          if (line.turn.state === "open") delete session.turnEnd;
-          else session.turnEnd = { at: line.turn.at, how: line.turn.state };
+        let lastChild = false;
+        let lastThread: string | undefined;
+        let lastAgent: string | undefined;
+        let lastSession: MutableSession | undefined;
+        for (let i = 0; i < records.length; i += 1) {
+          const line = records[i]!;
+          const said = line.message ?? line.reply ?? line.turn;
+          if (said === undefined || !(said.at >= since && said.at < until)) continue;
+          if (line.message !== undefined) {
+            if (handed.has(line.message.id) || (line.fallback && primary?.has(line.message.id)))
+              continue;
+            handed.add(line.message.id);
+          }
+          const { child } = line;
+          const thread = line.thread ?? UNKNOWN;
+          const agent = child ? line.agent : undefined;
+          let session: MutableSession | undefined;
+          if (
+            lastSession !== undefined &&
+            child === lastChild &&
+            thread === lastThread &&
+            agent === lastAgent
+          ) {
+            session = lastSession;
+          } else {
+            const key = `${child ? "1" : "0"}\u0000${thread.length}:${thread}\u0000${agent === undefined ? "0" : `1:${agent}`}`;
+            session = sessions.get(key);
+            if (session === undefined) {
+              session = {
+                harness: format.harness,
+                via: line.via,
+                project: line.project,
+                child,
+                thread,
+                ...(agent === undefined ? {} : { agent }),
+                messages: [],
+              };
+              sessions.set(key, session);
+            }
+            lastChild = child;
+            lastThread = thread;
+            lastAgent = agent;
+            lastSession = session;
+          }
+          if (line.message !== undefined) session.messages.push(line.message);
+          else if (line.reply !== undefined) session.lastReply = line.reply;
+          else if (line.turn !== undefined) {
+            session.turnAt = line.turn.at;
+            if (line.turn.state === "open") delete session.turnEnd;
+            else session.turnEnd = { at: line.turn.at, how: line.turn.state };
+          }
         }
+        yield* sessions.values();
       }
-      yield* sessions.values();
     }
+    return { files, skippedLines, skipped };
+  } finally {
+    seekBuffer?.fill(0);
   }
-  return { files, skippedLines, skipped };
 }
 
 /**

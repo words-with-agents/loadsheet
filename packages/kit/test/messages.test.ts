@@ -742,3 +742,109 @@ it.each(["success", "shrink", "error", "fallback"])(
     expect(texts(result.found)).toHaveLength(mode === "shrink" ? 0 : 11);
   },
 );
+
+it("reuses one seek buffer across mixed-length large files without stale bytes and wipes on completion or early return", async () => {
+  const oldLines = (count: number, thread: string, pad = 4000) =>
+    Array.from({ length: count }, (_, i) => row({ n: (i - count - 120) * 60_000, thread, pad }));
+  // File a is longer with a large final line; file b is shorter with a tiny final line and no trailing newline.
+  await NodeFSP.writeFile(
+    file("a.jsonl"),
+    `${[...oldLines(360, "t-a"), row({ n: -1000, thread: "t-a", pad: 9000 })].join("\n")}\n`,
+  );
+  await NodeFSP.writeFile(
+    file("b.jsonl"),
+    [...oldLines(270, "t-b"), row({ n: -500, thread: "t-b", pad: 0 })].join("\n"),
+  );
+  await NodeFSP.writeFile(
+    file("c.jsonl"),
+    `${[
+      ...oldLines(310, "t-c"),
+      row({ n: -300, thread: "t-c", pad: 100 }),
+      row({ n: -100, thread: "t-c", pad: 20 }),
+    ].join("\n")}\n`,
+  );
+
+  const buffers = new Set<ArrayBufferLike>();
+  const reader = format();
+  const seekable: MessageFormat<{ lines: number }> = {
+    ...reader,
+    seek: {
+      prepare: () => "ready",
+      timestamp(bytes) {
+        buffers.add(bytes.buffer);
+        const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
+        return { at: line.at };
+      },
+    },
+  };
+
+  const sought = await drain({ since: t0 - 60_000, until: t0 + 1, format: seekable });
+  const full = [];
+  for await (const session of readMessages({
+    place,
+    formats: [seekable],
+    since: t0 - 60_000,
+    until: t0 + 1,
+    minSeekBytes: Number.POSITIVE_INFINITY,
+  })) {
+    full.push(session);
+  }
+  expect(sought.found).toEqual(full);
+  expect(texts(sought.found)).toEqual(["text -1000", "text -500", "text -300", "text -100"]);
+  expect(buffers.size).toBe(1);
+  const [shared] = buffers;
+  expect(new Uint8Array(shared!).every((byte) => byte === 0)).toBe(true);
+
+  // Early break (.return()) must still wipe the reused seek buffer in finally.
+  buffers.clear();
+  for await (const session of readMessages({
+    place,
+    formats: [seekable],
+    since: t0 - 60_000,
+    until: t0 + 1,
+  })) {
+    expect(session.thread).toBe("t-a");
+    break;
+  }
+  expect(buffers.size).toBe(1);
+  const [early] = buffers;
+  expect(new Uint8Array(early!).every((byte) => byte === 0)).toBe(true);
+});
+
+it("exposes context.file lazily and returns exact threadHash(path) on both full and sought reads", async () => {
+  await NodeFSP.writeFile(file("small.jsonl"), `${row({ n: 1, thread: "small" })}\n`);
+  const largeOld = Array.from({ length: 280 }, (_, i) =>
+    row({ n: (i - 400) * 60_000, thread: "large", pad: 4000 }),
+  );
+  await NodeFSP.writeFile(
+    file("large.jsonl"),
+    `${[...largeOld, row({ n: 2, thread: "large" })].join("\n")}\n`,
+  );
+
+  const descriptors: boolean[] = [];
+  const hashes = new Map<string, string>();
+  const reader = format();
+  const lazyFormat: MessageFormat<{ lines: number }> = {
+    ...reader,
+    seek: {
+      prepare: () => "ready",
+      timestamp(bytes) {
+        const line: { at: number } = JSON.parse(new TextDecoder().decode(bytes));
+        return { at: line.at };
+      },
+    },
+    parse(line, state, context) {
+      descriptors.push(typeof Object.getOwnPropertyDescriptor(context, "file")?.get === "function");
+      const parsed = reader.parse(line, state, context);
+      const thread = parsed[0]?.thread;
+      if (thread && context.file) hashes.set(thread, context.file);
+      return parsed;
+    },
+  };
+
+  await drain({ since: t0, until: t0 + 10, format: lazyFormat });
+  expect(descriptors.length).toBeGreaterThanOrEqual(2);
+  expect(descriptors.every(Boolean)).toBe(true);
+  expect(hashes.get("small")).toBe(threadHash(file("small.jsonl")));
+  expect(hashes.get("large")).toBe(threadHash(file("large.jsonl")));
+});
