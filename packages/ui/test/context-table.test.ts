@@ -128,7 +128,6 @@ describe("ContextTable DOM and progressive chunking", () => {
 
     const context = makeSkills(200);
     const st = reactive(freshView());
-    st.all = true;
     const root = document.createElement("div");
     const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
       st,
@@ -137,13 +136,14 @@ describe("ContextTable DOM and progressive chunking", () => {
       reveal: () => {},
     });
     app.mount(root);
+    st.all = true;
     await nextTick();
     app.unmount();
     expect(cancelSpy).toHaveBeenCalledWith(42);
     vi.unstubAllGlobals();
   });
 
-  it("renders safely under SSR without requestAnimationFrame when >120 rows are present", async () => {
+  it("renders every skill description in large server-rendered tables", async () => {
     vi.stubGlobal("requestAnimationFrame", undefined);
     try {
       const context = makeSkills(150);
@@ -157,7 +157,8 @@ describe("ContextTable DOM and progressive chunking", () => {
       });
       const html = await renderToString(app);
       expect(html).toContain('class="mini-b"');
-      expect(html).toContain("s49");
+      expect(html.match(/Skill \d+ description/g)).toHaveLength(150);
+      expect(html).toContain("Skill 100 description.");
     } finally {
       vi.unstubAllGlobals();
     }

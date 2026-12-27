@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useEventListener } from "@vueuse/core";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   type CItem,
   type Segment,
@@ -153,7 +153,8 @@ const CHUNK_THRESHOLD = 120;
 const INITIAL_CHUNK = 100;
 const FRAME_CHUNK = 140;
 
-const cap = ref(rows.value.length > CHUNK_THRESHOLD ? INITIAL_CHUNK : rows.value.length);
+// Keep SSR and hydration complete. Only chunk later expansions.
+const cap = ref(rows.value.length);
 let rafId = 0;
 
 function cancelChunking() {
@@ -188,10 +189,6 @@ watch(
     scheduleChunks();
   },
 );
-
-onMounted(() => {
-  if (cap.value < rows.value.length) scheduleChunks();
-});
 
 onBeforeUnmount(cancelChunking);
 
