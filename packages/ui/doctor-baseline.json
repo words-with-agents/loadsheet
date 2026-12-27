@@ -21,11 +21,6 @@
     {
       "ruleId": "typescript/boundaries/no-inherited-key-lookup",
       "file": "src/lib/report.ts",
-      "fingerprint": "6e01aa66a27ff015e5c19bb8c92e675f303aa17bec03f31714522131c91120d5"
-    },
-    {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "src/lib/report.ts",
       "fingerprint": "af3d92eda581bc4ec79c01401c207a9c546b527009e5504cf0a53b4803bbddcc"
     },
     {
@@ -122,11 +117,6 @@
       "ruleId": "typescript/performance/no-array-filter-map",
       "file": "src/components/ContextMap.vue",
       "fingerprint": "0345d9d4c75ce951032808d5d21af8ab4f2509eb4303bb86152cebb062024b2f"
-    },
-    {
-      "ruleId": "typescript/performance/no-array-filter-map",
-      "file": "src/lib/report.ts",
-      "fingerprint": "7d3b8879653b0d53111891d95a26c7ec6a43fdbf34ab17ae1d7496dc57f76664"
     },
     {
       "ruleId": "typescript/performance/no-array-filter-map",

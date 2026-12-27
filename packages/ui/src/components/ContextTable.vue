@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useEventListener } from "@vueuse/core";
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   type CItem,
   type Segment,
@@ -15,7 +15,7 @@ import {
   tok,
   useView,
 } from "../lib/context";
-import { harnessName } from "../lib/report";
+import { harnessName } from "../lib/format";
 import { esc, hideTip, onKey, showTip, tipBeside } from "../lib/ui";
 
 /**
@@ -149,6 +149,56 @@ const barWidth = (v: number) => `${Math.max((v / max.value) * 100, v ? 0.4 : 0)}
 const win = computed(() => view.ctx().window);
 const doc = computed(() => HDOC[view.harness()]);
 
+const CHUNK_THRESHOLD = 120;
+const INITIAL_CHUNK = 100;
+const FRAME_CHUNK = 140;
+
+const cap = ref(rows.value.length > CHUNK_THRESHOLD ? INITIAL_CHUNK : rows.value.length);
+let rafId = 0;
+
+function cancelChunking() {
+  if (rafId && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(rafId);
+  }
+  rafId = 0;
+}
+
+function scheduleChunks() {
+  if (typeof requestAnimationFrame !== "function") return;
+  cancelChunking();
+  const step = () => {
+    rafId = 0;
+    const len = rows.value.length;
+    if (cap.value >= len) return;
+    cap.value = Math.min(len, cap.value + FRAME_CHUNK);
+    if (cap.value < len) rafId = requestAnimationFrame(step);
+  };
+  if (cap.value < rows.value.length) rafId = requestAnimationFrame(step);
+}
+
+watch(
+  () => rows.value.length,
+  (len) => {
+    cancelChunking();
+    if (len <= CHUNK_THRESHOLD || cap.value >= len) {
+      cap.value = len;
+      return;
+    }
+    cap.value = Math.max(cap.value, INITIAL_CHUNK);
+    scheduleChunks();
+  },
+);
+
+onMounted(() => {
+  if (cap.value < rows.value.length) scheduleChunks();
+});
+
+onBeforeUnmount(cancelChunking);
+
+const visibleRows = computed(() =>
+  rows.value.length <= cap.value ? rows.value : rows.value.slice(0, cap.value),
+);
+
 function toggleGrp(s: Segment, canOpen: boolean) {
   if (!canOpen) {
     st.sel = st.sel === s.id ? null : s.id;
@@ -185,6 +235,17 @@ watch(
     const flash = !!st.flash;
     lit.value = flash;
     room.value = true;
+    if (flash && cap.value < rows.value.length) {
+      const target = rows.value.findIndex((r) =>
+        r.t === "src"
+          ? r.key.slice(4) === st.flash
+          : r.t === "it" && `item:${r.s.id}:${r.i.id}` === st.flash,
+      );
+      if (target >= cap.value) {
+        cap.value = target + 1;
+        scheduleChunks();
+      }
+    }
     // The router scrolls to the top once the switch to the table has rendered; wait it out.
     await nextTick();
     await new Promise((done) => requestAnimationFrame(done));
@@ -213,7 +274,7 @@ watch(
         </tr>
       </thead>
       <tbody>
-        <template v-for="r in rows" :key="r.key">
+        <template v-for="r in visibleRows" :key="r.key">
           <tr
             v-if="r.t === 'grp'"
             class="grp"
@@ -256,9 +317,7 @@ watch(
             </td>
             <td class="r num">{{ short(r.s.tokens) }}</td>
             <td class="c-bar">
-              <div class="mini">
-                <i :style="{ width: barWidth(r.s.tokens), background: KVAR[r.s.id] }" />
-              </div>
+              <div class="mini-b" :style="{ '--bw': barWidth(r.s.tokens), '--bc': KVAR[r.s.id] }" />
             </td>
             <td class="r num muted">{{ share(r.s.tokens, win) }}</td>
             <td class="r num muted c-n">{{ r.canOpen ? r.n : "" }}</td>
@@ -287,9 +346,11 @@ watch(
             </td>
             <td class="r num">{{ r.off ? "0" : short(r.tokens) }}</td>
             <td class="c-bar">
-              <div v-if="!r.off" class="mini">
-                <i :style="{ width: barWidth(r.tokens), background: KVAR[r.s.id] }" />
-              </div>
+              <div
+                v-if="!r.off"
+                class="mini-b"
+                :style="{ '--bw': barWidth(r.tokens), '--bc': KVAR[r.s.id] }"
+              />
             </td>
             <td class="r num muted">{{ r.off ? "" : share(r.tokens, win) }}</td>
             <td class="r num muted c-n">{{ r.n }}</td>
@@ -314,17 +375,9 @@ watch(
             "
           >
             <td>
-              <span v-if="r.i.description" class="car ic"
-                ><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <path
-                    d="M4.5 2.5 8 6 4.5 9.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  /></svg></span
-              ><span class="nm">{{ r.i.name }}</span
+              <span v-if="r.i.description" class="car ic" aria-hidden="true" /><span class="nm">{{
+                r.i.name
+              }}</span
               ><span
                 v-if="r.i.project && r.s.id !== 'pskill'"
                 class="tag"
@@ -351,9 +404,7 @@ watch(
             </td>
             <td class="r num">{{ r.i.tokens === 0 ? "0" : short(r.i.tokens) }}</td>
             <td class="c-bar">
-              <div class="mini">
-                <i :style="{ width: barWidth(r.i.tokens), background: KVAR[r.s.id] }" />
-              </div>
+              <div class="mini-b" :style="{ '--bw': barWidth(r.i.tokens), '--bc': KVAR[r.s.id] }" />
             </td>
             <td class="r num faint">{{ r.i.tokens === 0 ? "" : share(r.i.tokens, win) }}</td>
             <td class="c-n" />

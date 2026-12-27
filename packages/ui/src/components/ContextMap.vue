@@ -270,12 +270,15 @@ watch(
   () => {
     if (!el.value) return;
     const labels = el.value.querySelectorAll<HTMLElement>(".tile:not(.group) > .tt");
-    for (const label of labels) label.hidden = false;
+    for (const label of labels) {
+      if (label.hidden) label.hidden = false;
+    }
     // Finish all layout reads before hiding any label, so the browser lays out the map once.
-    const overflow = Array.from(labels).filter((label) => {
+    const overflow: HTMLElement[] = [];
+    for (const label of labels) {
       const tile = label.parentElement!;
-      return tile.scrollHeight > tile.clientHeight + 1;
-    });
+      if (tile.scrollHeight > tile.clientHeight + 1) overflow.push(label);
+    }
     for (const label of overflow) label.hidden = true;
   },
   { flush: "post" },

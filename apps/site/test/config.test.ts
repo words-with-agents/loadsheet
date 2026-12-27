@@ -92,6 +92,8 @@ describe("site performance configuration", () => {
       "utf8",
     );
     expect(packPage).not.toMatch(/from\s+["']@loadsheet\/ui["']/);
+    expect(packPage).not.toContain("parseReport");
+    expect(packPage).toContain("useFetch<Report>");
 
     // Inline module removes global docs.css, @vite-hub/ui styles.css, and nuxt-fonts-global.css
     // so Vite emits no empty/extra render-blocking `entry.*.css` stylesheet.
@@ -224,6 +226,42 @@ import { t as createViteHubUI } from "../config-XYZ.js";`,
     expect(
       plugin?.resolveId!("/nm/@vite-hub/docs/dist/runtime/app/components/DocsPlayground.vue"),
     ).toMatch(/stubs\/empty-component\.ts$/);
+  });
+
+  test("replaces whohosts/adapters with build-time host metadata in site Vite bundles", async () => {
+    const plugin = (nuxtConfig.vite?.plugins ?? []).find(
+      (p) =>
+        p &&
+        typeof p === "object" &&
+        "name" in p &&
+        p.name === "loadsheet:browser-whohosts-metadata",
+    ) as
+      | {
+          resolveId?: (source: string) => string | null;
+          load?: (id: string) => Promise<string | null>;
+        }
+      | undefined;
+    expect(plugin?.resolveId).toBeTypeOf("function");
+    expect(plugin?.load).toBeTypeOf("function");
+
+    const virtualId = plugin!.resolveId!("whohosts/adapters");
+    expect(virtualId).toBe("\0loadsheet:whohosts-adapters");
+    expect(plugin!.resolveId!("whohosts/paths")).toBeNull();
+
+    const code = await plugin!.load!(virtualId!);
+    expect(code).toContain("export const adapters =");
+    expect(code).toContain("stateDb");
+    expect(code).not.toMatch(/SELECT\s/i);
+
+    const dedupe = (nuxtConfig.vite?.plugins ?? []).find(
+      (p) => p && typeof p === "object" && "name" in p && p.name === "loadsheet-site-css-dedupe",
+    ) as { transform?: (code: string, id: string) => string | undefined } | undefined;
+    expect(
+      dedupe?.transform?.(
+        'import { harnessName, lastSegment } from "./report";',
+        "/repo/packages/ui/src/lib/context.ts",
+      ),
+    ).toBe('import { harnessName, lastSegment } from "./format";');
   });
 
   test("marks non-middleware Nitro route handlers lazy and gates the docs Markdown middleware", async () => {

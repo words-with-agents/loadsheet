@@ -139,11 +139,12 @@ const VALUE: Record<Col, (r: Row) => number> = {
   tokens: (r) => r.tokens,
   runs: (r) => r.runs,
 };
-const compare = (a: Row, b: Row) =>
-  compareBy(VALUE[sort.key], sort.dir)(a, b) || a.name.localeCompare(b.name);
+const nameCollator = new Intl.Collator();
 /** Rows that match the search, best match first: a name, then a description, then SKILL.md. */
 const found = computed(() => {
   const q = st.q.trim().toLowerCase();
+  const byCol = compareBy(VALUE[sort.key], sort.dir);
+  const compare = (a: Row, b: Row) => byCol(a, b) || nameCollator.compare(a.name, b.name);
   const rank = (r: Row) => {
     const n = r.nameLo;
     if (n.includes(q)) return n.startsWith(q) || n.includes(`:${q}`) ? 4 : 3;

@@ -1,0 +1,165 @@
+// @vitest-environment happy-dom
+import type { Line } from "@loadsheet/schema";
+import { createApp, createSSRApp, h, nextTick, reactive } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { describe, expect, it, vi } from "vite-plus/test";
+import ContextTable from "../src/components/ContextTable.vue";
+import { VIEW, contextOf, freshView } from "../src/lib/context";
+import { exampleReport } from "../src/index";
+
+function makeSkills(count: number) {
+  const sheet = exampleReport.sheet.find((entry) => entry.harness === "codex")!;
+  const lines: Line[] = Array.from({ length: count }, (_, i) => ({
+    item: `skill:s${i}`,
+    ref: { kind: "skill", name: `s${i}` },
+    scope: "user",
+    machines: ["m"],
+    chars: { listed: 200, body: 0 },
+    tokens: { value: 100 + (i % 50), basis: "estimated" },
+    exposure: { sessions: 10, share: 1, bare: 0 },
+    use: { byModel: 1, byUser: 0 },
+    description: `Skill ${i} description.`,
+  }));
+  return contextOf({ ...sheet, lines });
+}
+
+describe("ContextTable DOM and progressive chunking", () => {
+  it("uses single-element mini bars and CSS chevrons without per-row SVGs", async () => {
+    const context = makeSkills(8);
+    const st = reactive(freshView());
+    st.all = true;
+    const root = document.createElement("div");
+    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+      st,
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    });
+    app.mount(root);
+    try {
+      await nextTick();
+      expect(root.querySelectorAll("tr.it")).toHaveLength(8);
+      expect(root.querySelectorAll("tr.it .car.ic")).toHaveLength(8);
+      expect(root.querySelectorAll("tr.it .car.ic svg")).toHaveLength(0);
+      expect(root.querySelectorAll(".mini")).toHaveLength(0);
+      const bars = root.querySelectorAll<HTMLElement>(".mini-b");
+      expect(bars.length).toBeGreaterThan(8);
+      expect(bars[0]!.style.getPropertyValue("--bw")).toMatch(/%$/);
+      expect(bars[0]!.style.getPropertyValue("--bc")).toContain("var(");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("renders <=120 rows synchronously and chunks >120 rows across animation frames with clean cancellation", async () => {
+    const pending = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const cancelSpy = vi.fn((id: number) => {
+      pending.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+
+    const flushFrame = async () => {
+      const batch = [...pending.entries()];
+      pending.clear();
+      for (const [, cb] of batch) cb(performance.now());
+      await nextTick();
+    };
+
+    const context = makeSkills(300);
+    const st = reactive(freshView());
+    const root = document.createElement("div");
+    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+      st,
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    });
+    app.mount(root);
+    try {
+      await nextTick();
+      // Folded view has far fewer than 120 rows: synchronous, no rAF scheduled.
+      expect(pending.size).toBe(0);
+
+      // Expanding 300+ rows renders the first 100 rows synchronously, then appends remaining chunks.
+      st.all = true;
+      await nextTick();
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
+      expect(pending.size).toBe(1);
+
+      await flushFrame();
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(240);
+      expect(pending.size).toBe(1);
+
+      // Collapsing mid-chunking cancels the queued rAF cleanly.
+      st.all = false;
+      await nextTick();
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(pending.size).toBe(0);
+      expect(root.querySelectorAll("tbody tr").length).toBeLessThan(20);
+
+      // Expanding again mounts all rows across animation frames.
+      st.all = true;
+      await nextTick();
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(100);
+      let frames = 0;
+      while (pending.size > 0 && frames < 10) {
+        await flushFrame();
+        frames++;
+      }
+      expect(frames).toBeLessThanOrEqual(4);
+      // 300 skills + grp + src + free = 303 rows.
+      expect(root.querySelectorAll("tbody tr")).toHaveLength(303);
+    } finally {
+      app.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("cancels pending chunking when unmounted mid-expansion", async () => {
+    const cancelSpy = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", () => 42);
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+
+    const context = makeSkills(200);
+    const st = reactive(freshView());
+    st.all = true;
+    const root = document.createElement("div");
+    const app = createApp({ render: () => h(ContextTable) }).provide(VIEW, {
+      st,
+      ctx: () => context,
+      harness: () => "codex",
+      reveal: () => {},
+    });
+    app.mount(root);
+    await nextTick();
+    app.unmount();
+    expect(cancelSpy).toHaveBeenCalledWith(42);
+    vi.unstubAllGlobals();
+  });
+
+  it("renders safely under SSR without requestAnimationFrame when >120 rows are present", async () => {
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    try {
+      const context = makeSkills(150);
+      const st = reactive(freshView());
+      st.all = true;
+      const app = createSSRApp({ render: () => h(ContextTable) }).provide(VIEW, {
+        st,
+        ctx: () => context,
+        harness: () => "codex",
+        reveal: () => {},
+      });
+      const html = await renderToString(app);
+      expect(html).toContain('class="mini-b"');
+      expect(html).toContain("s49");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
