@@ -42,15 +42,10 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     for (const button of exportButtons) button.disabled = disabled;
   }
 
-  function paint() {
-    draw(s);
-  }
-
   function ensureReady() {
-    if (!s.painted) paint();
     if (!readyPromise) {
       setExportDisabled(true);
-      // A redraw invalidates pending clipboard writes. Enable posting only after the last asset redraw.
+      // Wait for the fonts and logo before painting or exporting a card.
       readyPromise = whenReady(s).then(() => {
         if (s.destroyed) return;
         setExportDisabled(false);
@@ -87,13 +82,10 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     if (!target.closest(".lss-pop")) setPopover(s.dom, false);
     const net = NETWORKS.find((n) => n === act);
     if (act === "copy") {
-      if (!s.painted) paint();
       void copyStep(s);
     } else if (act === "download") {
-      if (!s.painted) paint();
       void download(s).then(() => toast(s, copy.downloaded));
     } else if (net) {
-      if (!s.painted) paint();
       void postTo(s, net);
     } else if (act === "close") close();
   });
@@ -151,7 +143,6 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
   function destroy() {
     s.destroyed = true;
     document.removeEventListener("keydown", onKey);
-    clearTimeout(s.blobTimer);
     clearTimeout(s.toastTimer);
     root.replaceChildren();
   }
@@ -167,11 +158,8 @@ export function mountShareModal(root: HTMLElement, input: ShareInput, copy: Shar
     get ready() {
       return ensureReady();
     },
-    draw: paint,
-    png: () => {
-      if (!s.painted) paint();
-      return png(s);
-    },
+    draw: () => draw(s),
+    png: () => png(s),
     state: s.state,
     templates: s.cards.map((c) => c.tpl),
   };

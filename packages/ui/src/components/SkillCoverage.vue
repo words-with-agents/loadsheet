@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NO_REPOSITORY } from "@loadsheet/core";
 import type { Coverage, Sheet, Usage } from "@loadsheet/schema";
-import { computed, ref, watch } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import { coverage, LEVELS, movePrompt, type CoverageSkill } from "../lib/coverage";
 import { fmt, harnessName, itemName, lastSegment, plural } from "../lib/report";
 import { compareBy, foldList, folds, useSort } from "../lib/table";
@@ -111,8 +111,7 @@ const rowsShown = computed(() => {
         const n = calls.get(id);
         return {
           id,
-          calls: n,
-          style: n === undefined ? undefined : { "--m": `${cov.value.level(n)}%` },
+          level: n === undefined ? undefined : `l${cov.value.level(n)}`,
           sr: `${id}: ${plural(n ?? 0, "call")}`,
         };
       }),
@@ -126,6 +125,18 @@ const column = computed(() => cov.value.projects.find((p) => p.id === col.value)
 const narrowSaves = computed(() => cov.value.narrow.reduce((n, s) => n + s.saves, 0));
 
 const dimCol = (p: string) => !!col.value && col.value !== p;
+
+// New rows get their column in the template. Memoized rows only need the two changed cells.
+const grid = useTemplateRef<HTMLTableSectionElement>("grid");
+watch(col, (next, prev) => {
+  const projects = cov.value.projects;
+  const before = projects.findIndex((p) => p.id === prev) + 1;
+  const after = projects.findIndex((p) => p.id === next) + 1;
+  for (const row of grid.value?.children ?? []) {
+    if (before) row.children[before]?.classList.remove("cv-col-on");
+    if (after) row.children[after]?.classList.add("cv-col-on");
+  }
+});
 
 function onCell(e: MouseEvent) {
   const cell = e.target instanceof Element && e.target.closest<HTMLElement>("td.cv-x");
@@ -243,7 +254,8 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           </tr>
         </thead>
         <tbody
-          :class="{ 'cv-has-pick': !!pick }"
+          ref="grid"
+          :class="{ 'cv-has-pick': !!pick, 'cv-has-col': !!column }"
           @mouseover="onCell"
           @mousemove="onCell"
           @mouseleave="hideTip"
@@ -251,7 +263,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
           <tr
             v-for="{ row, cells } in rowsShown"
             :key="row.s"
-            v-memo="[row, cells, pick === row.s, col, maxima, filter]"
+            v-memo="[row, cells, pick === row.s, pick === row.s ? col : null, maxima, filter]"
             :class="{ 'cv-picked': pick === row.s }"
             :data-skill="row.s"
           >
@@ -264,15 +276,15 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
                 {{ itemName(row.s) }}
               </button>
             </th>
-            <td v-for="p in cells" :key="p.id" class="cv-x" :data-project="p.id">
-              <i
-                :class="{
-                  on: p.calls !== undefined,
-                  sel: pick === row.s && col === p.id,
-                  dim: dimCol(p.id),
-                }"
-                :style="p.style"
-              /><span class="sr">{{ p.sr }}</span>
+            <td
+              v-for="p in cells"
+              :key="p.id"
+              class="cv-x"
+              :class="{ 'cv-col-on': col === p.id }"
+              :data-project="p.id"
+              :aria-label="p.sr"
+            >
+              <i :class="[p.level, { sel: pick === row.s && col === p.id }]" />
             </td>
             <td class="r cv-v cv-k3" :class="{ go: filter === 'narrow' }">
               <TableBar :value="value(row, 'n')" :max="maxima.n" :label="fmt(value(row, 'n'))" />
@@ -325,7 +337,7 @@ const chev = "M2.5 4.5 6 8l3.5-3.5";
     </div>
     <div class="cv-scale" aria-hidden="true">
       fewer calls
-      <i v-for="m in LEVELS" :key="m" :style="{ '--m': `${m}%` }" />
+      <i v-for="m in LEVELS" :key="m" :class="`l${m}`" />
       more
     </div>
 

@@ -182,3 +182,39 @@ it("tweens zoom frames imperatively with exact SVG path and hub radius parity", 
     host.remove();
   }
 });
+
+it("joins only adjacent tiny siblings and expands them as their project zooms in", async () => {
+  const base = usage.skills![0]!;
+  const small: Usage = {
+    ...usage,
+    skills: [
+      { ...base, item: "skill:main", calls: 5000 },
+      ...["org/a", "org/b"].flatMap((project) =>
+        ["skill:one", "skill:two"].map((item) => ({ ...base, project, item, calls: 1 })),
+      ),
+    ],
+  };
+  const host = document.createElement("div");
+  const app = createApp({ render: () => h(SkillSunburst, { usage: small, sheets: [] }) });
+  app.mount(host);
+  try {
+    const tails = host.querySelectorAll(".sb-tail");
+    expect(tails).toHaveLength(2);
+    for (const path of tails) {
+      expect(path.getAttribute("d")).toBeTruthy();
+      expect(path.getAttribute("aria-hidden")).toBe("true");
+      expect(path.hasAttribute("tabindex")).toBe(false);
+      expect(path.classList.contains("sb-s0")).toBe(true);
+    }
+    expect(host.querySelectorAll(".sbt tbody tr")).toHaveLength(3);
+    host.querySelector('.sb-arcs [aria-label^="org/a,"]')!.dispatchEvent(new MouseEvent("click"));
+    await nextTick();
+    expect(host.querySelectorAll(".sb-tail")).toHaveLength(1);
+    rafCb!(fakeNow + 650);
+    await nextTick();
+    expect(host.querySelectorAll(".sb-tail")).toHaveLength(0);
+    expect(host.querySelectorAll(".sb-arcs path[tabindex]")).toHaveLength(2);
+  } finally {
+    app.unmount();
+  }
+});

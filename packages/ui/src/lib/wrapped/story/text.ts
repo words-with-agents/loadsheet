@@ -106,8 +106,6 @@ function fillText(st: Story, el: HTMLElement, it: TextItem, S: Slide) {
       }
       el.textContent = fmtNum(it.count, it);
       el.dataset.final = el.textContent;
-      el.style.width =
-        el.getBoundingClientRect().width / parseFloat(getComputedStyle(el).fontSize) + 0.04 + "em";
       break;
     default:
       if (it.html !== undefined) el.innerHTML = it.html;
@@ -129,7 +127,16 @@ function baselineOf(st: Story, el: Element) {
 /* place text relative to other text, so longer copy pushes its neighbours instead of running into them */
 function layoutText(st: Story, rows: TextRow[]) {
   const byId: Record<string, HTMLElement> = {};
-  for (const { it, el } of rows) if (it.id) byId[it.id] = el;
+  const widths: [HTMLElement, number][] = [];
+  for (const { it, el } of rows) {
+    if (it.id) byId[it.id] = el;
+    if (it.k === "num" && it.count !== undefined)
+      widths.push([
+        el,
+        el.getBoundingClientRect().width / parseFloat(getComputedStyle(el).fontSize),
+      ]);
+  }
+  for (const [el, width] of widths) el.style.width = width + 0.04 + "em";
   const elOf = (id: string) => need(byId[id]);
   for (const { it, el } of rows) {
     if (it.fit) {

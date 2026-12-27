@@ -59,6 +59,8 @@ async function changes(el: Element, type: string) {
 }
 
 it("dims the other arcs on hover through the mask, without touching an arc", async () => {
+  const mask = () => root.querySelector(".sb-arcs")!.parentElement!.getAttribute("mask");
+  expect(mask()).toBeNull();
   expect(arcs()).toHaveLength(25);
   expect(allLit()).toBe(true);
   expect(lit()).toBe(0);
@@ -69,6 +71,7 @@ it("dims the other arcs on hover through the mask, without touching an arc", asy
   expect(await changes(arc("s2,"), "mouseenter")).toBe(0);
   expect(allLit()).toBe(false);
   expect(lit()).toBe(3);
+  expect(mask()).toBe("url(#sb-lit)");
   expect(root.querySelector(".sb-hub .b")!.firstChild).toBe(label);
   expect(label.textContent).toContain("s2");
 
@@ -84,6 +87,7 @@ it("dims the other arcs on hover through the mask, without touching an arc", asy
   expect(lit()).toBe(1);
 
   expect(await changes(arc("Codex,"), "mouseleave")).toBe(0);
+  expect(mask()).toBeNull();
   expect(allLit()).toBe(true);
   expect(lit()).toBe(0);
 });

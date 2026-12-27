@@ -88,7 +88,7 @@ describe("the share card's input", () => {
     expect(input.usd).toBeNull();
   });
 
-  it("never exports a stale prewarm after turning Days off", async () => {
+  it("discards a pending PNG when Days is turned off", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("window", { setTimeout });
     vi.stubGlobal("Path2D", class {});
@@ -131,11 +131,13 @@ describe("the share card's input", () => {
       expect(modal.templates).toEqual(["overview"]);
       await modal.ready;
       vi.advanceTimersByTime(120);
+      expect(callbacks).toHaveLength(0);
+      const first = modal.png();
       modal.state.show.days = false;
       modal.draw();
       const old = new Blob(["with days"]);
       callbacks[0]!(old);
-      await Promise.resolve();
+      expect(await first).toBe(old);
       const exported = modal.png();
       const current = new Blob(["without days"]);
       callbacks[1]?.(current);

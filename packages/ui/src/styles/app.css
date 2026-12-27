@@ -2158,6 +2158,45 @@
   cursor: pointer;
   outline: none;
 }
+:where(.loadsheet) .sb-tail {
+  pointer-events: none;
+}
+:where(.loadsheet) :is(.sb-h0, .sb-p0, .sb-s0, .sb-f0) {
+  --sb-harness: var(--hc-0);
+}
+:where(.loadsheet) :is(.sb-h1, .sb-p1, .sb-s1, .sb-f1) {
+  --sb-harness: var(--hc-1);
+}
+:where(.loadsheet) :is(.sb-h2, .sb-p2, .sb-s2, .sb-f2) {
+  --sb-harness: var(--hc-2);
+}
+:where(.loadsheet) :is(.sb-h3, .sb-p3, .sb-s3, .sb-f3) {
+  --sb-harness: var(--hc-3);
+}
+:where(.loadsheet) :is(.sb-h4, .sb-p4, .sb-s4, .sb-f4) {
+  --sb-harness: var(--hc-4);
+}
+:where(.loadsheet) :is(.sb-h5, .sb-p5, .sb-s5, .sb-f5) {
+  --sb-harness: var(--hc-5);
+}
+:where(.loadsheet) :is(.sb-h0, .sb-h1, .sb-h2, .sb-h3, .sb-h4, .sb-h5) {
+  fill: var(--sb-harness);
+}
+:where(.loadsheet) :is(.sb-p0, .sb-p1, .sb-p2, .sb-p3, .sb-p4, .sb-p5) {
+  fill: color-mix(in srgb, var(--sb-harness) 60%, var(--card));
+}
+:where(.loadsheet) :is(.sb-s0, .sb-s1, .sb-s2, .sb-s3, .sb-s4, .sb-s5) {
+  fill: color-mix(in srgb, var(--sb-harness) 36%, var(--card));
+}
+:where(.loadsheet) :is(.sb-f0, .sb-f1, .sb-f2, .sb-f3, .sb-f4, .sb-f5) {
+  fill: color-mix(in srgb, var(--sb-harness) 85%, var(--card));
+}
+:where(.loadsheet) .sb-fa {
+  fill: var(--acc);
+}
+:where(.loadsheet) .sb-fp {
+  fill: color-mix(in srgb, var(--acc) 50%, var(--card));
+}
 /* The mask over the arcs: all of them at 0.32, and the lit shapes add the rest back, so shapes that swap sum to 1. */
 :where(.loadsheet) .sb-dim {
   fill: #fff;
@@ -2484,13 +2523,18 @@
   height: var(--cv-cell);
   border-radius: var(--r-b);
   background: var(--muted);
-  transition:
-    opacity 0.15s var(--ease),
-    box-shadow 0.15s var(--ease);
 }
-:where(.loadsheet) .cv-x i.on,
-:where(.loadsheet) .cv-scale i {
-  background: color-mix(in srgb, var(--acc) var(--m), var(--muted));
+:where(.loadsheet) .cv i.l32 {
+  background: color-mix(in srgb, var(--acc) 32%, var(--muted));
+}
+:where(.loadsheet) .cv i.l50 {
+  background: color-mix(in srgb, var(--acc) 50%, var(--muted));
+}
+:where(.loadsheet) .cv i.l72 {
+  background: color-mix(in srgb, var(--acc) 72%, var(--muted));
+}
+:where(.loadsheet) .cv i.l100 {
+  background: color-mix(in srgb, var(--acc) 100%, var(--muted));
 }
 :where(.loadsheet) .cv-x i.sel {
   box-shadow:
@@ -2522,6 +2566,7 @@
   color: var(--muted-foreground);
 }
 :where(.loadsheet) .cv .dim,
+:where(.loadsheet) .cv-has-col .cv-x:not(.cv-col-on) i,
 :where(.loadsheet)
   .cv-g
   tbody.cv-has-pick
