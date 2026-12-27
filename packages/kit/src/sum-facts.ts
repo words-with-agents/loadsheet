@@ -7,41 +7,52 @@ import type { Accumulator } from "./sum.ts";
 type FactOf<T extends Fact["type"]> = Extract<Fact, { type: T }>;
 
 const addUsageTokens = (sum: Accumulator, harness: string, fact: FactOf<"usage-tokens">): void => {
-  const cell = sum.usageTokens(fact.day, harness, fact.via, fact.project, fact.thread, fact.model);
   // Each part is held to its whole here, so every cell keeps the schema's bounds.
   const write5m = Math.min(fact.cacheWrite5m, fact.cacheWrite);
   const requests = fact.requests ?? 1;
   const reasoning = Math.min(fact.reasoning, fact.output);
   const write1h = Math.min(fact.cacheWrite1h, fact.cacheWrite - write5m);
-  cell.requests += requests;
-  cell.input += fact.input;
-  cell.output += fact.output;
-  cell.reasoning += reasoning;
-  cell.cacheRead += fact.cacheRead;
-  cell.cacheWrite += fact.cacheWrite;
-  cell.cacheWrite5m += write5m;
-  cell.cacheWrite1h += write1h;
-  cell.cacheRewrite += Math.min(fact.cacheRewrite, fact.cacheWrite);
-  // Written only when some are counted, so cells without any keep their shape.
-  if (fact.unsplit) cell.unsplit = (cell.unsplit ?? 0) + fact.unsplit;
-  if (fact.activeSeconds) cell.activeSeconds = (cell.activeSeconds ?? 0) + fact.activeSeconds;
+  if (sum.queries !== "thread") {
+    const cell = sum.usageTokens(
+      fact.day,
+      harness,
+      fact.via,
+      fact.project,
+      fact.thread,
+      fact.model,
+    );
+    cell.requests += requests;
+    cell.input += fact.input;
+    cell.output += fact.output;
+    cell.reasoning += reasoning;
+    cell.cacheRead += fact.cacheRead;
+    cell.cacheWrite += fact.cacheWrite;
+    cell.cacheWrite5m += write5m;
+    cell.cacheWrite1h += write1h;
+    cell.cacheRewrite += Math.min(fact.cacheRewrite, fact.cacheWrite);
+    // Written only when some are counted, so cells without any keep their shape.
+    if (fact.unsplit) cell.unsplit = (cell.unsplit ?? 0) + fact.unsplit;
+    if (fact.activeSeconds) cell.activeSeconds = (cell.activeSeconds ?? 0) + fact.activeSeconds;
+  }
   if (!fact.threadId) return;
   const tokens = fact.input + fact.output + fact.cacheRead + fact.cacheWrite + (fact.unsplit ?? 0);
-  const thread = sum.usageThread(fact.day, harness, fact.via, fact.project, fact.threadId);
-  thread.requests += requests;
-  thread.tokens += tokens;
+  if (sum.report) {
+    const thread = sum.usageThread(fact.day, harness, fact.via, fact.project, fact.threadId);
+    thread.requests += requests;
+    thread.tokens += tokens;
+  }
   if (fact.at === undefined) return;
   const { threadId: id, via, agent, project, model, at } = fact;
-  if (!fact.offTimeline)
+  if (sum.report && !fact.offTimeline)
     sum.runs("activity", harness, id, via, agent, project, model).push(at, at, requests);
   if (sum.queries === "none" || !sum.keepUsage(fact.day)) return;
   const context = fact.input + fact.cacheRead + fact.cacheWrite;
   // -1 when the harness records no prompts, so the turn is unknown.
-  if (!fact.offTimeline)
+  if (sum.queries !== "thread" && !fact.offTimeline)
     sum
       .runs("spend", harness, id, via, agent, project, model)
       .push(at, at, requests, tokens, context, fact.since ?? -1);
-  if (sum.queries !== "all") return;
+  if (!sum.threadDetails) return;
   sum.addThreadTokensDirect(
     fact.day,
     harness,
@@ -77,6 +88,7 @@ const addUsagePull = (sum: Accumulator, harness: string, fact: FactOf<"usage-pul
     ...(threadId === undefined ? {} : { id: threadId }),
     ...(linkedAt === undefined ? {} : { linkedAt }),
   });
+  if (!sum.report) return;
   const cell = sum.usagePull(fact.day, harness, fact.via, fact.project, fact.model);
   cell.pulls += 1;
   cell[fact.state] += 1;
@@ -103,17 +115,19 @@ const addUsagePull = (sum: Accumulator, harness: string, fact: FactOf<"usage-pul
 export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => {
   switch (fact.type) {
     case "session":
+      if (sum.queries === "thread") return;
       sum.session(fact.day, harness, fact.via).sessions += 1;
-      if (fact.version !== undefined) {
+      if (sum.report && fact.version !== undefined) {
         sum.versionDirect(harness, fact.day, fact.version);
       }
       return;
     case "tokens": {
+      if (sum.queries === "thread") return;
       const cell = sum.session(fact.day, harness, fact.via);
       cell.fixedTokens += fact.tokens;
       cell.measured += 1;
       if (
-        sum.queries === "all" &&
+        (sum.queries === "all" || sum.queries === "audit") &&
         fact.threadId !== undefined &&
         fact.at !== undefined &&
         fact.project !== undefined
@@ -124,10 +138,12 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "window":
-      sum.windowDirect(harness, fact.day, fact.tokens);
+      if (sum.report) sum.windowDirect(harness, fact.day, fact.tokens);
       return;
     case "listed": {
-      if (fact.item.startsWith("skill:")) sum.listedSkill(fact.day, fact.item);
+      if (sum.queries !== "thread" && fact.item.startsWith("skill:"))
+        sum.listedSkill(fact.day, fact.item);
+      if (!sum.report) return;
       const cell = sum.cell(fact.day, harness, fact.via, fact.item);
       cell.sessions += 1;
       cell.chars += fact.chars;
@@ -135,20 +151,24 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "used": {
+      if (!sum.report) return;
       const cell = sum.cell(fact.day, harness, fact.via, fact.item);
       if (fact.by === "model") cell.byModel += 1;
       else cell.byUser += 1;
       return;
     }
     case "usage-session":
-      sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread).sessions += 1;
+      if (sum.report)
+        sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread).sessions += 1;
       return;
     case "compaction": {
-      const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
-      cell.compactions += 1;
-      if (fact.first) cell.compacted += 1;
-      if (fact.manual) cell.manualCompactions += 1;
-      if (sum.queries === "all" && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
+      if (sum.report) {
+        const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
+        cell.compactions += 1;
+        if (fact.first) cell.compacted += 1;
+        if (fact.manual) cell.manualCompactions += 1;
+      }
+      if (sum.threadDetails && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
         const { day, threadId: id, thread, agent } = fact;
         sum.addThreadCompactions(
           { day, harness, id, thread, ...(agent === undefined ? {} : { agent }) },
@@ -158,11 +178,13 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-spoke": {
+      if (!sum.report) return;
       const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.spoke = (cell.spoke ?? 0) + 1;
       return;
     }
     case "usage-yelled": {
+      if (!sum.report) return;
       const cell = sum.usageSession(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.yelled = (cell.yelled ?? 0) + 1;
       return;
@@ -171,6 +193,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       addUsageTokens(sum, harness, fact);
       return;
     case "usage-turn": {
+      if (!sum.report) return;
       const cell = sum.usageTurn(fact.day, harness, fact.via, fact.project, fact.thread);
       cell.turns += fact.turns ?? 0;
       cell.interrupted += fact.interrupted ?? 0;
@@ -186,6 +209,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-hour": {
+      if (!sum.report) return;
       const cell = sum.usageHour(fact.day, harness, fact.thread, fact.hour);
       cell.requests += fact.requests ?? 0;
       cell.turns += fact.turns ?? 0;
@@ -193,7 +217,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-tool":
-      if (sum.queries === "all" && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
+      if (sum.threadDetails && fact.threadId !== undefined && sum.keepUsage(fact.day)) {
         const { day, threadId: id, agent } = fact;
         if (fact.named !== undefined) {
           sum.addThreadTools(day, harness, id, agent, fact.tool, -1);
@@ -209,7 +233,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
             fact.errors,
           );
       }
-      if (fact.calls === 0) return;
+      if (!sum.report || fact.calls === 0) return;
       sum.addUsageTool(
         fact.day,
         harness,
@@ -220,6 +244,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       );
       return;
     case "usage-skill":
+      if (sum.queries === "thread") return;
       sum.addUsageSkill(
         fact.day,
         harness,
@@ -231,6 +256,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       );
       return;
     case "usage-limit": {
+      if (!sum.report) return;
       const { day, windowMinutes, usedPercent, at, resetsAt } = fact;
       const reading = usedPercent !== undefined && at !== undefined;
       sum.usageLimit({
@@ -258,7 +284,7 @@ export const addFact = (sum: Accumulator, harness: string, fact: Fact): void => 
       return;
     }
     case "usage-title":
-      sum.titleDirect(harness, fact.threadId, fact.title);
+      if (sum.queries !== "audit") sum.titleDirect(harness, fact.threadId, fact.title);
       return;
     case "usage-agent":
       sum.agentDirect(harness, fact.threadId, fact.agent, fact.agentType, fact.parent);

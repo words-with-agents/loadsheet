@@ -245,3 +245,49 @@ it("matches ASCII and Unicode shouting thresholds and voice quote stripping", ()
   expect(promptTone("the reviewer said “this looks stupid” about it").swore).toBe(false);
   expect(promptTone("the reviewer said “WHY IS THIS BROKEN” about it").shouted).toBe(false);
 });
+
+it("agrees with Unicode verification at ASCII word, identifier and punctuation boundaries", () => {
+  // This extra token forces Unicode verification, then drops out as an identifier.
+  for (const text of [
+    "Ship the patch",
+    "ABCDEFGHIJab",
+    "ABCDEFGHIab",
+    "WHY IS THIS STILL BROKEN",
+    "thanks_1 ../please /wtf ~/dammit https://test/!!!",
+    "!!!_id HELLOWORLDXYZ4",
+    "a.bRo...ok",
+    "FUuuCCKK",
+    "fffuuuck",
+    "ffuck",
+    "you're really useless",
+    "this is absolute garbage",
+    "I already v2 told you",
+    "come\ton",
+    "for real!!",
+    "again ??",
+    "really?!",
+    "!?ok",
+    "what???",
+    "no!!",
+    "seriously",
+    "thank\nyou",
+    "me cago",
+    "otra vez?",
+    "te lo he dicho",
+    "por favor",
+    "es inutil",
+    "en serio!",
+    "¡gracias!",
+    "qué inútil",
+    "¿en serio?",
+    "coño",
+    "ΑΒΓΔΕΖ ΗΘΙΚΛΜ",
+    "ありがとう",
+    "ok `thanks`",
+    "<tag>damn</tag>",
+    '"bro"',
+    "> thanks\nOK",
+  ]) {
+    expect(promptTone(text), text).toStrictEqual(promptTone(text + " é1"));
+  }
+});

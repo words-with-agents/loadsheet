@@ -34,6 +34,7 @@ import {
 import { limiter } from "./limit.ts";
 import {
   listTranscriptFiles,
+  statSidecars,
   parentFile,
   sameAnswers,
   type ParentContext,
@@ -101,10 +102,16 @@ const transcriptFiles = async (
   roots: readonly string[],
   sinceMs: number,
   { sidecar, shouldDescend }: TranscriptFormat<unknown>,
+  deferSidecars = false,
 ): Promise<{ files: TranscriptFile[]; sidecars: Map<string, SidecarInfo> }> => {
   const listed = await Promise.all(
     roots.map((root) =>
-      listTranscriptFiles(root, sinceMs, sidecar && ((file) => sidecar.path(file)), shouldDescend),
+      listTranscriptFiles(
+        root,
+        sinceMs,
+        !deferSidecars && sidecar ? (file) => sidecar.path(file) : undefined,
+        shouldDescend,
+      ),
     ),
   );
   if (listed.length === 1) return { files: listed[0]!.files, sidecars: listed[0]!.sidecars };
@@ -512,7 +519,7 @@ export interface PlanOptions {
   window: readonly [Day, Day];
   usageWindow: readonly [Day, Day];
   queries: QueryMode;
-  /** Activity runs ending before this epoch second may be dropped when `queries !== "all"`. */
+  /** Activity runs ending before this epoch second may be dropped for reports and rules. */
   activityFloor?: number;
 }
 
@@ -610,11 +617,12 @@ export const planTranscripts = async (
   if (!format || !machine.roots) return undefined;
 
   const whole = since.listMs === 0 && !since.wholeSessions;
-  const tryRollup = options.cacheDir !== false && options.queries !== "all";
+  const report = options.queries === "none" || options.queries === "rules";
+  const tryRollup = options.cacheDir !== false && report;
   const useRollup = tryRollup && whole;
   // Bounded queries may reuse Tiers 2 and 3 read-only if they cover exactly the selected files.
   const readRecentOnly = tryRollup && !whole;
-  const activityFloor = options.queries === "all" ? undefined : options.activityFloor;
+  const activityFloor = report ? options.activityFloor : undefined;
   const hotMs = Math.max(since.windowMs, Date.parse(options.window[1]));
 
   const [rollup, initialCache, listedTranscripts, driven] = await Promise.all([
@@ -626,10 +634,11 @@ export const planTranscripts = async (
       machine.roots(place),
       format.threadFallback || since.wholeSessions ? 0 : since.listMs,
       format,
+      since.wholeSessions,
     ),
     drivenIds,
   ]);
-  const { files: allFiles, sidecars: sidecarInfos } = listedTranscripts;
+  const { files: allFiles } = listedTranscripts;
 
   const files = since.wholeSessions
     ? sessionsSince(allFiles, since.listMs, machine)
@@ -658,6 +667,15 @@ export const planTranscripts = async (
   let indexed: Map<string, TranscriptFile> | undefined;
   const byPath = () => (indexed ??= new Map(allFiles.map((file) => [file.path, file])));
   const sidecar = format.sidecar;
+  // Session selection can discard entire projects. Only stat candidates in the surviving sessions.
+  let sidecarInfos = listedTranscripts.sidecars;
+  if (since.wholeSessions && sidecar) {
+    const candidates: TranscriptFile[] = [];
+    for (const file of files) {
+      if (sidecar.path(file.path) !== undefined) candidates.push({ ...file, hasSidecar: true });
+    }
+    sidecarInfos = await statSidecars(candidates, sidecar);
+  }
   const parent = format.parent;
   const parentPaths = parent ? new Map<string, string | undefined>() : undefined;
   const parentPathOf = (path: string): string | undefined => {
@@ -1819,7 +1837,7 @@ export const readPlans = async (
         ...(resume ? { position: resume.position } : {}),
         ...(parentContext ? { parentContext } : {}),
         ...(asParent ? { asParent: true } : {}),
-        ...(!plan.cache && plan.queries !== "all" ? { queries: plan.queries } : {}),
+        ...(!plan.cache ? { cache: false, queries: plan.queries } : {}),
         place: options.place,
       };
       const result = await (pool
@@ -1848,7 +1866,8 @@ export const readPlans = async (
         const joined = new Accumulator();
         joined.tally(resume.tally);
         addTally(joined, committed.tally, strings);
-        const table = new StringTable();
+        // Keep the worker's state references valid when adding the earlier tally's strings.
+        const table = StringTable.from(strings);
         committed = {
           tally: openTally(encodeTally(joined.result(), table)),
           strings: table.strings,
@@ -1879,7 +1898,11 @@ export const readPlans = async (
         else plan.cache!.add(sum, unchangedTally, old);
       } else add(committed);
       if (tail) add({ tally: tail, strings });
-      plan.noteRead(read, hasSessions, result.position.state);
+      plan.noteRead(
+        read,
+        hasSessions,
+        plan.format.threadFallback ? result.position.state : undefined,
+      );
       const { cache } = plan;
       if (key !== undefined && cache) {
         // An unchanged unterminated line only affects this scan's tail.
@@ -1905,7 +1928,7 @@ export const readPlans = async (
                   return unchangedTally.tally;
                 },
               }
-            : cache.keep(updated, committed.tally, committed.strings),
+            : cache.keep(updated, committed.tally, committed.strings, result.encodedState),
         );
         checkpointAfter(bytes);
       }

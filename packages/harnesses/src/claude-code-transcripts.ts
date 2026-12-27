@@ -166,6 +166,9 @@ const sidecarPath = (path: string): string | undefined => {
 export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   // Every line loadsheet reads carries its entrypoint, but titles; request logs do not.
   markers: ['"entrypoint"', `"${CUSTOM_TITLE}"`, `"${AI_TITLE}"`],
+  // Workflows can nest below subagents, so only prune at the project and session levels.
+  shouldDescend: (name, depth) =>
+    (depth !== 1 || name !== "memory") && (depth !== 2 || name === "subagents"),
   freshInitialState: true,
   initial: () => ({ started: false, tokens: false, listed: {}, builtIn: {}, mcp: {}, project: {} }),
   forkState,

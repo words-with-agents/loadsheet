@@ -13,7 +13,7 @@ import type {
   Style,
   TallyPart,
 } from "@loadsheet/core";
-import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
+import type { QueryMode, ScanProgress, StoresQueried } from "@loadsheet/kit/node";
 import type { LoadTables } from "./sql.ts";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -207,6 +207,34 @@ export const queryTally = (
   };
 };
 
+const threadTables = new Set<keyof QueryTables>([
+  "threadTokens",
+  "threadTools",
+  "threadCompactions",
+  "threadLinks",
+  "titles",
+  "wakes",
+  "pulls",
+]);
+const auditTables = new Set<keyof QueryTables>([
+  "tokens",
+  "items",
+  "skillCalls",
+  "sessions",
+  "firstTurns",
+  "runs",
+  "wakes",
+  "pulls",
+]);
+
+export const queryMode = (only: ReadonlySet<keyof QueryTables>): QueryMode => {
+  if (only.has("firstTurns"))
+    return [...only].every((key) => auditTables.has(key)) ? "audit" : "all";
+  if (only.has("threadTokens") || only.has("threadTools") || only.has("threadCompactions"))
+    return [...only].every((key) => threadTables.has(key)) ? "thread" : "all";
+  return only.has("runs") || only.has("wakes") ? "rules" : "none";
+};
+
 /**
  * The transcript tallies, stored titles and linked pull requests as typed tables for `range`, from
  * the sessions that changed in the last `days` days. SQL can ask for every title, and a call
@@ -233,9 +261,7 @@ async function scanTables(
   ]);
   const selected = harnesses.filter(({ id }) => !values.harness || values.harness.includes(id));
   const reads = (...tables: (keyof QueryTables)[]) => tables.some((table) => only.has(table));
-  const fullQueries = reads("firstTurns", "threadTokens", "threadTools", "threadCompactions");
-  const ruleQueries = !fullQueries && reads("runs", "wakes");
-  const queries = fullQueries ? "all" : ruleQueries ? "rules" : "none";
+  const queries = queryMode(only);
   const via = reads(
     "runs",
     "firstTurns",
@@ -247,7 +273,7 @@ async function scanTables(
     "skillCalls",
   );
   const titles = only.has("titles");
-  const transcripts = fullQueries || ruleQueries || via || titles;
+  const transcripts = queries !== "none" || via || titles;
   // Host drivers attribute Pi transcripts. Paseo can attribute other harnesses too.
   const piSessions =
     via &&
@@ -505,15 +531,7 @@ export async function runThread(argv: string[]): Promise<void> {
       values,
       { ...range, includeAllThreadLinks: true },
       Math.max(1, daysFrom(since, currentDay)),
-      new Set([
-        "threadTokens",
-        "threadTools",
-        "threadCompactions",
-        "threadLinks",
-        "titles",
-        "wakes",
-        "pulls",
-      ]),
+      threadTables,
       now,
     ),
     import("@loadsheet/kit"),

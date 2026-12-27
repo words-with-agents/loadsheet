@@ -131,6 +131,23 @@ describe("scanMachine on worker threads", () => {
     expect(await scan({ cacheDir })).toEqual(inline);
   });
 
+  it("sends a cached position once and restores its state on demand", async () => {
+    const pool = openTranscriptPool(worker, 1);
+    try {
+      const job = { harness: "counting", path: home + "/.counting/sessions/1.jsonl" };
+      const inline = await readTranscriptTally(countingFormat, job);
+      const size = (await NodeFSP.stat(job.path)).size;
+      const pooled = await pool.read(job, size);
+      expect(pooled?.encodedState).toBeDefined();
+      expect(pooled?.position).toStrictEqual(inline?.position);
+      const uncached = await pool.read({ ...job, cache: false }, size);
+      expect(uncached?.encodedState).toBeUndefined();
+      expect(uncached?.position).toStrictEqual(inline?.position);
+    } finally {
+      await pool.close();
+    }
+  });
+
   it("fails the scan when a worker has no format for the harness", async () => {
     await expect(scan({ worker, cacheDir: false, id: "unknown" })).rejects.toThrow(
       "No transcript format for unknown",

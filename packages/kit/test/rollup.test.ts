@@ -735,6 +735,35 @@ describe("two-tier scan rollup", () => {
     expect(warm).toEqual(cold);
   });
 
+  it.each(["thread", "audit", "all"] as const)("bypasses rules rollups for %s", async (queries) => {
+    await populateSessions();
+    const read = async (cache?: false) => {
+      let result: Tally | undefined;
+      await runScan({
+        queries,
+        ...(cache === false && { cache }),
+        onTallies: ([part]) => {
+          result = part!.tally;
+        },
+      });
+      return result!;
+    };
+    const cold = await read(false);
+    await runScan({ queries: "rules" });
+    const path = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const bytes = await NodeFSP.readFile(path);
+    const warm = await read();
+    deepStrictEqual(warm, cold);
+    deepStrictEqual(await NodeFSP.readFile(path), bytes);
+    expect(warm.wakes?.some((wake) => wake.day === OLD_DAY)).toBe(true);
+    expect(!!warm.firsts?.length).toBe(queries !== "thread");
+    expect(!!warm.threadTokens?.length).toBe(queries !== "audit");
+    if (queries !== "all") {
+      expect(warm.cells).toEqual([]);
+      expect(warm.usage?.activity).toBeUndefined();
+    }
+  });
+
   it("bypasses rollup in queries: 'all' mode and falls back cleanly when .rollup is corrupted", async () => {
     await populateSessions();
     await runScan({ queries: "rules" });
