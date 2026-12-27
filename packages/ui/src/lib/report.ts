@@ -323,6 +323,17 @@ export function fixView(
   return { type: "ask", text: `${verb[x.action] ?? "Change"} ${x.path}` };
 }
 
+function fixViewKey(view: FixView): string {
+  switch (view.type) {
+    case "cmd":
+      return `c:${view.text}`;
+    case "set":
+      return `s:${view.file.length}:${view.file}:${view.text}`;
+    case "ask":
+      return `a:${view.hasCommand === undefined ? "" : view.hasCommand ? "1" : "0"}:${view.text}`;
+  }
+}
+
 export function fixViews(finding: Finding, report: Report): FixView[] {
   if (finding.rule !== "expensive-description") {
     const view = fixView(finding, report);
@@ -332,7 +343,7 @@ export function fixViews(finding: Finding, report: Report): FixView[] {
   for (const fix of finding.fixes) {
     const view = fixView(finding, report, fix);
     if (!view) continue;
-    const key = JSON.stringify(view);
+    const key = fixViewKey(view);
     const group = groups.get(key) ?? { view, machines: new Set<string>() };
     if (fix.machine) group.machines.add(fix.machine);
     groups.set(key, group);

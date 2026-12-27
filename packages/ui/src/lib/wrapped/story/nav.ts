@@ -1,4 +1,6 @@
+import { wrappedData } from "@loadsheet/core";
 import { fill } from "../copy.ts";
+export { wrappedData };
 import {
   addAcc,
   applyStatic,
@@ -43,7 +45,15 @@ import {
   STAG,
   T_IN,
 } from "./style.ts";
-import { enterText, exitText, hidePop, placeBrand, showPop } from "./text.ts";
+import {
+  animateText,
+  brandTarget,
+  exitText,
+  hidePop,
+  placeBrand,
+  prepareText,
+  showPop,
+} from "./text.ts";
 import type { ActionName, Rect, Slide, Target } from "./types.ts";
 
 const HOLD = 3500;
@@ -129,6 +139,9 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
   const flood = S.verb === "flood",
     hold = flood ? 320 : 0;
   exitText(st, false, hold);
+  // Measure new text and brand anchor before block moves dirty hundreds of pooled elements.
+  const textRows = prepareText(st, S);
+  const brand = brandTarget(st, S, textRows);
   exitParts(st, T, false);
   // Only the Tokens flood can be carried into the Dollars background. If another slide reused its block,
   // let that block exit normally and let the wipe bring the colour.
@@ -244,8 +257,9 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
 
   // the words start while the move is still settling (its decelerating half), so blocks and text land as one motion
   const textAt = hold + base + Math.round(dur * 0.42);
-  enterText(st, S, textAt, false);
+  animateText(st, S, textRows, textAt, false);
   st.settleAt = performance.now() + Math.max(land, textAt + 640);
+  return brand;
 }
 
 /** A copy of the stage as it is, to fade out over the next slide; the cells' SVG keeps working in it. */
@@ -281,6 +295,8 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
   if (ghost) worldEl.after(ghost);
   cancelEffect(st.toastEl);
   exitText(st, true);
+  const textRows = prepareText(st, S);
+  const brand = brandTarget(st, S, textRows);
   exitParts(st, T, true);
   setBgInstant(st, S.bg);
   dropCells(st);
@@ -322,7 +338,7 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
     }
   }
   if (S.parts) enterParts(st, S.parts, {}, true);
-  enterText(st, S, 0, true);
+  animateText(st, S, textRows, 0, true);
   st.settleAt = performance.now();
   if (ghost) {
     const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], {
@@ -336,6 +352,7 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
       if (crossfades.get(st) === fade) crossfades.delete(st);
     };
   }
+  return brand;
 }
 
 function updateProgress(st: Story, n: number) {
@@ -385,14 +402,15 @@ export function go(st: Story, n: number, first?: boolean) {
   html.dataset.slide = String(n + 1);
   opt.onSlide?.(n + 1);
   updateProgress(st, n);
+  let brand;
   if (RM.matches) {
-    applyInstant(st, S, T, !first);
+    brand = applyInstant(st, S, T, !first);
     setChrome();
   } else {
-    transition(st, S, T, from);
+    brand = transition(st, S, T, from);
     later(st, setChrome, first ? 0 : 520);
   }
-  placeBrand(st, S, first || RM.matches, 90);
+  placeBrand(st, S, first || RM.matches, 90, brand);
 }
 
 export const next = (st: Story) => go(st, st.cur + 1);
@@ -563,8 +581,8 @@ export function listenInput(st: Story) {
       st.gen++;
       measure(st);
       const S = slideAt(st, st.cur);
-      applyInstant(st, S, resolve(st, S), false);
-      placeBrand(st, S, true);
+      const brand = applyInstant(st, S, resolve(st, S), false);
+      placeBrand(st, S, true, 0, brand);
     }, 80);
   });
 }

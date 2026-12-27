@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type WrappedData, wrappedData } from "@loadsheet/core";
+import type { WrappedData } from "@loadsheet/core";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { type RouteLocationRaw, useRoute, useRouter } from "vue-router";
 import CopyButton from "../components/CopyButton.vue";
@@ -93,11 +93,13 @@ function onShareClose() {
 let destroyed = false;
 onMounted(async () => {
   if (!hasUsage.value || !host.value) return;
-  const [{ mergeCopy }, { ICONS }, { mountWrapped: mountStory }] = await Promise.all([
-    import("../lib/wrapped/copy"),
-    import("../lib/wrapped/icons"),
-    import("../lib/wrapped/story"),
-  ]);
+  const [{ wrappedData }, { mergeCopy }, { ICONS }, { mountWrapped: mountStory }] =
+    await Promise.all([
+      import("../lib/wrapped/story/nav"),
+      import("../lib/wrapped/copy"),
+      import("../lib/wrapped/icons"),
+      import("../lib/wrapped/story"),
+    ]);
   if (destroyed || !hasUsage.value || !host.value) return;
   const w = window as { __DATA_OVERRIDE?: WrappedData; __COPY_OVERRIDE?: object }; // the checks feed fixed data and copy through these two globals
   const data = w.__DATA_OVERRIDE ?? wrappedData(report.value, { icons: ICONS });

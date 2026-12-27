@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { getExampleReport } from "@loadsheet/ui/examples";
 import { useLoadsheet } from "@loadsheet/ui/state";
 import ReportShell from "@loadsheet/ui/views/ReportShell.vue";
 
@@ -10,7 +9,14 @@ if (
   !loadsheet.linkError.value &&
   !loadsheet.report.value.sheet.length
 ) {
-  loadsheet.report.value = getExampleReport();
+  const getExampleReport = await import("@loadsheet/ui/examples").then((m) => m.getExampleReport);
+  if (
+    loadsheet.isExample.value &&
+    !loadsheet.linkError.value &&
+    !loadsheet.report.value.sheet.length
+  ) {
+    loadsheet.report.value = getExampleReport();
+  }
 }
 </script>
 
