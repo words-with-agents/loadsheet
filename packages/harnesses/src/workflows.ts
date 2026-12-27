@@ -1,5 +1,4 @@
-import { toolName } from "@loadsheet/kit";
-import { deliveryOf } from "./workflows/steps.ts";
+import { deliveryOf, isAsciiAlphanumeric } from "./workflows/steps.ts";
 import { utcDay } from "./store-facts.ts";
 
 export type Source = "host" | "executor" | "invoke" | "claude" | "codex" | "gateway";
@@ -89,7 +88,16 @@ const intentOf = (prompt: string): Intent => {
   return matches.length === 1 ? matches[0]![0] : "unknown";
 };
 
-const validName = (name: string) => /^[A-Za-z0-9]/u.test(name) && toolName(name) === name;
+// The kit's tool label alphabet, with an alphanumeric first character.
+const validName = (name: string) => {
+  if (!name.length || name.length > 64 || !isAsciiAlphanumeric(name.charCodeAt(0))) return false;
+  for (let i = 1; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (!isAsciiAlphanumeric(code) && code !== 95 && code !== 46 && code !== 58 && code !== 45)
+      return false;
+  }
+  return true;
+};
 
 /** Project one request into local evidence, without retaining its prompt, raw ids or results. */
 export const analyzeWorkflow = (input: Input): Run => {
@@ -97,12 +105,14 @@ export const analyzeWorkflow = (input: Input): Run => {
   const day = utcDay(at);
   if (!day || (!runId && !eventId)) throw new Error("Provide a start time and a run or event id.");
   const key = hash(JSON.stringify([source, runId ? "run" : "event", runId || eventId]));
+  const keyPrefix = `[${JSON.stringify(key)},`;
   const attempts = new Map<string, Attempt>();
-  for (const [index, step] of steps.entries()) {
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]!;
     const { server, tool, status, durationMs, clientStatus } = step;
     const known = validName(server) && validName(tool) && trusted(server, tool);
     const attempt: Attempt = {
-      key: hash(JSON.stringify([key, step.id || index])),
+      key: hash(`${keyPrefix}${step.id ? JSON.stringify(step.id) : index}]`),
       server: known ? server : "unknown",
       tool: known ? tool : "unknown",
       status,

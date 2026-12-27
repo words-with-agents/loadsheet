@@ -98,6 +98,66 @@ const transcript = jsonl(
 describe("readClaudeCodeSession", () => {
   const session = readClaudeCodeSession(transcript);
 
+  it("reads consecutive UTC instants, offsets and sub-millisecond fractions in file order", () => {
+    const timestamps = [
+      "2026-11-01T23:59:58.002Z",
+      "2026-11-01T23:59:59.987Z",
+      "2026-11-01T23:59:59.98xZ",
+      "2026-11-02T00:00:00.000Z",
+      "2026-11-02T00:00:00.123456789Z",
+      "2026-11-02T02:00:01+02:00",
+      "2026-11-02T00:00:02Z",
+    ];
+    const lines = timestamps.map((timestamp) => ({
+      type: "user",
+      timestamp,
+      message: { content: "Go." },
+    }));
+    const read = readClaudeCodeSession(jsonl(...lines));
+    const midnight = Date.UTC(2026, 10, 2);
+    expect(read.steps.map((step) => step.at)).toEqual([
+      midnight - 1998,
+      midnight - 13,
+      undefined,
+      midnight,
+      midnight + 123,
+      midnight + 1000,
+      midnight + 2000,
+    ]);
+  });
+
+  it("uses the last usage and conversation for each request and clears a recovered error", () => {
+    const first = {
+      type: "assistant",
+      isSidechain: true,
+      agentId: "child",
+      message: {
+        id: "m",
+        model: "first",
+        usage: { ...usage, output_tokens_details: { thinking_tokens: 7 } },
+      },
+    };
+    const refusal = { type: "assistant", message: { stop_reason: "refusal" } };
+    const reply = {
+      type: "assistant",
+      message: { id: "m", model: "last", usage: { output_tokens: 3 } },
+    };
+    expect(readClaudeCodeSession(jsonl(refusal, first)).error).toEqual({ kind: "refused" });
+    const read = readClaudeCodeSession(jsonl(refusal, first, reply));
+    expect(read).not.toHaveProperty("error");
+    expect(read.usage).toStrictEqual([
+      {
+        model: "last",
+        thread: "main",
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 3,
+        reasoning: 0,
+      },
+    ]);
+  });
+
   it("reads the metadata, times and unread lines, and leaves the answer unset", () => {
     expect(session).toMatchObject({
       harness: "claude-code",
