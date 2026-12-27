@@ -130,6 +130,10 @@ function ticks(f: Frame) {
   return out;
 }
 
+// Reused across axis redraws during drag-pan and zoom so frames allocate no per-column typed arrays.
+let axisChats = new Float32Array(0);
+let axisAll = new Float32Array(0);
+
 /** The axis, `h` pixels high: days, hour ticks, how many agents worked at once, and "now". */
 export function drawAxis(c: CanvasRenderingContext2D, f: Frame, conc: Concurrency) {
   const { C, w, h } = f;
@@ -163,8 +167,12 @@ export function drawAxis(c: CanvasRenderingContext2D, f: Frame, conc: Concurrenc
   if (peak) {
     const sy = (v: number) => stripTop + stripH - (v / peak) * stripH;
     const cols = Math.ceil(w);
-    const chats = new Float32Array(cols);
-    const all = new Float32Array(cols);
+    if (axisChats.length < cols) {
+      axisChats = new Float32Array(cols);
+      axisAll = new Float32Array(cols);
+    }
+    const chats = axisChats;
+    const all = axisAll;
     for (let x = 0; x < cols; x++) {
       const a = Math.floor((tOf(f, x) - since) / MIN);
       const b = Math.floor((tOf(f, x + 1) - since) / MIN);
@@ -183,10 +191,16 @@ export function drawAxis(c: CanvasRenderingContext2D, f: Frame, conc: Concurrenc
       c.fillStyle = fill;
       c.beginPath();
       c.moveTo(0, sy(0));
-      arr.forEach((v, x) => {
-        c.lineTo(x, sy(v));
-        c.lineTo(x + 1, sy(v));
-      });
+      let prev = -1;
+      for (let x = 0; x < cols; x++) {
+        const v = arr[x]!;
+        if (v !== prev) {
+          if (x > 0) c.lineTo(x, sy(prev));
+          c.lineTo(x, sy(v));
+          prev = v;
+        }
+      }
+      if (cols > 0) c.lineTo(cols, sy(prev));
       c.lineTo(cols, sy(0));
       c.fill();
     };

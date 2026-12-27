@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import type { Report } from "@loadsheet/schema/report";
 import type { PackError } from "@loadsheet/ui/report";
 import Pack from "@loadsheet/ui/views/Pack.vue";
-import { parseReport } from "@loadsheet/schema/report";
 
 definePageMeta({ name: "pack" });
 
@@ -9,9 +9,8 @@ const route = useRoute();
 /** `owner/repo[/dir]`, one route segment per folder. */
 const source = computed(() => [route.params.slug ?? []].flat().filter(Boolean).join("/"));
 // The server reads the pack while it renders the page, so its skills and descriptions are in the HTML.
-const { data, pending, error, refresh } = await useFetch("/api/resolve", {
+const { data, pending, error, refresh } = await useFetch<Report>("/api/resolve", {
   query: { source },
-  transform: (r) => parseReport(r),
 });
 const pack = computed(() =>
   data.value ? { report: data.value, title: source.value.split("/").at(-1)! } : undefined,

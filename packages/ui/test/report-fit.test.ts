@@ -74,6 +74,14 @@ it("reuses the measured header limits until the pages or Wrapped button change",
       "row",
     ]);
     expect(checks).toEqual([]);
+    // Switching between routes with the same header items does not invalidate or re-measure.
+    await router.push("/my-skills");
+    await nextTick();
+    expect(checks).toEqual([]);
+    expect(bar.dataset.fit).toBe("row");
+    await router.push("/report");
+    await nextTick();
+    expect(checks).toEqual([]);
     expect(fit(850)).toBe("stack");
     state.shared.value = true;
     await nextTick();

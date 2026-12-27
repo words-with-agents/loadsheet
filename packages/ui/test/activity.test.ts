@@ -3,8 +3,16 @@ import { createSSRApp, h } from "vue";
 import { RouterView, createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it } from "vite-plus/test";
-import { activityOf, concurrency, groupsOf, packLanes, rowAtY, rowsOf } from "../src/lib/activity";
-import { drawRows, type Frame, type Palette } from "../src/lib/timeline";
+import {
+  activityOf,
+  concurrency,
+  dayName,
+  groupsOf,
+  packLanes,
+  rowAtY,
+  rowsOf,
+} from "../src/lib/activity";
+import { drawAxis, drawRows, type Frame, type Palette } from "../src/lib/timeline";
 import { shareLink, sharePath } from "../src/lib/report";
 import { Activity, Report, ReportShell, createLoadsheet, exampleReport } from "../src/index";
 
@@ -243,6 +251,79 @@ describe("activityOf", () => {
     drawRows(ctx, frame, list, 0, undefined);
     const groupBars = rects.filter((r) => r.fill === "fgSoft" && r.h === 2);
     expect(groupBars).toHaveLength(3);
+  });
+
+  it("formats weekday labels identically across all seven days and collapses flat axis runs", () => {
+    const start = Date.parse("2026-11-15T12:00:00Z"); // Sunday
+    for (let i = 0; i < 7; i++) {
+      const t = start + i * 86_400_000;
+      const d = new Date(t);
+      expect(dayName(t)).toBe(`${d.toLocaleDateString("en", { weekday: "short" })} ${d.getDate()}`);
+    }
+
+    const act = activityOf(withActivity);
+    const conc = concurrency(act.chats, act.since, act.now);
+    const palette: Palette = {
+      fg: "#000",
+      fgSoft: "fgSoft",
+      muted: "#666",
+      dim: "#999",
+      line: "#ddd",
+      line2: "#ccc",
+      sunk: "#eee",
+      group: "#fff",
+      acc: "#06f",
+      accSoft: "#ccf",
+      accHl: "#eef",
+      onAcc: "#fff",
+      other: "#888",
+      sub: "#a0f",
+      idle: "#ccc",
+      mono: "monospace",
+      sans: "sans-serif",
+      harness: {},
+    };
+    const drawAt = (w: number) => {
+      const paths: [number, number][][] = [];
+      let current: [number, number][] = [];
+      const noop = () => {};
+      const ctx = {
+        fillStyle: "",
+        font: "",
+        textBaseline: "",
+        setTransform: noop,
+        clearRect: noop,
+        fillRect: noop,
+        fillText: noop,
+        beginPath: () => {
+          current = [];
+          paths.push(current);
+        },
+        moveTo: (x: number, y: number) => current.push([x, y]),
+        lineTo: (x: number, y: number) => current.push([x, y]),
+        roundRect: noop,
+        fill: noop,
+        measureText: () => ({ width: 20 }),
+      } as unknown as CanvasRenderingContext2D;
+      drawAxis(ctx, { w, h: 64, dpr: 1, t1: NOW, span: 24 * 3600_000, act, C: palette }, conc);
+      return paths.filter((p) => p.length > 0);
+    };
+
+    const wide = drawAt(1000);
+    expect(wide).toHaveLength(2);
+    // Flat-run collapsing emits far fewer points than 2 * cols (2000) and stays bounded at w.
+    for (const poly of wide) {
+      expect(poly.length).toBeLessThan(40);
+      expect(poly[0]![0]).toBe(0);
+      expect(poly.at(-1)![0]).toBe(1000);
+    }
+    // Reusing the scratch buffers at a smaller width never reads past the new column count.
+    const narrow = drawAt(320);
+    expect(narrow).toHaveLength(2);
+    for (const poly of narrow) {
+      expect(poly.every(([x]) => x >= 0 && x <= 320)).toBe(true);
+      expect(poly.at(-1)![0]).toBe(320);
+    }
   });
 });
 

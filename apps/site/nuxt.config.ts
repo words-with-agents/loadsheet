@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineNuxtConfig } from "nuxt/config";
 import viteHubNuxt from "vite-hub/nuxt";
 
@@ -20,6 +20,71 @@ const lazyMarkdownMiddlewarePath = join(
   import.meta.dirname,
   "node_modules/.cache/loadsheet-nitro/docs-markdown-middleware.mjs",
 );
+
+const VIRTUAL_WHOHOSTS_ADAPTERS = "\0loadsheet:whohosts-adapters";
+
+/**
+ * In site client and SSR bundles, `@loadsheet/core`'s `unreadUsageStores` only reads each host
+ * adapter's `{ host: { id, name }, paths("/").stateDb }` metadata — never the Node SQLite queries
+ * in `whohosts/adapters`. Resolve the real `whohosts/adapters` at build time and emit only that
+ * metadata so client and SSR bundles stay small while keeping host definitions in `whohosts`.
+ */
+function browserWhohostsMetadata() {
+  let codePromise: Promise<string> | undefined;
+  const loadMetadata = () =>
+    (codePromise ??= (async () => {
+      const req = createRequire(new URL("../../packages/core/package.json", import.meta.url));
+      const modUrl = pathToFileURL(req.resolve("whohosts/adapters")).href;
+      const mod: unknown = await import(modUrl);
+      const rawAdapters =
+        typeof mod === "object" && mod !== null && "adapters" in mod && Array.isArray(mod.adapters)
+          ? mod.adapters
+          : [];
+      const entries: { host: { id: string; name: string }; sessions: boolean; stateDb?: string }[] =
+        [];
+      for (const adapter of rawAdapters) {
+        if (typeof adapter !== "object" || adapter === null) continue;
+        const host =
+          "host" in adapter && typeof adapter.host === "object" && adapter.host !== null
+            ? adapter.host
+            : undefined;
+        const id = host && "id" in host && typeof host.id === "string" ? host.id : undefined;
+        const name =
+          host && "name" in host && typeof host.name === "string" ? host.name : undefined;
+        if (!id || !name) continue;
+        const hasSessions = "sessions" in adapter && Boolean(adapter.sessions);
+        const pathsFn =
+          "paths" in adapter && typeof adapter.paths === "function" ? adapter.paths : undefined;
+        const resolved: unknown = hasSessions && pathsFn ? pathsFn("/") : undefined;
+        const stateDb =
+          typeof resolved === "object" &&
+          resolved !== null &&
+          "stateDb" in resolved &&
+          typeof resolved.stateDb === "string"
+            ? resolved.stateDb
+            : undefined;
+        entries.push({ host: { id, name }, sessions: hasSessions, stateDb });
+      }
+      return `export const adapters = ${JSON.stringify(entries)}.map((e) => ({
+  host: e.host,
+  sessions: e.sessions ? true : undefined,
+  paths: () => ({ stateDb: e.stateDb }),
+}));\n`;
+    })());
+
+  return {
+    name: "loadsheet:browser-whohosts-metadata",
+    enforce: "pre" as const,
+    resolveId(source: string) {
+      if (source === "whohosts/adapters") return VIRTUAL_WHOHOSTS_ADAPTERS;
+      return null;
+    },
+    async load(id: string) {
+      if (id === VIRTUAL_WHOHOSTS_ADAPTERS) return loadMetadata();
+      return null;
+    },
+  };
+}
 
 /** Non-page paths that never render HTML or Markdown copies, so docs Markdown negotiation can skip them. */
 const NON_PAGE_MARKDOWN_PREFIXES = [
@@ -386,6 +451,7 @@ export default defineNuxtConfig({
   },
   vite: {
     plugins: [
+      browserWhohostsMetadata(),
       {
         name: "loadsheet-site-css-dedupe",
         enforce: "pre",
@@ -398,6 +464,14 @@ export default defineNuxtConfig({
         },
         transform(code, id) {
           const cleanId = id.split("?")[0];
+          // Avoid a static module edge from `context.ts` to `report.ts` for pure format helpers so
+          // `/pack/*` does not share a chunk with `report.ts` (Valibot + core).
+          if (cleanId?.endsWith("/packages/ui/src/lib/context.ts")) {
+            return code.replace(
+              /^import\s*\{\s*harnessName\s*,\s*lastSegment\s*\}\s*from\s*["']\.\/report["'];?\s*$/m,
+              'import { harnessName, lastSegment } from "./format";',
+            );
+          }
           // Prune `@vite-hub/kit/styles/default.scoped.css` to only the slots loadsheet's own views use,
           // while leaving the full copy inside `#build/docs/docs.css` intact for `/docs`.
           if (cleanId === uiStyles)

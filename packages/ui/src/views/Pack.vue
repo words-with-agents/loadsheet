@@ -7,20 +7,17 @@ import SiteTop from "../components/SiteTop.vue";
 import StateBox from "../components/StateBox.vue";
 import Treemap, { type Block } from "../components/Treemap.vue";
 import { VIEW, contextOf, freshView } from "../lib/context";
+import { fmt, packRoute, packSlug, routeSlug } from "../lib/format";
 import {
   type Pack,
   type PackError,
   findingName,
-  fmt,
   kindOf,
-  packRoute,
-  packSlug,
   packTokens,
-  routeSlug,
   saved,
   shortName,
   totals,
-} from "../lib/report";
+} from "../lib/pack-display";
 import { githubUrl } from "../lib/skills";
 import { useLoadsheet } from "../lib/state";
 

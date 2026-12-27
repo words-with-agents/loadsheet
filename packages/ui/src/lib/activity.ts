@@ -400,10 +400,11 @@ export const hm = (t: number) => {
   const d = new Date(t);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 /** A day as `Thu 3`. */
 export const dayName = (t: number) => {
   const d = new Date(t);
-  return `${d.toLocaleDateString("en", { weekday: "short" })} ${d.getDate()}`;
+  return `${WEEKDAYS[d.getDay()]} ${d.getDate()}`;
 };
 /** A duration as `<1m`, `25m` or `2h 05m`. */
 export const dur = (ms: number) => {

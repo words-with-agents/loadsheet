@@ -1242,6 +1242,7 @@
   position: relative;
   height: 480px;
   margin: 4px -3px 0;
+  contain: layout style;
 }
 :where(.loadsheet) .mseg {
   position: absolute;
@@ -1525,6 +1526,15 @@
 :where(.loadsheet) .ctable tr.it .car.ic {
   margin-left: -22px;
 }
+:where(.loadsheet) .ctable.setup-table .car.ic::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
 :where(.loadsheet) .ctable tr.it.has-d {
   cursor: pointer;
 }
@@ -1620,6 +1630,12 @@
 :where(.loadsheet) .mini i {
   display: block;
   height: 100%;
+}
+:where(.loadsheet) .mini-b {
+  min-width: 80px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--bc) var(--bw), var(--muted) var(--bw));
 }
 :where(.loadsheet) .ctable tr.more-row td {
   max-width: none;

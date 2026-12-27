@@ -152,9 +152,12 @@ it("groups plugin skills in both views and measures every tile before hiding ove
     expect(labels).toHaveLength(2);
     const events: string[] = [];
     labels.forEach((label, i) => {
+      let hidden = false;
       Object.defineProperty(label, "hidden", {
-        set: (hidden) => {
-          events.push(`${hidden ? "hide" : "show"}${i}`);
+        get: () => hidden,
+        set: (value: boolean) => {
+          hidden = value;
+          events.push(`${value ? "hide" : "show"}${i}`);
         },
       });
       Object.defineProperties(label.parentElement!, {
@@ -169,7 +172,13 @@ it("groups plugin skills in both views and measures every tile before hiding ove
     });
     resize!(1100);
     await nextTick();
-    expect(events).toEqual(["show0", "show1", "read0", "read1", "hide0"]);
+    // Already-visible labels skip redundant hidden = false writes; all reads finish before hiding.
+    expect(events).toEqual(["read0", "read1", "hide0"]);
+    events.length = 0;
+    resize!(1200);
+    await nextTick();
+    // A previously hidden label is revealed before any layout read, while visible ones stay untouched.
+    expect(events).toEqual(["show0", "read0", "read1", "hide0"]);
   } finally {
     app.unmount();
   }

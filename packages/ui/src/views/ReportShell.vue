@@ -127,8 +127,10 @@ function resetFit() {
   fit();
 }
 onMounted(() => {
-  fit();
-  void document.fonts?.ready.then(resetFit);
+  if (typeof ResizeObserver === "undefined") fit();
+  if (document.fonts && document.fonts.status !== "loaded") {
+    void document.fonts.ready.then(resetFit);
+  }
 });
 useResizeObserver(bar, ([entry]) => {
   if (entry && entry.contentRect.width !== width) {
@@ -137,7 +139,11 @@ useResizeObserver(bar, ([entry]) => {
   }
 });
 watch(narrow, invalidateFit);
-watch([shown, pages, wrapped, report], resetFit, { flush: "post" });
+const barKey = computed(
+  () =>
+    `${shown.value.map((e) => e.id).join(",")}|${pages.value.map((p) => p.label).join(",")}|${wrapped.value}`,
+);
+watch(barKey, resetFit, { flush: "post" });
 /** The link to the page on screen, the report compressed into its fragment. */
 const link = () =>
   shareLink(
