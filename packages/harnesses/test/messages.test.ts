@@ -1229,6 +1229,80 @@ describe("a command Claude Code marked meta", () => {
     expect(results).toBe(N);
     expect(state.calls).toBeUndefined();
   });
+
+  it("caches agentId hashes per state without leaking raw ids and hashes ids lazily", () => {
+    const sub = NodePath.join(PROJECT, SESSION, "subagents", `agent-${AGENT}.jsonl`);
+    const state = claudeMessages.initial();
+    const source = claudeMessages.fromPath!(sub);
+    const agents = [AGENT, AGENT, "other-agent-1", "other-agent-1", undefined, AGENT];
+    for (const [lineIndex, agentId] of agents.entries()) {
+      const line = {
+        type: "user",
+        isSidechain: true,
+        uuid: `sub-${lineIndex}`,
+        sessionId: SESSION,
+        ...(agentId === undefined ? {} : { agentId }),
+        entrypoint: "cli",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        message: { role: "user", content: "subagent brief" },
+      };
+      const lines = claudeMessages.parseRecord(line, state, { place: PLACE, source, lineIndex });
+      expect(lines).toEqual(parse(line, sub));
+      expect(lines[0]?.agent).toBe(threadHash(agentId ?? AGENT));
+      expect(JSON.stringify(state)).not.toContain(agentId ?? AGENT);
+    }
+
+    // Harness user lines hash `user-metadata|<uuid>`; textless assistant lines emit only a turn mark.
+    const next = reader();
+    const toolResult = next({
+      type: "user",
+      uuid: "u-tr-1",
+      sessionId: SESSION,
+      entrypoint: "cli",
+      timestamp: "2026-01-10T10:01:00.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "tu-1", content: "ok" }],
+      },
+      toolUseResult: { stdout: "ok" },
+    });
+    expect(toolResult).toEqual([
+      {
+        via: "cli",
+        project: "unknown",
+        child: false,
+        thread: threadHash(SESSION),
+        message: {
+          by: "harness",
+          reason: "tool-result",
+          id: threadHash("user-metadata|u-tr-1"),
+          at: Date.parse("2026-01-10T10:01:00.000Z"),
+        },
+      },
+    ]);
+    const toolUse = next({
+      type: "assistant",
+      uuid: "a-tu-1",
+      sessionId: SESSION,
+      entrypoint: "cli",
+      timestamp: "2026-01-10T10:01:05.000Z",
+      message: {
+        role: "assistant",
+        model: "claude-opus-5-5",
+        content: [{ type: "tool_use", id: "tu-2", name: "Read", input: { file_path: "a.ts" } }],
+        stop_reason: "tool_use",
+      },
+    });
+    expect(toolUse).toEqual([
+      {
+        via: "cli",
+        project: "unknown",
+        child: false,
+        thread: threadHash(SESSION),
+        turn: { at: Date.parse("2026-01-10T10:01:05.000Z"), state: "open" },
+      },
+    ]);
+  });
 });
 
 describe("@loadsheet/harnesses/messages", () => {

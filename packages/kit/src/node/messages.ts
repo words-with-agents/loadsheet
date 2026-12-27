@@ -3,9 +3,8 @@
 // `@loadsheet/kit/node` export none of it, so the scan, its worker and the CLI cannot reach it, and
 // `vp lint` refuses the import there. It reads on this thread, through no cache, and writes no file.
 import * as NodeFS from "node:fs";
-import { readdir } from "node:fs/promises";
 import * as NodePath from "node:path";
-import { threadHash, type Place, type StoreRow } from "../index.ts";
+import { threadHash, type LineBytes, type Place, type StoreRow } from "../index.ts";
 import type {
   Message,
   MessageContext,
@@ -17,7 +16,6 @@ import type {
   SessionMessages,
   SkippedLines,
 } from "../messages.ts";
-import { limiter } from "./limit.ts";
 import { lineGate, readTranscript, type LineFormat } from "./reader.ts";
 import { querySqlite } from "./stores.ts";
 
@@ -57,6 +55,11 @@ const FS_CONCURRENCY = 64;
 const isGone = (error: unknown): boolean =>
   error instanceof Error && "code" in error && error.code === "ENOENT";
 
+interface DirSlot {
+  items?: (string | DirSlot)[];
+  error?: Error;
+}
+
 /**
  * The `.jsonl` and `.jsonl.zst` files under `root` last written at or after `since`, less the
  * margin. A folder or a file that is gone holds nothing; one that
@@ -69,63 +72,104 @@ const listFiles = async (
   format: MessageFormat,
   filter: ReadMessagesOptions["filter"],
 ): Promise<void> => {
-  const limited = limiter(FS_CONCURRENCY);
-  const list = (dir: string) =>
-    limited(() => readdir(dir, { withFileTypes: true })).catch((cause) =>
-      isGone(cause) ? [] : new Error(`readMessages: cannot list ${dir}`, { cause }),
-    );
-  // Use one promise per batch. A slower stat must not change which error gets reported.
-  const pending: { path: string; source: MessageSource | undefined }[] = [];
-  const flush = () =>
-    new Promise<void>((resolve, reject) => {
-      let left = pending.length;
-      let failed = left;
-      let error: Error | undefined;
-      pending.forEach(({ path, source }, index) => {
-        NodeFS.stat(path, (cause, stats) => {
-          if (cause) {
-            if (cause.code !== "ENOENT" && index < failed) {
-              failed = index;
-              error = new Error(`readMessages: cannot read ${path}`, { cause });
-            }
-          } else if (stats.mtimeMs >= since - MTIME_MARGIN_MS) {
-            found.set(path, { source, size: stats.size });
-          }
-          if (--left) return;
-          pending.length = 0;
-          if (error) reject(error);
-          else resolve();
-        });
-      });
-    });
+  const rootSlot: DirSlot = {};
+  const queue: { dir: string; slot: DirSlot }[] = [{ dir: root, slot: rootSlot }];
+  const sep = NodePath.sep;
+  let inFlight = 0;
 
-  // Prefetch sibling directories, but visit them and report failures in listing order.
-  const walk = async (dir: string, listing = list(dir)): Promise<void> => {
-    const entries = await listing;
-    if (entries instanceof Error) throw entries;
-    const folders = new Map<string, ReturnType<typeof list>>();
-    for (const entry of entries) {
-      if (entry.isDirectory()) folders.set(entry.name, list(NodePath.join(dir, entry.name)));
-    }
-    for (const entry of entries) {
-      const path = NodePath.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(path, folders.get(entry.name));
-      } else if (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zst")) {
-        if (found.has(path)) continue;
-        const source = format.fromPath?.(path);
-        if (filter && !filter(source, path)) continue;
-        pending.push({ path, source });
-        if (pending.length === FS_CONCURRENCY) await flush();
+  await new Promise<void>((resolve) => {
+    const pump = () => {
+      while (inFlight < FS_CONCURRENCY && queue.length > 0) {
+        const { dir, slot } = queue.pop()!;
+        inFlight += 1;
+        NodeFS.readdir(dir, { withFileTypes: true }, (cause, entries) => {
+          inFlight -= 1;
+          if (cause) {
+            if (cause.code !== "ENOENT") {
+              slot.error = new Error(`readMessages: cannot list ${dir}`, { cause });
+            }
+          } else if (entries.length > 0) {
+            const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+            const items: (string | DirSlot)[] = [];
+            for (let i = 0; i < entries.length; i += 1) {
+              const entry = entries[i]!;
+              const { name } = entry;
+              if (entry.isDirectory()) {
+                const child: DirSlot = {};
+                items.push(child);
+                queue.push({ dir: prefix + name, slot: child });
+              } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
+                items.push(prefix + name);
+              }
+            }
+            if (items.length > 0) slot.items = items;
+          }
+          pump();
+          if (inFlight === 0 && queue.length === 0) resolve();
+        });
+      }
+    };
+    pump();
+  });
+
+  // Visit in exact DFS listing order, stopping at the first listing or filter error.
+  const candidates: { path: string; source: MessageSource | undefined }[] = [];
+  const collect = (slot: DirSlot): { error: unknown } | undefined => {
+    if (slot.error) return { error: slot.error };
+    const { items } = slot;
+    if (!items) return undefined;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      if (typeof item === "string") {
+        if (found.has(item)) continue;
+        let source: MessageSource | undefined;
+        try {
+          source = format.fromPath?.(item);
+          if (filter && !filter(source, item)) continue;
+        } catch (error) {
+          return { error };
+        }
+        candidates.push({ path: item, source });
+      } else {
+        const failed = collect(item);
+        if (failed !== undefined) return failed;
       }
     }
+    return undefined;
   };
-  try {
-    await walk(root);
-  } finally {
-    // A stat failure here precedes any later listing or filter error.
-    if (pending.length) await flush();
+  const walkFailed = collect(rootSlot);
+
+  if (candidates.length > 0) {
+    const cutoff = since - MTIME_MARGIN_MS;
+    let next = 0;
+    let failedIndex = candidates.length;
+    let failedError: Error | undefined;
+    const worker = () =>
+      new Promise<void>((resolve) => {
+        let index = next++;
+        const done = (cause: NodeJS.ErrnoException | null, stats: NodeFS.Stats) => {
+          if (cause) {
+            if (cause.code !== "ENOENT" && index < failedIndex) {
+              failedIndex = index;
+              failedError = new Error(`readMessages: cannot read ${candidates[index]!.path}`, {
+                cause,
+              });
+            }
+          } else if (stats.mtimeMs >= cutoff) {
+            const { path, source } = candidates[index]!;
+            found.set(path, { source, size: stats.size });
+          }
+          index = next++;
+          if (index < candidates.length) NodeFS.stat(candidates[index]!.path, done);
+          else resolve();
+        };
+        NodeFS.stat(candidates[index]!.path, done);
+      });
+    await Promise.all(Array.from({ length: Math.min(FS_CONCURRENCY, candidates.length) }, worker));
+    // A stat failure on an earlier candidate precedes any later listing or filter error.
+    if (failedError) throw failedError;
   }
+  if (walkFailed !== undefined) throw walkFailed.error;
 };
 
 const PROBE_BYTES = 32 * 1024;
@@ -245,6 +289,35 @@ const prefixFits = (fd: number, buffer: Buffer, offset: number, limit: number): 
   return true;
 };
 
+const gates = new WeakMap<readonly [string, ...string[]], (line: Buffer) => boolean>();
+const gateOf = (markers: readonly [string, ...string[]]): ((line: Buffer) => boolean) => {
+  let gate = gates.get(markers);
+  if (gate === undefined) gates.set(markers, (gate = lineGate(markers)));
+  return gate;
+};
+
+const EMPTY_BUFFER = Buffer.alloc(0);
+const needles = new Map<string, Buffer>();
+const MAX_NEEDLES = 256;
+
+class LineView implements LineBytes {
+  bytes: Buffer = EMPTY_BUFFER;
+  get length(): number {
+    return this.bytes.length;
+  }
+  includes(ascii: string): boolean {
+    let needle = needles.get(ascii);
+    if (needle === undefined) {
+      needle = Buffer.from(ascii);
+      if (needles.size < MAX_NEEDLES) needles.set(ascii, needle);
+    }
+    return this.bytes.includes(needle);
+  }
+  slice(start: number, end?: number): string {
+    return this.bytes.toString("latin1", start, end);
+  }
+}
+
 /** The same storage serves the header, probes, length checks and tail, and never escapes. */
 const readTail = (
   path: string,
@@ -264,12 +337,13 @@ const readTail = (
   )
     return;
   const buffer = Buffer.allocUnsafe(HEADER_BYTES);
+  const view = new LineView();
   let fd: number | undefined;
   try {
     fd = NodeFS.openSync(path, "r");
     const target = window.since - LOOKBACK_MS;
     const state = format.initial();
-    const gate = lineGate(format.markers);
+    const gate = gateOf(format.markers);
     const tail = {
       inWindow: (at: number) => at >= window.since && at < window.until,
       retry: false,
@@ -281,7 +355,7 @@ const readTail = (
     const records: MessageLine[] = [];
     let latest = -Infinity;
     const consume = (start: number, end: number): boolean => {
-      const line = buffer.subarray(start, buffer[end - 1] === 13 ? end - 1 : end);
+      const line = buffer.subarray(start, end > start && buffer[end - 1] === 13 ? end - 1 : end);
       const stamp = seek.timestamp(line);
       if (stamp) {
         if (!position.tail && stamp.at >= target) return false;
@@ -290,12 +364,7 @@ const readTail = (
           latest = Math.max(latest, stamp.at);
         }
       }
-      const view = {
-        bytes: line,
-        length: line.length,
-        includes: (s: string) => line.includes(s),
-        slice: (a: number, b?: number) => line.toString("latin1", a, b),
-      };
+      view.bytes = line;
       if (!format.skip?.(view, state, window) && gate(line)) {
         for (const record of format.parse(line.toString("utf8"), state, position)) {
           if (position.tail) records.push(record);
@@ -356,6 +425,7 @@ const readTail = (
   } catch {
     // Let the ordinary reader handle a read failure, deletion or parse error.
   } finally {
+    view.bytes = EMPTY_BUFFER;
     buffer.fill(0);
     if (fd !== undefined) NodeFS.closeSync(fd);
   }
@@ -504,47 +574,71 @@ export async function* readMessages(
           lines,
         });
       }
-      const sessions = new Map<
-        string,
-        { -readonly [K in keyof SessionMessages]: SessionMessages[K] } & { messages: Message[] }
-      >();
+      type MutableSession = { -readonly [K in keyof SessionMessages]: SessionMessages[K] } & {
+        messages: Message[];
+      };
+      const sessions = new Map<string, MutableSession>();
       // The ids of the messages of this file that are in the window. A reader gives two records
       // one id where the harness says they are one message; prefer a non-fallback in the window.
       const handed = new Set<string>();
       // An unterminated last line that parses is whole; one that does not gives no record.
-      const records = [...read.records, ...read.tail];
-      const primary = new Set<string>();
-      if (records.some((line) => line.fallback)) {
-        for (const { message, fallback } of records) {
-          if (!fallback && message !== undefined && message.at >= since && message.at < until) {
-            primary.add(message.id);
+      const records = read.tail.length === 0 ? read.records : [...read.records, ...read.tail];
+      let primary: Set<string> | undefined;
+      for (let i = 0; i < records.length; i += 1) {
+        if (records[i]!.fallback) {
+          primary = new Set<string>();
+          for (let j = 0; j < records.length; j += 1) {
+            const { message, fallback } = records[j]!;
+            if (!fallback && message !== undefined && message.at >= since && message.at < until) {
+              primary.add(message.id);
+            }
           }
+          break;
         }
       }
-      for (const line of records) {
+      let lastChild = false;
+      let lastThread: string | undefined;
+      let lastAgent: string | undefined;
+      let lastSession: MutableSession | undefined;
+      for (let i = 0; i < records.length; i += 1) {
+        const line = records[i]!;
         const said = line.message ?? line.reply ?? line.turn;
         if (said === undefined || !(said.at >= since && said.at < until)) continue;
         if (line.message !== undefined) {
-          if (handed.has(line.message.id) || (line.fallback && primary.has(line.message.id)))
+          if (handed.has(line.message.id) || (line.fallback && primary?.has(line.message.id)))
             continue;
           handed.add(line.message.id);
         }
         const { child } = line;
         const thread = line.thread ?? UNKNOWN;
         const agent = child ? line.agent : undefined;
-        const key = JSON.stringify([child, thread, agent]);
-        let session = sessions.get(key);
-        if (session === undefined) {
-          session = {
-            harness: format.harness,
-            via: line.via,
-            project: line.project,
-            child,
-            thread,
-            ...(agent === undefined ? {} : { agent }),
-            messages: [],
-          };
-          sessions.set(key, session);
+        let session: MutableSession | undefined;
+        if (
+          lastSession !== undefined &&
+          child === lastChild &&
+          thread === lastThread &&
+          agent === lastAgent
+        ) {
+          session = lastSession;
+        } else {
+          const key = `${child ? "1" : "0"}\u0000${thread.length}:${thread}\u0000${agent === undefined ? "0" : `1:${agent}`}`;
+          session = sessions.get(key);
+          if (session === undefined) {
+            session = {
+              harness: format.harness,
+              via: line.via,
+              project: line.project,
+              child,
+              thread,
+              ...(agent === undefined ? {} : { agent }),
+              messages: [],
+            };
+            sessions.set(key, session);
+          }
+          lastChild = child;
+          lastThread = thread;
+          lastAgent = agent;
+          lastSession = session;
         }
         if (line.message !== undefined) session.messages.push(line.message);
         else if (line.reply !== undefined) session.lastReply = line.reply;

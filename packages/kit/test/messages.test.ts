@@ -497,6 +497,90 @@ describe("readMessages", () => {
     expect(texts(found)).toEqual(["text 1"]);
     expect(summary).toEqual({ files: 1, skippedLines: 0, skipped: [] });
   });
+
+  it("distinguishes undefined and empty-string agent keys and null bytes in thread ids", async () => {
+    const custom: MessageFormat<{ lines: number }> = {
+      harness: "invented",
+      roots: () => [sessions],
+      markers: ['"k":"msg"'],
+      initial: () => ({ lines: 0 }),
+      parse(line): MessageLine[] {
+        const parsed = JSON.parse(line) as {
+          at: number;
+          child: boolean;
+          thread: string;
+          agent?: string;
+          text: string;
+        };
+        return [
+          {
+            via: "cli",
+            project: "~/site",
+            child: parsed.child,
+            thread: parsed.thread,
+            ...(parsed.agent === undefined ? {} : { agent: parsed.agent }),
+            message: {
+              by: "user",
+              kind: "prompt",
+              id: threadHash(`${parsed.text}/${parsed.at}`),
+              at: parsed.at,
+              text: parsed.text,
+            },
+          },
+        ];
+      },
+    };
+    const rows = [
+      { k: "msg", at: t0 + 1, child: true, thread: "t", text: "no-agent" },
+      { k: "msg", at: t0 + 2, child: true, thread: "t", agent: "", text: "empty-agent" },
+      { k: "msg", at: t0 + 3, child: true, thread: "t", agent: "a", text: "named-agent" },
+      { k: "msg", at: t0 + 4, child: true, thread: "t\u00001:a", text: "null-thread" },
+      { k: "msg", at: t0 + 5, child: true, thread: "t", agent: "", text: "empty-agent-2" },
+    ];
+    await NodeFSP.writeFile(file(), `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
+    const found = await walk({ since: t0, until: t0 + 10, format: custom });
+    expect(found).toHaveLength(4);
+    expect(found.map((s) => [s.thread, s.agent, s.messages.map(textOf)])).toEqual([
+      ["t", undefined, ["no-agent"]],
+      ["t", "", ["empty-agent", "empty-agent-2"]],
+      ["t", "a", ["named-agent"]],
+      ["t\u00001:a", undefined, ["null-thread"]],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "walks deep nested subagent trees concurrently and preserves earlier stat errors over later listing errors",
+    async () => {
+      for (let i = 0; i < 8; i += 1) {
+        const dir = NodePath.join(sessions, `proj-${i}`, `sess-${i}`, "subagents");
+        await NodeFSP.mkdir(dir, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(dir, `agent-${i}.jsonl`),
+          `${row({ n: i + 1, thread: `t-${i}` })}\n`,
+        );
+      }
+      const { found, summary } = await drain({ since: t0, until: t0 + 100 });
+      expect(summary.files).toBe(8);
+      expect(found).toHaveLength(8);
+
+      // Earlier stat error precedes a later filter error in DFS order.
+      await NodeFSP.symlink("bad.jsonl", file("bad.jsonl"));
+      let seenBad = false;
+      await expect(
+        walk({
+          since: t0,
+          filter: (_, path) => {
+            if (path === file("bad.jsonl")) {
+              seenBad = true;
+              return true;
+            }
+            if (seenBad) throw new Error("later filter error");
+            return true;
+          },
+        }),
+      ).rejects.toThrow(`readMessages: cannot read ${file("bad.jsonl")}`);
+    },
+  );
 });
 
 describe("a read that fails", () => {
