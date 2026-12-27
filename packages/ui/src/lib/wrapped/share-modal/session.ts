@@ -33,7 +33,7 @@ export interface Session {
   logo: HTMLImageElement | null;
   /** The PNG of the current card, once asked for; a redraw or a close drops it, as it is stale then. */
   pending: Promise<Blob> | null;
-  blobTimer: number;
+  dirtyMain: boolean;
   toastTimer: number;
   painted: boolean;
   destroyed: boolean;
@@ -64,7 +64,7 @@ export function createSession(root: HTMLElement, input: ShareInput, T: ShareCopy
     }),
     logo: null,
     pending: null,
-    blobTimer: 0,
+    dirtyMain: true,
     toastTimer: 0,
     painted: false,
     destroyed: false,
@@ -90,7 +90,8 @@ function paintEnv(s: Session) {
 export function draw(s: Session) {
   const env = paintEnv(s);
   for (const { card, el } of s.thumbs) paintCard(el, card, THUMB, env);
-  drawMain(s, env);
+  s.painted = true;
+  invalidateExport(s);
 }
 
 /** Each item belongs to just one card. */
@@ -98,17 +99,15 @@ export function drawCurrent(s: Session) {
   const env = paintEnv(s);
   const thumb = s.thumbs.find(({ card }) => card === s.card);
   if (thumb) paintCard(thumb.el, s.card, THUMB, env);
-  drawMain(s, env);
+  invalidateExport(s);
 }
 
 /** A different image invalidates both the queued PNG and the clipboard step. */
-function drawMain(s: Session, env = paintEnv(s)) {
-  paintCard(s.dom.canvas, s.card, SCALE, env);
-  s.painted = true;
+function invalidateExport(s: Session) {
+  s.dirtyMain = true;
   s.state.copied = false;
   renderSteps(s.dom, s.T, false);
   s.pending = null;
-  scheduleBlob(s);
 }
 
 /** Picks a card by its key; a key no card has is ignored. */
@@ -118,11 +117,11 @@ export function select(s: Session, tpl: string) {
   s.card = card;
   for (const r of s.dom.radios) r.checked = r.value === tpl;
   showItems(s);
-  if (s.painted) drawMain(s);
+  if (s.painted) invalidateExport(s);
   else draw(s); // programmatic selection before the dialog first opens
 }
 
-/** Resolves once the fonts and the logo are in, and redraws with them. */
+/** Resolves once the fonts and the logo are in, and paints the previews with them. */
 export function whenReady(s: Session) {
   const logo = loadLogo(s.input.topModel?.logo ?? null).then((img) => {
     s.logo = img;
@@ -140,16 +139,13 @@ const makeBlob = (canvas: HTMLCanvasElement) =>
     canvas.toBlob((b) => (b ? res(b) : rej(new Error("toBlob failed"))), "image/png"),
   );
 
-function scheduleBlob(s: Session) {
-  clearTimeout(s.blobTimer);
-  s.blobTimer = window.setTimeout(() => {
-    void png(s);
-  }, 120);
-}
-
 // Returns a promise synchronously so ClipboardItem can take it inside the click (Safari).
 export function png(s: Session): Promise<Blob> {
   if (s.pending) return s.pending;
+  if (s.dirtyMain) {
+    paintCard(s.dom.canvas, s.card, SCALE, paintEnv(s));
+    s.dirtyMain = false;
+  }
   const encoding = (s.pending = makeBlob(s.dom.canvas));
   void encoding.catch(() => {
     if (s.pending === encoding) s.pending = null;

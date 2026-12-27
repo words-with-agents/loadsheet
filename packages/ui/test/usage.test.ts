@@ -193,13 +193,13 @@ describe("the usage page", () => {
     expect(html).toContain("By harness, project and skill,");
     expect(html).toContain('class="sb-chart"');
     const grid = html.split('class="ctable cv-g"')[1]!.split("</table>")[0]!;
-    expect([...grid.matchAll(/class="sr">([^<]+)<\/span>/g)].map((m) => m[1])).toEqual([
+    expect([...grid.matchAll(/<td[^>]*aria-label="([^"]+)"/g)].map((m) => m[1])).toEqual([
       "acme/web: 30 calls",
       "acme/app: 0 calls",
       "acme/web: 0 calls",
       "acme/app: 12 calls",
     ]);
-    expect(grid.match(/class="on" style="--m:/g)).toHaveLength(2);
+    expect(grid.match(/<i class="l(?:32|50|72|100)"/g)).toHaveLength(2);
     expect(grid).toContain("width:40%");
     expect(html).toMatch(/aria-sort="descending"><button[^>]*class="on sh"[^>]*>Calls/);
     expect(html).toContain('class="tcell"');

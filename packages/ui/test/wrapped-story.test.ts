@@ -5,6 +5,8 @@ import { exampleReport } from "../src/index";
 import { COPY } from "../src/lib/wrapped/copy";
 import { ICONS } from "../src/lib/wrapped/icons";
 import { mountWrapped } from "../src/lib/wrapped/story";
+import * as blocks from "../src/lib/wrapped/story/blocks";
+import { cssEasing } from "../src/lib/wrapped/story/style";
 
 // FNV-1a over the text: enough to tell two renders apart
 const fnv = (s: string) => {
@@ -92,7 +94,70 @@ const rich: WrappedData = {
 };
 
 // every animation the story starts, in order, with its element, keyframes and timing
-let log: string[] = [];
+interface RecordedMove {
+  name: string;
+  frames: Keyframe[] | PropertyIndexedKeyframes | null;
+  options: number | KeyframeAnimationOptions | undefined;
+}
+let log: RecordedMove[] = [];
+const lastMove = new WeakMap<Element, RecordedMove>();
+
+// Compare the slide geometry on the same 32 intervals regardless of how the browser interpolates it.
+// Check the native instructions before serializing equivalent samples and the settled block shape.
+function recordGeometry() {
+  const move = blocks.moveBlock;
+  return vi.spyOn(blocks, "moveBlock").mockImplementation((st, b, target, opts, start) => {
+    move(st, b, target, opts, start);
+    const { tr, el, L } = b;
+    const entry = lastMove.get(el)!;
+    if (!tr || !Array.isArray(entry.frames)) throw new Error("Missing block animation");
+    const hero = !target.hidden && Math.min(L.w, L.h) > 80 && Math.max(tr.V0.r, tr.VT.r) > 4;
+    if (hero || opts.arc || opts.lead) {
+      expect(entry.frames).toHaveLength(33);
+      expect(entry.frames.every((f) => f.clipPath)).toBe(true);
+      return;
+    }
+    const samples = blocks.sampledFrames(tr, L);
+    const endpoint = ({ transform, opacity }: Keyframe) => ({ transform, opacity });
+    const expected: Keyframe[] = [endpoint(samples[0]!), endpoint(samples.at(-1)!)];
+    if (tr.exit) expected.splice(1, 0, { offset: 0.7, opacity: 0 });
+    expect(entry.frames).toEqual(expected);
+    expect(entry.options).toMatchObject({ easing: cssEasing.get(tr.ez) });
+    expect(el.style.clipPath).toBe("none");
+    expect(el.style.overflow).toBe("hidden");
+    expect(el.style.transform).toBe(expected.at(-1)!.transform);
+    expect(Number(el.style.opacity)).toBeCloseTo(tr.VT.op);
+    const radius = tr.exit ? tr.V0.r : tr.VT.r;
+    expect(parseFloat(el.style.borderRadius) || 0).toBeCloseTo(radius, 5);
+    entry.frames = samples;
+    if (typeof entry.options === "object") entry.options = { ...entry.options, easing: "linear" };
+    blocks.applyStatic(b);
+  });
+}
+
+function motionHash() {
+  const lines = log.map(({ name, frames, options }) => {
+    if (Array.isArray(frames) && name.startsWith("div.fill[") && frames[0]?.transform) {
+      expect(frames).toEqual([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }]);
+      frames = frames.map(({ transform }) => ({
+        clipPath: `inset(0px ${transform === "scaleX(0)" ? 100 : 0}% 0px 0px)`,
+      }));
+    }
+    if (
+      Array.isArray(frames) &&
+      name.startsWith("div.pt[") &&
+      typeof options === "object" &&
+      options.fill === "both"
+    ) {
+      // The DOM stub reports empty computed values for an opaque dot at rest.
+      expect(frames[0]).toEqual({ transform: "translate(0px,0px) scale(1)", opacity: 1 });
+      frames = [{ transform: "", opacity: "" }, frames[1]!];
+      options = { ...options, fill: "forwards" };
+    }
+    return `${name} ${JSON.stringify(frames)} ${JSON.stringify(options)}`;
+  });
+  return fnv(lines.join("\n"));
+}
 let reduced = false;
 const describeEl = (el: Element) =>
   `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${el.getAttribute("class") ?? ""}[${(el as HTMLElement).dataset?.id ?? ""}]`;
@@ -149,7 +214,9 @@ beforeEach(() => {
     value: { load: () => Promise.resolve([]), ready: Promise.resolve() },
   });
   Element.prototype.animate = function (this: Element, frames, options) {
-    log.push(`${describeEl(this)} ${JSON.stringify(frames)} ${JSON.stringify(options)}`);
+    const entry = { name: describeEl(this), frames, options };
+    lastMove.set(this, entry);
+    log.push(entry);
     return fakeAnimation();
   };
   Element.prototype.getAnimations = () => [];
@@ -175,6 +242,7 @@ beforeEach(() => {
   vi.stubGlobal("Path2D", class {});
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
@@ -190,22 +258,23 @@ async function start(d: WrappedData, opt: { slide?: number } = {}) {
 
 // the page after a slide settles, with the animations it took to get there
 async function walk(d: WrappedData) {
+  const moves = recordGeometry();
   const { host, story } = await start(d);
   const out: Record<string, string> = {};
   for (let n = 1; n <= story.api.count; n++) {
     log = [];
     story.api.go(n);
     await vi.advanceTimersByTimeAsync(4000);
-    out[`${n} ${document.documentElement.dataset.slide}`] =
-      `${storyHash(host)} ${fnv(log.join("\n"))}`;
+    out[`${n} ${document.documentElement.dataset.slide}`] = `${storyHash(host)} ${motionHash()}`;
   }
   // and back again, so every slide's leaving runs from its next
   for (let n = story.api.count - 1; n >= 1; n--) {
     log = [];
     story.api.go(n);
     await vi.advanceTimersByTimeAsync(4000);
-    out[`back ${n}`] = `${storyHash(host)} ${fnv(log.join("\n"))}`;
+    out[`back ${n}`] = `${storyHash(host)} ${motionHash()}`;
   }
+  moves.mockRestore();
   story.destroy();
   return out;
 }
@@ -430,14 +499,37 @@ describe("the Wrapped story", () => {
     await vi.advanceTimersByTimeAsync(4000);
     const bar = host.querySelector('.blk[data-id="f"]')!;
     const frames = animate.mock.calls.find((_, i) => animate.mock.contexts[i] === bar)?.[0];
+    expect(frames).toHaveLength(2);
     expect(Array.isArray(frames) && frames[0]).toMatchInlineSnapshot(`
       {
-        "clipPath": "inset(0px round 3.00px / 3000.00px)",
-        "offset": 0,
         "opacity": 1,
         "transform": "translate(0.00px,55.96px) scale(1.00000,0.00100)",
       }
     `);
+    story.destroy();
+  });
+
+  it("reverses a moving dot from its eased position without querying its styles", async () => {
+    const { host, story } = await start(rich, { slide: 13 });
+    const animated = vi.spyOn(Element.prototype, "animate");
+    story.api.go(14);
+    const dot = host.querySelector(".pt")!;
+    const index = animated.mock.contexts.indexOf(dot);
+    const arrival = animated.mock.results[index]!.value;
+    Object.defineProperty(arrival, "effect", {
+      value: { getComputedTiming: () => ({ progress: 0.1 }) },
+    });
+    const styles = vi.spyOn(window, "getComputedStyle");
+    const animations = vi.spyOn(dot, "getAnimations");
+    story.api.go(15);
+    expect(animations).not.toHaveBeenCalled();
+    expect(styles.mock.calls.some(([el]) => el === dot)).toBe(false);
+    expect(arrival.playState).toBe("idle");
+    const exit = lastMove.get(dot)!.frames;
+    expect(Array.isArray(exit) && exit[0]).toMatchObject({
+      opacity: 0.5,
+      transform: expect.stringContaining("scale(0.55)"),
+    });
     story.destroy();
   });
 
@@ -527,6 +619,8 @@ describe("the Wrapped story", () => {
       expect(moves).toHaveLength(weeks === 4 ? 0 : 1);
       if (weeks === 9) {
         const frames = moves[0]?.[0];
+        expect(frames).toHaveLength(3);
+        expect(Array.isArray(frames) && frames[1]).toEqual({ offset: 0.7, opacity: 0 });
         expect(Array.isArray(frames) && frames.at(-1)).toMatchObject({ opacity: 0 });
       }
       expect(block.style.opacity).toBe("0");
@@ -539,12 +633,17 @@ describe("the Wrapped story", () => {
       const wipe = host.querySelector("#bg > :last-child")!;
       // the limits slide's orange bar becomes the paper column; its orange is gone by the time the wipe lands
       const fill = host.querySelector('.blk[data-id="e"] .fill:last-child')!;
+      expect(lastMove.get(fill)?.frames).toEqual([
+        { transform: "scaleX(0)" },
+        { transform: "scaleX(1)" },
+      ]);
       expect(endOf(fill)).toBeLessThanOrEqual(endOf(wipe));
       story.destroy();
     },
   );
 
   it("starts on the slide asked for, and answers keys and wheel", async () => {
+    recordGeometry();
     const { host, story } = await start(data, { slide: 3 });
     expect(story.api.slide).toBe(3);
     const key = (k: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
@@ -568,6 +667,7 @@ describe("the Wrapped story", () => {
     `);
     story.openShare(true);
     await vi.advanceTimersByTimeAsync(500);
+    void story.api.share.png();
     expect(fnv(host.innerHTML)).toMatchInlineSnapshot(`"be12fa50"`);
     expect(story.api.fixPrompt()).toMatchInlineSnapshot(`
       "Apply these loadsheet fixes to my Claude Code setup. Run \`npx loadsheet --json\` to get the exact edits.

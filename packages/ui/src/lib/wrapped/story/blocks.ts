@@ -1,7 +1,7 @@
 import { type Cells, mountCells } from "../cells.ts";
 import { later } from "./nav.ts";
 import { clamp, type Ctx, div, gridRect, lerp, need, rnd, type Story } from "./state.ts";
-import { col, CSS_EZ, EZ_Y, PAIR, SAMPLES, T_OUT, T_SET } from "./style.ts";
+import { col, CSS_EZ, cssEasing, EZ_Y, PAIR, SAMPLES, T_OUT, T_SET } from "./style.ts";
 import type {
   Acc,
   AccMove,
@@ -87,6 +87,8 @@ export function applyStatic(B: Block) {
   const V = B.rest;
   B.el.style.transform = tf(V, B.L);
   B.el.style.clipPath = clip(V, B.L);
+  B.el.style.borderRadius = "";
+  B.el.style.overflow = "";
   B.el.style.opacity = String(V.op);
 }
 
@@ -151,7 +153,7 @@ function wipeFill(B: Block, c: string, delay: number, dur: number, fade = false)
   const a = f.animate(
     fade
       ? [{ opacity: 0 }, { opacity: 1 }]
-      : [{ clipPath: "inset(0px 100% 0px 0px)" }, { clipPath: "inset(0px 0% 0px 0px)" }],
+      : [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
     { duration: dur, delay, easing: fade ? T_SET : CSS_EZ, fill: "backwards" },
   );
   a.onfinish = () => {
@@ -261,6 +263,16 @@ function fromRect(st: Ctx, T: Shown, how: Shown["from"], V0s: Record<string, Vis
   return { x: L.x + L.w / 2, y: L.y + L.h / 2, w: 0, h: 0, r: 0, op: 1 };
 }
 
+export function sampledFrames(tr: BlockMove, L: Rect) {
+  const kf: Keyframe[] = [];
+  for (let i = 0; i <= SAMPLES; i++) {
+    const p = i / SAMPLES,
+      V = sampleBlock(tr, p);
+    kf.push({ offset: p, transform: tf(V, L), clipPath: clip(V, L), opacity: V.op });
+  }
+  return kf;
+}
+
 /** Moves `B` from where it is on screen to what the slide asks of it, its accents with it. */
 export function moveBlock(st: Story, B: Block, T: Target, o: Move, V0s: Record<string, Visual>) {
   const V0raw = need(V0s[B.id]);
@@ -302,23 +314,32 @@ export function moveBlock(st: Story, B: Block, T: Target, o: Move, V0s: Record<s
     lead: o.lead ?? 0,
     exit: T.hidden,
   };
-  const kf: Keyframe[] = [];
-  for (let i = 0; i <= SAMPLES; i++) {
-    const p = i / SAMPLES,
-      V = sampleBlock(tr, p);
-    kf.push({ offset: p, transform: tf(V, L), clipPath: clip(V, L), opacity: V.op });
+  // Large cards need circular corners throughout the morph. Bars and dots can scale their corners.
+  const roundedCard = !T.hidden && L.w > 80 && L.h > 80 && (V0.r > 4 || VT.r > 4);
+  const easing = tr.arc || tr.lead || roundedCard ? undefined : cssEasing.get(o.ez);
+  const transform = tf(VT, L);
+  let frames: Keyframe[];
+  if (easing) {
+    frames = [{ transform: tf(V0, L), opacity: V0.op }];
+    if (T.hidden) frames.push({ offset: 0.7, opacity: 0 });
+    frames.push({ transform, opacity: VT.op });
+  } else {
+    frames = sampledFrames(tr, L);
   }
-  tr.anim = B.el.animate(kf, {
+  tr.anim = B.el.animate(frames, {
     duration: o.dur,
     delay: o.delay,
-    easing: "linear",
+    easing: easing ?? "linear",
     fill: "backwards",
   });
   B.tr = tr;
   B.rest = VT;
   B.hidden = T.hidden;
-  B.el.style.transform = tf(VT, L);
-  B.el.style.clipPath = clip(VT, L);
+  const radius = easing ? (T.hidden ? V0.r : VT.r) : 0;
+  B.el.style.transform = transform;
+  B.el.style.clipPath = easing ? "none" : clip(VT, L);
+  B.el.style.borderRadius = radius ? radius + "px" : "";
+  B.el.style.overflow = easing ? "hidden" : "";
   B.el.style.opacity = String(VT.op);
 
   B.accs = retargetAccs(st, B, T.hidden ? null : T.acc, L, o, accStates);
@@ -445,6 +466,8 @@ function randomPointIn(st: Ctx, rects: Rect[], r: () => number): Anchor {
   return [v.x + v.w * (0.15 + 0.7 * r()), v.y + v.h * (0.15 + 0.7 * r())];
 }
 
+const arrivals = new WeakMap<HTMLElement, { anim: Animation; dx: number; dy: number }>();
+
 export function enterParts(
   st: Story,
   list: PartSpec[],
@@ -469,10 +492,12 @@ export function enterParts(
     if (instant) continue;
     const [sx, sy] = randomPointIn(st, srcs, r),
       delay = 140 + (x / st.W) * 320 + r() * 140;
-    el.animate(
+    const dx = (sx - x).toFixed(1),
+      dy = (sy - y).toFixed(1);
+    const anim = el.animate(
       [
         {
-          transform: `translate(${(sx - x).toFixed(1)}px,${(sy - y).toFixed(1)}px) scale(.5)`,
+          transform: `translate(${dx}px,${dy}px) scale(.5)`,
           opacity: 0,
         },
         { offset: 0.2, opacity: 1 },
@@ -480,6 +505,7 @@ export function enterParts(
       ],
       { duration: 720, delay, easing: CSS_EZ, fill: "backwards" },
     );
+    arrivals.set(el, { anim, dx: Number(dx), dy: Number(dy) });
   }
 }
 
@@ -493,22 +519,16 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
   }
   const dst = Object.values(T).flatMap((t) => (!t.hidden && t.L.w > 2 ? [t.L] : []));
   const r = rnd(11);
-  let idleStyle: { transform: string; opacity: string } | null = null;
-  const leaving = old.map((p) => {
-    const animations = p.el.getAnimations();
-    if (!animations.length) {
-      if (!idleStyle) {
-        const { transform, opacity } = getComputedStyle(p.el);
-        idleStyle = { transform, opacity };
-      }
-      return { p, transform: idleStyle.transform, opacity: idleStyle.opacity, animations };
-    }
-    const { transform, opacity } = getComputedStyle(p.el);
-    return { p, transform, opacity, animations };
-  });
-  for (const { p, transform, opacity, animations } of leaving) {
-    const from = transform === "none" ? "translate(0px,0px) scale(1)" : transform;
-    animations.forEach((a) => a.cancel());
+  for (const p of old) {
+    const arrival = arrivals.get(p.el);
+    // The animation clock already includes the delay and easing, even on a mid-flight reversal.
+    const progress = arrival?.anim.effect?.getComputedTiming().progress ?? 1;
+    const from =
+      arrival && progress < 1
+        ? `translate(${arrival.dx * (1 - progress)}px,${arrival.dy * (1 - progress)}px) scale(${0.5 + progress * 0.5})`
+        : "translate(0px,0px) scale(1)";
+    const opacity = Math.min(1, progress / 0.2);
+    arrival?.anim.cancel();
     const [tx, ty] = randomPointIn(st, dst, r);
     const a = p.el.animate(
       [
@@ -518,7 +538,7 @@ export function exitParts(st: Story, T: Record<string, Target>, instant: boolean
           opacity: 0,
         },
       ],
-      { duration: 520, delay: r() * 120, easing: CSS_EZ, fill: "forwards" },
+      { duration: 520, delay: r() * 120, easing: CSS_EZ, fill: "both" },
     );
     a.onfinish = () => p.el.remove();
   }

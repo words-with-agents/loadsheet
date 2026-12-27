@@ -53,7 +53,6 @@ const slot = (h: string) => {
   return i >= 0 ? i : [...h].reduce((n, c) => n + c.charCodeAt(0), 0) % SLOTS.length;
 };
 const hc = (h: string) => `var(--hc-${slot(h)})`;
-const tint = (h: string, share: number) => `color-mix(in srgb, ${hc(h)} ${share}%, var(--card))`;
 
 const links = computed(() => skillLinks(props.usage));
 const harnesses = computed(() => {
@@ -288,21 +287,45 @@ const visibleNodes = computed(() => {
   for (const n of descendants(extra)) if (!seen.has(n)) out.push(n);
   return out;
 });
+const fillClass = (n: SunNode) => {
+  if (flip.value) return n.ring === "s" ? "sb-fa" : n.ring === "p" ? "sb-fp" : `sb-f${slot(n.id)}`;
+  return `sb-${n.ring}${slot(n.harness)}`;
+};
+// Keep a separate target if it is wide enough at either end of a zoom (1.65px at the rim).
+const individual = (c: Arc) => shows(c) && (c.y0 === 1 || c.x1 - c.x0 >= 0.0055);
 const arcs = computed(() => {
   const p = place.value;
   const b = focus.value;
   const isMoving = moving.value;
-  const out: { n: SunNode; c: Arc }[] = [];
+  const out: { n: SunNode; c: Arc; fill: string; tail: boolean }[] = [];
   for (const n of visibleNodes.value) {
     const c = p(n);
-    if (shows(c) || (isMoving && shows(arcIn(n, b)))) out.push({ n, c });
+    const end = isMoving ? arcIn(n, b) : c;
+    if (!shows(c) && !shows(end)) continue;
+    const fill = fillClass(n);
+    const tail = !n.children.length && !individual(c) && !individual(end);
+    const prev = out.at(-1);
+    if (
+      tail &&
+      prev?.tail &&
+      prev.n.parent === n.parent &&
+      prev.fill === fill &&
+      prev.n.x1 === n.x0
+    ) {
+      // Extend both the displayed arc and the source geometry used by the zoom tween.
+      prev.n.x1 = n.x1;
+      prev.c.x1 = c.x1;
+    } else {
+      out.push({ n: tail ? { ...n } : n, c, fill, tail });
+    }
   }
   return out;
 });
 const labels = computed(() =>
   moving.value
     ? []
-    : arcs.value.flatMap(({ n, c }) => {
+    : arcs.value.flatMap(({ n, c, tail }) => {
+        if (tail) return [];
         const l = labelOf(name(n), c, r);
         return l ? [{ n, ...l }] : [];
       }),
@@ -311,15 +334,6 @@ const pathOf = (c: Arc) =>
   shows(c)
     ? sectorPath(c.x0, c.x1, r(c.y0) + (c.y0 >= 1 ? 0.75 : 0), Math.max(r(c.y0), r(c.y1) - 0.75))
     : "";
-const fill = (n: SunNode) => {
-  if (flip.value)
-    return n.ring === "s"
-      ? "var(--acc)"
-      : n.ring === "p"
-        ? "color-mix(in srgb, var(--acc) 50%, var(--card))"
-        : tint(n.id, 85);
-  return n.ring === "h" ? hc(n.id) : tint(n.harness, n.ring === "p" ? 60 : 36);
-};
 const solid = (n: SunNode) => n.depth === 1 || (flip.value && n.ring === "s");
 
 const selected = computed(() => (sel.value ? findNode(root.value, sel.value) : null));
@@ -582,23 +596,34 @@ const deadTokens = computed(() =>
         <text class="num a" :class="{ dead: hub.dead }" y="-4"><HubText :value="hub.a" /></text>
         <text class="b" y="18"><HubText :value="hub.b" /></text>
       </g>
-      <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs" mask="url(#sb-lit)">
-        <path
-          v-for="{ n, c } in arcs"
-          :key="n.key"
-          :data-key="n.key"
-          :d="pathOf(c)"
-          :style="{ fill: fill(n) }"
-          tabindex="0"
-          role="button"
-          :aria-label="`${fullName(n)}, ${plural(n.value, 'call')}`"
-          @mouseenter="hover = n"
-          @mouseleave="hover = null"
-          @focus="hover = focused = n"
-          @blur="hover = focused = null"
-          @click="onArc(n)"
-          @keydown="onKey($event, () => onArc(n, true))"
-        />
+      <g :mask="litRoots ? 'url(#sb-lit)' : undefined">
+        <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs">
+          <template v-for="{ n, c, fill, tail } in arcs" :key="n.key">
+            <path
+              v-if="tail"
+              :data-key="n.key"
+              :d="pathOf(c)"
+              :class="fill"
+              class="sb-tail"
+              aria-hidden="true"
+            />
+            <path
+              v-else
+              :data-key="n.key"
+              :d="pathOf(c)"
+              :class="fill"
+              tabindex="0"
+              role="button"
+              :aria-label="`${fullName(n)}, ${plural(n.value, 'call')}`"
+              @mouseenter="hover = n"
+              @mouseleave="hover = null"
+              @focus="hover = focused = n"
+              @blur="hover = focused = null"
+              @click="onArc(n)"
+              @keydown="onKey($event, () => onArc(n, true))"
+            />
+          </template>
+        </g>
       </g>
       <g class="sb-labels" :class="{ moving }" aria-hidden="true">
         <text

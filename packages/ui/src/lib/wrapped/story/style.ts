@@ -31,9 +31,10 @@ export const CSS = `
 #story #bg,#story #blocks,#story #parts,#story #text{position:absolute;inset:0}
 #story #bg{z-index:0}#story #blocks{z-index:1;isolation:isolate}#story #parts{z-index:2;pointer-events:none}#story #text{z-index:3}
 #story #bg>div{position:absolute;inset:0}
-#story .blk{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;contain:layout}
+#story .blk{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+#story #blocks,#story #parts,#story #text,#story .blk{contain:layout style}
 #story .fills,#story .accs{position:absolute;inset:0}
-#story .fill{position:absolute;inset:0}
+#story .fill{position:absolute;inset:0;transform-origin:0 50%}
 #story .acc{position:absolute;transform-origin:50% 50%;will-change:transform}
 #story .shape{position:absolute;inset:0}
 #story .shape.circle{border-radius:50%}
@@ -114,6 +115,8 @@ export const CSS = `
 export const MARK_SVG = `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 3h10v26H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Z" fill="currentColor"/><path d="M19 3h6a4 4 0 0 1 4 4v7H19Z" fill="${P.mcp}"/><rect x="19" y="16" width="4.5" height="13" fill="${P.instr}"/><path d="M25.5 16H29v9a4 4 0 0 1-3.5 4Z" fill="${P.skill}"/></svg>`;
 
 /* ---------- easing ---------- */
+export const cssEasing = new WeakMap<(t: number) => number, string>();
+
 export function bezier(x1: number, y1: number, x2: number, y2: number) {
   const cx = 3 * x1,
     bx = 3 * (x2 - x1) - cx,
@@ -146,7 +149,7 @@ export function bezier(x1: number, y1: number, x2: number, y2: number) {
     return Y(t);
   };
   let lut: Float64Array | null = null;
-  return (x: number) => {
+  const ease = (x: number) => {
     const idx = x * SAMPLES;
     const ri = Math.round(idx);
     if (ri >= 0 && ri <= SAMPLES && Math.abs(idx - ri) < 1e-12) {
@@ -158,6 +161,8 @@ export function bezier(x1: number, y1: number, x2: number, y2: number) {
     }
     return solve(x);
   };
+  cssEasing.set(ease, `cubic-bezier(${x1},${y1},${x2},${y2})`);
+  return ease;
 }
 
 export const EZ = bezier(0.7, 0, 0.2, 1);

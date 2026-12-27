@@ -164,8 +164,10 @@ describe("the share dialog's drawing", () => {
     expect(first.blobs).toEqual([]);
 
     first.modal.open();
-    expect(first.ops.length).toBeGreaterThan(0);
-    await vi.advanceTimersByTimeAsync(0);
+    await first.modal.ready;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(first.paints).toEqual(["overview", "setup", "rhythm"]);
+    expect(first.blobs).toHaveLength(0);
     const opsAfterOpen = first.ops.length;
     first.modal.close();
     first.modal.open();
@@ -197,6 +199,7 @@ describe("the share dialog's drawing", () => {
     for (const tpl of ["overview", "setup", "rhythm"] as const) {
       ops.length = 0;
       modal.select(tpl);
+      void modal.png();
       hashes[tpl] = digest(ops);
     }
     modal.state.show.days = false;
@@ -205,10 +208,12 @@ describe("the share dialog's drawing", () => {
     modal.select("rhythm");
     ops.length = 0;
     modal.draw();
+    void modal.png();
     hashes["rhythm, hours off"] = digest(ops);
     modal.select("setup");
     ops.length = 0;
     modal.draw();
+    void modal.png();
     hashes["setup, favorite off"] = digest(ops);
     modal.destroy();
     expect(hashes).toMatchInlineSnapshot(`
@@ -225,6 +230,7 @@ describe("the share dialog's drawing", () => {
   it("paints every thumbnail on the first selection before opening", () => {
     const { modal, ops } = setup(input, COPY.share, true);
     modal.select("setup");
+    void modal.png();
     expect(ops.filter((o) => o.startsWith("setTransform("))).toEqual([
       "setTransform(0.6,0,0,0.6,0,0)",
       "setTransform(0.6,0,0,0.6,0,0)",
@@ -238,15 +244,19 @@ describe("the share dialog's drawing", () => {
   it("only repaints the selected thumbnail when its items change", async () => {
     const { modal, paints, listeners } = setup(input, COPY.share, true);
     await modal.ready;
-    const all = ["overview", "setup", "rhythm", "main"];
-    expect(paints).toEqual([...all, ...all]);
+    expect(paints).toEqual(["overview", "setup", "rhythm"]);
     paints.length = 0;
     const radio = Object.assign(new FakeInput(), { name: "lss-tpl", value: "setup" });
     listeners.change!({ target: radio });
+    expect(paints).toEqual([]);
+    const first = modal.png();
+    expect(modal.png()).toBe(first);
     expect(paints).toEqual(["main"]);
     paints.length = 0;
     const toggle = Object.assign(new FakeInput(), { dataset: { item: "back" }, checked: false });
     listeners.change!({ target: toggle });
+    expect(paints).toEqual(["setup"]);
+    expect(modal.png()).not.toBe(first);
     expect(paints).toEqual(["setup", "main"]);
     modal.destroy();
   });
@@ -255,11 +265,13 @@ describe("the share dialog's drawing", () => {
     const { modal, ops } = setup({ ...input, usd: null, topModel: null, setup: null, heat: null });
     await modal.ready;
     expect(modal.templates).toEqual(["overview"]);
+    void modal.png();
     expect(ops.filter((o) => o.startsWith("fillText(")).join("|")).toMatchInlineSnapshot(
-      `"fillText(loadsheet,90,70)|fillText(wrapped,160,70)|fillText($,68,609)|fillText(npx loadsheet wrapped,82,609)|fillText(loadsheet.dev,269,608)|fillText(12.3M,42,262)|fillText(tokens,48,324)|fillText(in 30 days,97,324)|fillText(loadsheet,90,70)|fillText(wrapped,160,70)|fillText($,68,609)|fillText(npx loadsheet wrapped,82,609)|fillText(loadsheet.dev,269,608)|fillText(12.3M,42,262)|fillText(tokens,48,324)|fillText(in 30 days,97,324)"`,
+      `"fillText(loadsheet,90,70)|fillText(wrapped,160,70)|fillText($,68,609)|fillText(npx loadsheet wrapped,82,609)|fillText(loadsheet.dev,269,608)|fillText(12.3M,42,262)|fillText(tokens,48,324)|fillText(in 30 days,97,324)"`,
     );
     ops.length = 0;
     modal.draw();
+    void modal.png();
     expect(digest(ops)).toMatchInlineSnapshot(`"21ff16d2"`);
     modal.destroy();
   });
@@ -271,6 +283,7 @@ describe("the share dialog's drawing", () => {
     for (const tpl of ["overview", "setup", "rhythm"] as const) {
       ops.length = 0;
       modal.select(tpl);
+      void modal.png();
       texts[tpl] = ops
         .filter((o) => o.startsWith("fillText("))
         .map((o) => o.replace(/,[-\d.]+,[-\d.]+\)$/, ")"));
@@ -472,8 +485,10 @@ describe("the share dialog's events", () => {
     const radio = Object.assign(new FakeInput(), { name: "lss-tpl", value: "setup" });
     ops.length = 0;
     listeners.change!({ target: radio });
+    void modal.png();
     const setupOps = digest(ops);
     modal.select("setup");
+    void modal.png();
     expect(digest(ops.slice(ops.length / 2))).toBe(setupOps);
     const toggle = Object.assign(new FakeInput(), { dataset: { item: "back" }, checked: false });
     listeners.change!({ target: toggle });
@@ -563,6 +578,7 @@ describe("the share dialog's events", () => {
     await modal.ready;
     ops.length = 0;
     modal.select("setup");
+    void modal.png();
     const roundRects = ops.filter((o) => o.startsWith("roundRect("));
     // 1 cmd pill + 40 skill squares + 2 right tiles = 43 roundRect calls
     expect(roundRects).toHaveLength(43);
@@ -579,8 +595,10 @@ describe("the share dialog's events", () => {
     }
     vi.stubGlobal("Path2D", CountingPath);
     modal.draw();
+    void modal.png();
     expect(pathCount).toBe(4);
     modal.draw();
+    void modal.png();
     expect(pathCount).toBe(4);
     modal.destroy();
 
