@@ -56,12 +56,16 @@ export interface LineFormat<State, Entry> {
   forkState?(state: State): State;
   canResume?(state: State): boolean;
   /**
-   * True only when `parse` would return no records and leave `state` unchanged. Called before the
-   * marker test and before the line is decoded; the line counts as read either way.
+   * True only when `parse` would return no records, leave `state` unchanged, and `parent.collect`
+   * would collect nothing. Called before the marker test and before the line is decoded; the line
+   * counts as read either way.
    */
   skip?(line: LineBytes, state: State): boolean;
-  /** Records for a line `skip` and the gate kept, read from its bytes; undefined to parse it. */
-  quick?(line: LineBytes, state: State): readonly Entry[] | undefined;
+  /**
+   * Records for a line `skip` and the gate kept, read from its bytes (never one `parent.collect`
+   * reads); undefined to parse it.
+   */
+  quick?(line: LineBytes, state: State, parentNames?: ParentNames): readonly Entry[] | undefined;
   /**
    * May mutate `state`. A throw fails the whole read (null), so catch malformed lines inside.
    * `place` is the one the read was given. The splitter supplies the zero-based line index
@@ -577,18 +581,21 @@ class LineSplitter<State, Entry> {
   #parse(line: Buffer): void {
     const collecting = this.#collecting;
     const bytes = withoutReturn(line);
-    // Before `skip`, which reads the line for the format's own records only.
+    this.#view.bytes = bytes;
+    if (this.#format.skip?.(this.#view, this.#state)) return;
+    const gated = this.#gate(bytes);
+    if (gated) {
+      const quick = this.#format.quick?.(this.#view, this.#state);
+      if (quick !== undefined) {
+        for (const record of quick) this.records.push(record);
+        return;
+      }
+    }
     if (collecting?.gate(bytes))
       collecting.parent.collect(bytes.toString("utf8"), collecting.names);
-    const content = this.#kept(bytes);
-    if (content === undefined) return;
-    const quick = this.#format.quick?.(this.#view, this.#state);
-    if (quick !== undefined) {
-      for (const record of quick) this.records.push(record);
-      return;
-    }
+    if (!gated) return;
     for (const record of this.#format.parse(
-      content.toString("utf8"),
+      bytes.toString("utf8"),
       this.#state,
       undefined,
       undefined,
@@ -751,7 +758,9 @@ const placed = <State, Entry>(
   freshInitialState: format.freshInitialState === true,
   ...(format.forkState ? { forkState: (state: State) => format.forkState!(state) } : {}),
   ...(format.skip ? { skip: (line: LineBytes, state: State) => format.skip!(line, state) } : {}),
-  ...(format.quick ? { quick: (line: LineBytes, state: State) => format.quick!(line, state) } : {}),
+  ...(format.quick
+    ? { quick: (line: LineBytes, state: State) => format.quick!(line, state, parentNames) }
+    : {}),
   parse: (line, state, _place, _parentNames, lineIndex) =>
     format.parse(line, state, place, parentNames, lineIndex),
   ...(format.provisional ? { provisional: (state: State) => format.provisional!(state) } : {}),

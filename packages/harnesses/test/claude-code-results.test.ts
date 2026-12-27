@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import type { Fact, LineBytes } from "@loadsheet/kit";
+import { readTranscript } from "@loadsheet/kit/node";
 import { describe, expect, it } from "vite-plus/test";
 import { claudeTranscripts, type ClaudeState } from "../src/index.ts";
 
@@ -242,7 +246,7 @@ describe("claudeTranscripts.quick", () => {
     ]);
   });
 
-  it("leaves prompts, stops and an Agent call's answer to parse", () => {
+  it("leaves prompts, stops and subagent Agent answers to parse while reading main-chain agentId", () => {
     const main = STATES["main, calls waiting"]!;
     expect(both(user(false, [result("a")]), main).read).toBe(true);
     expect(both(user(false, "go"), main).read).toBe(false);
@@ -250,12 +254,90 @@ describe("claudeTranscripts.quick", () => {
       both(user(false, [result("a")], { toolUseResult: { interrupted: true } }), main).read,
     ).toBe(false);
     expect(both(user(false, [result("a")], { toolUseResult: { agentId: "x" } }), main).read).toBe(
-      false,
+      true,
     );
     expect(both(user(true, [result("s")]), STATES["subagent, an Agent call waiting"]!).read).toBe(
       false,
     );
     expect(both(user(false, [result("a")]), STATES["pending listing"]!).read).toBe(false);
+  });
+
+  it("reads tool_result with <system-reminder>, image, and toolUseResult.agentId identically to parse", () => {
+    const withAgentCall = after([
+      user(false, "go"),
+      assistant(false, [
+        call("ag1", "Agent", { subagent_type: "Plan" }),
+        call("ag2", "Agent", { subagent_type: "Explore" }),
+        call("r1", "Read"),
+      ]),
+    ]);
+    const reminder = { type: "text", text: "<system-reminder>\nFile changed.\n</system-reminder>" };
+    const image = { type: "image", source: { type: "base64", data: "AAAA" } };
+
+    // tool_result + <system-reminder> and tool_result + image hit quick.
+    expect(both(user(false, [result("r1"), reminder]), withAgentCall).read).toBe(true);
+    expect(both(user(false, [result("r1"), image]), withAgentCall).read).toBe(true);
+    expect(both(user(false, [image, result("r1"), reminder]), withAgentCall).read).toBe(true);
+
+    // Non-reminder text, image/reminder without tool_result, or tool_use_id on non-tool_result bail cleanly.
+    expect(
+      both(user(false, [result("r1"), { type: "text", text: "hi" }]), withAgentCall).read,
+    ).toBe(false);
+    expect(both(user(false, [reminder]), withAgentCall).read).toBe(false);
+    expect(both(user(false, [image]), withAgentCall).read).toBe(false);
+    expect(
+      both(user(false, [{ ...image, tool_use_id: "ag1" }, result("r1")]), withAgentCall).read,
+    ).toBe(false);
+    // Duplicate "text" key overriding <system-reminder> bails cleanly.
+    const dupText = user(false, [result("r1"), reminder]).replace(
+      '"text":"<system-reminder>',
+      '"text":"<system-reminder>ok","text":"not-a-reminder',
+    );
+    expect(both(dupText, withAgentCall).read).toBe(false);
+
+    // toolUseResult.agentId: explicit agentType, fallback to state.agents, empty agentType, duplicate toolUseResult.
+    const step1 = both(
+      user(false, [result("ag1"), reminder], {
+        toolUseResult: { status: "completed", agentId: "a1b2c3", agentType: "  custom-agent  " },
+      }),
+      withAgentCall,
+    );
+    expect(step1.read).toBe(true);
+    expect(
+      step1.facts.some((f) => f.type === "usage-agent" && f.agentType === "custom-agent"),
+    ).toBe(true);
+
+    const step2 = both(
+      user(false, [result("ag2")], {
+        toolUseResult: { status: "completed", agentId: "d4e5f6" },
+      }),
+      step1.state,
+    );
+    expect(step2.read).toBe(true);
+    expect(step2.facts.some((f) => f.type === "usage-agent" && f.agentType === "Explore")).toBe(
+      true,
+    );
+    expect(step2.state.agents).toBeUndefined();
+
+    // Empty agentType string overrides state.agents (must not fall back to asked).
+    const emptyType = both(
+      user(false, [result("ag1")], {
+        toolUseResult: { status: "completed", agentId: "a1b2c3", agentType: "" },
+      }),
+      withAgentCall,
+    );
+    expect(emptyType.read).toBe(true);
+    expect(emptyType.facts.some((f) => f.type === "usage-agent")).toBe(false);
+
+    // Escaped sessionId or agentId bails cleanly with exact parity.
+    const escapedSid = user(false, [result("ag1")], {
+      toolUseResult: { agentId: "a1b2c3", agentType: "Explore" },
+    }).replace('"5f1c2d3e', '"\\u0035f1c2d3e');
+    expect(both(escapedSid, withAgentCall).read).toBe(false);
+    const escapedAid = user(false, [result("ag1")], {
+      toolUseResult: { agentId: "a1b2c3", agentType: "Explore" },
+    }).replace('"a1b2c3"', '"a1b2c\\u0033"');
+    expect(both(escapedAid, withAgentCall).read).toBe(false);
   });
 
   it("reads large assistant lines with tools, usage and UTF-8 payloads identically to parse", () => {
@@ -345,7 +427,7 @@ describe("claudeTranscripts.quick", () => {
     expect(read).toBe(5);
     expect(Object.keys(state.calls ?? {})).toHaveLength(2);
 
-    // Subagent large assistant line without mcp__ uses quick; with mcp__ bails for parentNames.
+    // Subagent large assistant lines (with or without mcp__) use quick identically to parse.
     const subState = after([assistant(true, [call("init")])]);
     expect(
       both(
@@ -364,7 +446,50 @@ describe("claudeTranscripts.quick", () => {
         ]),
         subState,
       ).read,
-    ).toBe(false);
+    ).toBe(true);
+
+    // Sidechain mcp__ with parentNames resolves server + tool label identically to parse.
+    const parentNames = new Set(["srv", "mcp:srv/listed"]);
+    const sideMcpLine = makeAssistant(true, [
+      { type: "thinking", thinking: pad },
+      call("sub3", "mcp__srv__listed", { x: 1 }),
+      call("sub4", "mcp__srv__unlisted", { x: 2 }),
+    ]);
+    const qSide = fork(subState);
+    const pSide = fork(subState);
+    const qFacts = (
+      claudeTranscripts.quick as (
+        l: LineBytes,
+        s: ClaudeState,
+        p?: ReadonlySet<string>,
+      ) => Fact[] | undefined
+    )(bytes(Buffer.from(sideMcpLine)), qSide, parentNames);
+    const pFacts = claudeTranscripts.parse(sideMcpLine, pSide, undefined, parentNames);
+    expect(qFacts).toEqual(pFacts);
+    expect(qSide).toEqual(pSide);
+
+    // Long worktree head (>600 bytes) assistant Write line hits quick cleanly.
+    const longWorktreeAssistant = JSON.stringify({
+      ...head(false),
+      cwd: "/home/maxi/.t3/worktrees/loadsheet/t3-126da8c2-165bced0a68f8467/packages/frontend-web-dashboard/src/components/analytics",
+      gitBranch:
+        "feat/implement-comprehensive-streaming-telemetry-pipeline-with-backpressure-and-retry-logic-v2-final",
+      slug: "implement-comprehensive-streaming-telemetry-pipeline-with-backpressure-retry-logic-2026-12-20",
+      requestId: "req_01ABCDEFGH1234567890ABCDEFGH1234567890",
+      uuid: "22222222-2222-2222-2222-000000000001",
+      type: "assistant",
+      message: {
+        model: "claude-opus-5-5",
+        id: "msg_wt",
+        role: "assistant",
+        content: [call("wt1", "Write", { file_path: "a.ts", content: pad })],
+        usage,
+      },
+      timestamp: "2026-11-10T10:00:25.000Z",
+      entrypoint: "cli",
+      version: "2.1.0",
+    });
+    expect(both(longWorktreeAssistant, state).read).toBe(true);
   });
 
   it("bails cleanly on short, stateful, escaped and malformed assistant lines", () => {
@@ -402,8 +527,14 @@ describe("claudeTranscripts.quick", () => {
     // First line / pending listing bail out.
     expect(both(valid, STATES["first line"]!).read).toBe(false);
     expect(both(valid, STATES["pending listing"]!).read).toBe(false);
-    // Unlisted MCP call on main chain bails for replay tracking.
-    expect(both(valid.replace('"Write"', '"mcp__srv__unlisted"'), ready).read).toBe(false);
+    // Unlisted MCP call on main chain uses quick and records replay tracking identically to parse.
+    const unlistedStep = both(valid.replace('"Write"', '"mcp__srv__unlisted"'), ready);
+    expect(unlistedStep.read).toBe(true);
+    const retired = both(user(false, [result("t1")]), unlistedStep.state);
+    expect(retired.read).toBe(true);
+    expect(
+      retired.facts.some((f) => f.type === "usage-tool" && f.named === "mcp:srv/unlisted"),
+    ).toBe(true);
 
     // Special, escaped, duplicate-key and malformed RFC 8259 variants.
     const adversarial = [
@@ -442,6 +573,84 @@ describe("claudeTranscripts.quick", () => {
     // Every malformed line must bail rather than return quick facts.
     for (const bad of adversarial.slice(-10)) {
       expect(both(bad, ready).read, bad.slice(0, 80)).toBe(false);
+    }
+  });
+
+  it("collects all MCP delta names asParent on claudeTranscripts including when state.day is undefined", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-asparent-"));
+    try {
+      const path = NodePath.join(dir, "parent.jsonl");
+      const pad = "x".repeat(3000);
+      const lines = [
+        // Line 0: mcp_instructions_delta BEFORE any dated line (state.day === undefined, no timestamp!).
+        JSON.stringify({
+          ...head(false),
+          type: "attachment",
+          attachment: {
+            type: "mcp_instructions_delta",
+            addedNames: ["earlySrv"],
+            addedBlocks: ["use earlySrv"],
+          },
+          entrypoint: "cli",
+        }),
+        user(false, "start"),
+        // Skipped progress line mentioning delta markers in noise.
+        JSON.stringify({
+          ...head(false),
+          type: "progress",
+          data: {
+            type: "bash_progress",
+            output: '"mcp_instructions_delta" "deferred_tools_delta"',
+          },
+          ...at,
+        }),
+        // Quick assistant line.
+        JSON.stringify({
+          ...head(false),
+          message: {
+            model: "claude-opus-5-5",
+            id: "msg_p1",
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: pad },
+              call("c1", "Read", { file_path: "/a.ts" }),
+            ],
+            usage: { input_tokens: 100, output_tokens: 20 },
+          },
+          type: "assistant",
+          ...at,
+        }),
+        // Quick tool_result line.
+        user(false, [result("c1")]),
+        // Later deferred_tools_delta after state.day & state.started are set.
+        JSON.stringify({
+          ...head(false),
+          type: "attachment",
+          attachment: {
+            type: "deferred_tools_delta",
+            addedNames: ["mcp__lateSrv__search"],
+            addedLines: ["- mcp__lateSrv__search"],
+          },
+          ...at,
+        }),
+      ];
+      await NodeFSP.writeFile(path, `${lines.join("\n")}\n`);
+      const fast = await readTranscript(path, claudeTranscripts, undefined, {
+        asParent: true,
+        sync: true,
+      });
+      const full = await readTranscript(
+        path,
+        { ...claudeTranscripts, skip: undefined, quick: undefined },
+        undefined,
+        { asParent: true, sync: true },
+      );
+      expect(fast!.names?.toSorted()).toEqual(["earlySrv", "lateSrv", "mcp:lateSrv/search"]);
+      expect(fast!.names?.toSorted()).toEqual(full!.names?.toSorted());
+      expect(fast!.records).toEqual(full!.records);
+      expect(fast!.position.state).toEqual(full!.position.state);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   });
 });

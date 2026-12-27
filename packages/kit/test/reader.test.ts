@@ -731,6 +731,91 @@ describe("readTranscript", () => {
       expect(read!.names).toEqual(["a", "b"]);
       expect(read!.position.names).toEqual(["a"]);
     });
+
+    it("skips parent collection on lines skip or quick handled while collecting unskipped lines", async () => {
+      const path = NodePath.join(dir, "parent-skip-quick.jsonl");
+      const collected: string[] = [];
+      const format: LineFormat<{ started: boolean }, Entry> = {
+        markers: ['"k":"rec"'],
+        initial: () => ({ started: false }),
+        skip(bytes, state) {
+          if (!state.started) return false;
+          return bytes.includes('"type":"progress"');
+        },
+        quick(bytes, state) {
+          if (!bytes.includes('"type":"quick"')) return undefined;
+          state.started = true;
+          return [{ n: 99, text: "q", seq: 1 }];
+        },
+        parse(raw, state) {
+          state.started = true;
+          const parsed = JSON.parse(raw) as { n?: number; text?: string };
+          return typeof parsed.n === "number"
+            ? [{ n: parsed.n, text: parsed.text ?? "", seq: 1 }]
+            : [];
+        },
+        parent: {
+          path: () => undefined,
+          markers: ['"mcp_instructions_delta"', '"deferred_tools_delta"'],
+          collect(text, set) {
+            collected.push(text);
+            const rec = JSON.parse(text) as { name?: string };
+            if (rec.name) set.add(rec.name);
+          },
+        },
+      };
+      // Line 0 (state.started === false): MCP delta without format marker is still collected.
+      // Line 1: normal record sets state.started = true.
+      // Line 2: progress line containing marker substring is skipped by skip() -> never reaches collect().
+      // Line 3: quick line containing marker substring is handled by quick() -> never reaches collect().
+      // Line 4: later MCP delta after started is still collected.
+      const lines = [
+        JSON.stringify({ type: "attachment", kind: "mcp_instructions_delta", name: "first" }),
+        JSON.stringify({ k: "rec", n: 1, text: "start" }),
+        JSON.stringify({
+          k: "rec",
+          type: "progress",
+          text: '"mcp_instructions_delta"',
+          name: "noise1",
+        }),
+        JSON.stringify({ k: "rec", type: "quick", text: '"deferred_tools_delta"', name: "noise2" }),
+        JSON.stringify({
+          k: "rec",
+          type: "attachment",
+          kind: "deferred_tools_delta",
+          name: "second",
+        }),
+      ];
+      await NodeFSP.writeFile(path, `${lines.join("\n")}\n`);
+      const res = await readTranscript(path, format, undefined, { asParent: true, sync: true });
+      expect(res!.names).toEqual(["first", "second"]);
+      expect(collected).toHaveLength(2);
+    });
+
+    it("passes parentNames to quick and records parentAnswers", async () => {
+      const path = NodePath.join(dir, "child-quick.jsonl");
+      const format: LineFormat<{ count: number }, Entry> = {
+        markers: ['"k":"rec"'],
+        initial: () => ({ count: 0 }),
+        quick(bytes, state, parentNames) {
+          if (!bytes.includes('"k":"rec"')) return undefined;
+          state.count += 1;
+          const hasSrv = parentNames?.has("srv") === true;
+          const hasOther = parentNames?.has("other") === true;
+          return [{ n: state.count, text: `${hasSrv}:${hasOther}`, seq: state.count }];
+        },
+        parse() {
+          throw new Error("quick should have handled the line");
+        },
+      };
+      await NodeFSP.writeFile(path, `${JSON.stringify({ k: "rec" })}\n`);
+      const res = await readTranscript(path, format, undefined, {
+        sync: true,
+        parentContext: { names: new Set(["srv"]) },
+      });
+      expect(res!.records).toEqual([{ n: 1, text: "true:false", seq: 1 }]);
+      expect(res!.position.parentAnswers).toHaveLength(2);
+    });
   });
 });
 
