@@ -447,6 +447,8 @@ describe("--github", () => {
   const fakeGh = async (script: string) => {
     await NodeFSP.writeFile(NodePath.join(tmp, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
     vi.stubEnv("PATH", tmp);
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
   };
 
   it.each(["exit 1", "exit 0"])(
@@ -548,5 +550,42 @@ describe("--github", () => {
     await tellRefresh([], path, (text) => said.push(text), startProgress);
     expect(said).toEqual(["--github: no host lists a pull request on this machine\n"]);
     expect(started).toBe(1);
+  });
+
+  it("uses GH_TOKEN or GITHUB_TOKEN from env without spawning gh", async () => {
+    const marker = NodePath.join(tmp, "gh-was-called");
+    await fakeGh(`touch "${marker}"\nexit 1`);
+    vi.stubEnv("GH_TOKEN", "  env-gh-token  ");
+    vi.stubEnv("GITHUB_TOKEN", "env-github-token");
+    const request = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(Response.json({ data: { r0: { p0: pull(openedAt, []) } } })),
+      );
+    vi.stubGlobal("fetch", request);
+
+    expect(await refreshPulls(keysOf(1), path)).toEqual({ asked: 1, answered: 1 });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      "https://api.github.com/graphql",
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer env-gh-token" }),
+      }),
+    );
+    await expect(NodeFSP.access(marker)).rejects.toThrow();
+
+    // Whitespace-only GH_TOKEN falls through to GITHUB_TOKEN without spawning gh.
+    vi.stubEnv("GH_TOKEN", "   ");
+    vi.stubEnv("GITHUB_TOKEN", "fallback-github-token");
+    request.mockClear();
+    const secondPath = NodePath.join(tmp, "cache", "github-pulls-2.json");
+    expect(await refreshPulls(keysOf(1), secondPath)).toEqual({ asked: 1, answered: 1 });
+    expect(request).toHaveBeenCalledWith(
+      "https://api.github.com/graphql",
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer fallback-github-token" }),
+      }),
+    );
+    await expect(NodeFSP.access(marker)).rejects.toThrow();
   });
 });

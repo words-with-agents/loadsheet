@@ -1,5 +1,6 @@
 // What the user's agent should change, per harness and per installer. loadsheet never runs any of
 // it: a Fix names the machine, the path and, when one exists, the exact command.
+import type { Fix, Item, Line, Settings } from "@loadsheet/schema";
 import {
   DATED_STATE,
   MAX_FILE_BYTES,
@@ -7,11 +8,7 @@ import {
   MEMORY_FRONTMATTER,
   MEMORY_FRONTMATTER_START,
   STALE_MEMORY_DAYS,
-  type Fix,
-  type Item,
-  type Line,
-  type Settings,
-} from "@loadsheet/schema";
+} from "@loadsheet/schema/helpers";
 import { distinctMachines, type Install, type RuleSheet, type Unfiltered } from "./rules/rule.ts";
 
 /** A word the shell reads as itself, or the text in single quotes. */

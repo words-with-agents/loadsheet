@@ -320,11 +320,23 @@ export default defineConfig({
     dedupe: ["vue", "vue-router"],
     // Read the contract from source so the app needs no package build.
     alias: {
+      "@loadsheet/schema/helpers": fileURLToPath(
+        new URL("../../packages/schema/src/helpers.ts", import.meta.url),
+      ),
       "@loadsheet/schema/report": fileURLToPath(
         new URL("../../packages/schema/src/report.ts", import.meta.url),
       ),
       "@loadsheet/schema": fileURLToPath(
         new URL("../../packages/schema/src/index.ts", import.meta.url),
+      ),
+      "@loadsheet/core/pack": fileURLToPath(
+        new URL("../../packages/core/src/pack.ts", import.meta.url),
+      ),
+      "@loadsheet/core/queries": fileURLToPath(
+        new URL("../../packages/core/src/queries-entry.ts", import.meta.url),
+      ),
+      "@loadsheet/core/report": fileURLToPath(
+        new URL("../../packages/core/src/report-entry.ts", import.meta.url),
       ),
       "@loadsheet/core/setup": fileURLToPath(
         new URL("../../packages/core/src/setup.ts", import.meta.url),

@@ -12,7 +12,10 @@ import type {
   Signal,
   Usage,
 } from "@loadsheet/schema";
+import { estimateTokens } from "../common.ts";
 import { installsOf } from "../fixes.ts";
+
+export { estimateTokens };
 
 /** One machine's install of an item: the Item a Scan of that machine holds. */
 export interface Install {
@@ -124,8 +127,6 @@ export interface Rule<R extends RuleId = RuleId> {
 export const defineRule = <R extends RuleId>(rule: Rule<R>): Rule<R> => rule;
 
 /** Tokens estimated from characters, at four characters a token. */
-export const estimateTokens = (chars: number) => Math.round(chars / 4);
-
 /** A line of one sheet that a rule judged. */
 export interface Hit {
   sheet: RuleSheet;

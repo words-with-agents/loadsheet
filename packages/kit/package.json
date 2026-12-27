@@ -14,9 +14,14 @@
     "dist"
   ],
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/node.mjs",
+    "./dist/files.mjs"
+  ],
   "exports": {
     ".": "./dist/index.mjs",
+    "./primitives": "./dist/primitives.mjs",
+    "./files": "./dist/files.mjs",
     "./github": "./dist/github.mjs",
     "./node": "./dist/node.mjs",
     "./messages": "./dist/messages.mjs",

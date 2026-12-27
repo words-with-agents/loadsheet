@@ -1,12 +1,5 @@
-import {
-  SIGNALS,
-  type Fix,
-  type Grade,
-  type Level,
-  type Report,
-  type Signal,
-  type Skipped,
-} from "@loadsheet/schema";
+import type { Fix, Grade, Level, Report, Signal, Skipped } from "@loadsheet/schema";
+import { SIGNALS } from "@loadsheet/schema/helpers";
 import { rules } from "./rules/index.ts";
 import { exactSavings } from "./summary/rows.ts";
 import { concerns, fixesFor } from "./summary/savings.ts";

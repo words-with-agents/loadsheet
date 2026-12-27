@@ -18,7 +18,7 @@
 - **Works on a stock install.** Someone with a plain Claude Code or Codex setup must get a useful report. Group and name things by what every install has: personal skills, plugins, project files. Maxi's fleetrc manifest (`packages/harnesses/src/managed.ts`) is an extra, never what a view depends on.
 - **Now, before history.** The default view and the report page answer what a session started now loads. Usage history has one view of its own, `loadsheet usage` and `/report/usage`; elsewhere it only backs a fix.
 - The dependencies in each `package.json` are the layering, and `vp lint` rejects the imports that break it:
-  - `@loadsheet/schema`, `@loadsheet/core`, kit's `.` and `@loadsheet/harnesses` run in the browser. Only `@loadsheet/kit/node` touches the disk; a harness adapter receives `Files` from it.
+  - `@loadsheet/schema`, `@loadsheet/core`, kit's `.` and `./primitives`, and `@loadsheet/harnesses` run in the browser. Only `@loadsheet/kit/node` and `@loadsheet/kit/files` touch the disk; a harness adapter receives `Files` from them.
   - `@loadsheet/ui` renders in Nuxt SSR and in the CLI's single HTML file, so it reads `document` or `location` only inside handlers and never imports Nuxt.
   - `@loadsheet/resolve` runs in a Cloudflare Worker: `fetch` is injected, and there is no git or `child_process`.
   - `loadsheet` parses argv and prints through readerly: `reader` in `packages/loadsheet/src/common.ts` decides who reads (person, agent, CI, pipe, `--json`) and shapes errors, notes and progress; the Report and query text stay loadsheet's own. `@loadsheet/history` is the other CLI, a single command that writes JSONL on stdout and prints through readerly in `stderrOnly` mode, so its note and errors stay on stderr.

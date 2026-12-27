@@ -1,5 +1,5 @@
 // Reading the JSON harnesses write, where a line or file that is not JSON counts as absent.
-import { isRecord } from "@loadsheet/kit";
+import { isRecord } from "@loadsheet/kit/primitives";
 
 /** A JSON value when it is an object. */
 export const recordOf = (value: unknown): Record<string, unknown> | undefined =>

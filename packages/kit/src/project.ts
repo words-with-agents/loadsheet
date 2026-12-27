@@ -1,5 +1,5 @@
 // Pure helpers for naming a project, shared by kit's resolver and the harness adapters.
-import { isRepositoryKey } from "@loadsheet/schema";
+import { isRepositoryKey } from "@loadsheet/schema/helpers";
 
 /** `owner/repo` from a remote URL, or undefined for a local path or a URL with fewer than two segments. */
 export const repoOfRemote = (url: string): string | undefined => {

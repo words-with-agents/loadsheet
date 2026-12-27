@@ -1,7 +1,7 @@
 // Usage counters summed over machines. core cannot import kit's Accumulator, so this sums the
 // cells a Scan already holds; the cells are additive, so summing them is all a Report needs, but
 // for the limits, a gauge that keeps the latest reading.
-import { joinRuns, mergeUsageLimit, retainUsageAgents, titleKey } from "@loadsheet/schema";
+import { joinRuns, mergeUsageLimit, retainUsageAgents, titleKey } from "@loadsheet/schema/helpers";
 import type {
   Usage,
   UsageActivityCell,

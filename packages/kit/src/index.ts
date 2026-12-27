@@ -59,8 +59,7 @@ export interface Files {
 }
 
 /** `work(text)`, shared with the scan's other harnesses when `files` are a scan's. */
-export const once = <T>(files: Files, work: (text: string) => T, text: string): T =>
-  files.once ? files.once(work, text) : work(text);
+export { once } from "./primitives.ts";
 
 /** What every Fact carries: the session it is about, the way a Scan's cells are keyed. */
 interface FactOfSession {

@@ -35,7 +35,7 @@ const DEFAULT_DAYS = 30;
 const DAY = /^\d{4}-\d{2}-\d{2}$/u;
 
 const usageText = async () => {
-  const { queries, QUERY_TABLES } = await import("@loadsheet/core");
+  const { queries, QUERY_TABLES } = await import("@loadsheet/core/queries");
   const schema = QUERY_TABLES.map(
     (table) => `  ${table.name}(${Object.keys(table.columns).join(", ")})`,
   ).join("\n");
@@ -226,7 +226,7 @@ async function scanTables(
     { scanMachine },
   ] = await Promise.all([
     import("@loadsheet/kit"),
-    import("@loadsheet/core"),
+    import("@loadsheet/core/queries"),
     import("@loadsheet/harnesses"),
     import("@loadsheet/kit/node"),
   ]);
@@ -327,7 +327,7 @@ async function printSql(
   style: Style | undefined,
 ): Promise<number> {
   const [{ renderQuery }, { runSql, SqlError }] = await Promise.all([
-    import("@loadsheet/core"),
+    import("@loadsheet/core/queries"),
     import("./sql.ts"),
   ]);
   let result;
@@ -371,7 +371,8 @@ export async function run(argv: string[], { audit = false } = {}): Promise<void>
   if (id !== undefined && values.sql !== undefined) fail("Give a query id or --sql, not both");
   if (values.sql !== undefined && values["split-at"] !== undefined)
     fail("--split-at is for a named query; with --sql, compare days in the SELECT");
-  const { findQuery, queries, renderQuery, renderQueryList } = await import("@loadsheet/core");
+  const { findQuery, queries, renderQuery, renderQueryList } =
+    await import("@loadsheet/core/queries");
   if (!audit && id === undefined && values.sql === undefined) {
     process.exitCode = print(
       reader.profile.format === "json"
@@ -499,7 +500,7 @@ export async function runThread(argv: string[]): Promise<void> {
       ]),
     ),
     import("@loadsheet/kit"),
-    import("@loadsheet/core"),
+    import("@loadsheet/core/queries"),
   ]);
 
   const found = findThreads(tables, { hash: threadHash(match), text: match });

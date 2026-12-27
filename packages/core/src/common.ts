@@ -72,3 +72,61 @@ export const cell = (
 /** `text` right-aligned to end at column `end` of a line already `used` columns wide. */
 export const at = (used: number, end: number, text: string) =>
   " ".repeat(Math.max(1, end - used - text.length)) + text;
+
+export const estimateTokens = (chars: number) => Math.round(chars / 4);
+
+export const tokens = (n: number) =>
+  n < 100
+    ? String(Math.round(n))
+    : n < 999_950
+      ? `${(n / 1000).toFixed(1)}k`
+      : n < 999_950_000
+        ? `${(n / 1_000_000).toFixed(1)}M`
+        : `${(n / 1_000_000_000).toFixed(2)}B`;
+
+const HARNESS_NAMES: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  cursor: "Cursor",
+  gemini: "Gemini CLI",
+  grok: "Grok",
+  copilot: "Copilot CLI",
+  "copilot-chat": "Copilot Chat",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
+  kiro: "Kiro",
+  pi: "Pi",
+  windsurf: "Windsurf",
+};
+
+/** A harness's name as people write it. */
+export const harnessName = (harness: string) =>
+  (Object.hasOwn(HARNESS_NAMES, harness) ? HARNESS_NAMES[harness] : undefined) ?? harness;
+
+const VISIBLE_RE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu;
+
+/** Fast ASCII-printable scan matching every code point in `VISIBLE_RE` without invoking the regex engine. */
+export const hasDirtyChar = (text: string): boolean => {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) continue;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Control characters and direction overrides made visible. Names, paths and commands come from
+ * files on the machine, and one of them must not move the cursor or recolour the terminal.
+ */
+export const visible = (text: string) =>
+  hasDirtyChar(text)
+    ? text.replace(VISIBLE_RE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    : text;

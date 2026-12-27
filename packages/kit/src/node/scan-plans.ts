@@ -1,6 +1,7 @@
 // Each harness's transcript files sorted into those the cache holds and those to read, and the reads.
 import { readFile } from "node:fs/promises";
-import { TURN_LENGTH_SECONDS, type Day, type Usage, type UsageTurnCell } from "@loadsheet/schema";
+import type { Day, Usage, UsageTurnCell } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import { LATER, sortedSections, Tuple, type Section } from "./cache-tally-sections.ts";
 import {
   foldFacts,

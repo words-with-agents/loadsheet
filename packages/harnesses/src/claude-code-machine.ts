@@ -2,7 +2,8 @@
 // the Files kit reads: nothing here touches the filesystem.
 import type { Files, Place, ProjectHint } from "@loadsheet/kit";
 import { once, sha256, isRecord } from "@loadsheet/kit";
-import { isRepositoryKey, type Item, type Kind, type Settings } from "@loadsheet/schema";
+import type { Item, Kind, Settings } from "@loadsheet/schema";
+import { isRepositoryKey } from "@loadsheet/schema/helpers";
 import {
   claudeCodeAgentChars,
   claudeCodeBareChars,

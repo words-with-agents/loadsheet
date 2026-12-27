@@ -1100,3 +1100,80 @@ describe("loadsheet usage", { timeout: 20_000 }, () => {
     expect(result.stdout).toContain("nothing to count yet");
   });
 });
+
+describe("CLI cold-start fast paths", () => {
+  const traceModules = (args: string[], homeDir: string, extraEnv: Record<string, string> = {}) => {
+    const traceFile = join(homeDir, "modules.trace");
+    const hookFile = join(homeDir, "trace-hook.mjs");
+    writeFileSync(
+      hookFile,
+      `import { appendFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { threadId } from "node:worker_threads";
+registerHooks({
+  load(url, context, next) {
+    if (threadId === 0 && url.startsWith("file:")) appendFileSync(process.env.TEST_TRACE, url + "\\n");
+    return next(url, context);
+  },
+});
+`,
+    );
+    const result = spawnSync(process.execPath, ["--import", hookFile, cli, ...args], {
+      encoding: "utf8",
+      cwd: homeDir,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: homeDir,
+        XDG_CACHE_HOME: join(homeDir, "cache"),
+        XDG_CONFIG_HOME: join(homeDir, "config"),
+        TEST_TRACE: traceFile,
+        ...extraEnv,
+      },
+    });
+    const loaded = existsSync(traceFile)
+      ? [...new Set(readFileSync(traceFile, "utf8").split("\n").filter(Boolean))]
+      : [];
+    return { result, loaded };
+  };
+
+  it("prints non-bare --help via __LOADSHEET_HELP__ without loading core, harnesses or valibot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-help-fast-"));
+    try {
+      const expected = formatUsage({
+        version: pkg.version,
+        harnessIds: harnesses.map((h) => h.id).join(", "),
+        defaultHarness: claudeCode.id,
+        rules: RULES.join(", "),
+        promptDoc: PROMPT_DOC,
+      });
+      for (const args of [
+        ["usage", "--help"],
+        ["-h", "--no-color"],
+      ]) {
+        const { result, loaded } = traceModules(args, dir);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe(expected);
+        expect(loaded.some((u) => u.includes("valibot"))).toBe(false);
+        expect(loaded.some((u) => u.includes("/packages/core/"))).toBe(false);
+        expect(loaded.some((u) => u.includes("/packages/harnesses/"))).toBe(false);
+        expect(loaded.some((u) => u.includes("/packages/schema/"))).toBe(false);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the zero-Valibot default config fast path on default --json scans", () => {
+    const dir = mkdtempSync(join(tmpdir(), "loadsheet-default-config-"));
+    try {
+      const { result, loaded } = traceModules(["--json"], dir);
+      expect(result.status, result.stderr).toBe(0);
+      const report = parseReport(JSON.parse(result.stdout));
+      expect(report.config).toEqual(resolveConfig());
+      expect(loaded.some((u) => u.includes("valibot"))).toBe(false);
+      expect(loaded.some((u) => u.endsWith("/packages/core/dist/index.mjs"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

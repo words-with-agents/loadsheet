@@ -40,7 +40,8 @@
 //                  manual, subagent (0 or 1), ...
 //   usagePulls:    day, harness, via, project, model, then PULL_COUNTERS in order, ...
 // Within each tuple the strings come first. `SECTIONS` holds every part but `cells`, in order.
-import { TURN_LENGTH_SECONDS, type Cell, type Usage, type UsageTurnCell } from "@loadsheet/schema";
+import type { Cell, Usage, UsageTurnCell } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type { Tally } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";

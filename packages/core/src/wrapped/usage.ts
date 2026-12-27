@@ -1,13 +1,13 @@
-import {
-  TURN_LENGTH_SECONDS,
-  type Day,
-  type Report,
-  type UsageHourCell,
-  type UsageLimitCell,
-  type UsageSessionCell,
-  type UsageTokenCell,
-  type UsageTurnCell,
+import type {
+  Day,
+  Report,
+  UsageHourCell,
+  UsageLimitCell,
+  UsageSessionCell,
+  UsageTokenCell,
+  UsageTurnCell,
 } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type {
   ModelPrice,
   PriceTable,

@@ -18,6 +18,9 @@
   "exports": {
     ".": "./dist/index.mjs",
     "./doctor": "./dist/doctor.mjs",
+    "./pack": "./dist/pack.mjs",
+    "./queries": "./dist/queries.mjs",
+    "./report": "./dist/report.mjs",
     "./setup": "./dist/setup.mjs",
     "./package.json": "./package.json"
   },

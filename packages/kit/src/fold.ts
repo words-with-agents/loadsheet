@@ -1,6 +1,6 @@
 // From Facts to a Scan's counters, and Scans of one machine back into one. Every step is a sum or
 // a union, so folding sessions A and B together equals merging the Scan of A with the Scan of B.
-import { joinRuns, retainUsageAgents } from "@loadsheet/schema";
+import { joinRuns, retainUsageAgents } from "@loadsheet/schema/helpers";
 import type {
   Backfill,
   Cell,

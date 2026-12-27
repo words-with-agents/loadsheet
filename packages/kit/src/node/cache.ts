@@ -105,10 +105,7 @@ export interface HarnessCache {
 }
 
 /** Where the cache lives by default: `$XDG_CACHE_HOME/loadsheet`, else `~/.cache/loadsheet`. */
-export const defaultCacheDir = (place: {
-  home: string;
-  env: Readonly<Record<string, string | undefined>>;
-}): string => join(place.env.XDG_CACHE_HOME || join(place.home, ".cache"), "loadsheet");
+export { defaultCacheDir } from "./files.ts";
 
 const sha256 = (text: string | Uint8Array) => hash("sha256", text, "hex");
 

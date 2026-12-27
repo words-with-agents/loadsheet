@@ -1,4 +1,14 @@
-import type { Id, Kind, Ref, Report, RuleId, Signal } from "./types.ts";
+import type {
+  Id,
+  Kind,
+  Ref,
+  Report,
+  RuleId,
+  Signal,
+  UsageAgent,
+  UsageAgentNode,
+  UsageLimitCell,
+} from "./types.ts";
 
 /** The rule ids, in the order a Report lists them. */
 export const RULES = [
@@ -286,4 +296,100 @@ export const shareableReport = (report: Report): Report => {
           : { ...finding, level: fixes.length ? finding.level : "info", fixes };
       }),
   };
+};
+
+/** Retain metadata for the active lanes and close the tree over their known openers. */
+export const retainUsageAgents = (
+  agents: readonly UsageAgent[],
+  tree: readonly UsageAgentNode[],
+  ran: (agent: UsageAgentNode) => boolean,
+): { agents?: UsageAgent[]; agentTree?: UsageAgentNode[] } => {
+  // Keep the first position and last value of a repeated node, even across interleaved threads.
+  const nodes: UsageAgentNode[] = [];
+  // Each node can add at most one missing parent.
+  const kept = new Uint8Array(tree.length * 2);
+  type Slots = Map<string, number>;
+  const threads = new Map<string, Map<string, Slots>>();
+  let lastHarness: string | undefined;
+  let lastId: string | undefined;
+  let byId: Map<string, Slots>;
+  let slots: Slots;
+  const thread = ({ harness, id }: UsageAgentNode) => {
+    if (harness !== lastHarness) {
+      lastHarness = harness;
+      const known = threads.get(harness);
+      byId = known ?? new Map();
+      if (!known) threads.set(harness, byId);
+      lastId = undefined;
+    }
+    if (id !== lastId) {
+      lastId = id;
+      const known = byId.get(id);
+      slots = known ?? new Map();
+      if (!known) byId.set(id, slots);
+    }
+    return slots;
+  };
+
+  for (const node of tree) {
+    const known = thread(node);
+    const slot = known.get(node.agent);
+    if (slot === undefined) {
+      known.set(node.agent, nodes.length);
+      nodes.push(node);
+    } else nodes[slot] = node;
+  }
+  const unique = nodes.length === tree.length;
+  for (let i = 0; i < tree.length; i++) {
+    let each = tree[i]!;
+    if (!ran(each)) continue;
+    let slot = unique ? i : thread(each).get(each.agent)!;
+    while (!kept[slot]) {
+      kept[slot] = 1;
+      if (!each.parent) break;
+      const known = thread(each);
+      const parent = known.get(each.parent);
+      if (parent === undefined) {
+        known.set(each.parent, nodes.length);
+        kept[nodes.length] = 1;
+        nodes.push({ harness: each.harness, id: each.id, agent: each.parent });
+        break;
+      }
+      slot = parent;
+      each = nodes[slot]!;
+    }
+  }
+  const types = agents.filter((agent) => {
+    if (ran(agent)) return true;
+    const slot = threads.get(agent.harness)?.get(agent.id)?.get(agent.agent);
+    return slot !== undefined && kept[slot];
+  });
+  const ancestry = nodes.filter((_, slot) => kept[slot]);
+  return {
+    ...(types.length ? { agents: types } : {}),
+    ...(ancestry.length ? { agentTree: ancestry } : {}),
+  };
+};
+
+export const mergeUsageLimit = (into: UsageLimitCell, from: UsageLimitCell): void => {
+  into.reached += from.reached;
+  if (from.usedPercent === undefined || from.at === undefined) return;
+  const later =
+    into.at === undefined ||
+    into.usedPercent === undefined ||
+    from.at > into.at ||
+    (from.at === into.at &&
+      (from.usedPercent > into.usedPercent ||
+        (from.usedPercent === into.usedPercent && (from.resetsAt ?? -1) > (into.resetsAt ?? -1))));
+  if (later) {
+    into.usedPercent = from.usedPercent;
+    into.at = from.at;
+    if (from.resetsAt === undefined) delete into.resetsAt;
+    else into.resetsAt = from.resetsAt;
+  }
+  into.peakUsedPercent = Math.max(
+    into.peakUsedPercent ?? 0,
+    from.peakUsedPercent ?? 0,
+    from.usedPercent,
+  );
 };

@@ -1,6 +1,20 @@
 import * as NodeCrypto from "node:crypto";
-import { expect, it } from "vite-plus/test";
-import { memoryFiles, requestHours, sha256, threadTitle, TITLE_CHARS } from "../src/helpers.ts";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  isRecord,
+  memoryFiles,
+  requestHours,
+  setSyncSha256,
+  sha256,
+  threadTitle,
+  TITLE_CHARS,
+} from "../src/helpers.ts";
+import * as root from "../src/index.ts";
+import * as primitives from "../src/primitives.ts";
+import * as filesSubpath from "../src/node/files.ts";
+import * as nodeSubpath from "../src/node/index.ts";
 
 it("keeps a short title and counts whole code points when trimming a long one", () => {
   expect(threadTitle("  hello\n world  ")).toBe("hello world");
@@ -107,4 +121,71 @@ it("splits requestHours across same-hour, exact hour, midnight, year and multi-h
   for (const [time, thread, activeSeconds] of cases) {
     expect(requestHours(time, thread, activeSeconds)).toEqual(ref(time, thread, activeSeconds));
   }
+});
+
+describe("@loadsheet/kit subpaths and sync sha256 hook", () => {
+  const dist = NodePath.join(import.meta.dirname, "../dist");
+  const closure = (entry: string, seen = new Set<string>()): string[] => {
+    if (seen.has(entry)) return [];
+    seen.add(entry);
+    const code = NodeFS.readFileSync(NodePath.join(dist, entry), "utf8");
+    const out = [code];
+    for (const match of code.matchAll(/(?:import|export)[^;]*?from\s+["']\.\/([^"']+)["']/gu)) {
+      out.push(...closure(match[1]!, seen));
+    }
+    return out;
+  };
+
+  it("exports browser-safe primitives matching @loadsheet/kit root", () => {
+    expect(primitives.isRecord).toBe(root.isRecord);
+    expect(primitives.isRecord).toBe(isRecord);
+    expect(primitives.once).toBe(root.once);
+    expect(primitives.sha256).toBe(root.sha256);
+    expect(primitives.sha256).toBe(sha256);
+
+    const combined = closure("primitives.mjs").join("\n");
+    expect(combined).not.toContain("node:");
+    expect(combined).not.toContain("whohosts");
+    expect(combined).not.toContain("valibot");
+    expect(combined).not.toContain("readMessages");
+  });
+
+  it("exports files helpers matching @loadsheet/kit/node without pulling scan or messages", () => {
+    expect(filesSubpath.dirFiles).toBe(nodeSubpath.dirFiles);
+    expect(filesSubpath.diskReads).toBe(nodeSubpath.diskReads);
+    expect(filesSubpath.onDisk).toBe(nodeSubpath.onDisk);
+    expect(filesSubpath.MAX_FILE_BYTES).toBe(nodeSubpath.MAX_FILE_BYTES);
+    expect(filesSubpath.defaultCacheDir).toBe(nodeSubpath.defaultCacheDir);
+
+    const combined = closure("files.mjs").join("\n");
+    expect(combined).not.toContain("scanMachine");
+    expect(combined).not.toContain("readMessages");
+    expect(combined).not.toContain("whohosts");
+    expect(combined).not.toContain("valibot");
+  });
+
+  it("matches WebCrypto SHA-256 identically with and without the sync node:crypto hook", async () => {
+    const inputs = [
+      "",
+      "hello world",
+      "🌱 café 日本語",
+      "x".repeat(16 * 1024),
+      ...Array.from({ length: 16 }, (_, i) => `chunk-${i}-${"a".repeat(i * 137)}`),
+    ];
+    try {
+      setSyncSha256(undefined);
+      const webCrypto = await Promise.all(inputs.map((text) => sha256(text)));
+
+      setSyncSha256((text) => NodeCrypto.hash("sha256", text, "hex"));
+      const syncHook = await Promise.all(inputs.map((text) => sha256(text)));
+
+      const expected = inputs.map((text) =>
+        NodeCrypto.createHash("sha256").update(text).digest("hex"),
+      );
+      expect(webCrypto).toEqual(expected);
+      expect(syncHook).toEqual(expected);
+    } finally {
+      setSyncSha256((text) => NodeCrypto.hash("sha256", text, "hex"));
+    }
+  });
 });

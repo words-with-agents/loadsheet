@@ -1,7 +1,19 @@
 import type { Kind, Line, Report, Sheet } from "@loadsheet/schema";
 import { harnessTokens, setupTokens } from "./setup.ts";
-import { AGENT_DOC, visible } from "./text.ts";
-import { cell, fit, num, plain, plural, type Format, type Style } from "./common.ts";
+import { AGENT_DOC } from "./text.ts";
+import {
+  cell,
+  fit,
+  harnessName,
+  num,
+  plain,
+  plural,
+  visible,
+  type Format,
+  type Style,
+} from "./common.ts";
+
+export { harnessName };
 import { concerns, fixesFor, installed, linesOf } from "./summary/savings.ts";
 import {
   askRows,
@@ -31,25 +43,6 @@ export interface SummaryOptions {
    */
   pagePath?: string;
 }
-
-const NAMES: Record<string, string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-  gemini: "Gemini CLI",
-  grok: "Grok",
-  copilot: "Copilot CLI",
-  "copilot-chat": "Copilot Chat",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  pi: "Pi",
-  windsurf: "Windsurf",
-};
-
-/** A harness's name as people write it. */
-export const harnessName = (harness: string) =>
-  (Object.hasOwn(NAMES, harness) ? NAMES[harness] : undefined) ?? harness;
 
 /**
  * What a person types after `loadsheet` to name a harness: the part of its id before the dash, or

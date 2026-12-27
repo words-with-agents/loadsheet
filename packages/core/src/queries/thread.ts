@@ -1,7 +1,6 @@
 // `loadsheet usage thread`: one thread's tokens, cost, subagents and tool calls, read from the
 // query tables. Not a named query: it takes a thread, not a question.
-import { compare, fit, pad } from "../common.ts";
-import { tokens as tokenText } from "../usage-view.ts";
+import { compare, fit, pad, tokens as tokenText } from "../common.ts";
 import type { QueryAnswer, QueryRow } from "./query.ts";
 import type { QueryTables, ThreadLinkRow, ThreadTokenRow } from "./tables.ts";
 

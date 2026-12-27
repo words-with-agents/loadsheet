@@ -8,7 +8,7 @@ import type {
   Skipped,
   Where,
 } from "@loadsheet/schema";
-import { RULES } from "@loadsheet/schema";
+import { RULES } from "@loadsheet/schema/helpers";
 import { rules } from "./rules/index.ts";
 import {
   NOTHING_UNFILTERED,
