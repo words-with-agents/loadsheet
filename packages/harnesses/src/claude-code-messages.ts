@@ -53,15 +53,36 @@ export interface ClaudeMessagesState {
 
 type Json = Record<string, unknown>;
 
-// Keep the last raw id out of the state a caller can clone or serialize.
-const lastSession = new WeakMap<ClaudeMessagesState, { id: string; thread: string }>();
+// Keep the last raw ids out of the state a caller can clone or serialize.
+const lastSession = new WeakMap<
+  ClaudeMessagesState,
+  { id?: string; thread?: string; own?: string; agent?: string }
+>();
 
 const sessionThread = (state: ClaudeMessagesState, id: string): string => {
   const last = lastSession.get(state);
-  if (last?.id === id) return last.thread;
+  if (last?.id === id && last.thread !== undefined) return last.thread;
   const thread = threadHash(id);
-  lastSession.set(state, { id, thread });
+  if (last) {
+    last.id = id;
+    last.thread = thread;
+  } else {
+    lastSession.set(state, { id, thread });
+  }
   return thread;
+};
+
+const sessionAgent = (state: ClaudeMessagesState, own: string): string => {
+  const last = lastSession.get(state);
+  if (last?.own === own && last.agent !== undefined) return last.agent;
+  const agent = threadHash(own);
+  if (last) {
+    last.own = own;
+    last.agent = agent;
+  } else {
+    lastSession.set(state, { own, agent });
+  }
+  return agent;
 };
 
 /** Claude Code's placeholder model for messages that never reached the API. */
@@ -209,24 +230,32 @@ const author = (
   const result = agentResult(record, state, tail);
   if (result !== undefined) return result;
   const message = isRecord(record.message) ? record.message : undefined;
-  const text = textOf(message?.content);
-  const first = userText(record.message);
-  const wrote = first === undefined ? undefined : writtenBy(first, { driven });
-  if (!child && record.toolUseResult === undefined && wrote?.by === "wake") return [wrote, text];
+  const mayWake = !child && record.toolUseResult === undefined;
+  let first: string | undefined;
+  let wrote: ReturnType<typeof writtenBy> | undefined;
+  if (mayWake) {
+    first = userText(record.message);
+    wrote = first === undefined ? undefined : writtenBy(first, { driven });
+    if (wrote?.by === "wake") return [wrote, textOf(message?.content)];
+  }
   const reason = notPrompt(record);
   if (reason !== undefined) {
-    const command =
-      child || (reason !== "wrapper" && reason !== "meta")
-        ? undefined
-        : typed(first ?? "", reason === "meta");
+    if (child || (reason !== "wrapper" && reason !== "meta")) return { by: "harness", reason };
+    if (!mayWake) first = userText(record.message);
+    const command = typed(first ?? "", reason === "meta");
     if (command === undefined) return { by: "harness", reason };
     if (reason === "wrapper") state.command = { hash: threadHash(command), lineIndex };
     return reason === "meta" && threadHash(command) === last
       ? { by: "harness", reason }
       : [{ by: "user", kind: "command" }, command];
   }
+  const text = textOf(message?.content);
   // A subagent's prompt came from the agent that started it, however it reads.
   if (child) return [{ by: "agent", kind: "brief" }, text];
+  if (!mayWake) {
+    first = userText(record.message);
+    wrote = first === undefined ? undefined : writtenBy(first, { driven });
+  }
   return [
     wrote?.by === "agent" ? { by: "agent", kind: "prompt" } : { by: "user", kind: "prompt" },
     text,
@@ -278,6 +307,13 @@ const dropped = (record: Json, driven: boolean): Authored | undefined => {
   return isAuthored(written) && written[0].by !== "wake" ? written : undefined;
 };
 
+const marked = (
+  where: Omit<MessageLine, "message" | "fallback" | "reply" | "turn">,
+  at: number,
+  line: MessageLine,
+  turn: TurnMark["state"] | undefined,
+): MessageLine[] => (turn === undefined ? [line] : [line, { ...where, turn: { at, state: turn } }]);
+
 /** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parseClaudeRecord = (
   raw: unknown,
@@ -311,7 +347,7 @@ const parseClaudeRecord = (
   // A subagent's file is a child's, even on a line that does not say so.
   const child = record.isSidechain === true || source?.child === true;
   const thread = session ? sessionThread(state, session) : source?.thread;
-  const agent = child ? (own ? threadHash(own) : source?.agent) : undefined;
+  const agent = child ? (own ? sessionAgent(state, own) : source?.agent) : undefined;
   const where = {
     via: state.via,
     project: state.folder ?? "unknown",
@@ -320,10 +356,6 @@ const parseClaudeRecord = (
     ...(agent === undefined ? {} : { agent }),
   };
   const driven = viaHost(state.via);
-  const said = (written: Written, id: string, undelivered?: true): MessageLine =>
-    messageLine(where, id, at, written, undelivered);
-  const marked = (line: MessageLine, turn: TurnMark["state"] | undefined): MessageLine[] =>
-    turn === undefined ? [line] : [line, { ...where, turn: { at, state: turn } }];
   const attachment =
     record.type === "attachment" && isRecord(record.attachment) ? record.attachment : undefined;
   if (record.type === "attachment" && attachment?.type !== "queued_command") return [];
@@ -342,15 +374,15 @@ const parseClaudeRecord = (
     // The file, and the resolved thread and agent, so two files of one thread differ.
     key = `${file ?? ""}|${thread ?? ""}|${agent ?? ""}|${stamp}|${record.type}|${lineIndex}`;
   }
-  const id =
-    typeof name === "string" && name
-      ? threadHash(Array.isArray(written) ? name : `queued-metadata|${name}`)
-      : threadHash(key);
   if (written !== undefined) {
-    const line = said(written, id, queue ? true : undefined);
+    const id =
+      typeof name === "string" && name
+        ? threadHash(Array.isArray(written) ? name : `queued-metadata|${name}`)
+        : threadHash(key);
+    const line = messageLine(where, id, at, written, queue ? true : undefined);
     // A message that left the queue undelivered reached no agent.
     if (queue) return [{ ...line, fallback: true }];
-    return marked(line, starts(written));
+    return marked(where, at, line, starts(written));
   }
   const message = isRecord(record.message) ? record.message : undefined;
   if (record.type === "user") {
@@ -358,7 +390,14 @@ const parseClaudeRecord = (
     if (check && lineIndex === 0 && record.isMeta === true) check.retry = true;
     const authored = author(record, state, last, child, driven, lineIndex, check);
     return marked(
-      said(authored, Array.isArray(authored) ? id : threadHash(`user-metadata|${key}`)),
+      where,
+      at,
+      messageLine(
+        where,
+        threadHash(Array.isArray(authored) ? key : `user-metadata|${key}`),
+        at,
+        authored,
+      ),
       stopsTurn(record) ? "interrupted" : starts(authored),
     );
   }
@@ -366,7 +405,7 @@ const parseClaudeRecord = (
   const lines: MessageLine[] = [];
   const text = textOf(message.content);
   if (text && message.model !== SYNTHETIC_MODEL && record.isApiErrorMessage !== true) {
-    lines.push({ ...where, reply: { id, at, text } });
+    lines.push({ ...where, reply: { id: threadHash(key), at, text } });
   }
   const turn = ends(record, message);
   const blocks = Array.isArray(message.content) ? message.content : [];
@@ -378,10 +417,10 @@ const parseClaudeRecord = (
     const prompt = isRecord(block.input) ? block.input.prompt : undefined;
     if (typeof prompt !== "string") continue;
     lines.push(
-      said(
-        [{ by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) }, prompt],
-        threadHash(`${key}#${index}`),
-      ),
+      messageLine(where, threadHash(`${key}#${index}`), at, [
+        { by: "agent", kind: "brief", ...(call === undefined ? {} : { call }) },
+        prompt,
+      ]),
     );
   }
   if (turn !== undefined) lines.push({ ...where, turn: { at, state: turn } });

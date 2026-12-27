@@ -2,7 +2,7 @@ import * as NodeFS from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { claudeMessages, piMessages } from "@loadsheet/harnesses/messages";
+import { claudeMessages, codexMessages, piMessages } from "@loadsheet/harnesses/messages";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { readHistory } from "../src/index.ts";
 
@@ -223,5 +223,271 @@ describe("readHistory", () => {
 
     const rows = await history(home, home);
     expect(rows.map((row) => [row.kind, row.text])).toEqual([["prompt", "Main prompt"]]);
+  });
+
+  it("matches unwrapped formats across mixed tool_result, queue, unicode-escape, forked Codex, and large seek files", async () => {
+    const home = await tempHome();
+    const claudeProj = NodePath.join(home, ".claude", "projects", "-home-user-site");
+    const codexDir = NodePath.join(home, ".codex", "sessions", "2026", "01");
+    const piDir = NodePath.join(home, ".pi", "agent", "sessions", "--home-user-site--");
+    await NodeFS.mkdir(claudeProj, { recursive: true });
+    await NodeFS.mkdir(codexDir, { recursive: true });
+    await NodeFS.mkdir(piDir, { recursive: true });
+
+    const base = {
+      parentUuid: null,
+      isSidechain: false,
+      userType: "external",
+      cwd: "/home/user/site",
+      sessionId: "5e55a000-0000-4000-8000-000000000099",
+      version: "2.1.332",
+      entrypoint: "cli",
+    };
+    const claudeLines = [
+      // Prompt containing tricky literal tokens that must NOT be skipped
+      JSON.stringify({
+        ...base,
+        type: "user",
+        message: { role: "user", content: 'fix "type":"queue-operation" and "tool_result" edge' },
+        uuid: "c-1",
+        timestamp: "2026-01-10T10:00:00.000Z",
+      }),
+      // Textless assistant tool_use (thinking + Read)
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "claude-opus-4-6",
+          content: [
+            { type: "thinking", thinking: "checking" },
+            { type: "tool_use", id: "tu-1", name: "Read", input: { file_path: "a.ts" } },
+          ],
+          stop_reason: "tool_use",
+        },
+        uuid: "c-2",
+        timestamp: "2026-01-10T10:00:01.000Z",
+      }),
+      // Mixed tool_result + text block in the same user message (notPrompt returns tool-result)
+      JSON.stringify({
+        ...base,
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "tu-1", content: 'file has "}]}' },
+            { type: "text", text: "trailing note after tool_result" },
+          ],
+        },
+        uuid: "c-3",
+        timestamp: "2026-01-10T10:00:02.000Z",
+      }),
+      // Meta slash command with tool_result block (isMeta takes precedence -> user command!)
+      JSON.stringify({
+        ...base,
+        isMeta: true,
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "tu-x", content: "ignored" },
+            { type: "text", text: "<command-name>/deploy</command-name>" },
+          ],
+        },
+        uuid: "c-4",
+        timestamp: "2026-01-10T10:00:03.000Z",
+      }),
+      // Queue removal (undelivered)
+      JSON.stringify({
+        type: "queue-operation",
+        operation: "remove",
+        reason: "user_cancelled",
+        content: "dropped queued prompt",
+        commandUuid: "q-1",
+        timestamp: "2026-01-10T10:00:04.000Z",
+      }),
+      // Assistant reply with string content (NOT an array)
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        message: { role: "assistant", model: "claude-opus-4-6", content: "String reply ok." },
+        uuid: "c-5",
+        timestamp: "2026-01-10T10:00:05.000Z",
+      }),
+      // Assistant reply with unicode-escaped "text" type
+      '{"parentUuid":null,"isSidechain":false,"cwd":"/home/user/site","sessionId":"5e55a000-0000-4000-8000-000000000099","type":"assistant","message":{"role":"assistant","model":"claude-opus-4-6","content":[{"type":"\\u0074ext","text":"Escaped reply."}]},"uuid":"c-6","timestamp":"2026-01-10T10:00:06.000Z","entrypoint":"cli"}',
+    ];
+    await NodeFS.writeFile(
+      NodePath.join(claudeProj, `${base.sessionId}.jsonl`),
+      `${claudeLines.join("\n")}\n`,
+    );
+
+    // Large (>1 MiB) Claude file to exercise readTail + history-mode skipping parity
+    const bigSessionId = "5e55a000-0000-4000-8000-000000000100";
+    const bigBase = { ...base, sessionId: bigSessionId };
+    const bigPad = "x".repeat(4000);
+    const bigLines: string[] = [];
+    for (let i = 0; i < 220; i += 1) {
+      const ts = new Date(Date.parse("2026-01-09T00:00:00.000Z") + i * 60_000).toISOString();
+      bigLines.push(
+        JSON.stringify({
+          ...bigBase,
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: `bt-${i}`, content: bigPad }],
+          },
+          uuid: `big-u-${i}`,
+          timestamp: ts,
+        }),
+      );
+    }
+    bigLines.push(
+      JSON.stringify({
+        ...bigBase,
+        type: "user",
+        message: { role: "user", content: "In-window tail prompt" },
+        uuid: "big-in-u",
+        timestamp: "2026-01-10T10:00:07.000Z",
+      }),
+      JSON.stringify({
+        ...bigBase,
+        type: "assistant",
+        message: {
+          role: "assistant",
+          model: "claude-opus-4-6",
+          content: [{ type: "text", text: "In-window tail reply." }],
+          stop_reason: "end_turn",
+        },
+        uuid: "big-in-a",
+        timestamp: "2026-01-10T10:00:08.000Z",
+      }),
+    );
+    await NodeFS.writeFile(
+      NodePath.join(claudeProj, `${bigSessionId}.jsonl`),
+      `${bigLines.join("\n")}\n`,
+    );
+
+    // Forked Codex session: task_started MUST clear state.copying before user prompt!
+    const codexLines = [
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:00.000Z",
+        type: "session_meta",
+        payload: {
+          id: "codex-fork-1",
+          timestamp: "2026-01-10T10:00:00.000Z",
+          cwd: "/home/user/site",
+          originator: "codex_cli_rs",
+          cli_version: "0.146.0",
+          forked_from_id: "codex-parent-0",
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:00.500Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "copied-u",
+          role: "user",
+          content: [{ type: "input_text", text: "Copied parent prompt" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:01.000Z",
+        type: "event_msg",
+        payload: {
+          type: "task_started",
+          started_at: Math.floor(Date.parse("2026-01-10T10:00:01.000Z") / 1000),
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:02.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Own fork prompt" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:03.000Z",
+        type: "event_msg",
+        payload: { type: "task_complete", error: null },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-10T10:00:04.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "Own fork reply." }],
+        },
+      }),
+    ];
+    await NodeFS.writeFile(
+      NodePath.join(codexDir, "rollout-2026-01-10T10-00-00-codex-fork-1.jsonl"),
+      `${codexLines.join("\n")}\n`,
+    );
+
+    // Pi session with compaction, branch_summary, custom_message, and reply
+    const piLines = [
+      JSON.stringify({
+        type: "session",
+        id: "pi-1",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        cwd: "/home/user/site",
+      }),
+      JSON.stringify({ type: "compaction", id: "p-c", timestamp: "2026-01-10T10:00:01.000Z" }),
+      JSON.stringify({ type: "branch_summary", id: "p-b", timestamp: "2026-01-10T10:00:02.000Z" }),
+      JSON.stringify({ type: "custom_message", id: "p-m", timestamp: "2026-01-10T10:00:03.000Z" }),
+      JSON.stringify({
+        type: "message",
+        id: "p-u",
+        timestamp: "2026-01-10T10:00:04.000Z",
+        message: { role: "user", content: [{ type: "text", text: "Pi prompt" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "p-a",
+        timestamp: "2026-01-10T10:00:05.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "Pi reply." }] },
+      }),
+    ];
+    await NodeFS.writeFile(
+      NodePath.join(piDir, "2026-01-10T10-00-00-000Z_pi-1.jsonl"),
+      `${piLines.join("\n")}\n`,
+    );
+
+    const place = {
+      home,
+      env: {
+        CLAUDE_CONFIG_DIR: NodePath.join(home, ".claude"),
+        CODEX_HOME: NodePath.join(home, ".codex"),
+        PI_CODING_AGENT_DIR: NodePath.join(home, ".pi", "agent"),
+      },
+    };
+    const opts = {
+      place,
+      since: Date.parse("2026-01-10T00:00:00.000Z"),
+      until: Date.parse("2026-01-11T00:00:00.000Z"),
+    };
+    const fast = await readHistory(opts);
+    // Cloned formats bypass identity wrapping so they run the original unoptimized skip/parse.
+    const baseline = await readHistory({
+      ...opts,
+      formats: [{ ...claudeMessages }, { ...codexMessages }, { ...piMessages }],
+    });
+    expect(fast).toEqual(baseline);
+    expect(fast.map((row) => [row.harness, row.kind, row.text])).toEqual([
+      ["claude-code", "prompt", 'fix "type":"queue-operation" and "tool_result" edge'],
+      ["codex", "prompt", "Own fork prompt"],
+      ["claude-code", "command", "/deploy"],
+      ["pi", "prompt", "Pi prompt"],
+      ["codex", "reply", "Own fork reply."],
+      ["pi", "reply", "Pi reply."],
+      ["claude-code", "reply", "Escaped reply."],
+      ["claude-code", "prompt", "In-window tail prompt"],
+      ["claude-code", "reply", "In-window tail reply."],
+    ]);
   });
 });
