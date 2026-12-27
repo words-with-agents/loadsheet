@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { MAX_REACH_ENTRIES, reachesOf } from "../src/node/reach.ts";
 
@@ -24,9 +24,15 @@ type Op =
   | { file: string; text: string }
   | { link: string; to: string; abs?: boolean };
 
+const opPath = (op: Op) => ("dir" in op ? op.dir : "file" in op ? op.file : op.link);
+
 const build = (base: string, ops: readonly Op[]) => {
   rmSync(base, { recursive: true, force: true });
   mkdirSync(base, { recursive: true });
+  populate(base, ops);
+};
+
+const populate = (base: string, ops: readonly Op[]) => {
   for (const op of ops) {
     if ("dir" in op) {
       mkdirSync(join(base, op.dir), { recursive: true });
@@ -65,7 +71,7 @@ const stateOf = (path: string): string => {
       out.push(`${name}=${readFileSync(at, "utf8")}`);
       return;
     }
-    const real = realpathSync(at);
+    const real = realpathSync.native(at);
     if (ancestors.includes(real)) {
       out.push(`${name} cycle`);
       return;
@@ -124,7 +130,7 @@ interface Layout {
 const generate = (seed: number): Layout => {
   const r = random(seed);
   const ops = new Map<string, Op>();
-  const put = (op: Op) => ops.set("dir" in op ? op.dir : "file" in op ? op.file : op.link, op);
+  const put = (op: Op) => ops.set(opPath(op), op);
   const candidates: string[] = [];
   const skills: string[] = [];
   const roots: string[] = [];
@@ -279,14 +285,26 @@ describe("reaches, against rm -r", () => {
     });
     const reaches = reachesOf(items, home);
     const states = () => new Map(items.map((path) => [path, stateOf(onDisk(path, home))]));
+    const before = states();
     const missed: string[] = [];
+    const realBase = realpathSync.native(base);
     for (const removed of items) {
       const reached = reaches.get(removed);
       if (reached === undefined) continue;
-      build(base, layout.ops);
-      const before = states();
-      execFileSync("rm", ["-r", onDisk(removed, home)]);
+      const target = onDisk(removed, home);
+      // Resolve the parent only: removing a link must leave its destination alone.
+      const entry = join(realpathSync.native(dirname(target)), basename(target));
+      const key = relative(realBase, entry);
+      // Exercise the real command on a sample without starting a process for every removal.
+      if (seed < 16) execFileSync("rm", ["-r", target]);
+      else rmSync(target, { recursive: true, force: true });
       const after = states();
+      // Recreate just the removed entry and its descendants for the next trial.
+      populate(
+        base,
+        layout.ops.filter((op) => opPath(op) === key || opPath(op).startsWith(`${key}/`)),
+      );
+      expect(stateOf(target)).toBe(before.get(removed));
       for (const path of items) {
         if (path === removed || before.get(path) === after.get(path)) continue;
         if (!reached.includes(path)) missed.push(`${removed} -> ${path}`);

@@ -196,28 +196,23 @@ describe("a sanitized Claude Code session's usage", () => {
         const lines = await read(fixture);
         // readTranscript skips lines the parser would not change anything for; it counts the same.
         if (batch === 0) expect(whole!.records).toEqual(parseLines(lines).facts);
-        const path = NodePath.join(dir, "session.jsonl");
         const cuts = lines.length + 1;
-        for (
-          let cut = Math.floor((batch * cuts) / batches);
-          cut < Math.floor(((batch + 1) * cuts) / batches);
-          cut += 1
-        ) {
-          const head = lines.slice(0, cut).map((line) => `${line}\n`);
-          await NodeFSP.writeFile(path, head.join(""));
+        const start = Math.floor((batch * cuts) / batches);
+        const end = Math.floor(((batch + 1) * cuts) / batches);
+        const chunks = lines.map((line) => `${line}\n`);
+        async function check(cut: number) {
+          const path = NodePath.join(dir, `session-${cut}.jsonl`);
+          await NodeFSP.writeFile(path, chunks.slice(0, cut).join(""));
           const first = await readTranscript(path, claudeTranscripts, undefined, { place: PLACE });
           // The cache holds the position as JSON.
           const saved = JSON.parse(JSON.stringify(first!.position)) as ReadPosition;
-          await NodeFSP.appendFile(
-            path,
-            lines
-              .slice(cut)
-              .map((line) => `${line}\n`)
-              .join(""),
-          );
+          await NodeFSP.appendFile(path, chunks.slice(cut).join(""));
           const second = await readTranscript(path, claudeTranscripts, saved, { place: PLACE });
           expect(second!.resumed || cut === 0).toBe(true);
           expect([...first!.records, ...second!.records], `cut at ${cut}`).toEqual(whole!.records);
+        }
+        for (let i = start; i < end; i += 16) {
+          await Promise.all(Array.from({ length: Math.min(16, end - i) }, (_, j) => check(i + j)));
         }
       },
     );
