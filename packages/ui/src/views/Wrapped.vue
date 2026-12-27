@@ -30,10 +30,11 @@ let started = false,
   target: string | undefined;
 function enqueue(work: () => Promise<void>) {
   pending.push(work);
-  if (!draining) void drain();
+  if (draining) return;
+  draining = true;
+  setTimeout(drain, 0);
 }
 async function drain() {
-  draining = true;
   try {
     for (let work = pending.shift(); work; work = pending.shift()) await work();
   } finally {

@@ -156,6 +156,16 @@ describe.skipIf(!browser)("the web UI on a page loadsheet build wrote", { timeou
             const button = document.querySelector("button.share");
             if (!button) return;
             shareObserver.disconnect();
+            const linkObserver = new MutationObserver(() => {
+              const input = document.querySelector('input[aria-label="Share link"]');
+              if (!input) return;
+              linkObserver.disconnect();
+              input.select();
+              const clipboardData = new DataTransfer();
+              input.dispatchEvent(new ClipboardEvent("copy", { cancelable: true, clipboardData }));
+              document.body.dataset.copiedLink = clipboardData.getData("text/plain");
+            });
+            linkObserver.observe(document.documentElement, { childList: true, subtree: true });
             button.click();
           });
           shareObserver.observe(document.documentElement, { childList: true, subtree: true });
@@ -163,7 +173,7 @@ describe.skipIf(!browser)("the web UI on a page loadsheet build wrote", { timeou
       ),
     );
     const html = rendered(file, "#/report?h=claude-code");
-    const link = /<input\b(?=[^>]*aria-label="Share link")[^>]*\bvalue="([^"]+)"/u.exec(html)?.[1];
+    const link = /data-copied-link="([^"]+)"/u.exec(html)?.[1];
     expect(link).toBeDefined();
     const url = new URL(link!);
     expect(url.origin).toBe("https://loadsheet.dev");

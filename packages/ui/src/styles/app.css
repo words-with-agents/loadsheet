@@ -1274,6 +1274,7 @@
   font-weight: 400;
 }
 :where(.loadsheet) .tile {
+  contain: strict;
   position: absolute;
   overflow: hidden;
   padding: 3px 5px;

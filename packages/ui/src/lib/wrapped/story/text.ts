@@ -114,67 +114,98 @@ function fillText(st: Story, el: HTMLElement, it: TextItem, S: Slide) {
 }
 
 // the last line's baseline, in viewport px: an empty inline-block sits on it
-function baselineOf(st: Story, el: Element) {
+function baselineMarker(st: Story, el: Element) {
   const { doc } = st;
   const m = doc.createElement("span");
   m.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
   el.append(m);
-  const y = m.getBoundingClientRect().bottom;
-  m.remove();
-  return y;
+  return m;
 }
 
 /* place text relative to other text, so longer copy pushes its neighbours instead of running into them */
 function layoutText(st: Story, rows: TextRow[]) {
-  const byId: Record<string, HTMLElement> = {};
+  const byId: Record<string, { el: HTMLElement; rect: DOMRect }> = {};
   const widths: [HTMLElement, number][] = [];
   const sizes: [HTMLElement, number][] = [];
   for (const { it, el } of rows) {
-    if (it.id) byId[it.id] = el;
     const counter = it.k === "num" && it.count !== undefined;
+    if (!it.id && !counter && !it.fit) continue;
+    const rect = el.getBoundingClientRect();
+    if (it.id) byId[it.id] = { el, rect };
     if (!counter && !it.fit) continue;
-    const width = el.getBoundingClientRect().width;
     const size = parseFloat(getComputedStyle(el).fontSize);
-    const em = width / size + 0.04;
-    if (counter) widths.push([el, em]);
+    if (counter) {
+      const em = rect.width / size + 0.04;
+      widths.push([el, em]);
+      rect.width = em * size;
+    }
     if (it.fit) {
       const max = it.fit * st.CW,
-        w = Math.max(counter ? em * size : width, el.scrollWidth);
+        w = Math.max(rect.width, el.scrollWidth);
       if (w > max) sizes.push([el, (size * max) / w]);
     }
   }
   for (const [el, width] of widths) el.style.width = width + "em";
   for (const [el, size] of sizes) el.style.fontSize = size + "px";
+  if (sizes.length) {
+    for (const anchor of Object.values(byId)) anchor.rect = anchor.el.getBoundingClientRect();
+  }
+
+  // Propagate positions through chains of anchors without asking the browser to lay them out again.
   const elOf = (id: string) => need(byId[id]);
+  const baselines: { el: HTMLElement; ref: HTMLElement; mark: HTMLElement; top?: number }[] = [];
   for (const { it, el } of rows) {
+    const own = it.id && elOf(it.id);
+    const gap = (it.gap ?? 0) * st.U;
     if (it.below) {
-      const r = elOf(it.below).getBoundingClientRect();
-      el.style.top = Math.max((it.y ?? 0) * st.CH, r.bottom + (it.gap ?? 0) * st.U) + "px";
+      const { rect } = elOf(it.below);
+      const top = Math.max((it.y ?? 0) * st.CH, rect.bottom + gap);
+      el.style.top = top + "px";
+      if (own) own.rect.y = top;
     }
-    if (it.baseOn)
-      // a list's lines are block spans: the marker goes in the last one, not on a new line after it
-      el.style.top =
-        el.offsetTop +
-        baselineOf(st, elOf(it.baseOn)) -
-        baselineOf(st, el.lastElementChild ?? el) +
-        "px";
     if (it.after) {
-      const r = elOf(it.after).getBoundingClientRect();
-      el.style.left = r.right + (it.gap ?? 0) * st.U + "px";
-      el.style.top = r.top + "px";
+      const { rect } = elOf(it.after);
+      el.style.left = rect.right + gap + "px";
+      el.style.top = rect.top + "px";
+      if (own) {
+        own.rect.x = rect.right + gap;
+        own.rect.y = rect.top;
+      }
+    }
+    if (it.baseOn) {
+      // A list's last line is a block span. Put the marker inside it.
+      baselines.push({
+        el,
+        ref: baselineMarker(st, elOf(it.baseOn).el),
+        mark: baselineMarker(st, el.lastElementChild ?? el),
+      });
     }
     if (it.side !== undefined) {
-      const ref = elOf(it.side),
-        r = ref.getBoundingClientRect(),
-        left = r.right + (it.gap ?? 0) * st.U;
+      const { el: ref, rect } = elOf(it.side);
+      const left = rect.right + gap;
       el.dataset.side = it.side;
       ref.dataset.sideRef = it.side;
       el.style.left = left + "px";
       el.style.width = Math.max(0, it.right * st.CW - left) + "px";
-      // measured from the number's top, then moved down to share its baseline
-      el.style.top = r.top + "px";
-      el.style.top = r.top + baselineOf(st, ref) - baselineOf(st, el) + "px";
+      el.style.top = rect.top + "px";
+      baselines.push({
+        el,
+        ref: baselineMarker(st, ref),
+        mark: baselineMarker(st, el),
+        top: rect.top,
+      });
     }
+  }
+  for (const pair of baselines) {
+    pair.top =
+      (pair.top ?? pair.el.offsetTop) +
+      pair.ref.getBoundingClientRect().bottom -
+      pair.mark.getBoundingClientRect().bottom;
+  }
+  for (const { el, ref, mark, top } of baselines) {
+    ref.remove();
+    mark.remove();
+    el.style.top = top + "px";
   }
 }
 
@@ -184,16 +215,18 @@ export const fTok = (n: number) =>
 export const popRow = (k: string, v: string, mix?: boolean) =>
   `<div class="prow${mix ? " mix" : ""}"><span>${k}</span><span>${v}</span></div>`;
 
-function popHtml(st: Ctx, d: WrappedDay) {
+function dayText(st: Ctx, d: WrappedDay, html: boolean) {
   const { D, COPY } = st;
-  const C = COPY.slides.busiest.pop,
-    row = popRow;
+  const C = COPY.slides.busiest.pop;
+  const date = fill(C.date, { weekday: weekday(d.day), date: longDate(d.day) });
+  const row = (key: string, value: string) =>
+    html ? popRow(esc(key), value) : ", " + key + " " + value;
   const h =
-    `<div class="pd">${esc(fill(C.date, { weekday: weekday(d.day), date: longDate(d.day) }))}</div>` +
-    row(esc(C.tokens), fTok(d.tokens)) +
-    row(esc(C.sessions), comma(d.sessions)) +
-    row(esc(C.subagents), comma(d.subagentSessions)) +
-    row(esc(C.requests), comma(d.requests));
+    (html ? `<div class="pd">${esc(date)}</div>` : date) +
+    row(C.tokens, fTok(d.tokens)) +
+    row(C.sessions, comma(d.sessions)) +
+    row(C.subagents, comma(d.subagentSessions)) +
+    row(C.requests, comma(d.requests));
   // the day's top agents and models, from the report's per-day usage; a group with one entry says nothing new and is left out
   const mix = D.dayMix[d.day],
     total = d.tokens || 1,
@@ -207,14 +240,25 @@ function popHtml(st: Ctx, d: WrappedDay) {
       if (top[0] && top[0][1] / total < 0.995)
         groups.push(
           top
-            .map(([k, t]) => row(`${logo(st, icon(k))}${nm(name(k))}`, fPct(t / total), true))
+            .map(([k, t]) =>
+              html
+                ? popRow(`${logo(st, icon(k))}${nm(name(k))}`, fPct(t / total), true)
+                : row(name(k), fPct(t / total)),
+            )
             .join(""),
         );
     }
-  return h + groups.map((g) => '<div class="ps"></div>' + g).join("");
+  return h + (html ? groups.map((g) => '<div class="ps"></div>' + g).join("") : groups.join(""));
 }
 
-export function showPop(st: Story, el: HTMLElement, html: string) {
+export function showPop(st: Story, el: HTMLElement) {
+  let html = st.hitHtml.get(el);
+  if (html === undefined && el.dataset.day) {
+    const day = need(st.D.perDay.find((d) => d.day === el.dataset.day));
+    html = dayText(st, day, true);
+    st.hitHtml.set(el, html);
+  }
+  if (html === undefined) return;
   const { chartTop, popEl, RM } = st;
   st.popFor?.classList.remove("on");
   st.popFor = el;
@@ -306,7 +350,8 @@ function placeRoundHit(st: Story, el: HTMLElement, h: RoundHit) {
   if (h.cell != null) el.dataset.cell = String(h.cell);
   // a skill dot has no cell to light, so its ring hugs the dot, a little outside it
   if (h.dot) el.style.setProperty("--di", r - h.dot - 3 * st.U + "px");
-  return h.html;
+  st.hitHtml.set(el, h.html);
+  return plainText(st, h.html);
 }
 
 /** A busiest-day column: the bar itself, grown upward to a minimum height. */
@@ -324,17 +369,16 @@ function placeBarHit(st: Story, el: HTMLElement, h: BarHit) {
   el.dataset.day = h.day.day;
   el.dataset.bar = h.id;
   el.style.setProperty("--bt", bar.y - top - 3 * st.U + "px"); // the focus ring hugs the bar, even where the target is taller
-  return popHtml(st, h.day);
+  return dayText(st, h.day, false);
 }
 
 function listenHits(st: Story) {
-  const { hitsEl, hitHtml } = st;
+  const { hitsEl } = st;
   function show(e: PointerEvent | FocusEvent) {
     const el = e.target;
     if (!(el instanceof HTMLElement)) return;
     if (e.type === "pointermove" && (!st.realMove || st.popFor === el)) return;
-    const html = hitHtml.get(el);
-    if (html !== undefined) showPop(st, el, html);
+    showPop(st, el);
   }
   function hide(e: PointerEvent | FocusEvent) {
     if (e.target instanceof HTMLElement) hidePop(st, e.target);
@@ -348,18 +392,17 @@ function listenHits(st: Story) {
 }
 
 function enterHits(st: Story, S: Slide) {
-  const { hitsEl, hitHtml } = st;
+  const { hitsEl } = st;
   st.chartTop = Infinity;
   if (!S.hits?.length) return;
   if (!st.hitsBound) listenHits(st);
   const fragment = st.doc.createDocumentFragment();
   for (const h of S.hits) {
     const el = div("hit", fragment);
-    const html = h.round ? placeRoundHit(st, el, h) : placeBarHit(st, el, h);
+    const label = h.round ? placeRoundHit(st, el, h) : placeBarHit(st, el, h);
     st.chartTop = Math.min(st.chartTop, Number(el.dataset.top) || Infinity);
     el.tabIndex = 0;
-    el.setAttribute("aria-label", plainText(st, html));
-    hitHtml.set(el, html);
+    el.setAttribute("aria-label", label);
     el.setAttribute("aria-describedby", "pop");
   }
   hitsEl.append(fragment);
@@ -372,19 +415,20 @@ function exitHits(st: Story) {
 }
 
 export function exitText(st: Story, immediate: boolean, delay = 0) {
+  const leaving = immediate
+    ? []
+    : st.liveText.map((el) => ({
+        el,
+        from: el.dataset.shown === "1" ? getComputedStyle(el).clipPath : "",
+      }));
   exitHits(st);
-  const old = st.liveText;
   st.liveText = [];
   if (immediate) return clearLayer(st.textEl);
-  const leaving = old.map((el) => ({
-    el,
-    from: getComputedStyle(el).clipPath,
-  }));
   for (const { el, from } of leaving) {
     cancelEffect(el);
     el.setAttribute("aria-hidden", "true");
     el.classList.add("leaving");
-    if (el.dataset.shown !== "1" || !from || from === "none") {
+    if (!from || from === "none") {
       el.remove();
       continue;
     }

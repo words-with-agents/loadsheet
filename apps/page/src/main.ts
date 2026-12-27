@@ -31,7 +31,19 @@ const loadsheet = createLoadsheet({
 // Hash history: the same file works from disk, from `loadsheet --ui` and on a static host.
 const router = createRouter({
   history: createWebHashHistory(),
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior(to, from) {
+    if (to.name === "wrapped" && from.name === "wrapped") return false;
+    // The table centres the row selected on the map.
+    if (
+      from.name === "report" &&
+      from.query.view !== "table" &&
+      to.name === "report" &&
+      to.query.view === "table" &&
+      document.querySelector(".ccard.room")
+    )
+      return false;
+    return { top: 0 };
+  },
   routes: routes(route ? decodeURIComponent(route) : home?.route),
 });
 

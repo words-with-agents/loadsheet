@@ -1,6 +1,7 @@
 import { pad } from "@loadsheet/core";
 import {
   ACTIVITY_SECONDS,
+  RUN_GAP_SECONDS,
   joinRuns,
   type Report,
   type UsageActivityCell,
@@ -89,9 +90,16 @@ function mostUsed(cells: UsageActivityCell[], field: "model" | "project") {
   return best;
 }
 
+function singleRuns(runs: UsageActivityCell["runs"]) {
+  for (let i = 3; i < runs.length; i += 3) {
+    if (runs[i]! - runs[i - 2]! <= RUN_GAP_SECONDS) return joinRuns(runs);
+  }
+  return runs;
+}
+
 function lane(cells: UsageActivityCell[], now: number): Lane {
   const runs =
-    cells.length === 1 ? joinRuns(cells[0]!.runs) : joinRunLists(cells.map((c) => c.runs));
+    cells.length === 1 ? singleRuns(cells[0]!.runs) : joinRunLists(cells.map((c) => c.runs));
   const bursts: Burst[] = [];
   let requests = 0;
   // A lane is live from its last real request, not the drawing minimum; one with none is not.
@@ -149,12 +157,16 @@ function joinRunLists(lists: readonly (readonly number[])[]): number[] {
 export const packLanes = (subs: readonly { start: number; end: number }[], max = LANES): number[] =>
   subs.map(laneTaker(max));
 
+const activities = new WeakMap<Report, Activity>();
+
 /**
   The chats of the report's activity, newest last activity first: each thread's main conversation with its runs joined
   across models and projects, and each subagent as its own lane. A thread whose main conversation made no request in
   the window still shows, for its subagents.
 */
 export function activityOf(report: Report): Activity {
+  const cached = activities.get(report);
+  if (cached) return cached;
   const usage = report.usage;
   const now = Date.parse(report.generatedAt);
   const since = now - ACTIVITY_SECONDS * 1000;
@@ -169,27 +181,32 @@ export function activityOf(report: Report): Activity {
   let totalSubs = 0;
   for (const [key, cells] of threads) {
     const { harness, id } = cells[0]!;
-    const agents = Map.groupBy(cells, (c) => c.agent);
-    const main = lane(agents.get(undefined) ?? [], now);
-    if (main.live) liveChats++;
     const subs: Sub[] = [];
-    for (const [agent, runs] of agents) {
-      if (agent === undefined) continue;
-      subs.push({
-        ...lane(runs, now),
-        id: agent,
-        type: types.get(`${key}\0${agent}`) ?? "",
-        lane: 0,
-      });
+    let main: Lane;
+    if (cells.length === 1 && cells[0]!.agent === undefined) {
+      main = lane(cells, now);
+    } else {
+      const agents = Map.groupBy(cells, (c) => c.agent);
+      main = lane(agents.get(undefined) ?? [], now);
+      for (const [agent, runs] of agents) {
+        if (agent === undefined) continue;
+        subs.push({
+          ...lane(runs, now),
+          id: agent,
+          type: types.get(`${key}\0${agent}`) ?? "",
+          lane: 0,
+        });
+      }
     }
+    if (main.live) liveChats++;
     totalSubs += subs.length;
     if (subs.length > 1) subs.sort((x, y) => x.start - y.start);
-    const take = laneTaker(LANES);
+    const take = subs.length > 1 ? laneTaker(LANES) : undefined;
     let start = main.bursts.length ? main.start : Infinity;
     let end = main.bursts.length ? main.end : -Infinity;
     let { live, requests } = main;
     for (const s of subs) {
-      s.lane = take(s);
+      if (take) s.lane = take(s);
       if (s.live) {
         live = true;
         liveSubs++;
@@ -217,14 +234,9 @@ export function activityOf(report: Report): Activity {
     });
   }
   chats.sort((x, y) => y.end - x.end);
-  return {
-    now,
-    since,
-    chats,
-    liveChats,
-    liveSubs,
-    subs: totalSubs,
-  };
+  const activity = { now, since, chats, liveChats, liveSubs, subs: totalSubs };
+  activities.set(report, activity);
+  return activity;
 }
 
 /** Merged, sorted, disjoint active intervals `[a, b]` across all chats in a project. */
@@ -263,27 +275,27 @@ export interface Group {
 
 /** The chats by project: projects with a running chat first, then the most recent. */
 export function groupsOf(chats: readonly Chat[]): Group[] {
-  const by = new Map<string, Chat[]>();
-  for (const c of chats) {
-    let list = by.get(c.project);
-    if (!list) {
-      list = [];
-      by.set(c.project, list);
-    }
-    list.push(c);
-  }
   const groups: Group[] = [];
-  for (const [project, list] of by) {
-    list.sort((x, y) => Number(y.live) - Number(x.live) || y.end - x.end);
-    let end = -Infinity;
-    let live = 0;
+  // Filtering preserves activityOf's newest-first order within each partition.
+  for (const [project, list] of Map.groupBy(chats, (c) => c.project)) {
+    const running: Chat[] = [];
+    const idle: Chat[] = [];
     let subs = 0;
     for (const c of list) {
-      if (c.end > end) end = c.end;
-      if (c.live) live++;
+      (c.live ? running : idle).push(c);
       subs += c.subs.length;
     }
-    groups.push({ project, chats: list, bursts: mergeBursts(list), end, live, subs });
+    let bursts: Group["bursts"] | undefined;
+    groups.push({
+      project,
+      chats: running.concat(idle),
+      end: list[0]!.end,
+      live: running.length,
+      subs,
+      get bursts() {
+        return (bursts ??= mergeBursts(list));
+      },
+    });
   }
   return groups.sort((x, y) => Number(y.live > 0) - Number(x.live > 0) || y.end - x.end);
 }
@@ -293,30 +305,38 @@ export function concurrency(chats: readonly Chat[], since: number, now: number) 
   const n = Math.max(1, Math.ceil((now - since) / MIN) + 1);
   const main = new Uint16Array(n);
   const sub = new Uint16Array(n);
-  const seen = new Int32Array(n).fill(-1);
-  let lane = 0;
-  const fill = (into: Uint16Array, bursts: readonly Burst[]) => {
+  const mainDelta = new Int32Array(n + 1);
+  const subDelta = new Int32Array(n + 1);
+  const fill = (delta: Int32Array, bursts: readonly Burst[]) => {
+    // Bursts are in start order. Count a minute touched twice by one lane only once.
+    let lastHi = -1;
     for (const b of bursts) {
+      const lo = Math.max(lastHi + 1, Math.floor((b.a - since) / MIN));
       const hi = Math.min(n - 1, Math.floor((b.b - since) / MIN));
-      for (let i = Math.max(0, Math.floor((b.a - since) / MIN)); i <= hi; i++) {
-        if (seen[i] === lane) continue;
-        seen[i] = lane;
-        into[i]!++;
-      }
+      if (lo > hi) continue;
+      delta[lo]!++;
+      delta[hi + 1]!--;
+      lastHi = hi;
     }
-    lane++;
   };
   for (const c of chats) {
-    fill(main, c.bursts);
-    for (const s of c.subs) fill(sub, s.bursts);
+    fill(mainDelta, c.bursts);
+    for (const s of c.subs) fill(subDelta, s.bursts);
   }
+  let mains = 0;
+  let subs = 0;
   let peak = 0;
   let at = 0;
-  for (let i = 0; i < n; i++)
+  for (let i = 0; i < n; i++) {
+    mains += mainDelta[i]!;
+    subs += subDelta[i]!;
+    main[i] = mains;
+    sub[i] = subs;
     if (main[i]! + sub[i]! > peak) {
       peak = main[i]! + sub[i]!;
       at = i;
     }
+  }
   return {
     main,
     sub,
@@ -357,7 +377,9 @@ export function rowsOf(groups: readonly Group[], closed: Set<string>, open: Set<
       h: ROW.g,
       project: g.project,
       chats: g.chats,
-      bursts: g.bursts,
+      get bursts() {
+        return g.bursts;
+      },
       live: g.live,
       subs: g.subs,
     });

@@ -10,6 +10,15 @@ describe("a shared link", () => {
   const report = parseReport(example);
   const described = report.sheet.flatMap((s) => s.lines).filter((l) => l.description);
 
+  it("shares one compression per report, including concurrent opens", async () => {
+    const local = { ...report };
+    const pending = shareCode(local);
+    expect(shareCode(local)).toBe(pending);
+    await pending;
+    expect(shareCode(local)).toBe(pending);
+    expect(shareCode(report)).not.toBe(pending);
+  });
+
   it("carries no description, though the Report it came from has them", async () => {
     expect(described.length).toBeGreaterThan(0);
     const code = await shareCode(report);

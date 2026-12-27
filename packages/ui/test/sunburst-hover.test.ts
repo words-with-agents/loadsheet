@@ -114,6 +114,23 @@ it("lights a skill in every project from its table row, and reuses faded shapes 
   expect(slots.some((slot) => slot.classList.contains("on"))).toBe(true);
 });
 
+it("delegates focus and keyboard activation to the targeted arc", async () => {
+  const skill = arc("s2,");
+  skill.dispatchEvent(new FocusEvent("focus"));
+  await nextTick();
+  expect(lit()).toBe(3);
+  skill.dispatchEvent(new FocusEvent("blur"));
+  await nextTick();
+  expect(lit()).toBe(0);
+  for (const key of ["Enter", " "]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    skill.dispatchEvent(event);
+    await nextTick();
+    expect(event.defaultPrevented).toBe(true);
+    expect(lit()).toBe(key === "Enter" ? 3 : 0);
+  }
+});
+
 it("keeps a clicked skill lit, and its arc focusable", async () => {
   arc("s1,").dispatchEvent(new MouseEvent("click"));
   await nextTick();

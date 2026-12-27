@@ -8,6 +8,7 @@ import {
   concurrency,
   dayName,
   groupsOf,
+  MIN,
   packLanes,
   rowAtY,
   rowsOf,
@@ -119,6 +120,69 @@ describe("activityOf", () => {
       ["acme/app", 1],
       ["no repository", 0],
     ]);
+  });
+
+  it("reuses activity for a report and joins unsorted and nearby runs even for one cell", () => {
+    const cell = withActivity.usage!.activity![0]!;
+    const activity = [{ ...cell, runs: [901, 910, 4, 400, 600, 2, 0, 100, 1] }];
+    const report = { ...withActivity, usage: { ...withActivity.usage!, activity } };
+    const act = activityOf(report);
+    expect(activityOf(report)).toBe(act);
+    expect(activityOf({ ...report })).not.toBe(act);
+    expect(act.chats[0]!.bursts).toEqual([
+      { a: 0, b: 600_000, requests: 3 },
+      { a: 901_000, b: 931_000, requests: 4 },
+    ]);
+  });
+
+  it("keeps live and idle chats newest first and only merges a project when drawn", () => {
+    const chat = activityOf(withActivity).chats[0]!;
+    let reads = 0;
+    const chats = [false, true, true, false].map((live, i) => ({
+      ...chat,
+      live,
+      end: NOW - i,
+      get bursts() {
+        reads++;
+        return chat.bursts;
+      },
+    }));
+    const groups = groupsOf(chats);
+    const group = groups[0]!;
+    expect(group.end).toBe(NOW);
+    expect(group.live).toBe(2);
+    expect(group.chats.map((c) => c.end)).toEqual([NOW - 1, NOW - 2, NOW, NOW - 3]);
+    const row = rowsOf(groups, new Set(), new Set()).list[0]!;
+    expect(reads).toBe(0);
+    if (row.kind !== "g") throw new Error("Missing project row");
+    expect(row.bursts).toBe(group.bursts);
+    expect(reads).toBe(4);
+  });
+
+  it("matches inclusive minute counts for overlapping, disjoint and long bursts per lane", () => {
+    const chat = activityOf(withActivity).chats[0]!;
+    const burst = (a: number, b: number) => ({ a: a * MIN, b: b * MIN, requests: 1 });
+    const main = [burst(-8, -1), burst(-0.2, 2), burst(1, 1.5), burst(2.5, 3), burst(6, 9)];
+    const sub = [burst(1, 3), burst(3.9, 5), burst(7, 8), burst(4322, 4323)];
+    const long = [burst(-10, 5000)];
+    const chats = [
+      { ...chat, bursts: main, subs: [{ ...chat.subs[0]!, bursts: sub }] },
+      { ...chat, bursts: long, subs: [] },
+    ];
+    const counts = (...lanes: (typeof main)[]) =>
+      Uint16Array.from(
+        { length: 4321 },
+        (_, i) =>
+          lanes.filter((lane) => lane.some(({ a, b }) => a < (i + 1) * MIN && b >= i * MIN)).length,
+      );
+    expect(concurrency(chats, 0, 4320 * MIN)).toEqual({
+      main: counts(main, long),
+      sub: counts(sub),
+      peak: 3,
+      peakChats: 2,
+      peakSubs: 1,
+      peakAt: MIN,
+    });
   });
 
   it("packs overlapping subagents into at most 3 lanes", () => {

@@ -228,25 +228,27 @@ export const radiusAt = (stops: readonly number[], rad: number, y: number) => {
 /** Whether an arc shows: inside the three rings and wider than nothing. */
 export const shows = (c: Arc) => c.y1 <= 4 && c.y0 >= 1 && c.x1 > c.x0 + 1e-6;
 
-const pt = (r: number, a: number) =>
-  `${(r * Math.sin(a)).toFixed(2)},${(-r * Math.cos(a)).toFixed(2)}`;
+const round = (v: number) => Math.round(v * 100) / 100;
+const pt = (r: number, a: number) => `${round(r * Math.sin(a))},${round(-r * Math.cos(a))}`;
+const ring = (r: number, sweep: 0 | 1) =>
+  `M${pt(r, 0)}A${r},${r} 0 1 ${sweep} ${pt(r, Math.PI)}A${r},${r} 0 1 ${sweep} ${pt(r, 0)}`;
 
 /** The SVG path of a ring sector, with `pad` px of gap at each side. */
 export function sectorPath(x0: number, x1: number, r0: number, r1: number, pad = 0.75): string {
   if (r1 <= r0 || x1 <= x0) return "";
   if (x1 - x0 >= TAU - 1e-6) {
-    const ring = (r: number, sweep: 0 | 1) =>
-      `M${pt(r, 0)}A${r},${r} 0 1 ${sweep} ${pt(r, Math.PI)}A${r},${r} 0 1 ${sweep} ${pt(r, 0)}`;
     return `${ring(r1, 1)}${r0 > 0 ? ring(r0, 0) : ""}Z`;
   }
-  const inset = (r: number) => (r > 0 ? Math.min((x1 - x0) / 4, pad / r) : 0);
-  const a0 = x0 + inset(r1);
-  const a1 = x1 - inset(r1);
+  const quarter = (x1 - x0) / 4;
+  const outer = Math.min(quarter, pad / r1);
+  const a0 = x0 + outer;
+  const a1 = x1 - outer;
   const large = a1 - a0 > Math.PI ? 1 : 0;
   let d = `M${pt(r1, a0)}A${r1},${r1} 0 ${large} 1 ${pt(r1, a1)}`;
   if (r0 > 0) {
-    const b0 = x0 + inset(r0);
-    const b1 = x1 - inset(r0);
+    const inner = Math.min(quarter, pad / r0);
+    const b0 = x0 + inner;
+    const b1 = x1 - inner;
     d += `L${pt(r0, b1)}A${r0},${r0} 0 ${b1 - b0 > Math.PI ? 1 : 0} 0 ${pt(r0, b0)}`;
   } else d += "L0,0";
   return `${d}Z`;

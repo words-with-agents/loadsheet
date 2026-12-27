@@ -7,7 +7,7 @@ import type { WrappedData } from "@loadsheet/core";
 import { fill, type WrappedCopy } from "./copy.ts";
 import { modelName, shareInputFromWrapped } from "./share-input.ts";
 import { mountShareModal, type ShareModal } from "./share-modal.ts";
-import { createBlock, dropCells, setBgInstant } from "./story/blocks.ts";
+import { dropCells, setBgInstant } from "./story/blocks.ts";
 import { clearTimers, go, listenInput, next, openShare, prev, slideAt } from "./story/nav.ts";
 import { compactionsSlide, doctorSlide, quadrantSlide } from "./story/slides-context.ts";
 import { busiestSlide, rhythmSlide, togetherSlide, turnsSlide } from "./story/slides-time.ts";
@@ -227,8 +227,6 @@ export function mountWrapped(host: HTMLElement, D: WrappedData, opt: WrappedOpti
   const { doc, slides, SHARE } = st;
   fillChrome(st);
   measure(st);
-  const blocksEl = need(st.storyEl.querySelector<HTMLElement>("#blocks"));
-  for (const id of st.IDS) st.pool[id] = createBlock(st, id, blocksEl);
   st.shareEl.hidden = true;
   listenInput(st);
 

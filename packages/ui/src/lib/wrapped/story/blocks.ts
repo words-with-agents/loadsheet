@@ -1,5 +1,5 @@
 import { type Cells, mountCells } from "../cells.ts";
-import { clearLayer, later, playEffect } from "./nav.ts";
+import { cancelEffect, clearLayer, later, playEffect } from "./nav.ts";
 import { clamp, type Ctx, div, gridRect, lerp, need, rnd, type Story } from "./state.ts";
 import { col, CSS_EZ, cssEasing, EZ_Y, PAIR, SAMPLES, T_OUT, T_SET } from "./style.ts";
 import type {
@@ -152,6 +152,12 @@ export function setFillInstant(B: Block, c: string) {
 }
 
 function wipeFill(B: Block, c: string, delay: number, dur: number, fade = false) {
+  // Finish an interrupted wipe at its target colour before starting another.
+  if (B.fillsEl.children.length > 1) {
+    const last = need(B.fillsEl.lastElementChild);
+    cancelEffect(last);
+    B.fillsEl.replaceChildren(last);
+  }
   const f = div("fill", B.fillsEl);
   f.style.background = col(c);
   B.color = c;
@@ -259,7 +265,8 @@ function accTf(k: number, f: Anchor, fT: Anchor, L: Rect, V: Rect) {
 /* ---------- the move ---------- */
 function fromRect(st: Ctx, T: Shown, how: Shown["from"], V0s: Record<string, Visual>): Visual {
   const L = T.L;
-  const src = typeof how === "string" ? V0s[how] : undefined;
+  const src =
+    typeof how === "string" && how !== "bottom" ? (V0s[how] ?? hiddenRest(st)) : undefined;
   if (src) return { ...src, op: 1, r: Math.min(T.V.r, src.r + 1) };
   if (Array.isArray(how)) {
     const g = gridRect(st, how, 7 * st.U);
@@ -345,6 +352,7 @@ export function moveBlock(st: Story, B: Block, T: Target, o: Move, V0s: Record<s
   if (T.hidden) {
     tr.anim.onfinish = () => {
       if (B.tr !== tr || !B.hidden) return;
+      clearLayer(B.fillsEl);
       B.el.style.display = "none";
       B.tr = null;
     };
