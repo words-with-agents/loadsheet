@@ -406,32 +406,124 @@ const provisionalUsage = (state: CopilotChatState): Fact[] =>
 // needs the JSON reader. A comma after the third key means a nested update.
 const OPERATION = /^\{"kind":(\d+),"k":\["([^"\\]+)"([,\]])/u;
 const REQUEST_FIELD = /^\{"kind":\d+,"k":\["requests",\d+,"([^"\\]+)"([,\]])/u;
-const LARGE_UPDATE =
-  /^\{"kind":(?:2,"k":\["requests",\d+,"response"|1,"k":\["requests",\d+,"result")\]/u;
+const QUICK_OP = /^\{"kind":([12]),"k":\["requests"(?:,(\d+)(?:,"(response|result)")?)?\]/u;
 const requestAt = (state: CopilotChatState, index: number) => {
   const id = state.ids[index];
   return id === undefined ? undefined : state.requests[id];
 };
 
+const RESPONSE_PART = {
+  kind: true,
+  toolCallId: true,
+  toolId: true,
+  subAgentInvocationId: true,
+  startedAt: true,
+  source: { type: true, label: true },
+} as const;
+const RESULT_VALUE = {
+  metadata: { resolvedModel: true, toolCallRounds: [{ timestamp: true }] },
+} as const;
+const MODEL_TOTAL = {
+  model: true,
+  inputTokens: true,
+  cachedTokens: true,
+  outputTokens: true,
+} as const;
+const REQUEST_SHAPE = {
+  requestId: true,
+  timestamp: true,
+  isSystemInitiated: true,
+  modelId: true,
+  result: RESULT_VALUE,
+  completionTokens: true,
+  modelTotals: [MODEL_TOTAL],
+  response: [RESPONSE_PART],
+  modelState: { value: true, completedAt: true },
+} as const;
+const SNAPSHOT = {
+  kind: true,
+  v: {
+    version: true,
+    creationDate: true,
+    sessionId: true,
+    workingDirectory: true,
+    requests: [REQUEST_SHAPE],
+  },
+} as const;
+const REQUESTS_UPDATE = {
+  kind: true,
+  k: true,
+  i: true,
+  v: [REQUEST_SHAPE],
+} as const;
+const REQUEST_UPDATE = {
+  kind: true,
+  k: true,
+  v: REQUEST_SHAPE,
+} as const;
 const RESPONSE = {
   kind: true,
   k: true,
-  v: [
-    {
-      kind: true,
-      toolCallId: true,
-      toolId: true,
-      subAgentInvocationId: true,
-      startedAt: true,
-      source: { type: true, label: true },
-    },
-  ],
+  v: [RESPONSE_PART],
 } as const;
 const RESULT = {
   kind: true,
   k: true,
-  v: { metadata: { resolvedModel: true, toolCallRounds: [{ timestamp: true }] } },
+  v: RESULT_VALUE,
 } as const;
+
+const parseEntry = (
+  entry: Record<string, unknown> | undefined,
+  state: CopilotChatState,
+  place?: Place,
+): Fact[] => {
+  if (state.valid === false || !entry) return [];
+
+  if (entry.kind === 0) {
+    const session = isRecord(entry.v) ? entry.v : undefined;
+    const start = instantOf(session?.creationDate);
+    if (
+      state.valid !== undefined ||
+      session?.version !== 3 ||
+      typeof session.sessionId !== "string" ||
+      !session.sessionId ||
+      start === undefined
+    ) {
+      state.valid = state.valid ?? false;
+      return [];
+    }
+    state.valid = true;
+    state.threadId = threadHash(session.sessionId);
+    state.project = projectOfUri(session.workingDirectory, place);
+    return requests(state, 0, session.requests);
+  }
+  if (state.valid === undefined) state.valid = false;
+  if (!state.valid || !Array.isArray(entry.k)) return [];
+  const [top, index, name]: unknown[] = entry.k;
+
+  if (top === "workingDirectory") {
+    if (entry.kind === 1) state.project = projectOfUri(entry.v, place);
+    return [];
+  }
+  if (top !== "requests") return [];
+  if (entry.k.length === 1) {
+    if (entry.kind === 1) return requests(state, 0, entry.v);
+    if (entry.kind === 2) {
+      const from = typeof entry.i === "number" ? entry.i : state.ids.length;
+      return requests(state, from, entry.v);
+    }
+    return [];
+  }
+  if (typeof index !== "number") return [];
+  if (entry.k.length === 2) return entry.kind === 1 ? whole(state, index, entry.v) : [];
+  const request = requestAt(state, index);
+  if (request === undefined || typeof name !== "string") return [];
+  if (name === "response") {
+    if (entry.k.length !== 3 || (entry.kind !== 1 && entry.kind !== 2)) return [];
+    return parts(state, request, entry.v);
+  }
+  return entry.k.length === 3 && entry.kind === 1 ? field(state, request, name, entry.v) : [];
+};
 
 const MAX_ESCAPED_TOKEN = 150;
 const escaped = (bytes: Uint8Array, at: number): boolean => {
@@ -493,71 +585,53 @@ export const copilotChatTranscripts: TranscriptFormat<CopilotChatState> = {
       return !line.includes('"toolInvocationSerialized"') && !hasShortUnicodeToken(line.bytes);
     return op[1] !== "1" || !FIELDS.has(field[1]!);
   },
-  quick(line, state) {
-    if (line.length < 4096 || !state.valid) return undefined;
+  quick(line, state, _parentNames, place) {
+    if (line.length < 4096 || state.valid === false) return undefined;
     const head = line.slice(0, 128);
-    if (!LARGE_UPDATE.test(head)) return undefined;
-    const response = head.startsWith('{"kind":2');
-    const entry = projectRecord(line, response ? RESPONSE : RESULT);
-    if (!entry || !Array.isArray(entry.k) || entry.k.length !== 3) return undefined;
-    const [top, index, name]: unknown[] = entry.k;
-    if (top !== "requests" || typeof index !== "number") return undefined;
-    const request = requestAt(state, index);
-    if (!request) return [];
-    if (response && entry.kind === 2 && name === "response" && Array.isArray(entry.v))
-      return parts(state, request, entry.v);
-    if (!response && entry.kind === 1 && name === "result" && isRecord(entry.v))
-      return field(state, request, name, entry.v);
-    return undefined;
+    if (head.startsWith('{"kind":0,')) {
+      const entry = projectRecord(line, SNAPSHOT);
+      return entry?.kind === 0 ? parseEntry(entry, state, place) : undefined;
+    }
+    if (!state.valid) return undefined;
+    const match = QUICK_OP.exec(head);
+    if (!match) return undefined;
+    const [, kindStr, indexStr, fieldName] = match;
+    let entry: Record<string, unknown> | undefined;
+    let expectedLen: number;
+    let allowKind2: boolean;
+    if (indexStr === undefined) {
+      entry = projectRecord(line, REQUESTS_UPDATE);
+      expectedLen = 1;
+      allowKind2 = true;
+    } else if (fieldName === undefined) {
+      if (kindStr !== "1") return undefined;
+      entry = projectRecord(line, REQUEST_UPDATE);
+      expectedLen = 2;
+      allowKind2 = false;
+    } else if (fieldName === "response") {
+      entry = projectRecord(line, RESPONSE);
+      expectedLen = 3;
+      allowKind2 = true;
+    } else {
+      if (kindStr !== "1") return undefined;
+      entry = projectRecord(line, RESULT);
+      expectedLen = 3;
+      allowKind2 = false;
+    }
+    if (
+      !entry ||
+      (entry.kind !== 1 && (!allowKind2 || entry.kind !== 2)) ||
+      !Array.isArray(entry.k) ||
+      entry.k.length !== expectedLen ||
+      entry.k[0] !== "requests" ||
+      (expectedLen >= 2 && typeof entry.k[1] !== "number") ||
+      (expectedLen === 3 && entry.k[2] !== fieldName)
+    )
+      return undefined;
+    return parseEntry(entry, state, place);
   },
   provisional: provisionalUsage,
   parse(line, state, place) {
-    const entry = jsonRecord(line);
-    if (state.valid === false || !entry) return [];
-
-    if (entry.kind === 0) {
-      const session = isRecord(entry.v) ? entry.v : undefined;
-      const start = instantOf(session?.creationDate);
-      if (
-        state.valid !== undefined ||
-        session?.version !== 3 ||
-        typeof session.sessionId !== "string" ||
-        !session.sessionId ||
-        start === undefined
-      ) {
-        state.valid = state.valid ?? false;
-        return [];
-      }
-      state.valid = true;
-      state.threadId = threadHash(session.sessionId);
-      state.project = projectOfUri(session.workingDirectory, place);
-      return requests(state, 0, session.requests);
-    }
-    if (state.valid === undefined) state.valid = false;
-    if (!state.valid || !Array.isArray(entry.k)) return [];
-    const [top, index, name]: unknown[] = entry.k;
-
-    if (top === "workingDirectory") {
-      if (entry.kind === 1) state.project = projectOfUri(entry.v, place);
-      return [];
-    }
-    if (top !== "requests") return [];
-    if (entry.k.length === 1) {
-      if (entry.kind === 1) return requests(state, 0, entry.v);
-      if (entry.kind === 2) {
-        const from = typeof entry.i === "number" ? entry.i : state.ids.length;
-        return requests(state, from, entry.v);
-      }
-      return [];
-    }
-    if (typeof index !== "number") return [];
-    if (entry.k.length === 2) return entry.kind === 1 ? whole(state, index, entry.v) : [];
-    const request = requestAt(state, index);
-    if (request === undefined || typeof name !== "string") return [];
-    if (name === "response") {
-      if (entry.k.length !== 3 || (entry.kind !== 1 && entry.kind !== 2)) return [];
-      return parts(state, request, entry.v);
-    }
-    return entry.k.length === 3 && entry.kind === 1 ? field(state, request, name, entry.v) : [];
+    return parseEntry(jsonRecord(line), state, place);
   },
 };

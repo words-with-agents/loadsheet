@@ -133,12 +133,15 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     path.startsWith("~/") ? path : keyOf(trimSlash(path), place),
   );
   const disabled = new Set(strings(flags.get("skills.disabled")));
-  const visible = found.filter(
-    (skill) =>
-      !ignored.some(
-        (path) => skill.path === path || skill.file === path || skill.path.startsWith(`${path}/`),
-      ),
-  );
+  const exact = new Set(ignored);
+  const isIgnored = (skill: FoundSkill): boolean => {
+    if (exact.has(skill.path) || exact.has(skill.file)) return true;
+    for (let i = skill.path.indexOf("/"); i !== -1; i = skill.path.indexOf("/", i + 1)) {
+      if (exact.has(skill.path.slice(0, i))) return true;
+    }
+    return false;
+  };
+  const visible = exact.size === 0 ? found : found.filter((skill) => !isIgnored(skill));
   const skillItems = await mapInventory(oneByKey(visible, grokName, "first"), (skill) => {
     const off =
       disabled.has(skill.name) ||

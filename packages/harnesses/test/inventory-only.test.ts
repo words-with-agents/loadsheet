@@ -207,6 +207,34 @@ describe("Grok", () => {
     });
     expect(items.map((item) => item.id)).toEqual(["mcp:kettle"]);
   });
+
+  it("ignores skills matching exact dirs, exact files, absolute paths, and parent prefixes only", async () => {
+    const items = await inventoryOf(
+      grok,
+      {
+        "~/.grok/config.toml": [
+          "[skills]",
+          "ignore = [",
+          '  "~/.grok/skills/exact-dir",',
+          '  "~/.grok/skills/exact-file/SKILL.md",',
+          '  "/home/tester/.grok/skills/abs-dir/",',
+          '  "~/.grok/skills/group",',
+          '  "~/.grok/skills/al",',
+          "]",
+        ].join("\n"),
+        "~/.grok/skills/exact-dir/SKILL.md": skillMd({ name: "exact-dir", description: "A." }, "a"),
+        "~/.grok/skills/exact-file/SKILL.md": skillMd(
+          { name: "exact-file", description: "B." },
+          "b",
+        ),
+        "~/.grok/skills/abs-dir/SKILL.md": skillMd({ name: "abs-dir", description: "C." }, "c"),
+        "~/.grok/skills/group/sub/SKILL.md": skillMd({ name: "sub", description: "D." }, "d"),
+        "~/.grok/skills/alpha/SKILL.md": skillMd({ name: "alpha", description: "E." }, "e"),
+      },
+      { home: "/home/tester", env: {} },
+    );
+    expect(items.map((item) => item.id)).toEqual(["skill:alpha"]);
+  });
 });
 
 describe("Pi", () => {

@@ -120,6 +120,49 @@ describe("Claude Code machine inventory", () => {
     expect(items.map((item) => item.ref.name)).toEqual(names);
   });
 
+  it("batches CLAUDE.md and rules/*.md reads concurrently and keeps path order", async () => {
+    const ruleNames = Array.from({ length: 45 }, (_, i) => `r${String(i).padStart(2, "0")}.md`);
+    const files = memoryFiles({
+      "~/.claude/CLAUDE.md": "# Root\n",
+      ...Object.fromEntries(
+        ruleNames.map((name) => [`~/.claude/rules/${name}`, `# Rule ${name}\n`]),
+      ),
+      "~/.claude/rules/ignore.txt": "not markdown",
+    });
+    let active = 0;
+    let peak = 0;
+    const items = await machine.inventory({
+      ...files,
+      async text(path) {
+        if (!path.endsWith(".md")) return files.text(path);
+        active += 1;
+        peak = Math.max(peak, active);
+        if (path === "~/.claude/CLAUDE.md" || path.endsWith("r00.md"))
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        const text = await files.text(path);
+        active -= 1;
+        return text;
+      },
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(32);
+    expect(items.map((item) => item.id)).toEqual([
+      "instructions:CLAUDE.md",
+      ...ruleNames.map((name) => `instructions:rules/${name}`),
+    ]);
+  });
+
+  it("preserves MCP server order across more than one mapInventory batch", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `srv-${String(i).padStart(2, "0")}`);
+    const mcpServers = Object.fromEntries(
+      names.map((name) => [name, { command: "npx", args: [name] }]),
+    );
+    const items = await machine.inventory(
+      memoryFiles({ "~/.claude.json": JSON.stringify({ mcpServers }) }),
+    );
+    expect(items.map((item) => item.id)).toEqual(names.map((name) => `mcp:${name}`));
+  });
+
   it("finds the user's instructions, skills, commands, subagents, plugins and MCP servers", async () => {
     expect(await summary(home)).toEqual([
       {

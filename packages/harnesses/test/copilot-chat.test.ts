@@ -134,7 +134,8 @@ describe("VS Code chat sessions", () => {
     check(result("módèle"), true);
     check(result("model", "é"), true);
     check(response({}).slice(0, -1), false);
-    check(response({}).replace('"kind":2', '"kind":1'), false);
+    check(response({}).replace('"kind":2', '"kind":1'), true);
+    check(response({}).replace('"kind":2', '"kind":3'), false);
     const small = entry({
       kind: 1,
       k: ["requests", 0, "result"],
@@ -143,6 +144,169 @@ describe("VS Code chat sessions", () => {
     check(small.padEnd(4095), false);
     check(small.padEnd(4096), true);
     check(entry({ kind: 2, k: ["requests", 0, "response"], v: [] }), false);
+  });
+
+  it("projects kind:0 snapshots, kind:1/2 requests and kind:1 responses with exact parse parity", () => {
+    const big = "Markdown body with code and unicode 日本語.\n".repeat(120);
+    const req = (id: string, at: number, extra: Record<string, unknown> = {}) => ({
+      ...request(id, at),
+      message: { text: big, parts: [{ text: big }] },
+      variableData: { variables: [{ value: big }] },
+      modelState: { value: 1, completedAt: at + 3000 },
+      result: {
+        metadata: {
+          resolvedModel: "copilot/gpt-5-mini-2026",
+          toolCallRounds: [{ timestamp: at + 1000, response: big }],
+        },
+      },
+      modelTotals: [
+        { model: "copilot/gpt-5-mini", inputTokens: 2000, cachedTokens: 500, outputTokens: 80 },
+      ],
+      response: [
+        { value: big },
+        {
+          kind: "toolInvocationSerialized",
+          toolCallId: `${id}-c1`,
+          toolId: "copilot_readFile",
+          startedAt: at + 1500,
+          resultDetails: { output: [{ value: big }] },
+        },
+        {
+          kind: "toolInvocationSerialized",
+          toolCallId: `${id}-c2`,
+          toolId: "docs",
+          source: { type: "mcp", label: "docs.srv" },
+          subAgentInvocationId: `${id}-sub`,
+        },
+        { kind: "textEditGroup", edits: [[{ text: big }]] },
+      ],
+      ...extra,
+    });
+
+    const runQuick = (
+      line: string,
+      base: ReturnType<typeof copilotChatTranscripts.initial>,
+      fast: boolean,
+      on: Place = place,
+    ) => {
+      const bytes = Buffer.from(line);
+      const state = structuredClone(base);
+      const expected = structuredClone(base);
+      const facts = copilotChatTranscripts.quick!(
+        {
+          bytes,
+          length: bytes.length,
+          slice: (start, end) => bytes.toString("latin1", start, end),
+          includes: (ascii) => bytes.includes(ascii),
+        },
+        state,
+        undefined,
+        on,
+      );
+      expect(facts !== undefined).toBe(fast);
+      if (!fast) expect(state).toStrictEqual(base);
+      const actualFacts = facts ?? copilotChatTranscripts.parse(line, state, on);
+      const expectedFacts = copilotChatTranscripts.parse(line, expected, on);
+      expect(actualFacts).toStrictEqual(expectedFacts);
+      expect(state).toStrictEqual(expected);
+      return state;
+    };
+
+    const empty = copilotChatTranscripts.initial();
+    // 1. Rewritten multi-KB kind:0 snapshot with Windows workingDirectory resolved via place
+    const snap = opening({
+      workingDirectory: "file:///c%3A/Users/Synthetic/my%20app",
+      requests: [req("r0", T0)],
+    });
+    const afterSnap = runQuick(snap, empty, true, { home: "C:\\Users\\Synthetic", env: {} });
+    expect(afterSnap.project).toBe("~/my app");
+
+    // 2. kind:1 ["requests"] full replacement
+    const reqs1 = entry({ kind: 1, k: ["requests"], v: [req("r0", T0), req("r1", T0 + 10_000)] });
+    const afterReqs1 = runQuick(reqs1, afterSnap, true);
+
+    // 3. kind:2 ["requests"] splice append (with `i` before and after `v`)
+    const reqs2 = entry({ kind: 2, k: ["requests"], i: 2, v: [req("r2", T0 + 20_000)] });
+    const afterReqs2 = runQuick(reqs2, afterReqs1, true);
+    const reqs2AfterV = entry({ kind: 2, k: ["requests"], v: [req("r3", T0 + 30_000)], i: 3 });
+    const afterReqs2b = runQuick(reqs2AfterV, afterReqs2, true);
+
+    // 4. kind:1 ["requests", N] single-request replacement
+    const reqOne = entry({
+      kind: 1,
+      k: ["requests", 3],
+      v: req("r3", T0 + 30_000, {
+        response: [
+          ...req("r3", T0 + 30_000).response,
+          { kind: "toolInvocationSerialized", toolCallId: "r3-c3", toolId: "edit", text: big },
+        ],
+      }),
+    });
+    const afterReqOne = runQuick(reqOne, afterReqs2b, true);
+
+    // 5. kind:1 ["requests", N, "response"] rewrite
+    const resp1 = entry({
+      kind: 1,
+      k: ["requests", 3, "response"],
+      v: [{ value: big }, { kind: "toolInvocationSerialized", toolCallId: "r3-c4", toolId: "run" }],
+    });
+    runQuick(resp1, afterReqOne, true);
+
+    // 6. Bailouts & edge cases: escaped key, out-of-order top-level keys, duplicate kind,
+    // malformed JSON, invalid kind:0 version
+    runQuick(snap.replace('"requests"', '"\\u0072equests"'), empty, false);
+    runQuick(
+      JSON.stringify({
+        v: { version: 3, creationDate: T0, sessionId: "s", requests: [req("r0", T0)] },
+        kind: 0,
+      }),
+      empty,
+      false,
+    );
+    runQuick(`${snap.slice(0, -1)},"kind":1}`, empty, false);
+    runQuick(`${reqs1.slice(0, -1)},}`, afterSnap, false);
+    runQuick(opening({ version: 4, requests: [req("r0", T0)] }), empty, true);
+  });
+
+  it("matches full parse on disk via readTranscript with place forwarded to quick()", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-copilot-quick-"));
+    try {
+      const big = "Long markdown text.\n".repeat(250);
+      const line0 = opening({
+        workingDirectory: "file:///home/u/work/my%20app",
+        requests: [
+          request("r0", T0, {
+            message: { text: big },
+            response: [
+              { value: big },
+              { kind: "toolInvocationSerialized", toolCallId: "c0", toolId: "read" },
+            ],
+          }),
+        ],
+      });
+      const line1 = entry({
+        kind: 1,
+        k: ["requests", 0, "response"],
+        v: [
+          { value: big },
+          { kind: "toolInvocationSerialized", toolCallId: "c0", toolId: "read" },
+          { kind: "toolInvocationSerialized", toolCallId: "c1", toolId: "write" },
+        ],
+      });
+      const file = NodePath.join(dir, "session.jsonl");
+      await NodeFSP.writeFile(file, `${line0}\n${line1}\n`);
+      const fast = await readTranscript(file, copilotChatTranscripts, undefined, { place });
+      const full = await readTranscript(
+        file,
+        { ...copilotChatTranscripts, quick: undefined },
+        undefined,
+        { place },
+      );
+      expect(fast).toStrictEqual(full);
+      expect(fast?.position.state).toMatchObject({ project: "~/work/my app" });
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("counts the session once, each request as a turn, and its output per model", async () => {

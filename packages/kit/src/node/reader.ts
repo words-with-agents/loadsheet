@@ -72,7 +72,12 @@ export interface LineFormat<State, Entry> {
    * Records for a line `skip` and the gate kept, read from its bytes (never one `parent.collect`
    * reads); undefined to parse it.
    */
-  quick?(line: LineBytes, state: State, parentNames?: ParentNames): readonly Entry[] | undefined;
+  quick?(
+    line: LineBytes,
+    state: State,
+    parentNames?: ParentNames,
+    place?: Place,
+  ): readonly Entry[] | undefined;
   /**
    * May mutate `state`. A throw fails the whole read (null), so catch malformed lines inside.
    * `place` is the one the read was given. The splitter supplies the zero-based line index
@@ -824,7 +829,9 @@ const placed = <State, Entry>(
   ...(format.forkState ? { forkState: (state: State) => format.forkState!(state) } : {}),
   ...(format.skip ? { skip: (line: LineBytes, state: State) => format.skip!(line, state) } : {}),
   ...(format.quick
-    ? { quick: (line: LineBytes, state: State) => format.quick!(line, state, parentNames) }
+    ? {
+        quick: (line: LineBytes, state: State) => format.quick!(line, state, parentNames, place),
+      }
     : {}),
   parse: (line, state, _place, _parentNames, lineIndex) =>
     format.parse(line, state, place, parentNames, lineIndex),
