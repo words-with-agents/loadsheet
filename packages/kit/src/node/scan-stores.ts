@@ -1,5 +1,13 @@
 // What the session stores and the drivers' records add to a scan.
-import type { Backfill, Day, Scan } from "@loadsheet/schema";
+import type {
+  Backfill,
+  Day,
+  Scan,
+  UsageActivityCell,
+  UsageSkillCell,
+  UsageThreadCell,
+  UsageTokenCell,
+} from "@loadsheet/schema";
 import type {
   DrivenSession,
   Harness,
@@ -9,7 +17,22 @@ import type {
   ThreadLink,
   SessionDriver,
 } from "../index.ts";
-import { Accumulator } from "../sum.ts";
+import {
+  joinRuns,
+  mergeUsageLimit,
+  RUN_GAP_SECONDS,
+  TURN_LENGTH_SECONDS,
+} from "@loadsheet/schema/helpers";
+import { byKey, usageLimitKey, usageSubagentKey, usageWakeKey } from "../sum-cells.ts";
+import {
+  Accumulator,
+  addUsageHour,
+  addUsageSession,
+  addUsageThread,
+  addUsageTokens,
+  addUsageTurn,
+  PULL_COUNTERS,
+} from "../sum.ts";
 import {
   probeDriver,
   probeSqlite,
@@ -353,14 +376,218 @@ export const readStores = async (
   };
 };
 
-/** The two Usages summed, keeping the days inside `usageWindow`. */
+const cmpString = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
+
+type DayProjectCell = {
+  readonly day: string;
+  readonly harness: string;
+  readonly via: string;
+  readonly project: string;
+};
+
+type ThreadProjectCell = DayProjectCell & { readonly thread: string };
+
+const cmpDayProject = (a: DayProjectCell, b: DayProjectCell): number =>
+  cmpString(a.day, b.day) ||
+  cmpString(a.harness, b.harness) ||
+  cmpString(a.via, b.via) ||
+  cmpString(a.project, b.project);
+
+export const cmpSessionOrTurn = (a: ThreadProjectCell, b: ThreadProjectCell): number =>
+  cmpDayProject(a, b) || cmpString(a.thread, b.thread);
+
+export const cmpToken = (a: UsageTokenCell, b: UsageTokenCell): number =>
+  cmpSessionOrTurn(a, b) || cmpString(a.model, b.model);
+
+export const cmpSkill = (a: UsageSkillCell, b: UsageSkillCell): number =>
+  cmpSessionOrTurn(a, b) || cmpString(a.item, b.item);
+
+export const cmpThread = (a: UsageThreadCell, b: UsageThreadCell): number =>
+  cmpDayProject(a, b) || cmpString(a.id, b.id);
+
+export const cmpActivity = (a: UsageActivityCell, b: UsageActivityCell): number =>
+  cmpString(a.harness, b.harness) ||
+  cmpString(a.id, b.id) ||
+  cmpString(a.via, b.via) ||
+  cmpString(a.agent ?? "", b.agent ?? "") ||
+  cmpString(a.project, b.project) ||
+  cmpString(a.model, b.model);
+
+type Row<K extends keyof Usage> = NonNullable<Usage[K]>[number];
+type Compare<T> = (a: T, b: T) => number;
+
+const cmpDay = (a: { day: Day; harness: string }, b: typeof a) =>
+  cmpString(a.day, b.day) || cmpString(a.harness, b.harness);
+const cmpId = (a: { harness: string; id: string }, b: typeof a) =>
+  cmpString(a.harness, b.harness) || cmpString(a.id, b.id);
+const cmpAgent = (a: Row<"agentTree">, b: typeof a) => cmpId(a, b) || cmpString(a.agent, b.agent);
+
+const ordered = <T>(rows: T[], compare: Compare<T>, valid?: (cell: T) => boolean) => {
+  for (let i = 0; i < rows.length; i++) {
+    if (valid && !valid(rows[i]!)) return false;
+    if (i && compare(rows[i - 1]!, rows[i]!) >= 0) return false;
+  }
+  return true;
+};
+
+const mergeRows = <T>(left: T[], right: T[], compare: Compare<T>, combine: (a: T, b: T) => T) => {
+  if (!left.length) return right;
+  if (!right.length) return left;
+  const out: T[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const order = compare(left[i]!, right[j]!);
+    if (order < 0) out.push(left[i++]!);
+    else if (order > 0) out.push(right[j++]!);
+    else out.push(combine(left[i++]!, right[j++]!));
+  }
+  while (i < left.length) out.push(left[i++]!);
+  while (j < right.length) out.push(right[j++]!);
+  return out;
+};
+
+/** Reuse the sorted scan and store cells. Only a shared key needs a new cell. */
 export const sumUsage = (
   first: Usage | undefined,
   second: Usage,
   usageWindow: readonly [Day, Day],
-) => {
-  const counters = new Accumulator(undefined, usageWindow);
-  if (first) counters.usage(first);
-  counters.usage(second);
-  return counters.usageResult();
+  firstSource?: "buildScan",
+): Usage | undefined => {
+  const [start, end] = usageWindow;
+  const result: Usage = { sessions: [], tokens: [] };
+  const clamp = <T extends { day?: Day }>(rows: T[]) => {
+    if (!rows.length || rows[0]!.day === undefined) return rows;
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi && rows[lo]!.day! < start) lo++;
+    while (hi > lo && rows[hi - 1]!.day! > end) hi--;
+    return lo || hi < rows.length ? rows.slice(lo, hi) : rows;
+  };
+  const merge = <K extends keyof Usage>(
+    field: K,
+    compare: Compare<Row<K>>,
+    combine: (a: Row<K>, b: Row<K>) => Row<K> = (_, b) => b,
+    valid?: (cell: Row<K>) => boolean,
+  ) => {
+    const a: (Row<K> & { day?: Day })[] = first?.[field] ?? [];
+    const b: (Row<K> & { day?: Day })[] = second[field] ?? [];
+    if (!a.length && !b.length) return;
+    // buildScan already sorted and normalized its cells. Only runs still need a
+    // window check and the closed agent tree can contain extra parent nodes.
+    const checkFirst = firstSource !== "buildScan" || field === "activity" || field === "agentTree";
+    if ((checkFirst && !ordered(a, compare, valid)) || !ordered(b, compare, valid)) {
+      // Only re-fold the affected field, e.g. activity with runs outside the window.
+      const sum = new Accumulator(undefined, usageWindow);
+      sum.usage({ sessions: [], tokens: [], [field]: a });
+      sum.usage({ sessions: [], tokens: [], [field]: b });
+      const rows = sum.usageResult()?.[field];
+      if (rows?.length) result[field] = rows;
+      return;
+    }
+    const rows = mergeRows(clamp(a), clamp(b), compare, combine);
+    if (rows.length) Object.assign(result, { [field]: rows });
+  };
+
+  merge(
+    "sessions",
+    cmpSessionOrTurn,
+    (a, b) => addUsageSession(b, addUsageSession(a)),
+    (c) => c.spoke !== 0 && c.yelled !== 0,
+  );
+  merge(
+    "tokens",
+    cmpToken,
+    (a, b) => addUsageTokens(b, addUsageTokens(a)),
+    (c) => c.activeSeconds !== 0 && c.unsplit !== 0,
+  );
+  merge(
+    "turns",
+    cmpSessionOrTurn,
+    (a, b) => addUsageTurn(b, addUsageTurn(a)),
+    (c) =>
+      c.spoke !== 0 &&
+      c.yelled !== 0 &&
+      c.shouted !== 0 &&
+      c.swore !== 0 &&
+      c.thanked !== 0 &&
+      (!c.longer || c.longer.length === TURN_LENGTH_SECONDS.length),
+  );
+  merge(
+    "hours",
+    (a, b) => cmpDay(a, b) || cmpString(a.thread, b.thread) || a.hour - b.hour,
+    (a, b) => addUsageHour(b, addUsageHour(a)),
+    (c) => c.activeSeconds !== 0,
+  );
+  merge(
+    "tools",
+    (a, b) => cmpDay(a, b) || cmpString(a.thread, b.thread) || cmpString(a.tool, b.tool),
+    (a, b) => {
+      const cell = { ...a, calls: a.calls + b.calls };
+      if (b.unattributedMcp) cell.unattributedMcp = (a.unattributedMcp ?? 0) + b.unattributedMcp;
+      return cell;
+    },
+    (c) => c.unattributedMcp !== 0,
+  );
+  merge("skills", cmpSkill, (a, b) => ({ ...a, calls: a.calls + b.calls }));
+  merge("threads", cmpThread, (a, b) => addUsageThread(b, addUsageThread(a)));
+  merge("titles", cmpId);
+  merge("agents", cmpAgent);
+  // buildScan can append a parent without an opener. Accumulator retains only edges.
+  merge("agentTree", cmpAgent, undefined, (c) => c.parent !== undefined);
+  const since = Date.parse(start) / 1000;
+  const until = Date.parse(end) / 1000 + 86_400;
+  merge(
+    "activity",
+    cmpActivity,
+    (a, b) => ({ ...a, runs: joinRuns(a.runs, b.runs) }),
+    ({ runs }) => {
+      if (!runs.length || runs.length % 3 || runs[1]! < since || runs.at(-2)! >= until)
+        return false;
+      for (let i = 3; i < runs.length; i += 3)
+        if (runs[i]! - runs[i - 2]! <= RUN_GAP_SECONDS) return false;
+      return true;
+    },
+  );
+  merge(
+    "limits",
+    byKey(usageLimitKey),
+    (a, b) => {
+      const cell = { ...a };
+      mergeUsageLimit(cell, b);
+      return cell;
+    },
+    (c) =>
+      c.usedPercent === undefined
+        ? c.at === undefined && c.peakUsedPercent === undefined && c.resetsAt === undefined
+        : c.at !== undefined &&
+          c.peakUsedPercent !== undefined &&
+          c.peakUsedPercent >= c.usedPercent,
+  );
+  merge(
+    "pulls",
+    (a, b) => cmpDayProject(a, b) || cmpString(a.model, b.model),
+    (a, b) => {
+      const cell = { ...a };
+      for (const key of PULL_COUNTERS) cell[key] += b[key];
+      return cell;
+    },
+  );
+  merge("subagents", byKey(usageSubagentKey), (a, b) => ({
+    ...a,
+    requests: a.requests + b.requests,
+    context: a.context + b.context,
+  }));
+  merge("wakes", byKey(usageWakeKey), (a, b) => ({ ...a, wakes: a.wakes + b.wakes }));
+  merge(
+    "pullSpend",
+    (a, b) => cmpDay(a, b) || cmpString(a.via, b.via),
+    (a, b) => ({
+      ...a,
+      pulls: a.pulls + b.pulls,
+      joined: a.joined + b.joined,
+      tokens: a.tokens + b.tokens,
+    }),
+  );
+  return Object.values(result).some((rows) => rows.length) ? result : undefined;
 };

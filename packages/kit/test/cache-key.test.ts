@@ -3,7 +3,10 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
+  statSync,
+  utimesSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -58,6 +61,75 @@ const install = (adapter = "export const read = 1;\n", dep = "export const parse
 };
 
 describe("codeKey", () => {
+  it("reuses a complete disk key and refreshes it when runtime files, folders or workers change", () => {
+    const { dir, module } = install();
+    const cache = join(dir, "cache");
+    const file = join(cache, "code-key.json");
+    const worker = join(dir, "private-worker.mjs");
+    const dep = join(dir, "node_modules", "dep");
+    writeFileSync(worker, "export {};");
+    const read = () => codeKey([module], [worker], cache);
+    const key = read();
+    expect(key).toBe(codeKey([module], [worker]));
+    const text = readFileSync(file, "utf8");
+    expect(text).not.toContain(dir);
+    expect(text).not.toContain("private-worker");
+    utimesSync(file, 100, 100);
+    expect(read()).toBe(key);
+    expect(statSync(file).mtimeMs).toBe(100_000);
+
+    writeFileSync(join(dep, "index.mjs"), "export const parse = 2;\n");
+    const edited = read();
+    expect(edited).not.toBe(key);
+    const extra = join(dep, "extra");
+    mkdirSync(extra);
+    writeFileSync(join(extra, "a.js"), "export {}");
+    expect(read()).not.toBe(edited);
+    rmSync(extra, { recursive: true });
+    expect(read()).toBe(edited);
+    writeFileSync(worker, "export const run = 1;");
+    const changed = read();
+    expect(changed).not.toBe(edited);
+    writeFileSync(join(dep, "package.json"), JSON.stringify({ name: "dep", type: "module" }));
+    expect(read()).not.toBe(changed);
+  });
+
+  it("follows a relinked dependency even when the previous package is unchanged", () => {
+    const { dir, module } = install();
+    const cache = join(dir, "cache");
+    const path = join(dir, "node_modules", "adapters", "node_modules");
+    mkdirSync(path);
+    const link = join(path, "dep");
+    symlinkSync(join(dir, "node_modules", "dep"), link, "junction");
+    const original = codeKey([module], [], cache);
+    const other = install(undefined, "export const parse = 2;");
+    rmSync(link);
+    symlinkSync(join(other.dir, "node_modules", "dep"), link, "junction");
+    expect(codeKey([module], [], cache)).not.toBe(original);
+  });
+
+  it("rehashes damaged or incomplete stamps and still works with a read-only cache", () => {
+    const { dir, module } = install();
+    const cache = join(dir, "cache");
+    const file = join(cache, "code-key.json");
+    const read = () => codeKey([module], [], cache);
+    const key = read();
+    const original = readFileSync(file, "utf8");
+    const data = JSON.parse(original) as { files: unknown[] };
+    for (const damaged of [
+      "{",
+      JSON.stringify({ ...data, files: data.files.slice(1) }),
+      JSON.stringify({ ...data, version: 0 }),
+      JSON.stringify({ ...data, roots: "other" }),
+      JSON.stringify({ ...data, nodeVersion: "other" }),
+    ]) {
+      writeFileSync(file, damaged);
+      expect(read()).toBe(key);
+      expect(readFileSync(file, "utf8")).toBe(original);
+    }
+    expect(codeKey([module], [], file)).toBe(key);
+  });
+
   it("is the same for the same code wherever it is installed and whatever version it has", () => {
     const first = install();
     const second = install();

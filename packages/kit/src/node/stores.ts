@@ -553,26 +553,37 @@ export const readDriver = async (
   });
   const records = lists.flat();
   const input = driver.input && (await inputValue(driver.input, place, new Set(), new Map()));
-  const buffer = sync ? Buffer.allocUnsafe(64 * 1024) : undefined;
-  const read = await parallel(records, async (path) => {
-    try {
-      const text = buffer ? readSmallSync(path, buffer) : await readSmall(path);
-      return text === undefined ? undefined : driver.read(text, place, input);
-    } catch {
-      // A record the driver cannot read names no session; the others still count.
-      return undefined;
-    }
-  });
   const seen = new Set<string>();
-  const sessions = records.flatMap((path, index) => {
-    const session = read[index];
-    if (!session) return [];
+  const sessions: DrivenSession[] = [];
+  const keep = (path: string, session: DrivenSession | undefined) => {
+    if (!session) return;
     if (driver.includeRoot) {
       const name = basename(path);
-      if (seen.has(name)) return [];
+      if (seen.has(name)) return;
       seen.add(name);
     }
-    return [session];
-  });
+    sessions.push(session);
+  };
+  if (sync) {
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (const path of records) {
+      try {
+        const text = readSmallSync(path, buffer);
+        if (text !== undefined) keep(path, driver.read(text, place, input));
+      } catch {
+        // Skip unreadable records without losing the remaining sessions.
+      }
+    }
+  } else {
+    const read = await parallel(records, async (path) => {
+      try {
+        const text = await readSmall(path);
+        return text === undefined ? undefined : driver.read(text, place, input);
+      } catch {
+        return undefined;
+      }
+    });
+    records.forEach((path, index) => keep(path, read[index]));
+  }
   return { sessions };
 };

@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import { parseScan, type Scan, type Usage } from "@loadsheet/schema";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { defineHarness, type Fact, type Harness } from "../src/index.ts";
+import { sumUsage } from "../src/node/scan-stores.ts";
 import { Accumulator } from "../src/sum.ts";
 import { MIN_POOLED_BYTES, resolveProjects, scanMachine, workersFor } from "../src/node/index.ts";
 
@@ -138,6 +139,91 @@ const makeRichScan = (projects: readonly string[]): Scan => {
   };
 };
 
+describe("sumUsage", () => {
+  const window: Scan["window"] = ["2026-11-23", "2026-11-24"];
+  const empty = { sessions: [], tokens: [] };
+  const full = (harness: string, value: number) => {
+    const day = window[0];
+    const key = { day, harness, via: "cli" };
+    const usage = makeRichScan(["a", "c"]).usage!;
+    for (const cells of Object.values(usage)) {
+      for (const cell of cells) cell.harness = harness;
+    }
+    usage.titles![0]!.title = `Title ${value}`;
+    usage.turns![0]!.longer = [value];
+    usage.tokens[0]!.activeSeconds = value;
+    const acc = new Accumulator();
+    acc.usage({
+      ...usage,
+      subagents: [{ ...key, type: "Explore", model: "opus", requests: value, context: 300 }],
+      wakes: [{ ...key, id: "t000", kind: "pull", wakes: value }],
+      pullSpend: [{ ...key, pulls: value, joined: 1, tokens: 10 }],
+    });
+    acc.usageHour(day, harness, "main", 2).requests = value;
+    acc.addUsageTool(day, harness, "main", "read", value, 1);
+    acc.usageLimit({
+      day,
+      harness,
+      windowMinutes: 60,
+      reached: 1,
+      usedPercent: 90 - value,
+      at: value,
+    });
+    acc.usagePull(day, harness, "cli", "a", "model-a").merged = value;
+    acc.agent({ harness, id: "t000", agent: "a", type: `type-${value}`, parent: `p-${value}` });
+    return acc.usageResult()!;
+  };
+  const check = (first: Usage | undefined, second: Usage, span: Scan["window"] = window) => {
+    const snapshot = structuredClone([first, second]);
+    const reference = new Accumulator(undefined, span);
+    if (first) reference.usage(first);
+    reference.usage(second);
+    const merged = sumUsage(first, second, span);
+    expect(merged).toStrictEqual(reference.usageResult());
+    expect([first, second]).toStrictEqual(snapshot);
+    return merged;
+  };
+
+  it("reuses untouched arrays and matches a full fold for empty, disjoint and overlapping keys", () => {
+    const left = full("b", 1);
+    expect(check(undefined, empty)).toBeUndefined();
+    expect(check(undefined, left)!.tokens).toBe(left.tokens);
+    const untouched = check(left, empty)!;
+    for (const key of Object.keys(left) as (keyof Usage)[]) expect(untouched[key]).toBe(left[key]);
+    const interleaved = check(full("a", 1), full("c", 2))!;
+    expect(sumUsage(interleaved, left, window, "buildScan")).toStrictEqual(
+      check(interleaved, left),
+    );
+    check(left, full("b", 2));
+  });
+
+  it("folds unordered and duplicate rows from either input", () => {
+    const a = full("a", 1);
+    const b = check(a, full("b", 2))!;
+    for (const cells of Object.values(b)) {
+      cells.reverse();
+      cells.push(cells[0]);
+    }
+    check(b, empty);
+    check(a, b);
+  });
+
+  it("clamps days and individual activity runs, drops orphan nodes and normalizes optional counters", () => {
+    const a = full("a", 1);
+    const b = full("b", 2);
+    a.agentTree!.push({ harness: "a", id: "t000", agent: "p-1" });
+    a.tokens[0]!.unsplit = 0;
+    a.sessions.unshift({ ...a.sessions[0]!, day: "2026-11-22" });
+    b.sessions.push({ ...b.sessions[0]!, day: "2026-11-25" });
+    const midnight = Date.parse(window[0]) / 1000;
+    a.activity![0]!.runs.unshift(midnight - 2, midnight - 1, 1);
+    b.activity![0]!.runs.unshift(midnight - 1, midnight, 1);
+    check(a, b);
+    check(a, b, [window[0], window[0]]);
+    check(a, b, [window[1], window[1]]);
+  });
+});
+
 describe("workersFor file-count scaling", () => {
   const MB = 1024 * 1024;
 
@@ -195,6 +281,30 @@ describe("resolveProjects injective fast path and colliding fallback", () => {
 
     // Input scan was never mutated
     expect(base).toStrictEqual(snapshot);
+  });
+
+  it("shares a repository across harnesses and merges only worktrees in the same harness", () => {
+    const base = makeRichScan(["~/work/app"]);
+    const first = base.usage!;
+    const second = makeRichScan(["acme/app@~/work/app"]).usage!;
+    for (const cells of Object.values(second)) {
+      for (const cell of cells) cell.harness = "other";
+    }
+    const counters = new Accumulator();
+    counters.usage(first);
+    counters.usage(second);
+    const scan = { ...base, usage: counters.usageResult()! };
+    const resolve = () => "acme/app";
+    const result = resolveProjects(scan, [], place, resolve);
+    expect(result).toStrictEqual(referenceResolveProjects(scan, resolve));
+    expect(result.usage!.activity![0]!.runs).toBe(scan.usage.activity![0]!.runs);
+
+    // This path was already resolved for the first harness.
+    const extra = { ...second.sessions[0]!, project: "~/work/app" };
+    scan.usage.sessions.push(extra);
+    const merged = resolveProjects(scan, [], place, resolve);
+    expect(merged).toStrictEqual(referenceResolveProjects(scan, resolve));
+    expect(merged.usage!.sessions.map((cell) => cell.sessions)).toEqual([1, 2]);
   });
 
   it("falls back to Accumulator when two distinct projects collide onto one repository", () => {
@@ -358,11 +468,18 @@ describe("overlapped cacheCode in scanMachine", () => {
     } as const;
 
     const cold = await scanMachine({ ...common, cacheDir: false });
+    const keyFile = NodePath.join(xdgCache, "loadsheet", "code-key.json");
+    await expect(NodeFSP.stat(keyFile)).rejects.toMatchObject({ code: "ENOENT" });
     const customCold = await scanMachine({ ...common, cacheDir: customCache });
     const customWarm = await scanMachine({ ...common, cacheDir: customCache });
     const defaultCold = await scanMachine(common);
     const defaultWarm = await scanMachine(common);
 
+    const key = await NodeFSP.readFile(keyFile, "utf8");
+    expect(key).not.toContain(home);
+    await NodeFSP.writeFile(keyFile, "leave untouched");
+    expect(await scanMachine({ ...common, cacheDir: false })).toStrictEqual(cold);
+    expect(await NodeFSP.readFile(keyFile, "utf8")).toBe("leave untouched");
     expect(customCold).toStrictEqual(cold);
     expect(customWarm).toStrictEqual(cold);
     expect(defaultCold).toStrictEqual(cold);

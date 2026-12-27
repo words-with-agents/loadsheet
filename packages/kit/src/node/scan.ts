@@ -4,19 +4,7 @@ import { availableParallelism, homedir, hostname } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
-import type {
-  Day,
-  Grade,
-  Item,
-  Scan,
-  Signal,
-  Usage,
-  UsageActivityCell,
-  UsageSkillCell,
-  UsageThreadCell,
-  UsageTitle,
-  UsageTokenCell,
-} from "@loadsheet/schema";
+import type { Day, Grade, Item, Scan, Signal, Usage, UsageTitle } from "@loadsheet/schema";
 import { ACTIVITY_SECONDS, retainUsageAgents, SIGNALS, titleKey } from "@loadsheet/schema/helpers";
 import {
   buildScan,
@@ -44,6 +32,11 @@ import {
 } from "./scan-plans.ts";
 import { harnessFiles, scanReads, type ScanReads } from "./scan-sources.ts";
 import {
+  cmpActivity,
+  cmpSessionOrTurn,
+  cmpToken,
+  cmpThread,
+  cmpSkill,
   readDrivers,
   readStores,
   sumUsage,
@@ -352,13 +345,17 @@ const inventoryOf = async (
 
 type Inventory = Awaited<ReturnType<typeof inventoryOf>>;
 
-const cacheCode = ({ adapterModules, tool, worker, storeWorker }: ScanMachineOptions) =>
+const cacheCode = (
+  { adapterModules, tool, worker, storeWorker }: ScanMachineOptions,
+  cacheDir: string,
+) =>
   adapterModules
     ? codeKey(
         adapterModules,
         [worker, storeWorker].filter((module) => module !== undefined).map(String),
+        cacheDir,
       )
-    : `${codeKey([])} ${tool}`;
+    : `${codeKey([], [], cacheDir)} ${tool}`;
 
 /**
  * Lists every harness's transcripts at once and calls `planned` with each plan. All settle before
@@ -493,17 +490,12 @@ export async function scanMachine(
   const worker = options.storeWorker;
   const driverTargets = worker
     ? drivers.map((driver) => {
-        const path = "query" in driver ? driver.path(place) : driver.root(place);
-        return { driver, path, exists: existsSync(path) };
+        const path = "query" in driver ? driver.path(place) : undefined;
+        return { driver, path: path && existsSync(path) ? path : undefined };
       })
     : [];
   let reader: StoreReader | undefined;
-  if (
-    worker &&
-    driverTargets.some(
-      ({ driver, exists }) => exists && (!("query" in driver) || cacheDir === false),
-    )
-  ) {
+  if (worker && cacheDir === false && driverTargets.some(({ path }) => path !== undefined)) {
     reader = openStoreReader(worker);
   }
   try {
@@ -534,20 +526,20 @@ export async function scanMachine(
     inventoried.catch(() => {});
     const needsCache =
       cacheDir !== false &&
-      (drivers.length > 0 ||
+      (drivers.some((driver) => "query" in driver) ||
         (options.stores?.length ?? 0) > 0 ||
         machines.some(({ machine }) => {
           if (machine.transcripts && machine.roots) return true;
           return !!machine.stores;
         }));
     if (needsCache && (!only || only.items || reader)) await setImmediate();
-    const cache = { cacheDir, code: needsCache ? cacheCode(options) : "" } as const;
+    const cache = { cacheDir, code: needsCache ? cacheCode(options, cacheDir) : "" } as const;
     let pendingDrivers: readonly SessionDriver[] = drivers;
     if (worker && driverTargets.length > 0) {
       const remaining: SessionDriver[] = [];
       let needsDriverWorker = Boolean(reader);
-      for (const { driver, path, exists } of driverTargets) {
-        if ("query" in driver && exists && cache.cacheDir) {
+      for (const { driver, path } of driverTargets) {
+        if ("query" in driver && path !== undefined && cache.cacheDir) {
           let hit = false;
           try {
             hit = probeDriver(driver, path, usage.sinceMs, cache).hit === true;
@@ -562,8 +554,8 @@ export async function scanMachine(
       pendingDrivers = remaining;
       if (needsDriverWorker) reader ??= openStoreReader(worker);
     }
-    // The drivers' records are read on the store reader's thread, while the plans list the files;
-    // a plan waits for them only when it sorts its files.
+    // Folder records stay in memory. Share a SQLite driver's worker if one is needed,
+    // otherwise read them here while the plans list the files.
     const driven: Promise<DriversRead> = reader
       ? reader.drivers({
           cache,
@@ -572,7 +564,7 @@ export async function scanMachine(
           sinceMs: usage.sinceMs,
         })
       : pendingDrivers.length > 0
-        ? readDrivers(pendingDrivers, place, usage.sinceMs, { cache })
+        ? readDrivers(pendingDrivers, place, usage.sinceMs, { cache, sync: !!worker })
         : Promise.resolve({ ids: new Map(), sessions: [], unread: new Map() });
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
@@ -696,7 +688,7 @@ export async function scanMachine(
       items: part.items.map((item) => withReach(item, reaches)),
     })),
   });
-  const summed = stored.usage && sumUsage(built.usage, stored.usage, usage.window);
+  const summed = stored.usage && sumUsage(built.usage, stored.usage, usage.window, "buildScan");
   const scan = summed ? { ...built, usage: summed } : built;
   // Worktrees of a thread can resolve to one project and join runs across the cutoff.
   // Drop only whole inactive threads here, then trim the joined runs below.
@@ -752,73 +744,46 @@ const NO_SIGNALS = Object.fromEntries(SIGNALS.map((signal) => [signal, "none"]))
 const EMPTY: Tally = { sessions: [], cells: [], versions: [] };
 
 const inspectProjects = (
-  cells: readonly { project: string }[] | undefined,
+  cells: readonly { harness: string; project: string }[] | undefined,
   resolve: (key: string) => string,
   mapped: Map<string, string>,
-  targets: Set<string>,
+  targets: Map<string, Map<string, string>>,
   collision: { hit: boolean },
 ): boolean => {
   if (!cells?.length) return false;
   let changed = false;
   let last: string | undefined;
+  let previousHarness: string | undefined;
   for (let i = 0; i < cells.length; i += 1) {
-    const project = cells[i]!.project;
-    if (project === last) continue;
+    const { harness, project } = cells[i]!;
+    if (project === last && harness === previousHarness) continue;
+    previousHarness = harness;
     last = project;
     let to = mapped.get(project);
     if (to === undefined) {
       to = resolve(project);
       mapped.set(project, to);
-      if (targets.has(to)) collision.hit = true;
-      else targets.add(to);
     }
+    // Every project key includes its harness, even when the resolver already saw this path.
+    let projects = targets.get(harness);
+    if (!projects) {
+      projects = new Map();
+      targets.set(harness, projects);
+    }
+    const from = projects.get(to);
+    if (from === undefined) projects.set(to, project);
+    else if (from !== project) collision.hit = true;
     if (to !== project) changed = true;
   }
   return changed;
 };
-
-const cmpString = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
-
-type DayProjectCell = {
-  readonly day: string;
-  readonly harness: string;
-  readonly via: string;
-  readonly project: string;
-};
-
-type ThreadProjectCell = DayProjectCell & { readonly thread: string };
-
-const cmpDayProject = (a: DayProjectCell, b: DayProjectCell): number =>
-  cmpString(a.day, b.day) ||
-  cmpString(a.harness, b.harness) ||
-  cmpString(a.via, b.via) ||
-  cmpString(a.project, b.project);
-
-const cmpSessionOrTurn = (a: ThreadProjectCell, b: ThreadProjectCell): number =>
-  cmpDayProject(a, b) || cmpString(a.thread, b.thread);
-
-const cmpToken = (a: UsageTokenCell, b: UsageTokenCell): number =>
-  cmpSessionOrTurn(a, b) || cmpString(a.model, b.model);
-
-const cmpSkill = (a: UsageSkillCell, b: UsageSkillCell): number =>
-  cmpSessionOrTurn(a, b) || cmpString(a.item, b.item);
-
-const cmpThread = (a: UsageThreadCell, b: UsageThreadCell): number =>
-  cmpDayProject(a, b) || cmpString(a.id, b.id);
-
-const cmpActivity = (a: UsageActivityCell, b: UsageActivityCell): number =>
-  cmpString(a.harness, b.harness) ||
-  cmpString(a.id, b.id) ||
-  cmpString(a.via, b.via) ||
-  cmpString(a.agent ?? "", b.agent ?? "") ||
-  cmpString(a.project, b.project) ||
-  cmpString(a.model, b.model);
 
 const remapCells = <T extends { readonly project: string }>(
   cells: readonly T[],
   mapped: ReadonlyMap<string, string>,
 ): T[] => {
   const out: T[] = [];
+  out.length = cells.length;
   let lastIn: string | undefined;
   let lastOut: string | undefined;
   for (let i = 0; i < cells.length; i += 1) {
@@ -827,7 +792,7 @@ const remapCells = <T extends { readonly project: string }>(
     const to = from === lastIn ? lastOut! : mapped.get(from)!;
     lastIn = from;
     lastOut = to;
-    out.push(to === from ? cell : { ...cell, project: to });
+    out[i] = to === from ? cell : { ...cell, project: to };
   }
   return out;
 };
@@ -875,7 +840,7 @@ export const resolveProjects = (
   if (!scan.usage) return scan;
   const { sessions, tokens, turns, skills, threads, activity, titles, ...rest } = scan.usage;
   const mapped = new Map<string, string>();
-  const targets = new Set<string>();
+  const targets = new Map<string, Map<string, string>>();
   const collision = { hit: false };
   const sessionsChanged = inspectProjects(sessions, resolve, mapped, targets, collision);
   const tokensChanged = inspectProjects(tokens, resolve, mapped, targets, collision);
