@@ -5,7 +5,14 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type { Tally } from "@loadsheet/kit";
-import type { QueryAnswer, QuerySection, QueryTables, Style, TallyPart } from "@loadsheet/core";
+import type {
+  QueryAnswer,
+  QueryRow,
+  QuerySection,
+  QueryTables,
+  Style,
+  TallyPart,
+} from "@loadsheet/core";
 import type { ScanProgress, StoresQueried } from "@loadsheet/kit/node";
 import type { LoadTables } from "./sql.ts";
 import pkg from "../package.json" with { type: "json" };
@@ -88,11 +95,16 @@ const dayFlag = (name: string, value: string | undefined) => {
 };
 
 /** The SQL result as one table in the same style as a named query's. */
-const sqlAnswer = (columns: string[], rows: (string | number | null)[][]): QueryAnswer => {
+export const sqlAnswer = (columns: string[], rows: (string | number | null)[][]): QueryAnswer => {
+  const fields = columns.map((label, index) => ({ key: String(index), label }));
   const section: QuerySection = {
     title: "Result",
-    columns: columns.map((label, index) => ({ key: String(index), label })),
-    rows: rows.map((row) => Object.fromEntries(row.map((value, index) => [String(index), value]))),
+    columns: fields,
+    rows: rows.map((row) => {
+      const result: QueryRow = {};
+      for (let i = 0; i < fields.length; i++) result[fields[i]!.key] = row[i]!;
+      return result;
+    }),
   };
   return { sections: [section], coverage: [], notes: [`${rows.length} rows`] };
 };
@@ -132,7 +144,7 @@ export const queryTally = (
   sumTallies: typeof import("@loadsheet/kit").sumTallies,
   only: ReadonlySet<keyof QueryTables>,
 ): Tally => {
-  const repositories = new Map<string, string>();
+  const repositories = new Map<string, string | undefined>();
   const recordedNames = <Cell extends { project: string }>(
     table: keyof QueryTables,
     cells: Cell[] | undefined,
@@ -141,9 +153,10 @@ export const queryTally = (
     let renamed: Cell[] | undefined;
     for (let i = 0; i < cells.length; i++) {
       const cell = cells[i]!;
-      const repo = repositories.get(cell.project) ?? splitRecordedProject(cell.project)?.repo;
+      if (!repositories.has(cell.project))
+        repositories.set(cell.project, splitRecordedProject(cell.project)?.repo);
+      const repo = repositories.get(cell.project);
       if (repo === undefined) continue;
-      repositories.set(cell.project, repo);
       renamed ??= cells.slice();
       renamed[i] = { ...cell, project: repo };
     }
@@ -157,7 +170,7 @@ export const queryTally = (
   const threadTokens = recordedNames("threadTokens", tally.threadTokens);
   const firsts = recordedNames("firstTurns", tally.firsts);
   const wakes = recordedNames("wakes", tally.wakes);
-  if (!repositories.size) return tally;
+  if (!sessions && !tokens && !skills && !spend && !threadTokens && !firsts && !wakes) return tally;
 
   // Spend and thread tokens are sorted by thread id before project. Only neighboring
   // checkouts of the same thread can merge or change order. First turns key on id alone.

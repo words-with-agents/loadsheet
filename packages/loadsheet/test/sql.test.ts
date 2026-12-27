@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { queryTables, type QueryTables } from "@loadsheet/core";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { runSql, SqlError } from "../src/sql.ts";
 
 const day = "2026-11-21";
@@ -27,6 +27,102 @@ const load = async (only: ReadonlySet<keyof QueryTables>) =>
   );
 
 describe.runIf(typeof DatabaseSync.prototype.setAuthorizer === "function")("read-only SQL", () => {
+  it.each([0, 1, 32, 33, 100])("preserves all %i rows across insert batches", async (length) => {
+    const tables = await load(new Set(["threadTools"]));
+    tables.threadTools = Array.from({ length }, (_, i) => ({
+      ...tables.threadTools[0]!,
+      id: String(i),
+      agent: i % 2 ? "worker" : null,
+      calls: i,
+    }));
+    const result = await runSql(
+      "SELECT id, agent, calls FROM thread_tools ORDER BY rowid",
+      async () => tables,
+    );
+    expect(result).toStrictEqual({
+      columns: ["id", "agent", "calls"],
+      rows: tables.threadTools.map(({ id, agent, calls }) => [id, agent, calls]),
+    });
+  });
+
+  it.each([
+    ["SELECT count(*) FROM runs", 256, 256, []],
+    [
+      "SELECT count(*) FROM runs r WHERE EXISTS (SELECT 1 FROM wakes w WHERE w.id=r.id)",
+      255,
+      255,
+      [],
+    ],
+    [
+      "SELECT sum((SELECT count(*) FROM wakes w WHERE w.id=r.id AND w.harness=r.harness)) FROM runs r",
+      256,
+      256,
+      ["runs (id, harness, first)", "wakes (id, harness)"],
+    ],
+    [
+      "SELECT count(*) FROM pulls p WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id=p.thread)",
+      256,
+      0,
+      ["runs (id, harness, first)", "pulls (thread, harness)"],
+    ],
+    [
+      "SELECT count(*) FROM thread_tools a JOIN titles b ON b.id=a.id OR b.id=a.agent",
+      256,
+      256,
+      ["thread_tools (id, harness)", "titles (id, harness)"],
+    ],
+  ] as const)("indexes only large repeated reads for %s", async (sql, length, count, indexes) => {
+    const rows = Array.from({ length }, (_, i) => ({
+      day,
+      harness: "codex",
+      id: String(i),
+      via: "cli",
+      project: "app",
+      model: "test",
+    }));
+    const at = Date.parse(day) / 1000;
+    const tables = queryTables(
+      [
+        {
+          harness: "codex",
+          items: [],
+          tally: {
+            sessions: [],
+            cells: [],
+            spend: rows.map((row) => ({ ...row, runs: [at, at, 1, 5, 2, 0] })),
+            wakes: rows.map((row) => ({ ...row, kind: "pull", wakes: 1 })),
+            threadTools: rows.map((row) => ({ ...row, tool: "read", calls: 1, errors: 0 })),
+          },
+        },
+      ],
+      { since: day, until: day },
+      {
+        pulls: rows.map((row) => ({ ...row, state: "open" })),
+        titles: rows.map((row) => ({ ...row, title: "Test" })),
+      },
+    );
+    const exec = vi.spyOn(DatabaseSync.prototype, "exec");
+    try {
+      expect((await runSql(sql, async () => tables)).rows).toStrictEqual([[count]]);
+      const commands = exec.mock.calls.map(([command]) => command);
+      expect(
+        commands
+          .filter((command) => command.startsWith("CREATE INDEX"))
+          .map((command) => command.split(" ON ")[1]),
+      ).toStrictEqual(indexes);
+      expect(commands.at(-1)).toBe("PRAGMA query_only = ON");
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
+  it("accepts a user-supplied plan and leading empty statements", async () => {
+    expect(
+      (await runSql("/* plan */ EXPLAIN QUERY PLAN SELECT * FROM titles", load)).rows.length,
+    ).toBeGreaterThan(0);
+    expect((await runSql("; SELECT count(*) FROM titles", load)).rows).toStrictEqual([[1]]);
+  });
+
   it("finds the underlying tables of a CTE, subquery, quoted aliases and a self-join", async () => {
     const result = await runSql(
       `

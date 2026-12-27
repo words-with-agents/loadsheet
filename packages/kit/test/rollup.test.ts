@@ -31,7 +31,7 @@ import { Accumulator } from "../src/sum.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof NodeFSP>();
-  return { ...fs, rename: vi.fn(fs.rename), readFile: vi.fn(fs.readFile) };
+  return { ...fs, open: vi.fn(fs.open), rename: vi.fn(fs.rename), readFile: vi.fn(fs.readFile) };
 });
 
 const NOW = new Date("2026-12-26T12:00:00.000Z");
@@ -805,6 +805,34 @@ describe("two-tier scan rollup", () => {
     const rebuilt = await runScan({ queries: "rules" });
     expect(parseCount).toBe(0);
     expect(rebuilt).toEqual(expected);
+  });
+
+  it("reuses the recent tier only for an exact match of whole sessions", async () => {
+    await populateSessions();
+    const options = { transcriptDays: 31, queries: "none" } as const;
+    const cold = await runScan(options);
+    expect(cold).toStrictEqual(await runScan({ ...options, cache: false }));
+    await runScan({ queries: "rules" });
+
+    const open = vi.mocked(NodeFSP.open);
+    const cache = NodePath.join(cacheDir, "fake-rollup.cache");
+    open.mockClear();
+    parseCount = 0;
+    deepStrictEqual(await runScan(options), cold);
+    expect(parseCount).toBe(0);
+    expect(open.mock.calls.some(([path]) => path === cache)).toBe(false);
+
+    // One more day of file times can bring in a session outside the recent tier.
+    const extra = new Date(NOW.getTime() - 30 * DAY_MS);
+    await writeFileAt(
+      NodePath.join(home, ".fake/sessions/extra.jsonl"),
+      jsonl([{ t: "session", day: RECENT_DAY, id: threadHash("extra") }]),
+      extra,
+    );
+    const expected = await runScan({ ...options, cache: false });
+    open.mockClear();
+    deepStrictEqual(await runScan(options), expected);
+    expect(open.mock.calls.some(([path]) => path === cache)).toBe(true);
   });
 
   it("hits Tier 2 read-only for bounded usage --days N without opening .cache or overwriting .rollup", async () => {

@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { buildReport, PROMPT_DOC, renderText } from "@loadsheet/core";
 import { claudeCode, harnesses } from "@loadsheet/harnesses";
 import { defaultCacheDir, scanMachine } from "@loadsheet/kit/node";
@@ -26,8 +27,9 @@ import {
   shareableReport,
   type Report,
 } from "@loadsheet/schema";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import pkg from "../package.json" with { type: "json" };
+import { createReport } from "../src/main.ts";
 import { formatUsage } from "../src/help.ts";
 
 // Runs the built CLI, so `pnpm build` comes first.
@@ -95,6 +97,16 @@ describe("loadsheet CLI", () => {
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("--format bogus is not a format");
+  });
+
+  it("validates the last reader flag even when --full overrides the budget", () => {
+    const bad = run("--help", "--full", "--format=json", "--max-chars=2", "--max-chars=bad");
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toBe("");
+    expect(JSON.parse(bad.stdout).error.message).toContain(
+      "--max-chars bad is not a positive integer",
+    );
+    expect(run("--help", "--format=bad", "--format=text").status).toBe(0);
   });
 
   it("prints bad budget diagnostics through the requested JSON format", () => {
@@ -174,6 +186,42 @@ describe("loadsheet <dir>", () => {
     expect(result.stdout).toContain("claude-code: 3 lines, ~124 tokens listed");
     expect(result.stdout).toContain("~27  skill:log-digest  406 characters, over 300");
     expect(result.stdout).toContain("    shorten skills/log-digest/SKILL.md\n");
+  });
+
+  it("applies the same defaults, config and overrides to local and GitHub packs", async () => {
+    const root = mkdtempSync(join(tmpdir(), "loadsheet-pack-"));
+    const config = join(root, "loadsheet", "config.json");
+    const path = "skills/log-digest/SKILL.md";
+    const content = readFileSync(join(fixtures, "pack", path));
+    const archive = Buffer.alloc(512 * (3 + Math.ceil(content.length / 512)));
+    archive.write(`pack-main/${path}`);
+    archive.write(content.length.toString(8), 124);
+    content.copy(archive, 512);
+    vi.stubGlobal("fetch", async () => new Response(gzipSync(archive)));
+    vi.stubEnv("XDG_CONFIG_HOME", root);
+    const github = "https://github.com/example/pack";
+    const reports = async (enabled: boolean, ...flags: string[]) => {
+      for (const target of [join(fixtures, "pack"), github]) {
+        const report = await createReport([target, ...flags], { log: vi.fn(), warn: vi.fn() });
+        expect(report.source).toBe(target === github ? github : "pack");
+        expect(report.sheet[0]?.lines.some((line) => line.item === "skill:log-digest")).toBe(true);
+        expect(report.findings.map((f) => f.id)).toEqual(
+          enabled ? ["expensive-description:skill:log-digest"] : [],
+        );
+      }
+    };
+    try {
+      await reports(true);
+      await reports(false, "--rule", "expensive-description=off");
+      mkdirSync(join(root, "loadsheet"));
+      writeFileSync(config, JSON.stringify({ rules: { "expensive-description": false } }));
+      await reports(false);
+      await reports(true, "--rule", "expensive-description=on");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("weighs a ./pack directory identically via the fast pack path and checks disallowed flags", () => {

@@ -445,14 +445,33 @@ const isDefinitelyPack = (target: string): boolean =>
   target.includes("/") ||
   target.includes("\\");
 
+const packConfig = async (values: MainValues) => {
+  const file = await loadConfigText(values.config);
+  if (
+    values.config === undefined &&
+    !file.ok &&
+    codeOf(file.error) === "ENOENT" &&
+    values.days === undefined &&
+    !values.harness &&
+    !values.ignore &&
+    !values.via &&
+    !values["exclude-via"] &&
+    !values.rule
+  )
+    return (await import("@loadsheet/schema/defaults")).defaultConfig;
+
+  const { parseConfig, resolveConfig } = await import("@loadsheet/schema");
+  return resolveConfig(
+    withFlags(parseConfigRead(values.config, file, parseConfig), values, parseConfig),
+  );
+};
+
 const weighPack = async ({
   target,
   harness,
   config,
   packReport,
-  dirFiles,
-  githubFiles,
-  githubUrl,
+  kit,
   values,
   usageView,
   fleetFlag,
@@ -461,17 +480,15 @@ const weighPack = async ({
   harness: { id: string; inventory: (files: Files) => Promise<import("@loadsheet/schema").Item[]> };
   config: ReturnType<typeof import("@loadsheet/schema").resolveConfig>;
   packReport: typeof import("@loadsheet/core").packReport;
-  dirFiles: typeof import("@loadsheet/kit/node").dirFiles;
-  githubFiles: typeof import("@loadsheet/kit/node").githubFiles;
-  githubUrl: typeof import("@loadsheet/kit/node").githubUrl;
+  kit: typeof import("@loadsheet/kit/github") | typeof import("@loadsheet/kit/node");
   values: MainValues;
   usageView: boolean;
   fleetFlag: string | undefined;
 }): Promise<RunOutcome> => {
-  const isUrl = PACK_URL.test(target);
+  const local = "dirFiles" in kit && !PACK_URL.test(target);
   let files: Files;
   try {
-    files = isUrl ? await githubFiles(target) : await dirFiles(target);
+    files = local ? await kit.dirFiles(target) : await kit.githubFiles(target);
   } catch (error) {
     const reason = codeOf(error) === "ENOENT" ? "no such directory" : messageOf(error);
     fail(`Cannot read ${target}: ${reason}`);
@@ -481,7 +498,7 @@ const weighPack = async ({
     report: packReport({
       items: await harness.inventory(files),
       harness,
-      source: isUrl ? githubUrl(target) : basename(resolve(target)),
+      source: local ? basename(resolve(target)) : kit.githubUrl(target),
       config,
       now: new Date(),
       tool: TOOL,
@@ -526,30 +543,18 @@ const execute = async (
     for (const flag of ["fleet", "scan", "timeout", "github"] as const)
       if (values[flag] !== undefined)
         fail(`--${flag} is for this machine and its fleet, not a pack`);
-    const [
-      { claudeCode },
-      { parseConfig, resolveConfig },
-      { packReport },
-      { dirFiles, githubFiles, githubUrl },
-      configRead,
-    ] = await Promise.all([
+    const [{ claudeCode }, { packReport }, kit, config] = await Promise.all([
       import("@loadsheet/harnesses/pack"),
-      import("@loadsheet/schema"),
       import("@loadsheet/core"),
-      import("@loadsheet/kit/node"),
-      loadConfigText(values.config),
+      PACK_URL.test(firstTarget) ? import("@loadsheet/kit/github") : import("@loadsheet/kit/node"),
+      packConfig(values),
     ]);
-    const config = resolveConfig(
-      withFlags(parseConfigRead(values.config, configRead, parseConfig), values, parseConfig),
-    );
     return weighPack({
       target: firstTarget,
       harness: claudeCode,
       config,
       packReport,
-      dirFiles,
-      githubFiles,
-      githubUrl,
+      kit,
       values,
       usageView,
       fleetFlag,
@@ -559,10 +564,14 @@ const execute = async (
   const [
     { claudeCode, findHarness, harnesses, sessionDrivers, sessionStores },
     { parseConfig, resolveConfig },
+    { buildReport, withRuleUsage, packReport },
+    kit,
     configRead,
   ] = await Promise.all([
     import("@loadsheet/harnesses"),
     import("@loadsheet/schema"),
+    import("@loadsheet/core"),
+    import("@loadsheet/kit/node"),
     loadConfigText(values.config),
   ]);
 
@@ -619,10 +628,6 @@ const execute = async (
         () => (shown ? createProgress(GITHUB_PROGRESS, { unit: "pull requests" }) : NO_PROGRESS),
       );
     }
-    const [{ buildReport, withRuleUsage }, { scanMachine }] = await Promise.all([
-      import("@loadsheet/core"),
-      import("@loadsheet/kit/node"),
-    ]);
     let scan;
     // A fleet host's --scan runs over ssh, where no one reads stderr.
     const progress = !options.showProgress || values.scan ? NO_PROGRESS : reader.progress(PROGRESS);
@@ -631,7 +636,7 @@ const execute = async (
       let pulls: { pulls: readonly StorePull[] } = { pulls: [] };
       // Every harness is read, whatever --harness says: whether a path is safe to remove depends on
       // every harness that loads it. The Report keeps only the wanted harnesses' sheets.
-      scan = await scanMachine({
+      scan = await kit.scanMachine({
         harnesses,
         stores: sessionStores,
         drivers: sessionDrivers,
@@ -686,18 +691,12 @@ const execute = async (
   const harness = findHarness(harnessId);
   if (!harness) fail(`Unknown harness ${harnessId}`);
 
-  const [{ packReport }, { dirFiles, githubFiles, githubUrl }] = await Promise.all([
-    import("@loadsheet/core"),
-    import("@loadsheet/kit/node"),
-  ]);
   return weighPack({
     target,
     harness,
     config,
     packReport,
-    dirFiles,
-    githubFiles,
-    githubUrl,
+    kit,
     values,
     usageView,
     fleetFlag,
