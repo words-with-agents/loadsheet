@@ -149,9 +149,16 @@ const ends = (record: Json, message: Json): TurnMark["state"] | undefined => {
   return message.stop_reason === END_TURN ? "done" : "open";
 };
 
-const COMMAND_NAME = /<command-name>\s*\/?([^<]*?)\s*<\/command-name>/u;
+const COMMAND_NAME = /<command-name>([^<]*)<\/command-name>/u;
 const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/u;
 const SHELL_INPUT = /^<bash-input>([\s\S]*?)<\/bash-input>/u;
+
+const commandName = (text: string): string | undefined => {
+  const raw = COMMAND_NAME.exec(text)?.[1];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trimStart();
+  return (trimmed.startsWith("/") ? trimmed.slice(1) : trimmed).trimEnd();
+};
 
 /**
  * What the user typed, for a line Claude Code wrapped in tags: `/name args` for a slash command,
@@ -160,7 +167,7 @@ const SHELL_INPUT = /^<bash-input>([\s\S]*?)<\/bash-input>/u;
 const typed = (text: string, slashOnly = false): string | undefined => {
   const start = text.trimStart();
   if (start.startsWith("<command-name>") || start.startsWith("<command-message>")) {
-    const name = COMMAND_NAME.exec(start)?.[1];
+    const name = commandName(start);
     if (!name) return undefined;
     const args = COMMAND_ARGS.exec(start)?.[1]?.trim();
     return args ? `/${name} ${args}` : `/${name}`;

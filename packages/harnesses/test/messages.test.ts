@@ -1303,6 +1303,36 @@ describe("a command Claude Code marked meta", () => {
       },
     ]);
   });
+
+  it("extracts command names with whitespace and leading slashes in linear time", () => {
+    const parseCmd = (content: string) => {
+      const out = parse({
+        type: "user",
+        uuid: "u-cmd",
+        sessionId: SESSION,
+        entrypoint: "cli",
+        timestamp: "2026-01-10T10:00:00.000Z",
+        message: { role: "user", content },
+      });
+      const msg = out[0]?.message;
+      return msg && msg.by === "user" && msg.kind === "command" ? msg.text : undefined;
+    };
+
+    expect(parseCmd("<command-name>/commit</command-name>")).toBe("/commit");
+    expect(parseCmd("<command-name>  /commit  </command-name>")).toBe("/commit");
+    expect(parseCmd("<command-name>  /  commit  </command-name>")).toBe("/  commit");
+    expect(parseCmd("<command-name>///</command-name>")).toBe("///");
+    expect(parseCmd("<command-name>   </command-name>")).toBeUndefined();
+    expect(parseCmd("<command-name>/</command-name>")).toBeUndefined();
+    expect(
+      parseCmd("<command-message>hi</command-message><command-name> /foo </command-name>"),
+    ).toBe("/foo");
+
+    // Unclosed tag with thousands of spaces (cubic ReDoS previously) finishes linearly.
+    const t0 = performance.now();
+    expect(parseCmd(`<command-name>${" ".repeat(10_000)}x`)).toBeUndefined();
+    expect(performance.now() - t0).toBeLessThan(100);
+  });
 });
 
 describe("@loadsheet/harnesses/messages", () => {

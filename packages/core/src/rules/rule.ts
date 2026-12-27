@@ -183,6 +183,7 @@ export const distinctMachines = (all: readonly Install[]) => {
 };
 
 const CLAUDE_COMMAND_PATH = /^(.*\/)?commands\/(.+)\.md$/u;
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
 
 /** The skill copy on each machine where its usage can be attributed to one install. */
 export const effectiveSkillInstalls = (
@@ -211,7 +212,10 @@ export const effectiveSkillInstalls = (
     let survivor: Install | undefined;
     let count = 0;
     for (const install of entry) {
-      const command = CLAUDE_COMMAND_PATH.exec(install.item.path);
+      const command =
+        install.item.path.endsWith(".md") && !LINE_BREAK.test(install.item.path)
+          ? CLAUDE_COMMAND_PATH.exec(install.item.path)
+          : null;
       if (command) {
         const skill = `${command[1] ?? ""}skills/${command[2]!.replaceAll("/", ":")}`;
         if (paths.has(skill) || paths.has(`${skill}/SKILL.md`)) continue;

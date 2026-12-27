@@ -323,6 +323,10 @@ const requestIdOf = (state: CopilotChatState, raw: string): string => {
   return hashed;
 };
 
+const append = (dst: Fact[], src: readonly Fact[]) => {
+  for (const fact of src) dst.push(fact);
+};
+
 /** A whole request at `index`: new ones start a turn, known ones add only what grew. */
 const whole = (state: CopilotChatState, index: number, value: unknown): Fact[] => {
   if (!isRecord(value) || typeof value.requestId !== "string" || !value.requestId) return [];
@@ -351,18 +355,16 @@ const whole = (state: CopilotChatState, index: number, value: unknown): Fact[] =
     if (state.at === undefined || start.ms > state.at) state.at = start.ms;
     if (!state.started) {
       state.started = true;
-      facts.push(...sessionStart(start.day, VIA, projectOf(state)));
+      append(facts, sessionStart(start.day, VIA, projectOf(state)));
     }
-    if (!request.system) facts.push(...turnStart(start, VIA, projectOf(state)));
+    if (!request.system) append(facts, turnStart(start, VIA, projectOf(state)));
   }
   // The result names the model the tokens after it are counted under.
   for (const name of ["modelId", "result", "completionTokens", "modelTotals"]) {
-    facts.push(...field(state, request, name, value[name]));
+    append(facts, field(state, request, name, value[name]));
   }
-  facts.push(
-    ...parts(state, request, value.response),
-    ...field(state, request, "modelState", value.modelState),
-  );
+  append(facts, parts(state, request, value.response));
+  append(facts, field(state, request, "modelState", value.modelState));
   return facts;
 };
 

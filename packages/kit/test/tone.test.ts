@@ -202,3 +202,25 @@ it("handles an unclosed long tag and excludes a complete tagged block", () => {
   expect(promptTone("<foobar>thanks</foo>").thanked).toBe(true);
   expect(promptTone('<a-long_tag id="123">thanks</a-long_tag>').thanked).toBe(false);
 });
+
+it("strips tag pairs and angle brackets linearly on adversarial 4KB prompts", () => {
+  // Parity on nested/overlapping tags and multi-line angle brackets.
+  expect(promptTone("<a <b >thanks</a>").thanked).toBe(false);
+  expect(promptTone("<a <b >thanks</b>").thanked).toBe(false);
+  expect(promptTone("<a><b>thanks</b></a>").thanked).toBe(false);
+  expect(promptTone("<a\nb>thanks<c>x").thanked).toBe(true);
+  expect(promptTone("<> thanks").thanked).toBe(true);
+
+  const adversarial = [
+    `${"<a".repeat(1990)} thanks`,
+    `${"<a> ".repeat(995)} thanks`,
+    `${"<".repeat(3990)} thanks`,
+    `${"<\n".repeat(1990)}a> thanks`,
+    `${"<>".repeat(1990)} thanks`,
+  ];
+  const t0 = performance.now();
+  for (let i = 0; i < 40; i += 1) {
+    for (const prompt of adversarial) expect(promptTone(prompt).thanked).toBe(true);
+  }
+  expect(performance.now() - t0).toBeLessThan(300);
+});

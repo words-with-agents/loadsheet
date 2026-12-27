@@ -552,6 +552,36 @@ describe("Gemini CLI", () => {
       { id: "skill:a", chars: { listed: 0, body: 2 } },
     ]);
   });
+
+  it("matches extension enablement glob rules in linear time without backtracking", async () => {
+    const enabled = async (overrides: string[], home: string) => {
+      const items = await inventoryOf(
+        gemini,
+        {
+          "~/.gemini/extensions/extension-enablement.json": JSON.stringify({ ext: { overrides } }),
+          "~/.gemini/extensions/ext/gemini-extension.json": JSON.stringify({ name: "ext" }),
+          "~/.gemini/extensions/ext/GEMINI.md": "hello",
+        },
+        { home, env: {} },
+      );
+      return items.length > 0;
+    };
+
+    expect(await enabled(["!/home/user"], "/home/user")).toBe(false);
+    expect(await enabled(["!/home/user*"], "/home/user/sub")).toBe(false);
+    expect(await enabled(["!/home/user/*"], "/home/user")).toBe(false);
+    expect(await enabled(["!/home/*/foo"], "/home/a/b/foo")).toBe(false);
+    expect(await enabled(["!/home/u+r.(a)"], "/home/u+r.(a)")).toBe(false);
+    expect(await enabled(["!/home/u+r.(a)"], "/home/uuurXa")).toBe(true);
+    expect(await enabled(["!/home/user*", "/home/user/sub"], "/home/user/sub")).toBe(true);
+    expect(await enabled(["!/a/*b/c*"], "/a/b/c")).toBe(false);
+    expect(await enabled(["!/a/*b/c*"], "/a/b")).toBe(true);
+
+    // Exponential 2^K backtracking rule must resolve linearly.
+    const t0 = performance.now();
+    expect(await enabled([`!${"/*".repeat(25)}/nomatch`], "/a".repeat(30))).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(100);
+  });
 });
 
 describe("Kiro", () => {

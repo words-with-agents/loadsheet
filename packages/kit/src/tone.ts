@@ -50,20 +50,73 @@ const READ = 4000;
 
 // What is not the user's own voice: code, quoted words and pasted or tagged blocks, then any word
 // that is a link, a path or an identifier such as HEAVY_WAIT, v2 or SHA256.
-const NOT_VOICE = [
-  /```[\s\S]*?(?:```|$)/gu,
-  /`[^`\n]*`/gu,
-  /<([A-Za-z][\w-]*)(?![\w-])[^>]*>[\s\S]*?<\/\1>/gu,
-  /<[^>\n]*>/gu,
-  /^>.*$/gmu,
-  /"[^"\n]{1,200}"/gu,
-  /“[^”\n]{1,200}”/gu,
-];
+const CODE_NOT_VOICE = [/```[\s\S]*?(?:```|$)/gu, /`[^`\n]*`/gu];
+const TAIL_NOT_VOICE = [/^>.*$/gmu, /"[^"\n]{1,200}"/gu, /“[^”\n]{1,200}”/gu];
+const TAG_OPEN = /<([A-Za-z][\w-]*)(?![\w-])/gu;
 const NOT_A_WORD = /^(?:https?:\/\/|~?\/|\.{1,2}\/)|[_\d]/u;
+
+/** Linear replacement for `/<([A-Za-z][\w-]*)(?![\w-])[^>]*>[\s\S]*?<\/\1>/gu`. */
+const stripTagPairs = (text: string): string => {
+  if (!text.includes("<")) return text;
+  const missing = new Set<string>();
+  TAG_OPEN.lastIndex = 0;
+  let out = "";
+  let last = 0;
+  let nextGt = -1;
+  for (let match = TAG_OPEN.exec(text); match; match = TAG_OPEN.exec(text)) {
+    if (TAG_OPEN.lastIndex > nextGt) {
+      nextGt = text.indexOf(">", TAG_OPEN.lastIndex);
+      if (nextGt === -1) break;
+    }
+    const tag = match[1]!;
+    if (missing.has(tag)) continue;
+    const close = `</${tag}>`;
+    const end = text.indexOf(close, nextGt + 1);
+    if (end === -1) {
+      missing.add(tag);
+      continue;
+    }
+    out += `${text.slice(last, match.index)} `;
+    last = end + close.length;
+    TAG_OPEN.lastIndex = last;
+  }
+  return last === 0 ? text : out + text.slice(last);
+};
+
+/** Linear replacement for `/<[^>\n]*>/gu`. */
+const stripAngle = (text: string): string => {
+  let i = text.indexOf("<");
+  if (i === -1) return text;
+  let out = "";
+  let last = 0;
+  let gt = -1;
+  let nl = -1;
+  let hasNl = true;
+  while (i !== -1) {
+    if (gt <= i) {
+      gt = text.indexOf(">", i + 1);
+      if (gt === -1) break;
+    }
+    if (hasNl && nl <= i) {
+      nl = text.indexOf("\n", i + 1);
+      if (nl === -1) hasNl = false;
+    }
+    if (!hasNl || gt < nl) {
+      out += `${text.slice(last, i)} `;
+      last = gt + 1;
+      i = text.indexOf("<", last);
+    } else {
+      i = text.indexOf("<", nl + 1);
+    }
+  }
+  return last === 0 ? text : out + text.slice(last);
+};
 
 const voice = (text: string): string => {
   let rest = text.slice(0, READ);
-  for (const pattern of NOT_VOICE) rest = rest.replace(pattern, " ");
+  for (const pattern of CODE_NOT_VOICE) rest = rest.replace(pattern, " ");
+  rest = stripAngle(stripTagPairs(rest));
+  for (const pattern of TAIL_NOT_VOICE) rest = rest.replace(pattern, " ");
   return rest
     .split(/\s+/u)
     .filter((word) => word && !NOT_A_WORD.test(word))

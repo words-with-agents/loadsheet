@@ -171,13 +171,17 @@ const codeScripts = (text: string): string[] => {
 const fileArguments = (words: string[]) =>
   words.filter((word) => word.endsWith("SKILL.md") && word.match(SKILL_REF)?.[0] === word);
 
+const append = (dst: string[], src: readonly string[]) => {
+  for (const x of src) dst.push(x);
+};
+
 const argvReads = (words: string[], inputs: string[], scripts: string[]): string[] => {
   const index = words.findIndex((word) => word !== "" && !WRAPPER.test(word));
   if (index === -1) return [];
   const program = words[index]!.split("/").at(-1)!;
   if (SHELL.test(program)) {
     for (let option = index + 1; words[option]?.startsWith("-"); option += 1) {
-      if (!/^-[a-z]*c[a-z]*$/iu.test(words[option]!)) continue;
+      if (!/^-[a-bd-z]*c[a-z]*$/iu.test(words[option]!)) continue;
       const script = words[option + 1];
       if (script?.includes("SKILL.md")) scripts.push(script);
       break;
@@ -213,7 +217,7 @@ const commandReads = (script: string, scripts: string[]): string[] => {
   for (let token = tokens.exec(script); token; token = tokens.exec(script)) {
     const { boundary, redirect: operator, word } = token.groups!;
     if (boundary !== undefined) {
-      paths.push(...argvReads(words, inputs, scripts));
+      append(paths, argvReads(words, inputs, scripts));
       words = [];
       inputs = [];
       redirect = undefined;
@@ -243,7 +247,7 @@ const commandReads = (script: string, scripts: string[]): string[] => {
       redirect = undefined;
     }
   }
-  paths.push(...argvReads(words, inputs, scripts));
+  append(paths, argvReads(words, inputs, scripts));
   return paths;
 };
 
@@ -260,10 +264,10 @@ export const skillReadPaths = (text: string): string[] => {
   } else if (typeof command === "string") {
     scripts.push(command);
   } else if (parsed === undefined) {
-    if (CODE_SHELL.test(text)) scripts.push(...codeScripts(text));
+    if (CODE_SHELL.test(text)) append(scripts, codeScripts(text));
     else scripts.push(text);
   }
-  for (const script of scripts) paths.push(...shellReads(script, scripts));
+  for (const script of scripts) append(paths, shellReads(script, scripts));
   return paths;
 };
 

@@ -83,18 +83,28 @@ export const claudeSources = (place: Place): string[] => {
 // The config directory's own files; a plugin has none of these at its root.
 const HOME_FILE = /^(.*)\/(?:settings\.json|CLAUDE\.md|plugins\/installed_plugins\.json)$/u;
 const HOME_FOLDER = /^(.*?)\/(?:skills\/[^/]+\/SKILL\.md|(?:commands|agents|rules)\/.+\.md)$/u;
+const HOME_SKILL = /^(.*?)\/skills\/[^/]+\/SKILL\.md$/u;
+const LINE_BREAK = /[\r\n\u2028\u2029]/u;
+
+const homeFolderPrefix = (path: string): string | undefined => {
+  if (!path.endsWith(".md")) return undefined;
+  if (LINE_BREAK.test(path)) {
+    return path.endsWith("/SKILL.md") ? HOME_SKILL.exec(path)?.[1] : undefined;
+  }
+  return HOME_FOLDER.exec(path)?.[1];
+};
 
 /**
  * The config directory as `files` keys it. inventory is not given the Place, so it is the
  * shortest prefix of the config directory's own files, or failing those of its skill folders.
  */
 const findConfigDir = (paths: readonly string[]): string | undefined => {
-  const shortest = (pattern: RegExp) =>
+  const shortest = (match: (path: string) => string | undefined) =>
     paths
-      .map((path) => pattern.exec(path)?.[1])
+      .map(match)
       .filter((prefix): prefix is string => prefix !== undefined)
       .sort((a, b) => a.length - b.length)[0];
-  return shortest(HOME_FILE) ?? shortest(HOME_FOLDER);
+  return shortest((path) => HOME_FILE.exec(path)?.[1]) ?? shortest(homeFolderPrefix);
 };
 
 const readJson = async (files: Files, path: string): Promise<Record<string, unknown>> => {

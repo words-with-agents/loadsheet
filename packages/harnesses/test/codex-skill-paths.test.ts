@@ -161,3 +161,94 @@ it("resolves skillAt consistently across appended listings and JSON-resumed Code
   expect(skillAt("common/SKILL.md", resumed)).toBeUndefined();
   expect(skillAt("/home/u/.codex/skills/common/SKILL.md", resumed)).toBe("shared-b");
 });
+
+it("handles long shell -c flags linearly and avoids stack overflow on 130k+ skill reads", () => {
+  const longFlag = `-${"c".repeat(50_000)}!`;
+  const t0 = performance.now();
+  expect(skillReadPaths(JSON.stringify({ cmd: ["bash", longFlag, "cat a/SKILL.md"] }))).toEqual([]);
+  expect(performance.now() - t0).toBeLessThan(100);
+  expect(skillReadPaths(JSON.stringify({ cmd: ["bash", "-abCde", "cat a/SKILL.md"] }))).toEqual([
+    "a/SKILL.md",
+  ]);
+  expect(skillReadPaths(JSON.stringify({ cmd: ["bash", "--c", "cat a/SKILL.md"] }))).toEqual([]);
+
+  // All 4 push-spread sites must handle >125k items without V8 RangeError.
+  expect(skillReadPaths("cat a/SKILL.md;".repeat(130_000))).toHaveLength(130_000);
+  expect(skillReadPaths(`cat ${"a/SKILL.md ".repeat(130_000)}&& echo "x"`)).toHaveLength(130_000);
+  expect(
+    skillReadPaths('tools.exec_command({cmd:"cat a/SKILL.md"});'.repeat(130_000)),
+  ).toHaveLength(130_000);
+});
+
+it("deduplicates large server listings and per-turn skill uses with O(1) Set lookups", () => {
+  const state = codexTranscripts.initial();
+  const meta = JSON.stringify({
+    type: "session_meta",
+    timestamp: "2026-11-20T10:00:00Z",
+    payload: { id: "s1", originator: "codex_cli_rs", cwd: "/home/u" },
+  });
+  codexTranscripts.parse(meta, state);
+
+  const tools: Record<string, string> = {};
+  for (let i = 0; i < 3000; i += 1) tools[`mcp__srv_${i}`] = "desc";
+  const listed = codexTranscripts.parse(
+    JSON.stringify({
+      type: "world_state",
+      timestamp: "2026-11-20T10:00:01Z",
+      payload: {
+        state: {
+          tools,
+          host_skills: {
+            body: [
+              "- `r0` = `/home/u/.agents/skills`",
+              "- alpha: A. (file: r0/alpha/SKILL.md)",
+              "- beta: B. (file: r0/beta/SKILL.md)",
+            ].join("\n"),
+          },
+        },
+      },
+    }),
+    state,
+  );
+  expect(state.servers).toHaveLength(3000);
+  expect(
+    listed.filter((fact) => fact.type === "listed" && fact.item.startsWith("mcp:")),
+  ).toHaveLength(3000);
+
+  // Per-turn skill dedup works across JSON-resumed state and resets on turn_context.
+  const readSkill = (name: string) =>
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-11-20T10:00:02Z",
+      payload: {
+        type: "function_call",
+        name: "read_file",
+        arguments: JSON.stringify({ path: `/home/u/.agents/skills/${name}/SKILL.md` }),
+      },
+    });
+  const firstUse = codexTranscripts.parse(readSkill("alpha"), state);
+  expect(firstUse.filter((fact) => fact.type === "used")).toHaveLength(1);
+  expect(
+    codexTranscripts.parse(readSkill("alpha"), state).filter((fact) => fact.type === "used"),
+  ).toHaveLength(0);
+
+  const resumed = JSON.parse(JSON.stringify(state)) as CodexState;
+  expect(
+    codexTranscripts.parse(readSkill("alpha"), resumed).filter((fact) => fact.type === "used"),
+  ).toHaveLength(0);
+  expect(
+    codexTranscripts.parse(readSkill("beta"), resumed).filter((fact) => fact.type === "used"),
+  ).toHaveLength(1);
+
+  codexTranscripts.parse(
+    JSON.stringify({
+      type: "turn_context",
+      timestamp: "2026-11-20T10:00:03Z",
+      payload: { model: "gpt-6.1-sol" },
+    }),
+    resumed,
+  );
+  expect(
+    codexTranscripts.parse(readSkill("alpha"), resumed).filter((fact) => fact.type === "used"),
+  ).toHaveLength(1);
+});

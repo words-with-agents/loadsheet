@@ -57,6 +57,76 @@ const sharedSkills = (place: Place) => agentLocations(AGENT, place).skills!.also
 /** Gemini's name for a skill: its frontmatter name with `:\/<>*?"|` made `-`. */
 const geminiName = (found: FoundSkill) => found.skill.name!.replace(/[:\\/<>*?"|]/gu, "-");
 
+type RuleToken =
+  | { readonly type: "lit"; text: string }
+  | { readonly type: "optSlashAny" }
+  | { readonly type: "any" };
+
+const isLineTerminator = (ch: number) => ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
+
+/** Matches `raw` against `path` in linear time with exact `(\/?)\* -> ($1.*)?` glob parity. */
+const matchesRulePattern = (raw: string, path: string): boolean => {
+  if (!raw.includes("*")) return path === raw;
+  const tokens: RuleToken[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) === 47 && raw.charCodeAt(i + 1) === 42) {
+      tokens.push({ type: "optSlashAny" });
+      i += 1;
+    } else if (raw.charCodeAt(i) === 42) {
+      tokens.push({ type: "any" });
+    } else {
+      const prev = tokens.at(-1);
+      if (prev?.type === "lit") prev.text += raw[i]!;
+      else tokens.push({ type: "lit", text: raw[i]! });
+    }
+  }
+  const n = path.length;
+  let states = new Uint8Array(n + 1);
+  states[0] = 1;
+  for (const token of tokens) {
+    const next = new Uint8Array(n + 1);
+    let anyReachable = false;
+    if (token.type === "lit") {
+      const len = token.text.length;
+      for (let p = 0; p + len <= n; p += 1) {
+        if (states[p] && path.startsWith(token.text, p)) {
+          next[p + len] = 1;
+          anyReachable = true;
+        }
+      }
+    } else if (token.type === "any") {
+      let seen = 0;
+      for (let p = 0; p <= n; p += 1) {
+        if (states[p]) seen = 1;
+        if (seen) {
+          next[p] = 1;
+          anyReachable = true;
+        }
+        if (p < n && isLineTerminator(path.charCodeAt(p))) seen = 0;
+      }
+    } else {
+      let afterSlash = 0;
+      for (let p = 0; p <= n; p += 1) {
+        if (afterSlash) {
+          next[p] = 1;
+          anyReachable = true;
+        }
+        if (states[p]) {
+          next[p] = 1;
+          anyReachable = true;
+          if (p < n && path.charCodeAt(p) === 47) afterSlash = 1;
+        }
+        if (p < n && path.charCodeAt(p) !== 47 && isLineTerminator(path.charCodeAt(p))) {
+          afterSlash = 0;
+        }
+      }
+    }
+    if (!anyReachable) return false;
+    states = next;
+  }
+  return states[n] === 1;
+};
+
 /** Whether `extension-enablement.json` leaves an extension on in `folder`: the last rule that matches it decides. */
 const enabledIn = (enablement: Record<string, unknown>, name: string, folder: string) => {
   const entry = enablement[name];
@@ -70,10 +140,7 @@ const enabledIn = (enablement: Record<string, unknown>, name: string, folder: st
     base = base.replace(/\\/gu, "/");
     if (!base.startsWith("/")) base = `/${base}`;
     if (!base.endsWith("/")) base = `${base}/`;
-    const pattern = `${base}${subfolders ? "*" : ""}`
-      .replace(/[.+?^${}()|[\]\\]/gu, "\\$&")
-      .replace(/(\/?)\*/gu, "($1.*)?");
-    if (new RegExp(`^${pattern}$`, "u").test(path)) enabled = !disable;
+    if (matchesRulePattern(`${base}${subfolders ? "*" : ""}`, path)) enabled = !disable;
   }
   return enabled;
 };

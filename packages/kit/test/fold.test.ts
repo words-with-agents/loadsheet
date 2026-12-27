@@ -1185,4 +1185,49 @@ describe("sorted scan counters", () => {
     tools.push(tools.at(-1)!);
     expect(build(repeated).usage!.tools).toStrictEqual(sumTallies([repeated.tally]).usage!.tools);
   });
+
+  it("tree-merges more than 12 scans with exact left-to-right semantics and without mutating inputs", () => {
+    for (const count of [13, 25, 32]) {
+      const scans = Array.from({ length: count }, (_, idx) => {
+        const p = part("a", [
+          { type: "usage-title", threadId: "shared", title: `title-${idx}` },
+          { ...request, at: 100 + idx * 10 },
+          {
+            type: "listed",
+            day: "2026-11-20",
+            via: "cli",
+            item: `skill:u_${String(idx).padStart(3, "0")}`,
+            chars: 10,
+            bare: false,
+          },
+        ]);
+        const built = build(p);
+        return {
+          ...built,
+          scannedAt: new Date(Date.UTC(2026, 10, 1, 0, 0, idx)).toISOString(),
+        };
+      });
+      const snapshot = structuredClone(scans);
+      const merged = mergeScans(scans[0]!, ...scans.slice(1));
+      const expected = sumTallies(
+        scans.map((s) => ({ sessions: s.sessions, cells: s.cells, usage: s.usage, versions: [] })),
+      );
+      expect(merged.sessions).toStrictEqual(expected.sessions);
+      expect(merged.cells).toStrictEqual(expected.cells);
+      expect(merged.usage).toStrictEqual(expected.usage);
+      expect(merged.usage?.titles).toEqual([
+        { harness: "a", id: "shared", title: `title-${count - 1}` },
+      ]);
+      expect(scans).toStrictEqual(snapshot);
+    }
+
+    // Unsorted scan falls back cleanly even when K > 12.
+    const scans = Array.from({ length: 15 }, (_, idx) => ({
+      ...build(part("a")),
+      scannedAt: new Date(Date.UTC(2026, 10, 1, 0, 0, idx)).toISOString(),
+    }));
+    const expected = mergeScans(scans[0]!, ...scans.slice(1));
+    scans[7]!.cells.reverse();
+    expect(mergeScans(scans[0]!, ...scans.slice(1))).toStrictEqual(expected);
+  });
 });

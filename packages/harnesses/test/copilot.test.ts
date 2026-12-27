@@ -532,3 +532,42 @@ describe("Copilot CLI inventory", () => {
     expect(items.map((item) => item.id)).toEqual(["skill:a"]);
   });
 });
+
+it("parses skill listings with malformed tags and unclosed blocks in linear time", () => {
+  const start = JSON.stringify({
+    type: "session.start",
+    timestamp: "2026-11-29T10:00:00.000Z",
+    data: { sessionId: "s1", startTime: "2026-11-29T10:00:00.000Z" },
+  });
+  const sys = (body: string) =>
+    JSON.stringify({
+      type: "system.message",
+      timestamp: "2026-11-29T10:00:01.000Z",
+      data: { role: "system", content: `<available_skills>\n${body}</available_skills>` },
+    });
+
+  const mixed = [
+    "<skill>\n  <name>a</name>\n  <desc>hi</desc>\n</skill>\n",
+    "<skill>\n  <name>bad<x</name>\n</skill>\n",
+    "<skill>\n  <name>bad<skill>\n  <name>good</name>\n</skill>\n",
+    "<skill>\n  <name>unclosed</name>\n  <desc>tail</desc>\n",
+  ].join("");
+  const { facts } = parseAll([start, sys(mixed)]);
+  expect(ofType(facts, "listed").map(({ item, chars }) => [item, chars])).toEqual([
+    ["skill:a", "<skill>\n  <name>a</name>\n  <desc>hi</desc>\n</skill>\n".length],
+    ["skill:good", "<skill>\n  <name>good</name>\n</skill>\n".length],
+  ]);
+
+  // Adversarial unclosed blocks must finish linearly.
+  const t0 = performance.now();
+  expect(
+    ofType(parseAll([start, sys("<skill>\n  <name>a</name>\n".repeat(4000))]).facts, "listed"),
+  ).toEqual([]);
+  expect(
+    ofType(
+      parseAll([start, sys(`${"<skill>\n  <name>".repeat(4000)}ok</name>\n`)]).facts,
+      "listed",
+    ),
+  ).toEqual([]);
+  expect(performance.now() - t0).toBeLessThan(100);
+});

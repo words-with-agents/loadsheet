@@ -138,4 +138,14 @@ describe("readSkillMd", () => {
     });
     expect(splitFrontmatter("")).toEqual({ data: {}, body: "" });
   });
+
+  it("repairs long unquoted colon values with whitespace in linear time", () => {
+    const src = `---\nname: x\ndescription: a: b${" ".repeat(100_000)}z\n---\nbody\n`;
+    const t0 = performance.now();
+    const skill = readSkillMd(src);
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(skill.frontmatter).toBe("lenient");
+    expect(skill.description?.startsWith("a: b")).toBe(true);
+    expect(skill.description?.endsWith("z")).toBe(true);
+  });
 });
