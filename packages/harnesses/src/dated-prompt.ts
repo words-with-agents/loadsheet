@@ -117,7 +117,7 @@ export const datedPrompt = (
     (lower.includes("agent") || lower.includes("delegat")
       ? countMatches(lower, FOSSILS_DELEGATE)
       : 0);
-  if (lower.includes("step-by-step") || lower.includes("step by step")) {
+  if (/step[- ]by[- ]step/u.test(lower)) {
     pressure += countMatches(lower, PRESSURE_LOWER);
     scaffolds += countMatches(lower, SCAFFOLDS_WITH_STEP) + countMatches(lower, SCAFFOLDS_OTHER);
     fossils += countMatches(lower, FOSSILS_COMMON);

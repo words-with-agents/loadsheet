@@ -455,23 +455,19 @@ const scanInlineBlock = (
   definitions: ReadonlyMap<string, string>,
   codeRanges: CodeRange[],
   destinations: Set<string> | null,
-  docHasTick: boolean,
-  docHasBracket: boolean,
+  markers: { tick: number; bracket: number },
 ): void => {
   const blockStart = segments[0]!.start;
   const blockEnd = segments[segments.length - 1]!.end;
   if (blockStart === blockEnd) return;
 
-  let hasTick = false;
-  if (docHasTick) {
-    const tickAt = source.indexOf("`", blockStart);
-    hasTick = tickAt !== -1 && tickAt < blockEnd;
-  }
-  let hasBracket = false;
-  if (docHasBracket) {
-    const bracketAt = source.indexOf("[", blockStart);
-    hasBracket = bracketAt !== -1 && bracketAt < blockEnd;
-  }
+  // Blocks are ordered. Reuse a distant marker until we pass it.
+  if (markers.tick !== -1 && markers.tick < blockStart)
+    markers.tick = source.indexOf("`", blockStart);
+  if (markers.bracket !== -1 && markers.bracket < blockStart)
+    markers.bracket = source.indexOf("[", blockStart);
+  let hasTick = markers.tick !== -1 && markers.tick < blockEnd;
+  let hasBracket = markers.bracket !== -1 && markers.bracket < blockEnd;
   if (!hasTick && !hasBracket) return;
 
   const text =
@@ -1069,19 +1065,13 @@ export const scanMarkdown = (
   flushBlock();
 
   const destinations = extractLinks ? new Set<string>() : null;
-  const docHasTick = source.includes("`");
-  const docHasBracket = destinations !== null && source.includes("[");
-  if (docHasTick || docHasBracket) {
+  const markers = {
+    tick: source.indexOf("`"),
+    bracket: destinations === null ? -1 : source.indexOf("["),
+  };
+  if (markers.tick !== -1 || markers.bracket !== -1) {
     for (const block of inlineBlocks) {
-      scanInlineBlock(
-        block,
-        source,
-        definitions,
-        codeRanges,
-        destinations,
-        docHasTick,
-        docHasBracket,
-      );
+      scanInlineBlock(block, source, definitions, codeRanges, destinations, markers);
     }
   }
 

@@ -383,6 +383,7 @@ it("shares one reads.once instance across harnesses and caches link resolution i
   await harnessFiles(harnesses[2]!.machine!, place, reads);
   expect(reads.exists(linkedFile)).toBe(true);
   expect(reads.exists(`${home}/.linked/skills/alpha/missing.md`)).toBe(false);
+  expect(reads.exists(`${home}/.linked/skills/${"a/".repeat(20000)}x`)).toBe(false);
   expect(reads.preReadDirs.has(`${home}/.agents/skills`)).toBe(true);
   expect(reads.preReadDirs.has(`${home}/.agents/skills/alpha`)).toBe(true);
 });

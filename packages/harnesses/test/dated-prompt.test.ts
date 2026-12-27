@@ -213,3 +213,8 @@ it("counts pressure, scaffolds and fossils identically with and without step-by-
     dated: { pressure: 3, scaffolds: 5, fossils: 3 },
   });
 });
+
+it("counts scaffolds with mixed step separators", () => {
+  expect(datedPrompt("Think step-by step").dated?.scaffolds).toBe(1);
+  expect(datedPrompt("Reason step by-step").dated?.scaffolds).toBe(1);
+});

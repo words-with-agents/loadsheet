@@ -147,3 +147,10 @@ it("handles plain-start paragraphs, quotes/parens/dots, and definition-only bloc
   expect([...res.destinations]).toEqual(["a.md", "b.md", "q.md"]);
   expect(res.prose).toBe(source);
 });
+
+it("finds sparse inline markers after many plain paragraphs", () => {
+  const source = "a\n\n".repeat(50000) + "[x](a.md) `code`";
+  const result = scanMarkdown(source, true);
+  expect([...result.destinations]).toEqual(["a.md"]);
+  expect(result.prose.endsWith("[x](a.md)  ")).toBe(true);
+});

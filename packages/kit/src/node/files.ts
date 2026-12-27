@@ -88,6 +88,7 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
   const stats = new Map<string, Stats | undefined>();
   const texts = new Map<string, string | undefined>();
   const links = new Map<string, string>();
+  let longestAlias = 0;
   const resolvedDirs = new Map<string, string>();
   const targets = new Map<string, string>();
   const preReadDirs = new Map<string, Dirent[]>();
@@ -108,17 +109,16 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
   const resolveDir = (dir: string): string => {
     const cached = resolvedDirs.get(dir);
     if (cached !== undefined) return cached;
-    const direct = links.get(dir);
-    if (direct !== undefined) {
-      resolvedDirs.set(dir, direct);
-      return direct;
-    }
-    const slash = dir.lastIndexOf("/");
     let resolved = dir;
-    if (slash > 0) {
-      const parent = dir.slice(0, slash);
-      const parentResolved = resolveDir(parent);
-      if (parentResolved !== parent) resolved = parentResolved + dir.slice(slash);
+    // Only registered aliases can redirect a prefix, regardless of destination depth.
+    let end = dir.length <= longestAlias ? dir.length : dir.lastIndexOf("/", longestAlias);
+    while (end > 0) {
+      const target = links.get(dir.slice(0, end));
+      if (target !== undefined) {
+        resolved = target + dir.slice(end);
+        break;
+      }
+      end = dir.lastIndexOf("/", end - 1);
     }
     resolvedDirs.set(dir, resolved);
     return resolved;
@@ -282,12 +282,14 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     if (cycle) roots.delete(key);
     if (source !== real && links.get(source) !== real) {
       links.set(source, real);
+      longestAlias = Math.max(longestAlias, source.length);
       resolvedDirs.clear();
     }
     for (const [path, target] of aliases) {
       const aliasKey = joinChild(source, path);
       if (links.get(aliasKey) !== target) {
         links.set(aliasKey, target);
+        longestAlias = Math.max(longestAlias, aliasKey.length);
         resolvedDirs.clear();
       }
     }
