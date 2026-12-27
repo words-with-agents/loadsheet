@@ -18,6 +18,7 @@ import {
   skillCompareRoute,
   skillPackRoute,
 } from "../lib/skills";
+import "../styles/skills.css";
 
 /** The reviewed skill packs in one table, heaviest first, against the setup budget. */
 const props = defineProps<{ catalog: SkillCatalog }>();

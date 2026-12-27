@@ -38,30 +38,62 @@ export interface Palette {
   harness: Record<string, string>;
 }
 
+// Write all the colours before reading any of them. The swatches inherit new token values on theme changes.
+function createSwatches(probe: HTMLElement) {
+  const swatch = (color: string) => {
+    const el = probe.ownerDocument.createElement("i");
+    el.style.color = color;
+    probe.append(el);
+    return el;
+  };
+  return {
+    fg: swatch("var(--foreground)"),
+    fgSoft: swatch("color-mix(in srgb, var(--foreground) 22%, transparent)"),
+    muted: swatch("var(--muted-foreground)"),
+    dim: swatch("var(--ui-text-dimmed)"),
+    line: swatch("var(--border)"),
+    input: swatch("var(--input)"),
+    sunk: swatch("var(--secondary)"),
+    background: swatch("var(--background)"),
+    acc: swatch("var(--acc)"),
+    accSoft: swatch("color-mix(in srgb, var(--acc) 22%, transparent)"),
+    accHl: swatch("color-mix(in srgb, var(--acc) 7%, transparent)"),
+    other: swatch("var(--k-harness)"),
+    sub: swatch("var(--k-agent)"),
+    claude: swatch("var(--logo-claude)"),
+    codex: swatch("var(--logo-codex)"),
+  };
+}
+const swatches = new WeakMap<HTMLElement, ReturnType<typeof createSwatches>>();
+
 /** Reads the palette through `probe`, a hidden element whose computed colour resolves each token. */
 export function readPalette(probe: HTMLElement): Palette {
-  const rgb = (v: string, a = 1) => {
-    probe.style.color = a === 1 ? v : `color-mix(in srgb, ${v} ${a * 100}%, transparent)`;
-    return getComputedStyle(probe).color;
-  };
+  let colors = swatches.get(probe);
+  if (!colors) {
+    colors = createSwatches(probe);
+    swatches.set(probe, colors);
+  }
+  const rgb = (el: HTMLElement) => getComputedStyle(el).color;
+  const background = rgb(colors.background);
+  const input = rgb(colors.input);
   const st = getComputedStyle(probe);
   return {
-    fg: rgb("var(--foreground)"),
-    fgSoft: rgb("var(--foreground)", 0.22),
-    muted: rgb("var(--muted-foreground)"),
-    dim: rgb("var(--ui-text-dimmed)"),
-    line: rgb("var(--border)"),
-    line2: rgb("var(--input)"),
-    sunk: rgb("var(--secondary)"),
-    group: rgb("var(--background)"),
-    acc: rgb("var(--acc)"),
-    accSoft: rgb("var(--acc)", 0.22),
-    accHl: rgb("var(--acc)", 0.07),
-    onAcc: rgb("var(--background)"),
-    other: rgb("var(--k-harness)"),
-    sub: rgb("var(--k-agent)"),
-    idle: rgb("var(--input)"),
-    harness: { "claude-code": rgb("var(--logo-claude)"), codex: rgb("var(--logo-codex)") },
+    fg: rgb(colors.fg),
+    fgSoft: rgb(colors.fgSoft),
+    muted: rgb(colors.muted),
+    dim: rgb(colors.dim),
+    line: rgb(colors.line),
+    line2: input,
+    sunk: rgb(colors.sunk),
+    group: background,
+    acc: rgb(colors.acc),
+    accSoft: rgb(colors.accSoft),
+    accHl: rgb(colors.accHl),
+    onAcc: background,
+    other: rgb(colors.other),
+    sub: rgb(colors.sub),
+    idle: input,
+    harness: { "claude-code": rgb(colors.claude), codex: rgb(colors.codex) },
     // A host page may not set the kit's font tokens.
     mono: st.getPropertyValue("--font-mono").trim() || "ui-monospace, monospace",
     sans: st.getPropertyValue("--font-sans").trim() || "system-ui, sans-serif",

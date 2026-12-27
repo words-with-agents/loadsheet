@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useResizeObserver } from "@vueuse/core";
-import { computed, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { esc, hideTip, showTip } from "../lib/ui";
 import { fmt, type Kind } from "../lib/format";
 import { squarify, type Rect } from "../lib/squarify";
@@ -28,12 +28,11 @@ const emit = defineEmits<{ select: [id: string] }>();
 
 const el = ref<HTMLElement>();
 const size = ref({ w: 0, h: 0 });
-function measure() {
-  const r = el.value?.getBoundingClientRect();
-  if (r) size.value = { w: r.width, h: r.height };
-}
-onMounted(measure);
-useResizeObserver(el, measure);
+useResizeObserver(el, ([entry]) => {
+  if (!entry) return;
+  const { width: w, height: h } = entry.contentRect;
+  if (w !== size.value.w || h !== size.value.h) size.value = { w, h };
+});
 
 const GAP = 3;
 /** Groups sit this much further apart than blocks inside one. */
