@@ -10,7 +10,13 @@ import type {
   SessionDriver,
 } from "../index.ts";
 import { Accumulator } from "../sum.ts";
-import { probeSqlite, type Folded, type Probe, type StoreCache } from "./store-cache.ts";
+import {
+  probeDriver,
+  probeSqlite,
+  type Folded,
+  type Probe,
+  type StoreCache,
+} from "./store-cache.ts";
 import type { MachineStore } from "./scan.ts";
 import { readDriver, StoreBatch, type DrivenId, type StoreRead } from "./stores.ts";
 
@@ -29,26 +35,65 @@ type Usage = NonNullable<Scan["usage"]>;
 export interface DriversRead {
   readonly ids: Map<string, Map<string, string>>;
   readonly sessions: DrivenSession[];
+  /** A worker keeps nonempty sessions locally and sends their handle in place of the array contents. */
+  readonly driverHandle?: string;
   readonly unread: Map<string, string[]>;
 }
 
 /** What `readDrivers` is given, with the drivers by name, so it can be posted to a worker thread. */
 export interface DriversRequest {
   readonly names: readonly string[];
+  readonly cache?: StoreCache;
   readonly place: Place;
   readonly sinceMs: number;
 }
+
+const readOneDriver = async (
+  driver: SessionDriver,
+  place: Place,
+  sinceMs: number,
+  options?: { sync?: boolean; cache?: StoreCache },
+) => {
+  if ("query" in driver && options?.cache?.cacheDir) {
+    const path = driver.path(place);
+    let probe;
+    try {
+      probe = probeDriver(driver, path, sinceMs, options.cache);
+    } catch {
+      // An uncertain stamp always needs a live read.
+    }
+    if (probe?.hit) return;
+    const save = probe?.save;
+    if (save) {
+      return readDriver(
+        {
+          ...driver,
+          path: () => path,
+          readRows(rows, place) {
+            const sessions = driver.readRows(rows, place);
+            // A driver may filter out rows it cannot interpret.
+            if (!rows.length && !sessions.length) save();
+            return sessions;
+          },
+        },
+        place,
+        sinceMs,
+      );
+    }
+  }
+  return readDriver(driver, place, sinceMs, options);
+};
 
 export const readDrivers = async (
   drivers: readonly SessionDriver[],
   place: Place,
   sinceMs: number,
-  options?: { sync?: boolean },
+  options?: { sync?: boolean; cache?: StoreCache },
 ): Promise<DriversRead> => {
   const reads = await Promise.all(
     drivers.map(async (driver) => ({
       driver,
-      each: await readDriver(driver, place, sinceMs, options).catch(
+      each: await readOneDriver(driver, place, sinceMs, options).catch(
         () => ({ unread: true }) as const,
       ),
     })),

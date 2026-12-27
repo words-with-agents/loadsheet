@@ -502,11 +502,12 @@ export async function scanMachine(
     // a plan waits for them only when it sorts its files.
     const driven = reader
       ? reader.drivers({
+          cache,
           names: drivers.map(({ name }) => name),
           place,
           sinceMs: usage.sinceMs,
         })
-      : readDrivers(drivers, place, usage.sinceMs);
+      : readDrivers(drivers, place, usage.sinceMs, { cache });
     // Awaited below; this only keeps a rejection before then from going unhandled.
     driven.catch(() => {});
     const concurrency = options.concurrency ?? 16;

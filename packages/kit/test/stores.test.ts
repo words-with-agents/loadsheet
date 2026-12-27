@@ -10,12 +10,13 @@ import {
   defineHarness,
   type FolderStore,
   type Harness,
+  type SqliteSessionDriver,
   type SqliteStore,
   type StoreFact,
   type StoreRow,
 } from "../src/index.ts";
 import { StoreBatch } from "../src/node/stores.ts";
-import { readStores } from "../src/node/scan-stores.ts";
+import { readDrivers, readStores } from "../src/node/scan-stores.ts";
 import { databaseStamp, probeSqlite } from "../src/node/store-cache.ts";
 import { readDriver, readStore, scanMachine } from "../src/node/index.ts";
 
@@ -165,6 +166,94 @@ describe("SQLite handles in one scan", () => {
     const result = await scanStores(sqliteStore(), writer);
     expect(result.unread.get("test")).toEqual(["sessions.db", "later"]);
     expect(result.usage).toBeUndefined();
+  });
+});
+
+describe("empty SQLite driver cache", () => {
+  const driver: SqliteSessionDriver = {
+    kind: "sqlite",
+    name: "sessions",
+    harness: "host",
+    path: ({ home }) => `${home}/sessions.db`,
+    query: "SELECT id FROM sessions WHERE at >= $since",
+    readRows: (rows) =>
+      rows.map(({ id }) => ({
+        harness: "pi",
+        ids: [String(id)],
+        via: "host",
+        facts: [],
+      })),
+  };
+  const read = (sinceMs = SINCE, code = "test") =>
+    readDrivers([driver], place(), sinceMs, { cache: { cacheDir: `${tmp}/cache`, code } });
+
+  it.each([false, true])(
+    "skips SQLite until a commit or a new window or code (WAL: %s)",
+    async (wal) => {
+      const db = new DatabaseSync(driver.path(place()));
+      if (wal) db.exec("PRAGMA journal_mode = WAL");
+      db.exec("CREATE TABLE sessions (id TEXT, at TEXT)");
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      try {
+        const first = await read();
+        expect(first).toStrictEqual({ ids: new Map(), sessions: [], unread: new Map() });
+        expect(await read()).toStrictEqual(first);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(await read(0)).toStrictEqual(first);
+        expect(await read(0, "next")).toStrictEqual(first);
+        expect(prepare).toHaveBeenCalledTimes(3);
+        db.exec("INSERT INTO sessions VALUES ('private-id', '2026-11-20')");
+        const changed = await read(0, "next");
+        expect(changed.ids.get("pi")?.get("private-id")).toBe("host");
+        expect(prepare).toHaveBeenCalledTimes(4);
+        expect(await findCanaryInDir(`${tmp}/cache`, [home, "private-id", "sessions.db"])).toEqual(
+          [],
+        );
+      } finally {
+        prepare.mockRestore();
+        db.close();
+      }
+    },
+  );
+
+  it("writes nothing for a nonempty result, even if the driver drops every row", async () => {
+    const db = new DatabaseSync(driver.path(place()));
+    db.exec(
+      "CREATE TABLE sessions (id TEXT, at TEXT); INSERT INTO sessions VALUES ('private-id', '2026-11-20')",
+    );
+    db.close();
+    const cacheDir = `${tmp}/cache`;
+    await NodeFSP.mkdir(cacheDir);
+    expect((await read()).sessions).toHaveLength(1);
+    await readDrivers([{ ...driver, readRows: () => [] }], place(), SINCE, {
+      cache: { cacheDir, code: "test" },
+    });
+    expect(await NodeFSP.readdir(cacheDir)).toEqual([]);
+  });
+
+  it("does not remember an empty read across a concurrent write", async () => {
+    const db = new DatabaseSync(driver.path(place()));
+    db.exec("CREATE TABLE sessions (id TEXT, at TEXT)");
+    try {
+      await readDrivers(
+        [
+          {
+            ...driver,
+            readRows: () => {
+              db.exec("INSERT INTO sessions VALUES ('private-id', '2026-11-20')");
+              return [];
+            },
+          },
+        ],
+        place(),
+        SINCE,
+        { cache: { cacheDir: `${tmp}/cache`, code: "test" } },
+      );
+      expect((await read()).sessions).toHaveLength(1);
+      expect(await NodeFSP.readdir(tmp)).toEqual(["home"]);
+    } finally {
+      db.close();
+    }
   });
 });
 

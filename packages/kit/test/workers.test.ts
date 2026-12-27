@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { defineHarness, foldFacts, type Harness } from "../src/index.ts";
 import {
   MIN_POOLED_BYTES,
+  openStoreReader,
   openTranscriptPool,
   scanMachine,
   workersFor,
@@ -167,6 +168,37 @@ describe("scanMachine on worker threads", () => {
 });
 
 describe("scanMachine's stores on a worker thread", () => {
+  it("keeps each driver's sessions on its worker until the matching stores read", async () => {
+    const place = { home, env: {} };
+    const reader = openStoreReader(worker);
+    const drivers = () => reader.drivers({ names: [jsonDriver.name], place, sinceMs: 0 });
+    const stores = (driven: Awaited<ReturnType<typeof drivers>>) =>
+      reader.stores({
+        machines: [],
+        extra: [],
+        place,
+        driven,
+        usage: { window: ["2026-11-18", "2026-11-24"], sinceMs: 0 },
+        listed: new Map(),
+        withSessions: new Map(),
+      });
+    try {
+      await NodeFSP.mkdir(`${home}/.drive/x`, { recursive: true });
+      const path = `${home}/.drive/x/session.json`;
+      await NodeFSP.writeFile(path, JSON.stringify({ id: "one", day: "2026-11-21" }));
+      const first = await drivers();
+      expect(first.ids.get("stored")?.get("one")).toBe("driver");
+      expect(first.sessions).toEqual([]);
+      await NodeFSP.writeFile(path, JSON.stringify({ id: "two", day: "2026-11-22" }));
+      const second = await drivers();
+      expect((await stores(second)).usage?.sessions[0]?.day).toBe("2026-11-22");
+      expect((await stores(first)).usage?.sessions[0]?.day).toBe("2026-11-21");
+      await expect(stores(first)).rejects.toThrow("already consumed");
+    } finally {
+      await reader.close();
+    }
+  });
+
   it("only starts the store worker on a miss or for a driver on disk", async () => {
     const read = (storeWorker: URL | string, cacheDir: string | false = `${home}/cache`) =>
       scanMachine({

@@ -9,6 +9,7 @@ import {
   hostLineage,
   hostPullStores,
   hostTitles,
+  sessionDrivers,
   sessionStores,
 } from "@loadsheet/harnesses";
 import { scanMachine, type ScanMachineOptions } from "@loadsheet/kit/node";
@@ -89,6 +90,40 @@ it("counts usage and backfill once alongside pulls from the same T3 database", a
     { sessions: 1 },
   ]);
   expect(backfilled).toEqual(await scan({ harnesses }));
+});
+
+it("counts Pi and Paseo driver sessions exactly as an inline scan does", async () => {
+  writeThreads();
+  const db = new DatabaseSync(database);
+  const nativeId = `${home}/2026-11-22T10-00-00-000Z_pi-session.jsonl`;
+  const thread = { nativeThreadRef: { driver: "pi", nativeId }, createdAt: at };
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES ('app', NULL, 'pi', ?, '{}', 'Work', ?)",
+  ).run(at, at);
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('provider', 'app', 'pi', ?)",
+  ).run(JSON.stringify(thread));
+  db.close();
+  const agents = join(home, ".paseo", "agents", "work");
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(
+    join(agents, "agent.json"),
+    JSON.stringify({
+      provider: "codex",
+      createdAt: at,
+      cwd: home,
+      persistence: { sessionId: "native" },
+    }),
+  );
+  const options = { drivers: sessionDrivers, stores: [] };
+  const inline = await scan(options);
+  expect(inline.usage?.sessions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ harness: "pi", via: "t3-code", sessions: 1 }),
+      expect.objectContaining({ harness: "codex", via: "paseo", sessions: 1 }),
+    ]),
+  );
+  expect(await scan({ ...options, storeWorker: SCAN_WORKER })).toStrictEqual(inline);
 });
 
 it("reads linked pulls without usage for queries", async () => {

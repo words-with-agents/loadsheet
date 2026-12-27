@@ -23,7 +23,14 @@ import { Accumulator } from "../sum.ts";
 import { addTally, checkTally, encodeTally, retableTally } from "./cache-tally.ts";
 import { Decoder, StringTable } from "./cache-table.ts";
 import { isMissing } from "./missing.ts";
-import type { FolderStore, Place, PullLink, SqliteStore, VersionedFile } from "../index.ts";
+import type {
+  FolderStore,
+  Place,
+  PullLink,
+  SqliteSessionDriver,
+  SqliteStore,
+  VersionedFile,
+} from "../index.ts";
 import type { StoresRequest } from "./scan-stores.ts";
 import type { DrivenId } from "./stores.ts";
 
@@ -122,6 +129,41 @@ const parse = <T>(line: string): T => {
   )
     throw new Error("damaged store cache");
   return JSON.parse(body) as T;
+};
+
+/** One marker per driver, even as the database changes. No row or path goes into the file. */
+export const probeDriver = (
+  driver: SqliteSessionDriver,
+  path: string,
+  sinceMs: number,
+  { cacheDir, code }: StoreCache,
+): { hit?: true; save?: () => void } => {
+  if (!cacheDir || !isBuiltin("node:sqlite")) return {};
+  const identity = hash(JSON.stringify([driver.harness, driver.name]));
+  const file = join(cacheDir, identity + ".driver");
+  const keyOf = () => {
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile()) return;
+    const db = databaseStamp(path, info);
+    if (db) return hash(JSON.stringify([identity, code, driver.query, sinceMs, info.dev, db]));
+  };
+  const key = keyOf();
+  if (!key) return {};
+  const marker = checked(JSON.stringify({ key, empty: true }));
+  try {
+    if (readFileSync(file, "utf8") === marker) return { hit: true };
+  } catch {
+    // A missing marker needs a live query.
+  }
+  return {
+    save: () => {
+      try {
+        if (keyOf() === key) replace(cacheDir, file, marker);
+      } catch {
+        // The query succeeded even if the cache cannot be written.
+      }
+    },
+  };
 };
 
 interface Entry {
