@@ -62,4 +62,4 @@ export const projectOfCwd = (cwd: unknown, place?: { home: string }): string => 
   }
   return key;
 };
-import { isProjectKey } from "@loadsheet/schema";
+import { isProjectKey } from "@loadsheet/schema/helpers";

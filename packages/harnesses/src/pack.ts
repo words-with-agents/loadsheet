@@ -1,5 +1,5 @@
 import type { Files } from "@loadsheet/kit";
-import { once, sha256 } from "@loadsheet/kit";
+import { once, sha256 } from "@loadsheet/kit/primitives";
 import type { Item, Kind } from "@loadsheet/schema";
 import { baseOf, dirOf } from "whohosts/paths";
 import { hasPath, mapInventory, plainListedChars } from "./inventory.ts";

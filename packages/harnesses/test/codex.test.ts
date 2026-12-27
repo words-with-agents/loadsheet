@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import { findCanary } from "@loadsheet/fixtures";
 import { memoryFiles, sha256, type Fact, type TranscriptFormat } from "@loadsheet/kit";
 import { readTranscript, type ReadPosition } from "@loadsheet/kit/node";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   codex,
   codexDescription,
@@ -1257,17 +1257,20 @@ it("skips long incomplete TOML keys and trims spacing outside quoted keys", () =
 it("hashes the Codex config once for all enabled servers", async () => {
   const source = "[mcp_servers.a]\n[mcp_servers.b]\nenabled = false\n[mcp_servers.c]";
   const digest = await sha256(source);
-  const spy = vi.spyOn(crypto.subtle, "digest");
-  try {
-    const items = await machine.inventory(memoryFiles({ "~/.codex/config.toml": source }));
-    expect(items.map((item) => [item.id, item.digest])).toEqual([
-      ["mcp:a", digest],
-      ["mcp:c", digest],
-    ]);
-    expect(spy).toHaveBeenCalledTimes(1);
-  } finally {
-    spy.mockRestore();
-  }
+  let hashCalls = 0;
+  const files = {
+    ...memoryFiles({ "~/.codex/config.toml": source }),
+    once: <T>(work: (text: string) => T, text: string): T => {
+      if ((work as unknown) === sha256) hashCalls += 1;
+      return work(text);
+    },
+  };
+  const items = await machine.inventory(files);
+  expect(items.map((item) => [item.id, item.digest])).toEqual([
+    ["mcp:a", digest],
+    ["mcp:c", digest],
+  ]);
+  expect(hashCalls).toBe(1);
 });
 
 it("skips ignored project tables cleanly and handles quoted headers and CRLF in readCodexConfig", () => {

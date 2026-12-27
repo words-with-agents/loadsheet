@@ -1,4 +1,4 @@
-import { estimateTokens } from "../rules/rule.ts";
+import { estimateTokens } from "../common.ts";
 import { defineQuery, percentOf, periods, titled, type QueryRow } from "./query.ts";
 import type { ItemRow } from "./tables.ts";
 

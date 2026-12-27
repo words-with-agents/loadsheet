@@ -1,6 +1,7 @@
 // What installed a skill folder, from the records the installers leave behind. Reads files only;
 // it never runs fleetrc or the skills CLI.
-import { isRecord, once, type Files } from "@loadsheet/kit";
+import type { Files } from "@loadsheet/kit";
+import { isRecord, once } from "@loadsheet/kit/primitives";
 import type { ManagedBy } from "@loadsheet/schema";
 import { parseJson } from "./json.ts";
 

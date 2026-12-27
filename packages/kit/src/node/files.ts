@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import {
   closeSync,
   fstatSync,
@@ -13,11 +14,20 @@ import {
 import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { MAX_FILE_BYTES } from "@loadsheet/schema";
+import { MAX_FILE_BYTES } from "@loadsheet/schema/helpers";
 import type { Files } from "../index.ts";
+import { setSyncSha256 } from "../sha256.ts";
 import { limiter } from "./limit.ts";
 
+setSyncSha256((text) => hash("sha256", text, "hex"));
+
 export { MAX_FILE_BYTES };
+
+/** Where the cache lives by default: `$XDG_CACHE_HOME/loadsheet`, else `~/.cache/loadsheet`. */
+export const defaultCacheDir = (place: {
+  home: string;
+  env: Readonly<Record<string, string | undefined>>;
+}): string => join(place.env.XDG_CACHE_HOME || join(place.home, ".cache"), "loadsheet");
 
 const SKIPPED_DIRS = new Set([
   ".git",

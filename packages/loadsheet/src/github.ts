@@ -255,11 +255,14 @@ const parseReply = (body: string, status: string): Reply => {
 
 // Read the token once per refresh. Never surface the command's output or a fetch error.
 const githubClient = async (): Promise<Ask> => {
-  const token = await new Promise<string>((resolve) => {
-    execFile("gh", ["auth", "token", "--hostname", "github.com"], (error, stdout) =>
-      resolve(error ? "" : stdout.trim()),
-    );
-  });
+  const token =
+    process.env.GH_TOKEN?.trim() ||
+    process.env.GITHUB_TOKEN?.trim() ||
+    (await new Promise<string>((resolve) => {
+      execFile("gh", ["auth", "token", "--hostname", "github.com"], (error, stdout) =>
+        resolve(error ? "" : stdout.trim()),
+      );
+    }));
   if (!token) return askGh;
   return async (query) => {
     let response: Response;

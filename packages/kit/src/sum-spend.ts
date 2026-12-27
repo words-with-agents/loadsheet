@@ -1,5 +1,5 @@
 // Spend runs: the six fields `SpendCell.runs` holds flat per run, and how runs join.
-import { RUN_GAP_SECONDS } from "@loadsheet/schema";
+import { RUN_GAP_SECONDS } from "@loadsheet/schema/helpers";
 
 /** Fields of a spend run, flat in `SpendCell.runs`. */
 export const SPEND_FIELDS = 6;

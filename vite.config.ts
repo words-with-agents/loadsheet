@@ -15,11 +15,14 @@ const isomorphicImports = {
   ],
 };
 
-// harnesses and kit's main entry run in the browser too; kit's Node readers live in `@loadsheet/kit/node`.
+// harnesses and kit's main entry run in the browser too; kit's Node readers live in `@loadsheet/kit/node` and `@loadsheet/kit/files`.
 const nodeMessage =
-  "harnesses and kit's main entry are isomorphic: no Node builtins or @loadsheet/kit/node.";
+  "harnesses and kit's main entry are isomorphic: no Node builtins, @loadsheet/kit/node or @loadsheet/kit/files.";
 const nodeFreeImports = {
-  paths: [...builtinModules, "@loadsheet/kit/node"].map((name) => ({ name, message: nodeMessage })),
+  paths: [...builtinModules, "@loadsheet/kit/node", "@loadsheet/kit/files"].map((name) => ({
+    name,
+    message: nodeMessage,
+  })),
   patterns: [
     { group: ["node:*"], message: nodeMessage },
     // A relative path into kit's node folder gets past the names above.

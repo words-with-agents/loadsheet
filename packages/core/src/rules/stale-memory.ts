@@ -1,4 +1,5 @@
-import { STALE_MEMORY_DAYS, type Finding } from "@loadsheet/schema";
+import type { Finding } from "@loadsheet/schema";
+import { STALE_MEMORY_DAYS } from "@loadsheet/schema/helpers";
 import { staleMemoryFixes } from "../fixes.ts";
 import { memoryFinding, memoryInstalls } from "./memory.ts";
 import { byEvidence, defineRule } from "./rule.ts";

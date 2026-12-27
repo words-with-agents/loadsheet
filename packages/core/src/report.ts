@@ -18,7 +18,7 @@ import type {
   UsageAgentNode,
   UsageTitle,
 } from "@loadsheet/schema";
-import { parseId, retainUsageAgents, SIGNALS } from "@loadsheet/schema";
+import { parseId, retainUsageAgents, SIGNALS } from "@loadsheet/schema/helpers";
 import { NO_SIGNALS, runRules } from "./engine.ts";
 import { estimateTokens, type Install, type RuleSheet, type Unfiltered } from "./rules/rule.ts";
 import {

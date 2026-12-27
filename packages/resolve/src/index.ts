@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { packReport } from "@loadsheet/core";
+import { packReport } from "@loadsheet/core/pack";
 import { builtinInventories, claudeCode } from "@loadsheet/harnesses/pack";
 import type { Files, Harness } from "@loadsheet/kit";
 import {

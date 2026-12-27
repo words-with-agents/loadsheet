@@ -9,6 +9,8 @@ export default definePackage({
   },
   entry: {
     index: "src/index.ts",
+    primitives: "src/primitives.ts",
+    files: "src/node/files.ts",
     node: "src/node/index.ts",
     github: "src/node/github.ts",
     messages: "src/node/messages.ts",

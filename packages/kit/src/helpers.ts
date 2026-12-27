@@ -1,7 +1,11 @@
 // The helpers a harness adapter calls as it makes Facts, re-exported by kit's main entry.
 import type { Day, Thread } from "@loadsheet/schema";
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type { Files, UsageHourFact } from "./index.ts";
+
+export { isRecord, sha256 } from "./primitives.ts";
+/** @internal */
+export { setSyncSha256 } from "./sha256.ts";
 
 /** Files held in memory, for tests and for files already downloaded. */
 export const memoryFiles = (record: Record<string, string>, name?: string): Files => {
@@ -18,21 +22,6 @@ export const memoryFiles = (record: Record<string, string>, name?: string): File
     text: async (path) => files.get(path),
     exists: async (path) => files.has(path) || directories.has(path),
   };
-};
-
-/** The sha256 of a text's UTF-8 bytes, as lowercase hex. */
-/** A JSON value that is an object, not an array or null. */
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const encoder = new TextEncoder();
-const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
-
-export const sha256 = async (text: string): Promise<string> => {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
-  let hex = "";
-  for (let i = 0; i < bytes.length; i += 1) hex += HEX[bytes[i]!]!;
-  return hex;
 };
 
 /** The longest title a Scan keeps, in characters. */

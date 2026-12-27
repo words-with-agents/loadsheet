@@ -1,12 +1,24 @@
 import { adapters } from "whohosts/adapters";
-import { orgOf } from "@loadsheet/schema";
+import { orgOf } from "@loadsheet/schema/helpers";
 import type { Backfill, Coverage, Day, Finding, Report, Settings, Usage } from "@loadsheet/schema";
 import { promptCacheDays } from "./prompt-cache.ts";
 import { pullTotals, sumPullRows, type PullRow } from "./pulls.ts";
 import { harnessName, reportCommand } from "./summary.ts";
-import { visible } from "./text.ts";
 import { REPORT_THREADS, threadTotals, type ThreadTotal } from "./usage.ts";
-import { at, cell, fit, num, plain, plural, type Format, type Style } from "./common.ts";
+import {
+  at,
+  cell,
+  fit,
+  num,
+  plain,
+  plural,
+  tokens,
+  visible,
+  type Format,
+  type Style,
+} from "./common.ts";
+
+export { tokens };
 
 /** The row every project without a repository counts under, by orgs and by projects alike. */
 export const NO_REPOSITORY = "no repository";
@@ -246,14 +258,6 @@ const CLAUDE_RETENTION_DAYS = 30;
 const LIFETIME = { "5m": "5 minutes", "1h": "1 hour" } as const;
 
 /** Tokens as the default view writes them, `12.3k`, and in millions and billions past those. */
-export const tokens = (n: number) =>
-  n < 100
-    ? String(Math.round(n))
-    : n < 999_950
-      ? `${(n / 1000).toFixed(1)}k`
-      : n < 999_950_000
-        ? `${(n / 1_000_000).toFixed(1)}M`
-        : `${(n / 1_000_000_000).toFixed(2)}B`;
 const percent = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
 
 const tableHead = (style: Style, title: string) => {

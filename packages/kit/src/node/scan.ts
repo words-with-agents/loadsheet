@@ -4,23 +4,20 @@ import { availableParallelism, homedir, hostname } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
-import {
-  ACTIVITY_SECONDS,
-  SIGNALS,
-  retainUsageAgents,
-  titleKey,
-  type Day,
-  type Grade,
-  type Item,
-  type Scan,
-  type Signal,
-  type Usage,
-  type UsageActivityCell,
-  type UsageSkillCell,
-  type UsageThreadCell,
-  type UsageTitle,
-  type UsageTokenCell,
+import type {
+  Day,
+  Grade,
+  Item,
+  Scan,
+  Signal,
+  Usage,
+  UsageActivityCell,
+  UsageSkillCell,
+  UsageThreadCell,
+  UsageTitle,
+  UsageTokenCell,
 } from "@loadsheet/schema";
+import { ACTIVITY_SECONDS, retainUsageAgents, SIGNALS, titleKey } from "@loadsheet/schema/helpers";
 import {
   buildScan,
   type Harness,

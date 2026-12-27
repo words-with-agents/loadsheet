@@ -6,6 +6,7 @@
 import type { Files, Place } from "@loadsheet/kit";
 import { sha256 } from "@loadsheet/kit";
 import { normalPath } from "./path.ts";
+import type { Item, MemoryStats } from "@loadsheet/schema";
 import {
   DATED_STATE,
   MAX_FILE_BYTES,
@@ -13,9 +14,7 @@ import {
   MEMORY_FRONTMATTER,
   MEMORY_FRONTMATTER_START,
   STALE_MEMORY_DAYS,
-  type Item,
-  type MemoryStats,
-} from "@loadsheet/schema";
+} from "@loadsheet/schema/helpers";
 
 /** How Claude Code names a project's folder under `projects/`: each character but a letter or digit becomes `-`. */
 export const claudeProjectFolder = (path: string) => path.replace(/[^A-Za-z0-9]/gu, "-");

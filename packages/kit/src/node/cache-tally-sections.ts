@@ -1,5 +1,5 @@
 // The sections of an encoded Tally, each with its fields, its encoder and how it adds up; the layout is in cache-tally.ts.
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type { Thread, UsageActivityCell, UsageSessionCell } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { THREAD_TOKEN_COUNTS, type ThreadToolCell } from "../fold.ts";

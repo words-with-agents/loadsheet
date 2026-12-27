@@ -199,16 +199,6 @@
       "fingerprint": "164eb1cf72d3fa6351a1469154863d2e15b680547c7d4a847359df25bc302615"
     },
     {
-      "ruleId": "vite/imports/no-barrel-files",
-      "file": "src/views/MySkills.vue",
-      "fingerprint": "5516eae6b6200bcd0456f26ac0c74381793eebe0ee8c9d6899052bdef47aa379"
-    },
-    {
-      "ruleId": "vite/imports/no-barrel-files",
-      "file": "src/views/Usage.vue",
-      "fingerprint": "0e72ac9eac974cc4298278e71a5e04e47facd35ddaaebfb7a4a6725474d3bbad"
-    },
-    {
       "ruleId": "vue/style/prefer-props-destructure-defaults",
       "file": "src/components/ContextTable.vue",
       "fingerprint": "511367ae1e33e1bf2e81723876dab1131012b116335866c83bc5f0f45e0c2715"

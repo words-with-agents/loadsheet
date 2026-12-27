@@ -1,9 +1,7 @@
 // A query's answer as `loadsheet usage` writes its tables: a bold title, dim column labels
 // right-aligned over their numbers, names indented two columns, notes dim below.
-import { visible } from "../text.ts";
-import { tokens } from "../usage-view.ts";
 import type { ColumnFormat, JoinCoverage, NamedQuery, QueryAnswer, QueryValue } from "./query.ts";
-import { at, fit, num, plain, type Style } from "../common.ts";
+import { at, fit, num, plain, tokens, visible, type Style } from "../common.ts";
 
 /** Where the name column ends, as in `loadsheet usage`. */
 const NAME = 30;

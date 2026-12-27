@@ -11,8 +11,12 @@
     "skipLibCheck": true,
     "types": ["vite-plus/client"],
     "paths": {
+      "@loadsheet/schema/helpers": ["../schema/src/helpers.ts"],
       "@loadsheet/schema/report": ["../schema/src/report.ts"],
       "@loadsheet/schema": ["../schema/src/index.ts"],
+      "@loadsheet/core/pack": ["../core/src/pack.ts"],
+      "@loadsheet/core/queries": ["../core/src/queries-entry.ts"],
+      "@loadsheet/core/report": ["../core/src/report-entry.ts"],
       "@loadsheet/core/setup": ["../core/src/setup.ts"],
       "@loadsheet/core": ["../core/src/index.ts"]
     },

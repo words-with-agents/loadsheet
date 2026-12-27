@@ -1,10 +1,19 @@
 import type { Finding, Fix, Grade, Line, Report, Sheet, Skipped } from "@loadsheet/schema";
-import { SIGNALS } from "@loadsheet/schema";
+import { SIGNALS } from "@loadsheet/schema/helpers";
 import { managedSource } from "./fixes.ts";
 import { oversizedSubagentModel } from "./rules/oversized-subagent.ts";
 import { harnessTokens, setupTokens } from "./setup.ts";
-import { tokens as short } from "./usage-view.ts";
-import { compare, daysBetween, num, plural } from "./common.ts";
+import {
+  compare,
+  daysBetween,
+  hasDirtyChar,
+  num,
+  plural,
+  tokens as short,
+  visible,
+} from "./common.ts";
+
+export { visible };
 
 /** Where the prompt a person pastes into their agent lives. */
 export const PROMPT_DOC = "https://loadsheet.dev/docs/guide/fixes";
@@ -20,34 +29,6 @@ const WIDTH = 100;
 
 /** The widest a finding's item is padded to; a longer one pushes its evidence along. */
 const ITEM_WIDTH = 32;
-
-const VISIBLE_RE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu;
-
-/** Fast ASCII-printable scan matching every code point in `VISIBLE_RE` without invoking the regex engine. */
-const hasDirtyChar = (text: string): boolean => {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) continue;
-    if (
-      code < 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/**
- * Control characters and direction overrides made visible. Names, paths and commands come from
- * files on the machine, and one of them must not move the cursor or recolour the terminal.
- */
-export const visible = (text: string) =>
-  hasDirtyChar(text)
-    ? text.replace(VISIBLE_RE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
-    : text;
 
 const hasDirtyOpt = (text: string | undefined) => text !== undefined && hasDirtyChar(text);
 

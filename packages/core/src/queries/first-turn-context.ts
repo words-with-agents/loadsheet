@@ -1,4 +1,4 @@
-import { harnessName } from "../summary.ts";
+import { harnessName } from "../common.ts";
 import { defineQuery, periods, titled, type QueryRow, type QuerySection } from "./query.ts";
 import type { FirstTurnRow } from "./tables.ts";
 

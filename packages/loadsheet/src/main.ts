@@ -31,11 +31,14 @@ import {
 /** For a run that shows no progress: a Scan sent over ssh, or a Report another command builds. */
 const NO_PROGRESS: Progress = { update: () => {}, stop: () => {} };
 
+declare const __LOADSHEET_HELP__: string | undefined;
+
 const usageText = async () => {
+  if (typeof __LOADSHEET_HELP__ === "string") return __LOADSHEET_HELP__;
   const [{ PROMPT_DOC }, { claudeCode, harnesses }, { RULES }] = await Promise.all([
     import("@loadsheet/core"),
     import("@loadsheet/harnesses"),
-    import("@loadsheet/schema"),
+    import("@loadsheet/schema/helpers"),
   ]);
   return formatUsage({
     version: pkg.version,
@@ -445,8 +448,7 @@ const isDefinitelyPack = (target: string): boolean =>
   target.includes("/") ||
   target.includes("\\");
 
-const packConfig = async (values: MainValues) => {
-  const file = await loadConfigText(values.config);
+const resolveConfigFromRead = async (values: MainValues, file: ConfigRead) => {
   if (
     values.config === undefined &&
     !file.ok &&
@@ -466,12 +468,23 @@ const packConfig = async (values: MainValues) => {
   );
 };
 
+const packConfig = async (values: MainValues) =>
+  resolveConfigFromRead(values, await loadConfigText(values.config));
+
+type PackReader =
+  | { local: true; dirFiles: typeof import("@loadsheet/kit/files").dirFiles }
+  | {
+      local: false;
+      githubFiles: typeof import("@loadsheet/kit/github").githubFiles;
+      githubUrl: typeof import("@loadsheet/kit/github").githubUrl;
+    };
+
 const weighPack = async ({
   target,
   harness,
   config,
   packReport,
-  kit,
+  packReader,
   values,
   usageView,
   fleetFlag,
@@ -479,16 +492,17 @@ const weighPack = async ({
   target: string;
   harness: { id: string; inventory: (files: Files) => Promise<import("@loadsheet/schema").Item[]> };
   config: ReturnType<typeof import("@loadsheet/schema").resolveConfig>;
-  packReport: typeof import("@loadsheet/core").packReport;
-  kit: typeof import("@loadsheet/kit/github") | typeof import("@loadsheet/kit/node");
+  packReport: typeof import("@loadsheet/core/pack").packReport;
+  packReader: PackReader;
   values: MainValues;
   usageView: boolean;
   fleetFlag: string | undefined;
 }): Promise<RunOutcome> => {
-  const local = "dirFiles" in kit && !PACK_URL.test(target);
   let files: Files;
   try {
-    files = local ? await kit.dirFiles(target) : await kit.githubFiles(target);
+    files = packReader.local
+      ? await packReader.dirFiles(target)
+      : await packReader.githubFiles(target);
   } catch (error) {
     const reason = codeOf(error) === "ENOENT" ? "no such directory" : messageOf(error);
     fail(`Cannot read ${target}: ${reason}`);
@@ -498,7 +512,7 @@ const weighPack = async ({
     report: packReport({
       items: await harness.inventory(files),
       harness,
-      source: local ? basename(resolve(target)) : kit.githubUrl(target),
+      source: packReader.local ? basename(resolve(target)) : packReader.githubUrl(target),
       config,
       now: new Date(),
       tool: TOOL,
@@ -544,10 +558,19 @@ const execute = async (
     for (const flag of ["fleet", "scan", "timeout", "github"] as const)
       if (values[flag] !== undefined)
         fail(`--${flag} is for this machine and its fleet, not a pack`);
-    const [{ claudeCode }, { packReport }, kit, config] = await Promise.all([
+    const [{ claudeCode }, { packReport }, packReader, config] = await Promise.all([
       import("@loadsheet/harnesses/pack"),
-      import("@loadsheet/core"),
-      PACK_URL.test(firstTarget) ? import("@loadsheet/kit/github") : import("@loadsheet/kit/node"),
+      import("@loadsheet/core/pack"),
+      PACK_URL.test(firstTarget)
+        ? import("@loadsheet/kit/github").then(({ githubFiles, githubUrl }): PackReader => ({
+            local: false,
+            githubFiles,
+            githubUrl,
+          }))
+        : import("@loadsheet/kit/files").then(({ dirFiles }): PackReader => ({
+            local: true,
+            dirFiles,
+          })),
       packConfig(values),
     ]);
     return weighPack({
@@ -555,7 +578,7 @@ const execute = async (
       harness: claudeCode,
       config,
       packReport,
-      kit,
+      packReader,
       values,
       usageView,
       fleetFlag,
@@ -564,14 +587,12 @@ const execute = async (
 
   const [
     { claudeCode, findHarness, harnesses, sessionDrivers, sessionStores },
-    { parseConfig, resolveConfig },
-    { buildReport, withRuleUsage, packReport },
+    { buildReport, withRuleUsage },
     kit,
     configRead,
   ] = await Promise.all([
     import("@loadsheet/harnesses"),
-    import("@loadsheet/schema"),
-    import("@loadsheet/core"),
+    import("@loadsheet/core/report"),
     import("@loadsheet/kit/node"),
     loadConfigText(values.config),
   ]);
@@ -596,9 +617,7 @@ const execute = async (
   if (!/^\d+$/u.test(values.timeout ?? "300") || timeoutMs < 1000 || timeoutMs > 86_400_000)
     fail(`--timeout takes a whole number of seconds from 1 to 86400, got ${values.timeout}`);
 
-  const config = resolveConfig(
-    withFlags(parseConfigRead(values.config, configRead, parseConfig), values, parseConfig),
-  );
+  const config = await resolveConfigFromRead(values, configRead);
   // Usage history holds every day the machine has a record of, unless `loadsheet usage --days` bounds it.
   if (usageView && values.days !== undefined) config.usageWindow = config.window;
 
@@ -697,12 +716,17 @@ const execute = async (
   const harness = findHarness(harnessId);
   if (!harness) fail(`Unknown harness ${harnessId}`);
 
+  const { packReport } = await import("@loadsheet/core/pack");
+  const packReader: PackReader = PACK_URL.test(target)
+    ? { local: false, githubFiles: kit.githubFiles, githubUrl: kit.githubUrl }
+    : { local: true, dirFiles: kit.dirFiles };
+
   return weighPack({
     target,
     harness,
     config,
     packReport,
-    kit,
+    packReader,
     values,
     usageView,
     fleetFlag,

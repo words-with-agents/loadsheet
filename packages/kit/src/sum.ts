@@ -1,6 +1,11 @@
 // Counters summed by key: what folding Facts, summing tallies and merging Scans share. Kept out of
 // kit's exports; the scan cache sums its encoded tallies into it without building a Tally first.
-import { joinRuns, mergeUsageLimit, titleKey, TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import {
+  joinRuns,
+  mergeUsageLimit,
+  titleKey,
+  TURN_LENGTH_SECONDS,
+} from "@loadsheet/schema/helpers";
 import type {
   Cell,
   Day,

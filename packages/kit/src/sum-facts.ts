@@ -1,5 +1,5 @@
 // What each Fact adds to the counters: the one place a Fact turns into cells.
-import { TURN_LENGTH_SECONDS } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS } from "@loadsheet/schema/helpers";
 import type { Fact } from "./index.ts";
 import { addTone } from "./sum-cells.ts";
 import type { Accumulator } from "./sum.ts";

@@ -21,7 +21,7 @@ import { repoOfRemote, splitRecordedProject } from "../project.ts";
 
 export { repoOfRemote };
 // The view of a project by its owner lives in the schema, where core and the web can reach it.
-export { orgOf } from "@loadsheet/schema";
+export { orgOf } from "@loadsheet/schema/helpers";
 
 /** The disk reads the resolver makes, so tests can count or fake them. */
 export interface ProjectFs {

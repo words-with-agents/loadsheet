@@ -1,4 +1,4 @@
-import { PRICES } from "../wrapped.ts";
+import { PRICES } from "../wrapped/usage.ts";
 import { defineQuery, percentOf, periods, titled, type QueryRow } from "./query.ts";
 import type { TokenRow } from "./tables.ts";
 

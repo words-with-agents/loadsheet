@@ -242,7 +242,7 @@ export const writePage = async (
   const web = webDir();
   if (web === undefined) return undefined;
   const templatePromise = readFile(join(web, "index.html"), "utf8");
-  const dirPromise = import("@loadsheet/kit/node").then(async ({ defaultCacheDir }) => {
+  const dirPromise = import("@loadsheet/kit/files").then(async ({ defaultCacheDir }) => {
     const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
     await mkdir(dir, { recursive: true, mode: 0o700 });
     return dir;

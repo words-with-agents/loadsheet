@@ -1,4 +1,5 @@
-import { once, type Files } from "@loadsheet/kit";
+import type { Files } from "@loadsheet/kit";
+import { once } from "@loadsheet/kit/primitives";
 import type { Item } from "@loadsheet/schema";
 import { dirOf, normalPath } from "whohosts/paths";
 import { datedPrompt } from "./dated-prompt.ts";
