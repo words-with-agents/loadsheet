@@ -1,20 +1,6 @@
-import type * as v from "valibot";
-import {
-  compileNode,
-  hasExactKeys,
-  hasKeyCount,
-  INVALID,
-  isCount,
-  isDay,
-  isNonEmpty,
-  isPlainObject,
-  isValibotNode,
-  parser,
-  unwrapPipe,
-  type CompiledNode,
-  type FastCellCompiler,
-  type FastCheck,
-} from "./compile.ts";
+import { readScan } from "./direct-scan.ts";
+import { parser } from "./parser.ts";
+import { direct } from "./read.ts";
 import { RULES } from "./helpers.ts";
 import { parseReport, SchemaError, type SchemaIssue } from "./report.ts";
 import {
@@ -153,137 +139,11 @@ export const mergeUsageLimit = (into: UsageLimitCell, from: UsageLimitCell): voi
   );
 };
 
-const SESSION_CELL_KEYS = ["day", "harness", "via", "sessions", "fixedTokens", "measured"] as const;
-const CELL_KEYS = [
-  "day",
-  "harness",
-  "via",
-  "item",
-  "sessions",
-  "bare",
-  "chars",
-  "byModel",
-  "byUser",
-] as const;
-
-const compileScanFastCell: FastCellCompiler = (keys, entries, checkCount, strip, fallbackKeep) => {
-  const entryCheck = (key: string): FastCheck => entries.find((entry) => entry.key === key)!.check!;
-
-  if (checkCount === 1 && hasExactKeys(keys, SESSION_CELL_KEYS)) {
-    return (input) => {
-      if (!isPlainObject(input)) return INVALID;
-      const day = input.day;
-      const harness = input.harness;
-      const via = input.via;
-      const sessions = input.sessions;
-      const fixedTokens = input.fixedTokens;
-      const measured = input.measured;
-      if (
-        !isDay(day) ||
-        !isNonEmpty(harness) ||
-        !isNonEmpty(via) ||
-        !isCount(sessions) ||
-        !isCount(fixedTokens) ||
-        !isCount(measured) ||
-        measured > sessions
-      )
-        return INVALID;
-      if (!strip && !hasKeyCount(input, 6)) return fallbackKeep(input);
-      return { day, harness, via, sessions, fixedTokens, measured };
-    };
-  }
-
-  if (checkCount === 1 && hasExactKeys(keys, CELL_KEYS)) {
-    const checkItem = entryCheck("item");
-    return (input) => {
-      if (!isPlainObject(input)) return INVALID;
-      const day = input.day;
-      const harness = input.harness;
-      const via = input.via;
-      const item = input.item;
-      const sessions = input.sessions;
-      const bare = input.bare;
-      const chars = input.chars;
-      const byModel = input.byModel;
-      const byUser = input.byUser;
-      if (
-        !isDay(day) ||
-        !isNonEmpty(harness) ||
-        !isNonEmpty(via) ||
-        !checkItem(item) ||
-        !isCount(sessions) ||
-        !isCount(bare) ||
-        !isCount(chars) ||
-        !isCount(byModel) ||
-        !isCount(byUser) ||
-        bare > sessions
-      )
-        return INVALID;
-      if (!strip && !hasKeyCount(input, 9)) return fallbackKeep(input);
-      return { day, harness, via, item, sessions, bare, chars, byModel, byUser };
-    };
-  }
-
-  return null;
-};
-
-const stripFallback = (raw: unknown, value: unknown): unknown => {
-  if (value === null || typeof value !== "object" || !isValibotNode(raw)) return value;
-  const unwrapped = unwrapPipe(raw);
-  const node = unwrapped ? unwrapped.base : raw;
-  if (node.entries) {
-    const out: Record<string, unknown> = {};
-    const record = value as Record<string, unknown>;
-    for (const [key, entry] of Object.entries(node.entries)) {
-      const val = record[key];
-      if (val !== undefined) out[key] = stripFallback(entry, val);
-    }
-    return out;
-  }
-  if (node.type === "record" && node.value) {
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      out[key] = stripFallback(node.value, entry);
-    }
-    return out;
-  }
-  if (Array.isArray(value) && node.item) {
-    return value.map((entry) => stripFallback(node.item, entry));
-  }
-  if (Array.isArray(value) && Array.isArray(node.items)) {
-    const items = node.items;
-    return value.map((entry, index) => stripFallback(items[index], entry));
-  }
-  if (node.wrapped) return stripFallback(node.wrapped, value);
-  return value;
-};
-
-// Compile only the modes this process uses. Valibot still owns all diagnostics.
-const compiledScanParser = <T>(
-  getSchema: () => v.GenericSchema<unknown, T>,
-  what: string,
-  strip = false,
-) => {
-  const validate = parser(getSchema, what);
-  let compiled: CompiledNode | null | undefined;
-  return (input: unknown): T => {
-    const schema = getSchema();
-    if (compiled === undefined) compiled = compileNode(schema, strip, compileScanFastCell);
-    if (compiled) {
-      const result = compiled.parse(input);
-      if (result !== INVALID) return result as T;
-    }
-    const parsed = validate(input);
-    return strip ? (stripFallback(schema, parsed) as T) : parsed;
-  };
-};
-
-const parseScanKeep = /* @__PURE__ */ compiledScanParser(getScanSchema, "Scan");
-const parseScanStrip = /* @__PURE__ */ compiledScanParser(getScanSchema, "Scan", true);
+const scan = /* @__PURE__ */ direct(readScan, parser(getScanSchema, "Scan"));
 
 /** Validates a Scan; keeps unknown keys by default, or strips them when `strip` is true. */
 export const parseScan = (input: unknown, options?: { strip?: boolean }): Scan =>
-  options?.strip === true ? parseScanStrip(input) : parseScanKeep(input);
+  scan(input, options?.strip === true);
 
 /** Validates a config file; a key it does not know is an error. */
 export const parseConfig: (input: unknown) => Config = /* @__PURE__ */ parser(
