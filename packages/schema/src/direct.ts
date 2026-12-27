@@ -9,359 +9,185 @@ export const readTimestamp = (x: unknown) =>
 const readReportMode = (x: unknown) =>
   x === "local" || x === "fleet" || x === "pack" ? x : read.fail();
 export const readReportSource = /* @__PURE__ */ read.pattern(helpers.NOT_HOME, 1);
-const readReportMachinesItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { name: read.nonEmpty(row.name), reachable: read.boolean(row.reachable) };
-  let size = 2;
-  if (row.scannedAt !== undefined) {
-    out.scannedAt = readTimestamp(row.scannedAt);
-    size++;
-  }
-  if (row.error !== undefined) {
-    out.error = read.string(row.error);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readReportMachinesItem = /* @__PURE__ */ read.looseObj(
+  { name: read.nonEmpty, reachable: read.boolean },
+  { scannedAt: readTimestamp, error: read.string },
+);
 export const readWindow = (value: unknown) => {
   if (!Array.isArray(value) || value.length !== 2) return read.fail();
   const out = [read.day(value[0]), read.day(value[1])];
-  read.check(out, checks.windowOrder);
+  if (!checks.windowOrder(out as never)) read.fail();
   return out;
 };
 const readPositive = (x: unknown) =>
   typeof x === "number" && Number.isInteger(x) && x >= 1 ? x : read.fail();
 const readHarnessIdsItem = /* @__PURE__ */ read.pattern(/^[a-z][a-z0-9-]*$/, 0);
 const readEntrypointsItem = /* @__PURE__ */ read.pattern(helpers.ENTRYPOINT, 0);
-const readResolvedConfigVia = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    include: read.array(row.include, readEntrypointsItem, strip),
-    exclude: read.array(row.exclude, readEntrypointsItem, strip),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
+const readResolvedConfigVia = /* @__PURE__ */ read.looseObj({
+  include: [readEntrypointsItem],
+  exclude: [readEntrypointsItem],
+});
 export const readId = /* @__PURE__ */ read.pattern(helpers.ITEM_ID, 0);
 const readResolvedConfigRulesInvisibleSkillBareShare = (x: unknown) =>
   typeof x === "number" && x >= 0 && x <= 1 ? x : read.fail();
-const readResolvedConfigRulesInvisibleSkill = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minSessions: read.count(row.minSessions),
-    bareShare: readResolvedConfigRulesInvisibleSkillBareShare(row.bareShare),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRulesDeadSkill = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minSessions: read.count(row.minSessions),
-    minDays: read.count(row.minDays),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRulesManualOnly = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minUserUses: read.count(row.minUserUses),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesExpensiveDescription = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { enabled: read.boolean(row.enabled), maxChars: read.count(row.maxChars) };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesDeadPack = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minSkills: read.count(row.minSkills),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesDuplicate = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { enabled: read.boolean(row.enabled) };
-
-  return read.loose(row, out, strip, 1);
-};
-const readResolvedConfigRulesDatedPrompt = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minPressure: read.count(row.minPressure),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesIdleMcp = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    minSessions: read.count(row.minSessions),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesShortHistory = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { enabled: read.boolean(row.enabled), minDays: read.count(row.minDays) };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesHeavyMemory = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    maxLines: read.count(row.maxLines),
-    maxChars: read.count(row.maxChars),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRulesStaleMemory = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { enabled: read.boolean(row.enabled), minFiles: read.count(row.minFiles) };
-
-  return read.loose(row, out, strip, 2);
-};
-const readResolvedConfigRulesHeavySkill = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    maxChars: read.count(row.maxChars),
-    minLoads: read.count(row.minLoads),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRulesOversizedSubagent = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    maxContext: read.count(row.maxContext),
-    minRequests: read.count(row.minRequests),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRulesPullWaiting = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    enabled: read.boolean(row.enabled),
-    maxWakes: read.count(row.maxWakes),
-    minThreads: read.count(row.minThreads),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
-const readResolvedConfigRules = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    "invisible-skill": readResolvedConfigRulesInvisibleSkill(row["invisible-skill"], strip),
-    "dead-skill": readResolvedConfigRulesDeadSkill(row["dead-skill"], strip),
-    "manual-only": readResolvedConfigRulesManualOnly(row["manual-only"], strip),
-    "expensive-description": readResolvedConfigRulesExpensiveDescription(
-      row["expensive-description"],
-      strip,
-    ),
-    "dead-pack": readResolvedConfigRulesDeadPack(row["dead-pack"], strip),
-    duplicate: readResolvedConfigRulesDuplicate(row.duplicate, strip),
-    "heavy-instructions": readResolvedConfigRulesExpensiveDescription(
-      row["heavy-instructions"],
-      strip,
-    ),
-    "dated-prompt": readResolvedConfigRulesDatedPrompt(row["dated-prompt"], strip),
-    "missing-reference": readResolvedConfigRulesDuplicate(row["missing-reference"], strip),
-    "idle-mcp": readResolvedConfigRulesIdleMcp(row["idle-mcp"], strip),
-    "harness-mismatch": readResolvedConfigRulesIdleMcp(row["harness-mismatch"], strip),
-    drift: readResolvedConfigRulesDuplicate(row.drift, strip),
-    "short-history": readResolvedConfigRulesShortHistory(row["short-history"], strip),
-    "cache-ttl": readResolvedConfigRulesDuplicate(row["cache-ttl"], strip),
-    "cache-off": readResolvedConfigRulesDuplicate(row["cache-off"], strip),
-    "heavy-memory": readResolvedConfigRulesHeavyMemory(row["heavy-memory"], strip),
-    "stale-memory": readResolvedConfigRulesStaleMemory(row["stale-memory"], strip),
-    "heavy-skill": readResolvedConfigRulesHeavySkill(row["heavy-skill"], strip),
-    "oversized-subagent": readResolvedConfigRulesOversizedSubagent(
-      row["oversized-subagent"],
-      strip,
-    ),
-    "pull-waiting": readResolvedConfigRulesPullWaiting(row["pull-waiting"], strip),
-    "unparsed-frontmatter": readResolvedConfigRulesDuplicate(row["unparsed-frontmatter"], strip),
-    "dead-override": readResolvedConfigRulesDuplicate(row["dead-override"], strip),
-  };
-
-  return read.loose(row, out, strip, 22);
-};
-const readResolvedConfig = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    window: readPositive(row.window),
-    via: readResolvedConfigVia(row.via, strip),
-    ignore: read.array(row.ignore, readId, strip),
-    rules: readResolvedConfigRules(row.rules, strip),
-  };
-  let size = 4;
-  if (row.usageWindow !== undefined) {
-    out.usageWindow = readPositive(row.usageWindow);
-    size++;
-  }
-  if (row.harnesses !== undefined) {
-    out.harnesses = read.array(row.harnesses, readHarnessIdsItem, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readResolvedConfigRulesInvisibleSkill = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minSessions: read.count,
+  bareShare: readResolvedConfigRulesInvisibleSkillBareShare,
+});
+const readResolvedConfigRulesDeadSkill = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minSessions: read.count,
+  minDays: read.count,
+});
+const readResolvedConfigRulesManualOnly = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minUserUses: read.count,
+});
+const readResolvedConfigRulesExpensiveDescription = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  maxChars: read.count,
+});
+const readResolvedConfigRulesDeadPack = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minSkills: read.count,
+});
+const readResolvedConfigRulesDuplicate = /* @__PURE__ */ read.looseObj({ enabled: read.boolean });
+const readResolvedConfigRulesDatedPrompt = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minPressure: read.count,
+});
+const readResolvedConfigRulesIdleMcp = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minSessions: read.count,
+});
+const readResolvedConfigRulesShortHistory = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minDays: read.count,
+});
+const readResolvedConfigRulesHeavyMemory = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  maxLines: read.count,
+  maxChars: read.count,
+});
+const readResolvedConfigRulesStaleMemory = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  minFiles: read.count,
+});
+const readResolvedConfigRulesHeavySkill = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  maxChars: read.count,
+  minLoads: read.count,
+});
+const readResolvedConfigRulesOversizedSubagent = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  maxContext: read.count,
+  minRequests: read.count,
+});
+const readResolvedConfigRulesPullWaiting = /* @__PURE__ */ read.looseObj({
+  enabled: read.boolean,
+  maxWakes: read.count,
+  minThreads: read.count,
+});
+const readResolvedConfigRules = /* @__PURE__ */ read.looseObj({
+  "invisible-skill": readResolvedConfigRulesInvisibleSkill,
+  "dead-skill": readResolvedConfigRulesDeadSkill,
+  "manual-only": readResolvedConfigRulesManualOnly,
+  "expensive-description": readResolvedConfigRulesExpensiveDescription,
+  "dead-pack": readResolvedConfigRulesDeadPack,
+  duplicate: readResolvedConfigRulesDuplicate,
+  "heavy-instructions": readResolvedConfigRulesExpensiveDescription,
+  "dated-prompt": readResolvedConfigRulesDatedPrompt,
+  "missing-reference": readResolvedConfigRulesDuplicate,
+  "idle-mcp": readResolvedConfigRulesIdleMcp,
+  "harness-mismatch": readResolvedConfigRulesIdleMcp,
+  drift: readResolvedConfigRulesDuplicate,
+  "short-history": readResolvedConfigRulesShortHistory,
+  "cache-ttl": readResolvedConfigRulesDuplicate,
+  "cache-off": readResolvedConfigRulesDuplicate,
+  "heavy-memory": readResolvedConfigRulesHeavyMemory,
+  "stale-memory": readResolvedConfigRulesStaleMemory,
+  "heavy-skill": readResolvedConfigRulesHeavySkill,
+  "oversized-subagent": readResolvedConfigRulesOversizedSubagent,
+  "pull-waiting": readResolvedConfigRulesPullWaiting,
+  "unparsed-frontmatter": readResolvedConfigRulesDuplicate,
+  "dead-override": readResolvedConfigRulesDuplicate,
+});
+const readResolvedConfig = /* @__PURE__ */ read.looseObj(
+  {
+    window: readPositive,
+    via: readResolvedConfigVia,
+    ignore: [readId],
+    rules: readResolvedConfigRules,
+  },
+  { usageWindow: readPositive, harnesses: [readHarnessIdsItem] },
+);
 const readCoverageSignalsListing = (x: unknown) =>
   x === "exact" || x === "inferred" || x === "none" ? x : read.fail();
-const readCoverageSignals = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    listing: readCoverageSignalsListing(row.listing),
-    modelUse: readCoverageSignalsListing(row.modelUse),
-    userUse: readCoverageSignalsListing(row.userUse),
-    instructions: readCoverageSignalsListing(row.instructions),
-    mcp: readCoverageSignalsListing(row.mcp),
-    tokens: readCoverageSignalsListing(row.tokens),
-    usage: readCoverageSignalsListing(row.usage),
-    cacheTtl: readCoverageSignalsListing(row.cacheTtl),
-    turns: readCoverageSignalsListing(row.turns),
-    hours: readCoverageSignalsListing(row.hours),
-    tools: readCoverageSignalsListing(row.tools),
-    limits: readCoverageSignalsListing(row.limits),
-  };
-
-  return read.loose(row, out, strip, 12);
-};
+const readCoverageSignals = /* @__PURE__ */ read.looseObj({
+  listing: readCoverageSignalsListing,
+  modelUse: readCoverageSignalsListing,
+  userUse: readCoverageSignalsListing,
+  instructions: readCoverageSignalsListing,
+  mcp: readCoverageSignalsListing,
+  tokens: readCoverageSignalsListing,
+  usage: readCoverageSignalsListing,
+  cacheTtl: readCoverageSignalsListing,
+  turns: readCoverageSignalsListing,
+  hours: readCoverageSignalsListing,
+  tools: readCoverageSignalsListing,
+  limits: readCoverageSignalsListing,
+});
 const readSettingsSettingsPath = /* @__PURE__ */ read.pattern(helpers.SETTINGS_PATH, 0);
 const readSettingsCacheTtl = (x: unknown) => (x === "5m" || x === "1h" ? x : read.fail());
 const readSettingsCacheTtlFrom = /* @__PURE__ */ read.pattern(helpers.KNOB, 0);
 const readSettingsCaching = (x: unknown) => (x === "on" || x === "off" ? x : read.fail());
-const readSettings = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {};
-  let size = 0;
-  if (row.settingsPath !== undefined) {
-    out.settingsPath = readSettingsSettingsPath(row.settingsPath);
-    size++;
-  }
-  if (row.cacheTtl !== undefined) {
-    out.cacheTtl = readSettingsCacheTtl(row.cacheTtl);
-    size++;
-  }
-  if (row.cacheTtlFrom !== undefined) {
-    out.cacheTtlFrom = readSettingsCacheTtlFrom(row.cacheTtlFrom);
-    size++;
-  }
-  if (row.subagentCacheTtl !== undefined) {
-    out.subagentCacheTtl = readSettingsCacheTtl(row.subagentCacheTtl);
-    size++;
-  }
-  if (row.caching !== undefined) {
-    out.caching = readSettingsCaching(row.caching);
-    size++;
-  }
-  if (row.cachingFrom !== undefined) {
-    out.cachingFrom = readSettingsCacheTtlFrom(row.cachingFrom);
-    size++;
-  }
-  if (row.retentionDays !== undefined) {
-    out.retentionDays = read.count(row.retentionDays);
-    size++;
-  }
-  if (row.docMaxBytes !== undefined) {
-    out.docMaxBytes = read.count(row.docMaxBytes);
-    size++;
-  }
-  if (row.autoCompact !== undefined) {
-    out.autoCompact = read.boolean(row.autoCompact);
-    size++;
-  }
-  if (row.autoCompactWindow !== undefined) {
-    out.autoCompactWindow = read.count(row.autoCompactWindow);
-    size++;
-  }
-  if (row.skillOverrides !== undefined) {
-    out.skillOverrides = read.array(row.skillOverrides, read.nonEmpty, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readSettings = /* @__PURE__ */ read.looseObj(
+  {},
+  {
+    settingsPath: readSettingsSettingsPath,
+    cacheTtl: readSettingsCacheTtl,
+    cacheTtlFrom: readSettingsCacheTtlFrom,
+    subagentCacheTtl: readSettingsCacheTtl,
+    caching: readSettingsCaching,
+    cachingFrom: readSettingsCacheTtlFrom,
+    retentionDays: read.count,
+    docMaxBytes: read.count,
+    autoCompact: read.boolean,
+    autoCompactWindow: read.count,
+    skillOverrides: [read.nonEmpty],
+  },
+);
 const readCoverageUnreadItem = /* @__PURE__ */ read.pattern(helpers.STORE, 0);
-const readBackfill = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    store: readCoverageUnreadItem(row.store),
-    firstDay: read.day(row.firstDay),
-    lastDay: read.day(row.lastDay),
-    sessions: read.count(row.sessions),
-  };
-
-  read.check(out, checks.backfillOrder);
-  return read.loose(row, out, strip, 4);
-};
-export const readCoverage = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    machine: read.nonEmpty(row.machine),
-    harness: read.nonEmpty(row.harness),
-    installed: read.boolean(row.installed),
-    sessions: read.count(row.sessions),
-    versions: read.array(row.versions, read.string, strip),
-    signals: readCoverageSignals(row.signals, strip),
-  };
-  let size = 6;
-  if (row.firstDay !== undefined) {
-    out.firstDay = read.day(row.firstDay);
-    size++;
-  }
-  if (row.lastDay !== undefined) {
-    out.lastDay = read.day(row.lastDay);
-    size++;
-  }
-  if (row.contextWindow !== undefined) {
-    out.contextWindow = readPositive(row.contextWindow);
-    size++;
-  }
-  if (row.settings !== undefined) {
-    out.settings = readSettings(row.settings, strip);
-    size++;
-  }
-  if (row.unread !== undefined) {
-    out.unread = read.array(row.unread, readCoverageUnreadItem, strip);
-    size++;
-  }
-  if (row.backfill !== undefined) {
-    out.backfill = read.array(row.backfill, readBackfill, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readBackfill = /* @__PURE__ */ read.looseObj(
+  { store: readCoverageUnreadItem, firstDay: read.day, lastDay: read.day, sessions: read.count },
+  undefined,
+  [checks.backfillOrder],
+);
+export const readCoverage = /* @__PURE__ */ read.looseObj(
+  {
+    machine: read.nonEmpty,
+    harness: read.nonEmpty,
+    installed: read.boolean,
+    sessions: read.count,
+    versions: [read.string],
+    signals: readCoverageSignals,
+  },
+  {
+    firstDay: read.day,
+    lastDay: read.day,
+    contextWindow: readPositive,
+    settings: readSettings,
+    unread: [readCoverageUnreadItem],
+    backfill: [readBackfill],
+  },
+);
 const readReportSheetItemFixedTokensBasis = (x: unknown) =>
   x === "measured" || x === "estimated" ? x : read.fail();
-const readReportSheetItemFixedTokens = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    value: read.count(row.value),
-    basis: readReportSheetItemFixedTokensBasis(row.basis),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
+const readReportSheetItemFixedTokens = /* @__PURE__ */ read.looseObj({
+  value: read.count,
+  basis: readReportSheetItemFixedTokensBasis,
+});
 const readRefKind = (x: unknown) =>
   x === "skill" || x === "instructions" || x === "mcp" || x === "subagent" || x === "memory"
     ? x
@@ -370,7 +196,12 @@ export const readRef = (value: unknown, strip: boolean) => {
   const row = read.object(value);
   const out: read.Row = { kind: readRefKind(row.kind), name: readReportSource(row.name) };
 
-  return read.loose(row, out, strip, 2);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 2) read.copyExtra(row, out);
+  }
+  return out;
 };
 export const readScope = (x: unknown) =>
   x === "user" || x === "project" || x === "plugin" ? x : read.fail();
@@ -394,30 +225,22 @@ export const readChars = (value: unknown, strip: boolean) => {
   const row = read.object(value);
   const out: read.Row = { listed: read.count(row.listed), body: read.count(row.body) };
 
-  return read.loose(row, out, strip, 2);
-};
-const readLineExposure = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    sessions: read.count(row.sessions),
-    share: readResolvedConfigRulesInvisibleSkillBareShare(row.share),
-    bare: read.count(row.bare),
-  };
-
-  read.check(out, checks.exposure);
-  return read.loose(row, out, strip, 3);
-};
-const readLineUse = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = { byModel: read.count(row.byModel), byUser: read.count(row.byUser) };
-  let size = 2;
-  if (row.lastUsed !== undefined) {
-    out.lastUsed = read.day(row.lastUsed);
-    size++;
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 2) read.copyExtra(row, out);
   }
-
-  return read.loose(row, out, strip, size);
+  return out;
 };
+const readLineExposure = /* @__PURE__ */ read.looseObj(
+  { sessions: read.count, share: readResolvedConfigRulesInvisibleSkillBareShare, bare: read.count },
+  undefined,
+  [checks.exposure],
+);
+const readLineUse = /* @__PURE__ */ read.looseObj(
+  { byModel: read.count, byUser: read.count },
+  { lastUsed: read.day },
+);
 const readLine = (value: unknown, strip: boolean) => {
   const row = read.object(value);
   const out: read.Row = {
@@ -454,58 +277,36 @@ const readLine = (value: unknown, strip: boolean) => {
     out.description = read.string(row.description);
     size++;
   }
-  read.check(out, checks.lineId);
-  read.check(out, checks.lineDescription);
-  return read.loose(row, out, strip, size);
-};
-const readReportSheetItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    harness: read.nonEmpty(row.harness),
-    sessions: read.count(row.sessions),
-    lines: read.array(row.lines, readLine, strip),
-  };
-  let size = 3;
-  if (row.fixedTokens !== undefined) {
-    out.fixedTokens = readReportSheetItemFixedTokens(row.fixedTokens, strip);
-    size++;
+  if (!checks.lineId(out as never)) read.fail();
+  if (!checks.lineDescription(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
   }
-  if (row.contextWindow !== undefined) {
-    out.contextWindow = readPositive(row.contextWindow);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
+  return out;
 };
+const readReportSheetItem = /* @__PURE__ */ read.looseObj(
+  { harness: read.nonEmpty, sessions: read.count, lines: [readLine] },
+  { fixedTokens: readReportSheetItemFixedTokens, contextWindow: readPositive },
+);
 const readReportFindingsItemId = /* @__PURE__ */ read.pattern(helpers.FINDING_ID, 0);
 const readReportFindingsItemLevel = (x: unknown) =>
   x === "cut" || x === "fix" || x === "info" ? x : read.fail();
-const readReportFindingsItemWhereItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    machine: read.nonEmpty(row.machine),
-    harness: read.nonEmpty(row.harness),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
+const readReportFindingsItemWhereItem = /* @__PURE__ */ read.looseObj({
+  machine: read.nonEmpty,
+  harness: read.nonEmpty,
+});
 export const readReportFindingsItemFrontmatterFilesItemStatus = (x: unknown) =>
   x === "lenient" || x === "invalid" ? x : read.fail();
-const readReportFindingsItemFrontmatterFilesItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    harness: read.nonEmpty(row.harness),
-    path: readInventoryPath(row.path),
-    status: readReportFindingsItemFrontmatterFilesItemStatus(row.status),
-  };
-  let size = 3;
-  if (row.machine !== undefined) {
-    out.machine = read.nonEmpty(row.machine);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readReportFindingsItemFrontmatterFilesItem = /* @__PURE__ */ read.looseObj(
+  {
+    harness: read.nonEmpty,
+    path: readInventoryPath,
+    status: readReportFindingsItemFrontmatterFilesItemStatus,
+  },
+  { machine: read.nonEmpty },
+);
 const readReportFindingsItemEvidence = (x: unknown) => read.record(x, read.number);
 const readReportFindingsItemFixesItemAction = (x: unknown) =>
   x === "remove" || x === "hide-from-model" || x === "shorten" || x === "dedupe" || x === "set"
@@ -513,87 +314,40 @@ const readReportFindingsItemFixesItemAction = (x: unknown) =>
     : read.fail();
 const readReportFindingsItemFixesItemSetValue = (x: unknown) =>
   typeof x === "string" || typeof x === "boolean" ? x : read.number(x);
-const readReportFindingsItemFixesItemSet = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    key: read.nonEmpty(row.key),
-    value: readReportFindingsItemFixesItemSetValue(row.value),
-  };
-
-  return read.loose(row, out, strip, 2);
-};
-const readReportFindingsItemFixesItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    action: readReportFindingsItemFixesItemAction(row.action),
-    path: readInventoryPath(row.path),
-  };
-  let size = 2;
-  if (row.machine !== undefined) {
-    out.machine = read.nonEmpty(row.machine);
-    size++;
-  }
-  if (row.harnesses !== undefined) {
-    out.harnesses = read.array(row.harnesses, read.nonEmpty, strip);
-    size++;
-  }
-  if (row.run !== undefined) {
-    out.run = read.nonEmpty(row.run);
-    size++;
-  }
-  if (row.managedBy !== undefined) {
-    out.managedBy = readManagedBy(row.managedBy);
-    size++;
-  }
-  if (row.pack !== undefined) {
-    out.pack = readReportSource(row.pack);
-    size++;
-  }
-  if (row.set !== undefined) {
-    out.set = readReportFindingsItemFixesItemSet(row.set, strip);
-    size++;
-  }
-  read.check(out, checks.fixAction);
-  return read.loose(row, out, strip, size);
-};
-const readReportFindingsItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    id: readReportFindingsItemId(row.id),
-    rule: readHarnessIdsItem(row.rule),
-    level: readReportFindingsItemLevel(row.level),
-    where: read.array(row.where, readReportFindingsItemWhereItem, strip),
-    evidence: readReportFindingsItemEvidence(row.evidence),
-    fixes: read.array(row.fixes, readReportFindingsItemFixesItem, strip),
-  };
-  let size = 6;
-  if (row.item !== undefined) {
-    out.item = readId(row.item);
-    size++;
-  }
-  if (row.pack !== undefined) {
-    out.pack = readReportSource(row.pack);
-    size++;
-  }
-  if (row.via !== undefined) {
-    out.via = read.nonEmpty(row.via);
-    size++;
-  }
-  if (row.frontmatterFiles !== undefined) {
-    out.frontmatterFiles = read.array(
-      row.frontmatterFiles,
-      readReportFindingsItemFrontmatterFilesItem,
-      strip,
-    );
-    size++;
-  }
-  if (row.savesTokens !== undefined) {
-    out.savesTokens = readReportSheetItemFixedTokens(row.savesTokens, strip);
-    size++;
-  }
-  read.check(out, checks.findingId);
-  return read.loose(row, out, strip, size);
-};
+const readReportFindingsItemFixesItemSet = /* @__PURE__ */ read.looseObj({
+  key: read.nonEmpty,
+  value: readReportFindingsItemFixesItemSetValue,
+});
+const readReportFindingsItemFixesItem = /* @__PURE__ */ read.looseObj(
+  { action: readReportFindingsItemFixesItemAction, path: readInventoryPath },
+  {
+    machine: read.nonEmpty,
+    harnesses: [read.nonEmpty],
+    run: read.nonEmpty,
+    managedBy: readManagedBy,
+    pack: readReportSource,
+    set: readReportFindingsItemFixesItemSet,
+  },
+  [checks.fixAction],
+);
+const readReportFindingsItem = /* @__PURE__ */ read.looseObj(
+  {
+    id: readReportFindingsItemId,
+    rule: readHarnessIdsItem,
+    level: readReportFindingsItemLevel,
+    where: [readReportFindingsItemWhereItem],
+    evidence: readReportFindingsItemEvidence,
+    fixes: [readReportFindingsItemFixesItem],
+  },
+  {
+    item: readId,
+    pack: readReportSource,
+    via: read.nonEmpty,
+    frontmatterFiles: [readReportFindingsItemFrontmatterFilesItem],
+    savesTokens: readReportSheetItemFixedTokens,
+  },
+  [checks.findingId],
+);
 const readReportSkippedItemReason = (x: unknown) =>
   x === "missing-signal" || x === "not-enough-data" ? x : read.fail();
 const readReportSkippedItemMissingItem = (x: unknown) =>
@@ -611,21 +365,10 @@ const readReportSkippedItemMissingItem = (x: unknown) =>
   x === "limits"
     ? x
     : read.fail();
-const readReportSkippedItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    rule: readHarnessIdsItem(row.rule),
-    harness: read.nonEmpty(row.harness),
-    reason: readReportSkippedItemReason(row.reason),
-  };
-  let size = 3;
-  if (row.missing !== undefined) {
-    out.missing = read.array(row.missing, readReportSkippedItemMissingItem, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readReportSkippedItem = /* @__PURE__ */ read.looseObj(
+  { rule: readHarnessIdsItem, harness: read.nonEmpty, reason: readReportSkippedItemReason },
+  { missing: [readReportSkippedItemMissingItem] },
+);
 const readUsageSessionCellProject = /* @__PURE__ */ read.pattern(helpers.PROJECT, 0);
 const readUsageSessionCellThread = (x: unknown) =>
   x === "main" || x === "subagent" ? x : read.fail();
@@ -651,11 +394,16 @@ const readUsageSessionCell = (value: unknown, strip: boolean) => {
     out.yelled = read.count(row.yelled);
     size++;
   }
-  read.check(out, checks.compacted);
-  read.check(out, checks.sessionsSpoke);
-  read.check(out, checks.sessionsYelled);
-  read.check(out, checks.manualCompactions);
-  return read.loose(row, out, strip, size);
+  if (!checks.compacted(out as never)) read.fail();
+  if (!checks.sessionsSpoke(out as never)) read.fail();
+  if (!checks.sessionsYelled(out as never)) read.fail();
+  if (!checks.manualCompactions(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageTokenCell = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -685,15 +433,28 @@ const readUsageTokenCell = (value: unknown, strip: boolean) => {
     out.activeSeconds = read.count(row.activeSeconds);
     size++;
   }
-  read.check(out, checks.reasoning);
-  read.check(out, checks.cacheWrites);
-  read.check(out, checks.cacheRewrite);
-  return read.loose(row, out, strip, size);
+  if (!checks.reasoning(out as never)) read.fail();
+  if (!checks.cacheWrites(out as never)) read.fail();
+  if (!checks.cacheRewrite(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
-const readUsageTurnCellLonger = (value: unknown, strip: boolean) => {
-  const out = read.array(value, read.count, strip);
-  if (out.length !== 10) read.fail();
-  read.check(out, checks.descending);
+const readUsageTurnCellLonger = (value: unknown) => {
+  if (!Array.isArray(value) || value.length !== 10) return read.fail();
+
+  const out: number[] = Array<number>(10);
+  let prev = Infinity;
+  for (let i = 0; i < 10; i++) {
+    const n: unknown = value[i];
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > prev) return read.fail();
+    out[i] = n;
+    prev = n;
+  }
+
   return out;
 };
 const readUsageTurnCell = (value: unknown, strip: boolean) => {
@@ -713,7 +474,7 @@ const readUsageTurnCell = (value: unknown, strip: boolean) => {
   };
   let size = 11;
   if (row.longer !== undefined) {
-    out.longer = readUsageTurnCellLonger(row.longer, strip);
+    out.longer = readUsageTurnCellLonger(row.longer);
     size++;
   }
   if (row.spoke !== undefined) {
@@ -736,12 +497,17 @@ const readUsageTurnCell = (value: unknown, strip: boolean) => {
     out.thanked = read.count(row.thanked);
     size++;
   }
-  read.check(out, checks.longer);
-  read.check(out, checks.turnsSpoke);
-  read.check(out, checks.turnsYelled);
-  read.check(out, checks.shouted);
-  read.check(out, checks.thanked);
-  return read.loose(row, out, strip, size);
+  if (!checks.longer(out as never)) read.fail();
+  if (!checks.turnsSpoke(out as never)) read.fail();
+  if (!checks.turnsYelled(out as never)) read.fail();
+  if (!checks.shouted(out as never)) read.fail();
+  if (!checks.thanked(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageHourCellHour = (x: unknown) =>
   typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 23 ? x : read.fail();
@@ -761,7 +527,12 @@ const readUsageHourCell = (value: unknown, strip: boolean) => {
     size++;
   }
 
-  return read.loose(row, out, strip, size);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageToolCellTool = /* @__PURE__ */ read.pattern(helpers.TOOL, 0);
 const readUsageToolCell = (value: unknown, strip: boolean) => {
@@ -779,7 +550,12 @@ const readUsageToolCell = (value: unknown, strip: boolean) => {
     size++;
   }
 
-  return read.loose(row, out, strip, size);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageSkillCellItem = /* @__PURE__ */ read.pattern(helpers.SKILL_ID, 0);
 const readUsageSkillCell = (value: unknown, strip: boolean) => {
@@ -794,38 +570,24 @@ const readUsageSkillCell = (value: unknown, strip: boolean) => {
     calls: read.count(row.calls),
   };
 
-  return read.loose(row, out, strip, 7);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 7) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageLimitCellUsedPercent = (x: unknown) =>
   typeof x === "number" && x >= 0 ? x : read.fail();
-const readUsageLimitCell = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    day: read.day(row.day),
-    harness: read.nonEmpty(row.harness),
-    windowMinutes: read.count(row.windowMinutes),
-    reached: read.count(row.reached),
-  };
-  let size = 4;
-  if (row.usedPercent !== undefined) {
-    out.usedPercent = readUsageLimitCellUsedPercent(row.usedPercent);
-    size++;
-  }
-  if (row.at !== undefined) {
-    out.at = readUsageLimitCellUsedPercent(row.at);
-    size++;
-  }
-  if (row.resetsAt !== undefined) {
-    out.resetsAt = read.count(row.resetsAt);
-    size++;
-  }
-  if (row.peakUsedPercent !== undefined) {
-    out.peakUsedPercent = readUsageLimitCellUsedPercent(row.peakUsedPercent);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
+const readUsageLimitCell = /* @__PURE__ */ read.looseObj(
+  { day: read.day, harness: read.nonEmpty, windowMinutes: read.count, reached: read.count },
+  {
+    usedPercent: readUsageLimitCellUsedPercent,
+    at: readUsageLimitCellUsedPercent,
+    resetsAt: read.count,
+    peakUsedPercent: readUsageLimitCellUsedPercent,
+  },
+);
 const readUsageThreadCell = (value: unknown, strip: boolean) => {
   const row = read.object(value);
   const out: read.Row = {
@@ -838,7 +600,12 @@ const readUsageThreadCell = (value: unknown, strip: boolean) => {
     tokens: read.count(row.tokens),
   };
 
-  return read.loose(row, out, strip, 7);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 7) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageTitle = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -848,42 +615,49 @@ const readUsageTitle = (value: unknown, strip: boolean) => {
     title: read.nonEmpty(row.title),
   };
 
-  return read.loose(row, out, strip, 3);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 3) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsagePullCellProject = /* @__PURE__ */ read.pattern(
   /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/,
   0,
 );
-const readUsagePullCell = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    day: read.day(row.day),
-    harness: read.nonEmpty(row.harness),
-    via: read.nonEmpty(row.via),
-    project: readUsagePullCellProject(row.project),
-    model: read.nonEmpty(row.model),
-    pulls: read.count(row.pulls),
-    merged: read.count(row.merged),
-    closed: read.count(row.closed),
-    open: read.count(row.open),
-    stale: read.count(row.stale),
-    mergeSeconds: read.count(row.mergeSeconds),
-    mergedIn1h: read.count(row.mergedIn1h),
-    mergedIn1d: read.count(row.mergedIn1d),
-    checked: read.count(row.checked),
-    checkedMerged: read.count(row.checkedMerged),
-    commits: read.count(row.commits),
-    commitsAfterOpen: read.count(row.commitsAfterOpen),
-    oneShot: read.count(row.oneShot),
-  };
+const readUsagePullCell = /* @__PURE__ */ read.looseObj({
+  day: read.day,
+  harness: read.nonEmpty,
+  via: read.nonEmpty,
+  project: readUsagePullCellProject,
+  model: read.nonEmpty,
+  pulls: read.count,
+  merged: read.count,
+  closed: read.count,
+  open: read.count,
+  stale: read.count,
+  mergeSeconds: read.count,
+  mergedIn1h: read.count,
+  mergedIn1d: read.count,
+  checked: read.count,
+  checkedMerged: read.count,
+  commits: read.count,
+  commitsAfterOpen: read.count,
+  oneShot: read.count,
+});
+const readUsageActivityCellRuns = (value: unknown) => {
+  if (!Array.isArray(value) || value.length % 3 !== 0) return read.fail();
+  const len = value.length;
+  const out: number[] = Array<number>(len);
 
-  return read.loose(row, out, strip, 18);
-};
-const readUsageActivityCellRunsItem = (x: unknown) =>
-  typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 8640000000000 ? x : read.fail();
-const readUsageActivityCellRuns = (value: unknown, strip: boolean) => {
-  const out = read.array(value, readUsageActivityCellRunsItem, strip);
-  read.check(out, checks.wholeRuns);
+  for (let i = 0; i < len; i++) {
+    const n: unknown = value[i];
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 8640000000000)
+      return read.fail();
+    out[i] = n;
+  }
+
   return out;
 };
 const readUsageActivityCell = (value: unknown, strip: boolean) => {
@@ -894,7 +668,7 @@ const readUsageActivityCell = (value: unknown, strip: boolean) => {
     via: read.nonEmpty(row.via),
     project: read.nonEmpty(row.project),
     model: read.nonEmpty(row.model),
-    runs: readUsageActivityCellRuns(row.runs, strip),
+    runs: readUsageActivityCellRuns(row.runs),
   };
   let size = 6;
   if (row.agent !== undefined) {
@@ -902,7 +676,12 @@ const readUsageActivityCell = (value: unknown, strip: boolean) => {
     size++;
   }
 
-  return read.loose(row, out, strip, size);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageAgent = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -913,7 +692,12 @@ const readUsageAgent = (value: unknown, strip: boolean) => {
     type: read.nonEmpty(row.type),
   };
 
-  return read.loose(row, out, strip, 4);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 4) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageAgentNode = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -928,7 +712,12 @@ const readUsageAgentNode = (value: unknown, strip: boolean) => {
     size++;
   }
 
-  return read.loose(row, out, strip, size);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageSubagentCell = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -942,7 +731,12 @@ const readUsageSubagentCell = (value: unknown, strip: boolean) => {
     context: read.count(row.context),
   };
 
-  return read.loose(row, out, strip, 7);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 7) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readUsageWakeCell = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -955,116 +749,61 @@ const readUsageWakeCell = (value: unknown, strip: boolean) => {
     wakes: read.count(row.wakes),
   };
 
-  return read.loose(row, out, strip, 6);
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 6) read.copyExtra(row, out);
+  }
+  return out;
 };
-const readUsagePullSpendCell = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    day: read.day(row.day),
-    harness: read.nonEmpty(row.harness),
-    via: read.nonEmpty(row.via),
-    pulls: read.count(row.pulls),
-    joined: read.count(row.joined),
-    tokens: read.count(row.tokens),
-  };
-
-  return read.loose(row, out, strip, 6);
-};
-export const readUsage = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    sessions: read.array(row.sessions, readUsageSessionCell, strip),
-    tokens: read.array(row.tokens, readUsageTokenCell, strip),
-  };
-  let size = 2;
-  if (row.turns !== undefined) {
-    out.turns = read.array(row.turns, readUsageTurnCell, strip);
-    size++;
-  }
-  if (row.hours !== undefined) {
-    out.hours = read.array(row.hours, readUsageHourCell, strip);
-    size++;
-  }
-  if (row.tools !== undefined) {
-    out.tools = read.array(row.tools, readUsageToolCell, strip);
-    size++;
-  }
-  if (row.skills !== undefined) {
-    out.skills = read.array(row.skills, readUsageSkillCell, strip);
-    size++;
-  }
-  if (row.limits !== undefined) {
-    out.limits = read.array(row.limits, readUsageLimitCell, strip);
-    size++;
-  }
-  if (row.threads !== undefined) {
-    out.threads = read.array(row.threads, readUsageThreadCell, strip);
-    size++;
-  }
-  if (row.titles !== undefined) {
-    out.titles = read.array(row.titles, readUsageTitle, strip);
-    size++;
-  }
-  if (row.pulls !== undefined) {
-    out.pulls = read.array(row.pulls, readUsagePullCell, strip);
-    size++;
-  }
-  if (row.activity !== undefined) {
-    out.activity = read.array(row.activity, readUsageActivityCell, strip);
-    size++;
-  }
-  if (row.agents !== undefined) {
-    out.agents = read.array(row.agents, readUsageAgent, strip);
-    size++;
-  }
-  if (row.agentTree !== undefined) {
-    out.agentTree = read.array(row.agentTree, readUsageAgentNode, strip);
-    size++;
-  }
-  if (row.subagents !== undefined) {
-    out.subagents = read.array(row.subagents, readUsageSubagentCell, strip);
-    size++;
-  }
-  if (row.wakes !== undefined) {
-    out.wakes = read.array(row.wakes, readUsageWakeCell, strip);
-    size++;
-  }
-  if (row.pullSpend !== undefined) {
-    out.pullSpend = read.array(row.pullSpend, readUsagePullSpendCell, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
-export const readReport = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    schema: readVersion(row.schema),
-    tool: read.nonEmpty(row.tool),
-    generatedAt: readTimestamp(row.generatedAt),
-    mode: readReportMode(row.mode),
-    machines: read.array(row.machines, readReportMachinesItem, strip),
-    window: readWindow(row.window),
-    config: readResolvedConfig(row.config, strip),
-    coverage: read.array(row.coverage, readCoverage, strip),
-    sheet: read.array(row.sheet, readReportSheetItem, strip),
-    findings: read.array(row.findings, readReportFindingsItem, strip),
-    skipped: read.array(row.skipped, readReportSkippedItem, strip),
-  };
-  let size = 11;
-  if (row.source !== undefined) {
-    out.source = readReportSource(row.source);
-    size++;
-  }
-  if (row.usage !== undefined) {
-    out.usage = readUsage(row.usage, strip);
-    size++;
-  }
-  read.check(out, checks.packMachines);
-  read.check(out, checks.packCoverage);
-  read.check(out, checks.packLines);
-  read.check(out, checks.packFindings);
-  read.check(out, checks.packFixes);
-  read.check(out, checks.machineFixes);
-  return read.loose(row, out, strip, size);
-};
+const readUsagePullSpendCell = /* @__PURE__ */ read.looseObj({
+  day: read.day,
+  harness: read.nonEmpty,
+  via: read.nonEmpty,
+  pulls: read.count,
+  joined: read.count,
+  tokens: read.count,
+});
+export const readUsage = /* @__PURE__ */ read.looseObj(
+  { sessions: [readUsageSessionCell], tokens: [readUsageTokenCell] },
+  {
+    turns: [readUsageTurnCell],
+    hours: [readUsageHourCell],
+    tools: [readUsageToolCell],
+    skills: [readUsageSkillCell],
+    limits: [readUsageLimitCell],
+    threads: [readUsageThreadCell],
+    titles: [readUsageTitle],
+    pulls: [readUsagePullCell],
+    activity: [readUsageActivityCell],
+    agents: [readUsageAgent],
+    agentTree: [readUsageAgentNode],
+    subagents: [readUsageSubagentCell],
+    wakes: [readUsageWakeCell],
+    pullSpend: [readUsagePullSpendCell],
+  },
+);
+export const readReport = /* @__PURE__ */ read.looseObj(
+  {
+    schema: readVersion,
+    tool: read.nonEmpty,
+    generatedAt: readTimestamp,
+    mode: readReportMode,
+    machines: [readReportMachinesItem],
+    window: readWindow,
+    config: readResolvedConfig,
+    coverage: [readCoverage],
+    sheet: [readReportSheetItem],
+    findings: [readReportFindingsItem],
+    skipped: [readReportSkippedItem],
+  },
+  { source: readReportSource, usage: readUsage },
+  [
+    checks.packMachines,
+    checks.packCoverage,
+    checks.packLines,
+    checks.packFindings,
+    checks.packFixes,
+    checks.machineFixes,
+  ],
+);

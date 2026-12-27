@@ -1,6 +1,9 @@
 import { isCalendarDay } from "./helpers.ts";
 
 export type Row = Record<string, unknown>;
+type FieldReader = (value: unknown, strip: boolean) => unknown;
+type FieldSpec = FieldReader | readonly [FieldReader];
+type Check = (value: never) => boolean;
 
 // Stop at the first mismatch. Only this sentinel asks Valibot to collect the full diagnostics.
 const invalid = Symbol("invalid");
@@ -28,17 +31,53 @@ export const object = (input: unknown): Row => {
 const safe = (input: Row, key: string) =>
   key !== "__proto__" && key !== "constructor" && key !== "prototype" && Object.hasOwn(input, key);
 
-export const loose = (input: Row, out: Row, strip: boolean, fields: number): Row => {
-  if (!strip) {
-    // Most rows have no extra fields. Avoid a hash lookup for every known field.
-    let keys = 0;
-    for (const _ in input) keys++;
-    if (keys === fields) return out;
-    for (const key in input) {
-      if (!Object.hasOwn(out, key) && safe(input, key)) out[key] = input[key];
-    }
+export const copyExtra = (input: Row, out: Row): Row => {
+  for (const key in input) {
+    if (!Object.hasOwn(out, key) && safe(input, key)) out[key] = input[key];
   }
   return out;
+};
+
+const applyField = (spec: FieldSpec, value: unknown, strip: boolean) =>
+  typeof spec === "function" ? spec(value, strip) : array(value, spec[0], strip);
+
+export const looseObj = (
+  req: Record<string, FieldSpec>,
+  opt?: Record<string, FieldSpec>,
+  predicates?: readonly Check[],
+) => {
+  const reqEntries = Object.entries(req);
+  const optEntries = opt ? Object.entries(opt) : undefined;
+  return (value: unknown, strip: boolean): Row => {
+    const row = object(value);
+    const out: Row = {};
+    for (let i = 0; i < reqEntries.length; i++) {
+      const [key, spec] = reqEntries[i]!;
+      out[key] = applyField(spec, row[key], strip);
+    }
+    let size = reqEntries.length;
+    if (optEntries) {
+      for (let i = 0; i < optEntries.length; i++) {
+        const [key, spec] = optEntries[i]!;
+        const field = row[key];
+        if (field !== undefined) {
+          out[key] = applyField(spec, field, strip);
+          size++;
+        }
+      }
+    }
+    if (predicates) {
+      for (let i = 0; i < predicates.length; i++) {
+        if (!predicates[i]!(out as never)) fail();
+      }
+    }
+    if (!strip) {
+      let keys = 0;
+      for (const _ in row) keys++;
+      if (keys !== size) copyExtra(row, out);
+    }
+    return out;
+  };
 };
 
 export const record = (input: unknown, parse: (value: unknown) => unknown) => {
@@ -48,21 +87,24 @@ export const record = (input: unknown, parse: (value: unknown) => unknown) => {
   return out;
 };
 
-export const array = (
-  input: unknown,
-  parse: (value: unknown, strip: boolean) => unknown,
-  strip: boolean,
-) => {
+export const array = (input: unknown, parse: FieldReader, strip: boolean) => {
   if (!Array.isArray(input)) return fail();
-  const out: unknown[] = [];
-  out.length = input.length;
-  for (let i = 0; i < input.length; i++) out[i] = parse(input[i], strip);
+  const len = input.length;
+  const out: unknown[] = Array<unknown>(len);
+  for (let i = 0; i < len; i++) out[i] = parse(input[i], strip);
   return out;
 };
 
 export const string = (x: unknown) => (typeof x === "string" ? x : fail());
 export const nonEmpty = (x: unknown) => (typeof x === "string" && x.length ? x : fail());
-export const day = (x: unknown) => (typeof x === "string" && isCalendarDay(x) ? x : fail());
+let lastDay: string | undefined;
+export const day = (x: unknown) => {
+  if (typeof x === "string") {
+    if (x === lastDay) return x;
+    if (isCalendarDay(x)) return (lastDay = x);
+  }
+  return fail();
+};
 export const number = (x: unknown) => (typeof x === "number" && !Number.isNaN(x) ? x : fail());
 export const count = (x: unknown) =>
   typeof x === "number" && Number.isInteger(x) && x >= 0 ? x : fail();
@@ -79,7 +121,4 @@ export const pattern = (regex: RegExp, min: number) => {
     }
     return value;
   };
-};
-export const check = <T>(value: unknown, predicate: (value: T) => boolean) => {
-  if (!predicate(value as T)) fail();
 };
