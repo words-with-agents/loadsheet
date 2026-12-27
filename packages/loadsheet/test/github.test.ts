@@ -554,7 +554,7 @@ describe("--github", () => {
 
   it("uses GH_TOKEN or GITHUB_TOKEN from env without spawning gh", async () => {
     const marker = NodePath.join(tmp, "gh-was-called");
-    await fakeGh(`touch "${marker}"\nexit 1`);
+    await fakeGh(`: > "${marker}"\nexit 1`);
     vi.stubEnv("GH_TOKEN", "  env-gh-token  ");
     vi.stubEnv("GITHUB_TOKEN", "env-github-token");
     const request = vi
