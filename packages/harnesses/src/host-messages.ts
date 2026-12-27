@@ -9,10 +9,11 @@
 // `lineage` query), with the Claude session a thread's runtime last resumed where no provider thread
 // names it. An id leaves SQLite only to be hashed; a title is returned to the
 // caller in memory, cut as a Scan cuts it, and goes nowhere else.
-import { threadHash, threadTitle, type Place, type StoreRow } from "@loadsheet/kit";
+import { threadTitle, type Place, type StoreRow } from "@loadsheet/kit";
 import { readDatabase } from "@loadsheet/kit/messages";
 import { piSessionId } from "./pi-transcripts.ts";
 import { hostAdapters, hostStores } from "./host-code.ts";
+import { threadHashes } from "./store-facts.ts";
 
 /**
  * The host's thread a session belongs to.
@@ -41,35 +42,6 @@ export interface HostThread {
 const text = (value: StoreRow[string] | undefined): string | undefined =>
   typeof value === "string" && value ? value : undefined;
 
-const threadOf = (
-  row: StoreRow,
-  harnessOf: (provider: unknown) => string | undefined,
-): [session: string, thread: HostThread] | undefined => {
-  const harness = harnessOf(row.provider);
-  const native = text(row.id);
-  const id = native && harness === "pi" ? piSessionId(native) : native;
-  const thread = text(row.thread);
-  if (!harness || !id || !thread) return undefined;
-  const title = threadTitle(row.title);
-  const opener = text(row.opener);
-  // A lineage older than the relationship names only the parent, which was a subagent's.
-  const relation = row.relation ?? "subagent";
-  return [
-    threadHash(id),
-    {
-      harness,
-      thread: threadHash(thread),
-      ...(title ? { title } : {}),
-      ...(opener && opener !== thread
-        ? {
-            opener: threadHash(opener),
-            relation: relation === "subagent" || relation === "fork" ? relation : "other",
-          }
-        : {}),
-    },
-  ];
-};
-
 /**
  * The host's thread of each session the host drove, keyed by the session's thread as the walk names it
  * (`SessionMessages.thread`, the `threadHash` of the harness's own session id). Sessions with the
@@ -84,11 +56,45 @@ const threadOf = (
  */
 export const hostThreads = async (place: Place): Promise<ReadonlyMap<string, HostThread>> => {
   const threads = new Map<string, HostThread>();
+  const hash = threadHashes();
   for (const adapter of hostAdapters) {
     const { harnessOf, statePath, sessions } = hostStores(adapter);
-    for (const row of await readDatabase(statePath(place), sessions.queries.lineage)) {
-      const found = threadOf(row, harnessOf);
-      if (found) threads.set(...found);
+    const providers = new Map<string, string | undefined>();
+    const rows = await readDatabase(statePath(place), sessions.queries.lineage);
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!;
+      const provider = row.provider;
+      if (typeof provider !== "string") continue;
+      let harness = providers.get(provider);
+      if (harness === undefined && !providers.has(provider)) {
+        harness = harnessOf(provider);
+        providers.set(provider, harness);
+      }
+      if (!harness) continue;
+      const native = text(row.id);
+      const id = native && harness === "pi" ? piSessionId(native) : native;
+      const thread = text(row.thread);
+      if (!id || !thread) continue;
+      const title = threadTitle(row.title);
+      const opener = text(row.opener);
+      // A lineage older than the relationship names only the parent, which was a subagent's.
+      const relation = row.relation ?? "subagent";
+      const entry: {
+        harness: string;
+        thread: string;
+        title?: string;
+        opener?: string;
+        relation?: "subagent" | "fork" | "other";
+      } = {
+        harness,
+        thread: hash(thread),
+      };
+      if (title) entry.title = title;
+      if (opener && opener !== thread) {
+        entry.opener = hash(opener);
+        entry.relation = relation === "subagent" || relation === "fork" ? relation : "other";
+      }
+      threads.set(hash(id), entry);
     }
   }
   return threads;

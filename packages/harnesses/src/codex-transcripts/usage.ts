@@ -13,6 +13,7 @@ import {
   type Place,
 } from "@loadsheet/kit";
 import { projectOfCwd } from "../path.ts";
+import { instantOf } from "../store-facts.ts";
 import { toneCounts } from "../transcript-usage.ts";
 import type { CodexState } from "../codex-transcripts.ts";
 import {
@@ -38,16 +39,17 @@ const projectOf = (payload: Record<string, unknown>, place: Place | undefined): 
 };
 
 /** A timestamp's UTC day and hour: an ISO string, or whole seconds since the epoch. */
-export const momentOf = (value: unknown): { day: string; hour: number; at: number } | undefined => {
-  const time =
-    typeof value === "number" ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time) || time < 0) return undefined;
-  const date = new Date(time);
-  return {
-    day: date.toISOString().slice(0, 10),
-    hour: date.getUTCHours(),
-    at: time / 1000,
-  };
+export const momentOf = (
+  value: unknown,
+): { day: string; hour: number; at: number; ms: number } | undefined => {
+  const instant =
+    typeof value === "number"
+      ? instantOf(value * 1000)
+      : typeof value === "string"
+        ? instantOf(value)
+        : undefined;
+  if (instant === undefined || instant.ms < 0) return undefined;
+  return { day: instant.day, hour: instant.hour, at: instant.ms / 1000, ms: instant.ms };
 };
 
 /** A rate-limit window's reading: `used_percent`, `window_minutes`, `resets_at`. */
@@ -81,25 +83,36 @@ export const limitFacts = (
   // The usage key has no quota bucket dimension. Non-default quotas must not change this gauge
   // or reset its reached state. Older snapshots omit the default bucket's ID.
   if (limits.limit_id != null && limits.limit_id !== "codex") return [];
-  const windows = [windowOf(limits.primary), windowOf(limits.secondary)].filter(
-    (window) => window !== undefined,
-  );
+  const primary = windowOf(limits.primary);
+  const secondary = windowOf(limits.secondary);
   const reached = limits.rate_limit_reached_type != null;
   const reach = reached && !state.limited;
   state.limited = reached;
-  if (windows.length === 0) {
+  if (primary === undefined && secondary === undefined) {
     return reach ? [{ type: "usage-limit", day: moment.day, windowMinutes: 0, reached: 1 }] : [];
   }
-  const fullest = windows.reduce((best, window) =>
-    window.usedPercent > best.usedPercent ? window : best,
-  );
-  return windows.map((window): Fact => ({
-    type: "usage-limit",
-    day: moment.day,
-    at: moment.at,
-    ...window,
-    ...(reach && window === fullest ? { reached: 1 } : {}),
-  }));
+  const { day, at } = moment;
+  if (primary !== undefined && secondary !== undefined) {
+    const secondaryFullest = secondary.usedPercent > primary.usedPercent;
+    return [
+      {
+        type: "usage-limit",
+        day,
+        at,
+        ...primary,
+        ...(reach && !secondaryFullest ? { reached: 1 } : {}),
+      },
+      {
+        type: "usage-limit",
+        day,
+        at,
+        ...secondary,
+        ...(reach && secondaryFullest ? { reached: 1 } : {}),
+      },
+    ];
+  }
+  const only = primary ?? secondary!;
+  return [{ type: "usage-limit", day, at, ...only, ...(reach ? { reached: 1 } : {}) }];
 };
 
 /**
@@ -219,13 +232,24 @@ const usageOf = (value: unknown): number[] | undefined => {
  */
 export const stepOf = (info: Record<string, unknown>, state: CodexState): number[] | undefined => {
   const total = usageOf(info.total_token_usage);
-  const last = usageOf(info.last_token_usage);
-  if (total === undefined) return last;
-  const previous = state.totals ?? [0, 0, 0, 0, 0];
+  if (total === undefined) return usageOf(info.last_token_usage);
+  const previous = state.totals;
   state.totals = total;
-  if (total.every((count, index) => count === previous[index])) return undefined;
-  if (total.some((count, index) => count < previous[index]!)) return last ?? total;
-  return total.map((count, index) => count - previous[index]!);
+  const p0 = previous === undefined ? 0 : previous[0]!;
+  const p1 = previous === undefined ? 0 : previous[1]!;
+  const p2 = previous === undefined ? 0 : previous[2]!;
+  const p3 = previous === undefined ? 0 : previous[3]!;
+  const p4 = previous === undefined ? 0 : previous[4]!;
+  const t0 = total[0]!;
+  const t1 = total[1]!;
+  const t2 = total[2]!;
+  const t3 = total[3]!;
+  const t4 = total[4]!;
+  if (t0 === p0 && t1 === p1 && t2 === p2 && t3 === p3 && t4 === p4) return undefined;
+  if (t0 < p0 || t1 < p1 || t2 < p2 || t3 < p3 || t4 < p4) {
+    return usageOf(info.last_token_usage) ?? total;
+  }
+  return [t0 - p0, t1 - p1, t2 - p2, t3 - p3, t4 - p4];
 };
 
 /**

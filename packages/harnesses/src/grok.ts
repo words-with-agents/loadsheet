@@ -25,9 +25,11 @@ import {
   instructionName,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   mcpItem,
   NO_USAGE,
   oneByKey,
+  pathsWithPrefix,
   placeOr,
   plainListedChars,
   readJsonc,
@@ -69,15 +71,13 @@ const strings = (value: boolean | string[] | undefined) => (Array.isArray(value)
 /** The `*.md` files directly in a commands folder, each a skill named after its file, as Claude Code names a command. */
 const commandSkills = async (files: Files, dir: string): Promise<FoundSkill[]> => {
   const managers = await readManagers(files, dir);
-  const found: FoundSkill[] = [];
-  for (const { path: file, name: base } of filesDirectlyIn(files, dir)) {
+  return mapInventory(filesDirectlyIn(files, dir), async ({ path: file, name: base }) => {
     const source = await files.text(file);
-    if (source === undefined) continue;
+    if (source === undefined) return undefined;
     const name = base.slice(0, -3);
     const skill = readSkillMd(source);
-    found.push({ file, path: file, folder: name, name, source, skill, manager: managers(name) });
-  }
-  return found;
+    return { file, path: file, folder: name, name, source, skill, manager: managers(name) };
+  });
 };
 
 /** The name Grok dedupes a skill by: spaces and underscores become hyphens. */
@@ -102,23 +102,31 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
 
   // Skills: Grok's home, `~/.agents`, then Claude's and Cursor's folders, then the bundled ones.
   // The first of a name wins, and a folder's `skills/` wins over its `commands/`.
+  const cursorDir = userKey(place, ".cursor");
   const folders = [
     home,
     userKey(place, ".agents"),
     ...(on("claude", "skills") ? [userKey(place, ".claude")] : []),
-    ...(on("cursor", "skills") ? [userKey(place, ".cursor")] : []),
+    ...(on("cursor", "skills") ? [cursorDir] : []),
   ];
-  const found: FoundSkill[] = [];
-  for (const folder of folders) {
-    const skills = await findSkills(files, { dir: `${folder}/skills`, depth: Infinity });
-    found.push(
-      ...(folder === userKey(place, ".cursor")
-        ? skills.filter((skill) => !CURSOR_DEFAULTS.has(skill.name))
-        : skills),
-      ...(await commandSkills(files, `${folder}/commands`)),
-    );
-  }
-  found.push(...(await findSkills(files, { dir: `${home}/bundled/skills`, depth: Infinity })));
+  const [folderSkills, bundledSkills] = await Promise.all([
+    Promise.all(
+      folders.map(async (folder) => {
+        const [skills, commands] = await Promise.all([
+          findSkills(files, { dir: `${folder}/skills`, depth: Infinity }),
+          commandSkills(files, `${folder}/commands`),
+        ]);
+        return [
+          ...(folder === cursorDir
+            ? skills.filter((skill) => !CURSOR_DEFAULTS.has(skill.name))
+            : skills),
+          ...commands,
+        ];
+      }),
+    ),
+    findSkills(files, { dir: `${home}/bundled/skills`, depth: Infinity }),
+  ]);
+  const found = [...folderSkills.flat(), ...bundledSkills];
 
   // `[skills] ignore` hides a skill entirely; `[skills] disabled` keeps it out of the prompt.
   const ignored = strings(flags.get("skills.ignore")).map((path) =>
@@ -131,15 +139,14 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
         (path) => skill.path === path || skill.file === path || skill.path.startsWith(`${path}/`),
       ),
   );
-  const items: Item[] = [];
-  for (const skill of oneByKey(visible, grokName, "first")) {
+  const skillItems = await mapInventory(oneByKey(visible, grokName, "first"), (skill) => {
     const off =
       disabled.has(skill.name) ||
       disabled.has(grokName(skill)) ||
       skill.skill.disableModelInvocation;
     const listed = off ? 0 : plainListedChars(grokName(skill), grokDescription(skill));
-    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !off }));
-  }
+    return skillItem(files, HARNESS, skill, { listed, modelInvocable: !off });
+  });
 
   // Instructions: the named files and `rules/*.md` of Grok's home, then of `~/.claude` and
   // `~/.cursor` as their cells allow.
@@ -152,29 +159,39 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       rules: on("claude", "rules"),
     },
     {
-      dir: userKey(place, ".cursor"),
+      dir: cursorDir,
       display: "~/.cursor",
       named: on("cursor", "agents"),
       rules: on("cursor", "rules"),
     },
   ];
+  const instructionSpecs: { name: string; path: string }[] = [];
   for (const { dir, display, named, rules } of instructionFolders) {
-    const paths = [
-      ...(named ? NAMED_FILES.map((name) => `${dir}/${name}`) : []),
-      ...(rules
-        ? files.paths.filter((path) => {
-            const rest = path.startsWith(`${dir}/rules/`) ? path.slice(dir.length + 7) : "";
-            return rest.endsWith(".md") && !rest.includes("/");
-          })
-        : []),
-    ];
-    for (const path of paths) {
-      const source = await files.text(path);
-      if (source === undefined) continue;
-      const name = instructionName(`${display}${path.slice(dir.length)}`);
-      items.push(await instructionItem(files, HARNESS, { name, path, source }));
+    if (named) {
+      for (const file of NAMED_FILES) {
+        const path = `${dir}/${file}`;
+        instructionSpecs.push({ name: instructionName(`${display}/${file}`), path });
+      }
+    }
+    if (rules) {
+      const prefix = `${dir}/rules/`;
+      for (const path of pathsWithPrefix(files, prefix)) {
+        const rest = path.slice(prefix.length);
+        if (rest.endsWith(".md") && !rest.includes("/")) {
+          instructionSpecs.push({
+            name: instructionName(`${display}${path.slice(dir.length)}`),
+            path,
+          });
+        }
+      }
     }
   }
+  const instructionItems = await mapInventory(instructionSpecs, async ({ name, path }) => {
+    const source = await files.text(path);
+    return source === undefined
+      ? undefined
+      : instructionItem(files, HARNESS, { name, path, source });
+  });
 
   // MCP servers: config.toml, then `~/.claude.json`, then `~/.cursor/mcp.json`; a name once.
   const off = new Set(strings(flags.get("disabled_mcp_servers")));
@@ -184,23 +201,28 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     seen.add(name);
     return true;
   };
+  const mcpItems: Item[] = [];
   const configDigest = await sha256(configText);
   for (const [server, enabled] of readCodexConfig(configText).mcpServers) {
     if (!enabled) {
       seen.add(server);
       continue;
     }
-    if (keep(server)) items.push(mcpItem(HARNESS, server, configPath, configDigest));
+    if (keep(server)) mcpItems.push(mcpItem(HARNESS, server, configPath, configDigest));
   }
-  for (const [vendor, path] of [
-    ["claude", userKey(place, ".claude.json")],
-    ["cursor", userKey(place, ".cursor/mcp.json")],
-  ] as const) {
-    if (!on(vendor, "mcps")) continue;
-    const servers = (await readJsonc(files, path)).mcpServers;
-    if (isRecord(servers)) items.push(...(await jsonMcpItems(HARNESS, servers, path, keep)));
+  const vendorMcps = (
+    [
+      ["claude", userKey(place, ".claude.json")],
+      ["cursor", userKey(place, ".cursor/mcp.json")],
+    ] as const
+  ).filter(([vendor]) => on(vendor, "mcps"));
+  const vendorJsons = await Promise.all(vendorMcps.map(([, path]) => readJsonc(files, path)));
+  for (let i = 0; i < vendorMcps.length; i += 1) {
+    const path = vendorMcps[i]![1];
+    const servers = vendorJsons[i]!.mcpServers;
+    if (isRecord(servers)) mcpItems.push(...(await jsonMcpItems(HARNESS, servers, path, keep)));
   }
-  return items;
+  return [...skillItems, ...instructionItems, ...mcpItems];
 };
 
 /** Grok: what it has installed for the user, and its usage per project. */

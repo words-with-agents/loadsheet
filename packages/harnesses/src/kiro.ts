@@ -19,6 +19,7 @@ import {
   instructionItem,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   mcpEnabled,
   NO_USAGE,
   placeOr,
@@ -58,38 +59,34 @@ const steeringChars = (file: string, source: string) => {
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
   const home = keyOf(kiroHome(place), place);
-  const items: Item[] = [];
-
-  // Skills: a folder whose SKILL.md names it and describes it; Kiro skips any other.
-  for (const skill of await findSkills(files, { dir: `${home}/skills`, depth: 1 })) {
-    if (skill.skill.name !== skill.folder || !skill.skill.description) continue;
-    const hidden = skill.skill.disableModelInvocation;
-    const listed = hidden ? 0 : plainListedChars(skill.folder, skill.skill.description);
-    items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
-  }
-
-  // Steering: the `.md` files directly in `~/.kiro/steering`.
-  for (const { path, name: rest } of filesDirectlyIn(files, `${home}/steering`)) {
-    const source = await files.text(path);
-    if (source === undefined) continue;
-    const { chars, modelInvocable } = steeringChars(path, source);
-    const name = `~/.kiro/steering/${rest}`;
-    items.push(
-      await instructionItem(files, HARNESS, { name, path, source }, chars, modelInvocable),
-    );
-  }
-
-  // MCP servers: `settings/mcp.json`'s, but those set `disabled: true`.
   const mcpPath = `${home}/settings/mcp.json`;
-  items.push(
-    ...(await jsonMcpItems(
-      HARNESS,
-      (await readJsonc(files, mcpPath)).mcpServers,
-      mcpPath,
-      mcpEnabled,
-    )),
-  );
-  return items;
+
+  const [skills, steeringItems, mcpItems] = await Promise.all([
+    // Skills: a folder whose SKILL.md names it and describes it; Kiro skips any other.
+    findSkills(files, { dir: `${home}/skills`, depth: 1 }).then((found) =>
+      mapInventory(
+        found.filter((skill) => skill.skill.name === skill.folder && skill.skill.description),
+        (skill) => {
+          const hidden = skill.skill.disableModelInvocation;
+          const listed = hidden ? 0 : plainListedChars(skill.folder, skill.skill.description);
+          return skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden });
+        },
+      ),
+    ),
+    // Steering: the `.md` files directly in `~/.kiro/steering`.
+    mapInventory(filesDirectlyIn(files, `${home}/steering`), async ({ path, name: rest }) => {
+      const source = await files.text(path);
+      if (source === undefined) return undefined;
+      const { chars, modelInvocable } = steeringChars(path, source);
+      const name = `~/.kiro/steering/${rest}`;
+      return instructionItem(files, HARNESS, { name, path, source }, chars, modelInvocable);
+    }),
+    // MCP servers: `settings/mcp.json`'s, but those set `disabled: true`.
+    readJsonc(files, mcpPath).then((json) =>
+      jsonMcpItems(HARNESS, json.mcpServers, mcpPath, mcpEnabled),
+    ),
+  ]);
+  return [...skills, ...steeringItems, ...mcpItems];
 };
 
 /** Kiro: what it has installed for the user; inventory only. */

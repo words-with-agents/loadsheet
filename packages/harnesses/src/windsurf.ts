@@ -33,9 +33,11 @@ import type { Item } from "@loadsheet/schema";
 import {
   envDir,
   findSkills,
+  frontmatterText,
   instructionItem,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   mcpEnabled,
   NO_USAGE,
   placeOr,
@@ -74,6 +76,8 @@ const readsClaudeSkills = async (files: Files, place: Place) => {
 
 /** Whether the model may call a skill: `triggers` defaults to `[user, model]`. */
 const modelTriggered = (source: string) => {
+  const yaml = frontmatterText(source);
+  if (yaml === undefined || (!yaml.includes("triggers") && !yaml.includes("\\"))) return true;
   const { triggers } = splitFrontmatter(source).data;
   if (triggers === undefined) return true;
   const list = Array.isArray(triggers) ? triggers : [triggers];
@@ -92,7 +96,6 @@ const skillEntry = (folder: string, skill: SkillMd, source: string) => {
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
   const home = keyOf(windsurfHome(place), place);
-  const items: Item[] = [];
 
   // Skills: Windsurf's own, `~/.agents`'s, and Claude's unless the setting turns them off.
   const roots = [
@@ -102,32 +105,25 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
       ? [{ dir: userKey(place, ".claude/skills"), depth: Infinity }]
       : []),
   ];
-  for (const root of roots) {
-    for (const skill of await findSkills(files, root)) {
-      const entry = skillEntry(skill.folder, skill.skill, skill.source);
-      items.push(await skillItem(files, HARNESS, { ...skill, name: entry.name }, entry));
-    }
-  }
-
-  // Global rules: one file, in every session.
   const rulesPath = `${home}/memories/global_rules.md`;
-  const rules = await files.text(rulesPath);
-  if (rules !== undefined) {
-    const name = "~/.codeium/windsurf/memories/global_rules.md";
-    items.push(await instructionItem(files, HARNESS, { name, path: rulesPath, source: rules }));
-  }
-
-  // MCP servers: `mcp_config.json`'s, but those set `disabled: true`.
   const mcpPath = `${home}/mcp_config.json`;
-  items.push(
-    ...(await jsonMcpItems(
-      HARNESS,
-      (await readJsonc(files, mcpPath)).mcpServers,
-      mcpPath,
-      mcpEnabled,
-    )),
-  );
-  return items;
+  const [skillItems, ruleItem, mcpItems] = await Promise.all([
+    Promise.all(roots.map((root) => findSkills(files, root))).then((groups) =>
+      mapInventory(groups.flat(), (skill) => {
+        const entry = skillEntry(skill.folder, skill.skill, skill.source);
+        return skillItem(files, HARNESS, { ...skill, name: entry.name }, entry);
+      }),
+    ),
+    files.text(rulesPath).then((rules) => {
+      if (rules === undefined) return undefined;
+      const name = "~/.codeium/windsurf/memories/global_rules.md";
+      return instructionItem(files, HARNESS, { name, path: rulesPath, source: rules });
+    }),
+    readJsonc(files, mcpPath).then((json) =>
+      jsonMcpItems(HARNESS, json.mcpServers, mcpPath, mcpEnabled),
+    ),
+  ]);
+  return [...skillItems, ...(ruleItem === undefined ? [] : [ruleItem]), ...mcpItems];
 };
 
 /** Windsurf's configuration; inventory only. */

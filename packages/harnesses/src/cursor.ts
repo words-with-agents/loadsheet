@@ -19,6 +19,7 @@ import {
   findSkills,
   jsonMcpItems,
   keyOf,
+  mapInventory,
   NO_USAGE,
   placeOr,
   plainListedChars,
@@ -43,20 +44,24 @@ const cursorHome = (place: Place) => agentLocations(HARNESS, place).home;
 
 const machineInventory = async (files: Files, given?: Place): Promise<Item[]> => {
   const place = placeOr(given);
-  const items: Item[] = [];
-  for (const folder of skillFolders(place)) {
-    for (const skill of await findSkills(files, { dir: keyOf(folder, place), depth: Infinity })) {
+  const skills = (
+    await Promise.all(
+      skillFolders(place).map((folder) =>
+        findSkills(files, { dir: keyOf(folder, place), depth: Infinity }),
+      ),
+    )
+  ).flat();
+  const mcpPath = keyOf(mcpFile(place), place);
+  const [skillItems, mcpItems] = await Promise.all([
+    mapInventory(skills, (skill) => {
       const hidden = skill.skill.disableModelInvocation;
       // Cursor names a skill after the folder that holds its SKILL.md.
       const listed = hidden ? 0 : plainListedChars(skill.folder, skill.skill.description);
-      items.push(await skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden }));
-    }
-  }
-  const mcpPath = keyOf(mcpFile(place), place);
-  items.push(
-    ...(await jsonMcpItems(HARNESS, (await readJsonc(files, mcpPath)).mcpServers, mcpPath)),
-  );
-  return items;
+      return skillItem(files, HARNESS, skill, { listed, modelInvocable: !hidden });
+    }),
+    readJsonc(files, mcpPath).then((json) => jsonMcpItems(HARNESS, json.mcpServers, mcpPath)),
+  ]);
+  return [...skillItems, ...mcpItems];
 };
 
 /** Cursor: what it has installed for the user; inventory only. */

@@ -1060,3 +1060,133 @@ describe("codex settings", () => {
     expect(read("  project_doc_max_bytes=+9\n")).toEqual({ projectDocMaxBytes: 9 });
   });
 });
+
+describe("codex fast-path parity", () => {
+  it("matches full parse across 10k turns including short/long calls, compactions, resets and limits", () => {
+    const makeLineBytes = (str: string) => {
+      const bytes = Buffer.from(str, "utf8");
+      return {
+        bytes,
+        length: bytes.length,
+        includes: (needle: string) => bytes.includes(needle),
+        slice: (start?: number, end?: number) => bytes.subarray(start, end).toString("utf8"),
+        decode: () => str,
+      };
+    };
+
+    const rawLines: string[] = [
+      JSON.stringify(meta({ git: { repository_url: "https://github.com/acme/app.git" } })),
+      JSON.stringify({
+        timestamp: at("09:59:01"),
+        type: "world_state",
+        payload: {
+          state: {
+            host_skills: {
+              body: "- `r1` = `/home/u/.codex/skills`\n- deploy: Deploy (file: r1/deploy/SKILL.md)\n",
+            },
+            tools: { mcp__gh: "GitHub" },
+          },
+        },
+      }),
+    ];
+    const bigArg = "x".repeat(2200);
+    const startMs = Date.parse(at("10:00:00"));
+    let totalIn = 0;
+    let totalOut = 0;
+    for (let i = 0; i < 10_000; i += 1) {
+      const iso = new Date(startMs + i * 2000).toISOString();
+      const startedAt = Math.floor((startMs + i * 2000) / 1000);
+      rawLines.push(
+        JSON.stringify({
+          timestamp: iso,
+          type: "turn_context",
+          payload: { model: i % 500 === 0 ? "gpt-6-mini" : "gpt-6" },
+        }),
+        JSON.stringify({
+          timestamp: iso,
+          type: "event_msg",
+          payload: { type: "task_started", turn_id: `t-${i}`, started_at: startedAt },
+        }),
+        JSON.stringify({
+          timestamp: iso,
+          type: "response_item",
+          payload: {
+            type: "function_call",
+            call_id: `c-${i}`,
+            name: i % 200 === 0 ? "mcp__gh__list" : "read_file",
+            arguments:
+              i % 500 === 0
+                ? '{"path":"/home/u/.codex/skills/deploy/SKILL.md"}'
+                : i % 50 === 0
+                  ? JSON.stringify({ path: bigArg })
+                  : '{"path":"README.md"}',
+          },
+        }),
+      );
+      // Periodically reset totals downward to exercise lazy last_token_usage fallback.
+      if (i > 0 && i % 2500 === 0) {
+        totalIn = 50;
+        totalOut = 10;
+      } else {
+        totalIn += 100;
+        totalOut += 20;
+      }
+      const primaryPct = i % 1000 === 0 ? 100 : 20;
+      const secondaryPct = i % 1000 === 500 ? 100 : 30;
+      rawLines.push(
+        JSON.stringify({
+          timestamp: iso,
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: usage(totalIn, Math.floor(totalIn / 2), totalOut, 5),
+              last_token_usage: usage(100, 50, 20, 5),
+              model_context_window: 200_000,
+            },
+            rate_limits: {
+              limit_id: "codex",
+              primary: window(primaryPct, 300, iso),
+              secondary: window(secondaryPct, 10080, iso),
+              ...(primaryPct === 100 || secondaryPct === 100
+                ? { rate_limit_reached_type: "primary" }
+                : {}),
+            },
+          },
+        }),
+        // Repeated unchanged totals
+        JSON.stringify({
+          timestamp: iso,
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: usage(totalIn, Math.floor(totalIn / 2), totalOut, 5),
+              last_token_usage: usage(100, 50, 20, 5),
+            },
+          },
+        }),
+      );
+      if (i % 3333 === 0) {
+        rawLines.push(JSON.stringify(compacted("10:00:00")));
+      }
+    }
+
+    const fastState = codexTranscripts.initial();
+    const slowState = codexTranscripts.initial();
+    const fastFacts: Fact[] = [];
+    const slowFacts: Fact[] = [];
+    for (const raw of rawLines) {
+      const lb = makeLineBytes(raw);
+      if (!codexTranscripts.skip!(lb, fastState)) {
+        const quick = codexTranscripts.quick!(lb, fastState);
+        fastFacts.push(
+          ...(quick !== undefined ? quick : codexTranscripts.parse(raw, fastState, place)),
+        );
+      }
+      slowFacts.push(...codexTranscripts.parse(raw, slowState, place));
+    }
+    expect(fastFacts).toEqual(slowFacts);
+    expect(fastState).toEqual(slowState);
+  });
+});
