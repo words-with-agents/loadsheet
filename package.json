@@ -15,7 +15,7 @@
     "fmt": "vp fmt",
     "typecheck": "tsrs --noEmit && pnpm --filter @loadsheet/ui typecheck",
     "test": "vp test",
-    "check": "vp check && pnpm typecheck && pnpm lint:words",
+    "check": "node -e \"for (const cmd of ['vp check', 'pnpm typecheck', 'pnpm lint:words']) require('node:child_process').spawn(cmd, { shell: true, stdio: 'inherit' }).on('exit', code => { if (code !== 0) process.exitCode = 1 })\"",
     "check:tarballs": "node test/tarballs.ts",
     "ready": "vp fmt && pnpm build && pnpm check && pnpm knip && pnpm test",
     "prepare": "vp config",

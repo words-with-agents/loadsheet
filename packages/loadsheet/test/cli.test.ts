@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync, type ExecFileOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -35,82 +35,106 @@ import { formatUsage } from "../src/help.ts";
 // Runs the built CLI, so `pnpm build` comes first.
 const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const fixtures = fileURLToPath(new URL("fixtures/", import.meta.url));
-const run = (...args: string[]) =>
-  spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", cwd: fixtures });
+const invoke = (args: string[], options: ExecFileOptions) =>
+  new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
+    execFile(process.execPath, args, { ...options, encoding: "utf8" }, (error, stdout, stderr) => {
+      const status = error ? error.code : 0;
+      if (typeof status !== "number") return reject(error);
+      resolve({ status, stdout, stderr });
+    });
+  });
+let temp: string;
+beforeAll(() => {
+  temp = mkdtempSync(join(tmpdir(), "loadsheet-cli-runs-"));
+});
+afterAll(() => rmSync(temp, { recursive: true, force: true }));
+const run = (...args: string[]) => {
+  const home = mkdtempSync(join(temp, "home-"));
+  return invoke([cli, ...args], {
+    cwd: fixtures,
+    env: { ...process.env, HOME: home, XDG_CACHE_HOME: join(home, "cache") },
+  });
+};
 
 describe("loadsheet CLI", () => {
-  it.each(["--version", "-v"])("%s prints the package version", (flag) => {
-    const result = run(flag);
+  it.concurrent.each(["--version", "-v"])("%s prints the package version", async (flag) => {
+    const result = await run(flag);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(`${pkg.version}\n`);
   });
 
-  it.each(["--help", "-h"])("%s prints the exact usage on the fast path", (flag) => {
-    const expected = formatUsage({
-      version: pkg.version,
-      harnessIds: harnesses.map((h) => h.id).join(", "),
-      defaultHarness: claudeCode.id,
-      rules: RULES.join(", "),
-      promptDoc: PROMPT_DOC,
-    });
-    const result = run(flag);
-    expect(result.status).toBe(0);
-    expect(result.stderr).toBe("");
-    expect(result.stdout).toBe(expected);
-    // Non-fast-path invocations through readerly/main.ts print the exact same bytes.
-    const withEnv = spawnSync(process.execPath, [cli, flag], {
-      encoding: "utf8",
-      cwd: fixtures,
-      env: { ...process.env, LOADSHEET_FORMAT: "text" },
-    });
-    expect(withEnv.status).toBe(0);
-    expect(withEnv.stderr).toBe("");
-    expect(withEnv.stdout).toBe(expected);
-    const withJson = run(flag, "--json");
-    expect(withJson.status).toBe(0);
-    expect(withJson.stderr).toBe("");
-    expect(withJson.stdout).toBe(expected);
-  });
+  it.concurrent.each(["--help", "-h"])(
+    "%s prints the exact usage on the fast path",
+    async (flag) => {
+      const expected = formatUsage({
+        version: pkg.version,
+        harnessIds: harnesses.map((h) => h.id).join(", "),
+        defaultHarness: claudeCode.id,
+        rules: RULES.join(", "),
+        promptDoc: PROMPT_DOC,
+      });
+      const result = await run(flag);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe(expected);
+      // Non-fast-path invocations through readerly/main.ts print the exact same bytes.
+      const withEnv = await invoke([cli, flag], {
+        encoding: "utf8",
+        cwd: fixtures,
+        env: { ...process.env, HOME: mkdtempSync(join(temp, "help-")), LOADSHEET_FORMAT: "text" },
+      });
+      expect(withEnv.status).toBe(0);
+      expect(withEnv.stderr).toBe("");
+      expect(withEnv.stdout).toBe(expected);
+      const withJson = await run(flag, "--json");
+      expect(withJson.status).toBe(0);
+      expect(withJson.stderr).toBe("");
+      expect(withJson.stdout).toBe(expected);
+    },
+  );
 
-  it("still validates readerly flags alongside --help", () => {
-    const result = run("--help", "--format", "bogus");
+  it.concurrent("still validates readerly flags alongside --help", async () => {
+    const result = await run("--help", "--format", "bogus");
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("--format bogus is not a format");
   });
 
-  it.each([
+  it.concurrent.each([
     [["--nope"]],
     [["missing-dir"]],
     [["pack", "--harness", "nope"]],
     [["https://gitlab.com/o/r"]],
-  ])("%j prints the reason and where the usage is to stderr and exits 2", (args: string[]) => {
-    const result = run(...args);
-    expect(result.status).toBe(2);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(args.at(-1));
-    expect(result.stderr).toContain("fix: Run `loadsheet --help`");
-  });
+  ])(
+    "%j prints the reason and where the usage is to stderr and exits 2",
+    async (args: string[]) => {
+      const result = await run(...args);
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(args.at(-1));
+      expect(result.stderr).toContain("fix: Run `loadsheet --help`");
+    },
+  );
 
-  it("rejects an invalid format instead of falling back to a text report", () => {
-    const result = run("pack", "--format", "bogus", "--no-cache");
+  it.concurrent("rejects an invalid format instead of falling back to a text report", async () => {
+    const result = await run("pack", "--format", "bogus", "--no-cache");
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("--format bogus is not a format");
   });
 
-  it("validates the last reader flag even when --full overrides the budget", () => {
-    const bad = run("--help", "--full", "--format=json", "--max-chars=2", "--max-chars=bad");
+  it.concurrent("validates the last reader flag even when --full overrides the budget", async () => {
+    const bad = await run("--help", "--full", "--format=json", "--max-chars=2", "--max-chars=bad");
     expect(bad.status).toBe(2);
     expect(bad.stderr).toBe("");
     expect(JSON.parse(bad.stdout).error.message).toContain(
       "--max-chars bad is not a positive integer",
     );
-    expect(run("--help", "--format=bad", "--format=text").status).toBe(0);
+    expect((await run("--help", "--format=bad", "--format=text")).status).toBe(0);
   });
 
-  it("prints bad budget diagnostics through the requested JSON format", () => {
-    const result = run("pack", "--json", "--max-chars=0");
+  it.concurrent("prints bad budget diagnostics through the requested JSON format", async () => {
+    const result = await run("pack", "--json", "--max-chars=0");
     expect(result.status).toBe(2);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -122,14 +146,13 @@ describe("loadsheet CLI", () => {
 });
 
 describe("loadsheet <dir>", () => {
-  it("uses a relative pack path in a truncated agent report's rerun", () => {
+  it.concurrent("uses a relative pack path in a truncated agent report's rerun", async () => {
     const root = mkdtempSync(join(tmpdir(), "loadsheet-rerun-"));
     try {
       const home = join(root, "home");
       const pack = join(home, "private pack");
       cpSync(join(fixtures, "pack"), pack, { recursive: true });
-      const result = spawnSync(
-        process.execPath,
+      const result = await invoke(
         [cli, pack, "--format", "agent", "--max-chars", "100", "--no-cache"],
         { encoding: "utf8", cwd: root, env: { ...process.env, HOME: home } },
       );
@@ -141,7 +164,7 @@ describe("loadsheet <dir>", () => {
     }
   });
 
-  it("--json keeps a description that looks like a break between two objects", () => {
+  it.concurrent("--json keeps a description that looks like a break between two objects", async () => {
     const root = mkdtempSync(join(tmpdir(), "loadsheet-braces-"));
     try {
       const descriptions = ['Use for [{"a":1},{"b":2}] lists.', "Use for lists cut at },{"];
@@ -152,7 +175,7 @@ describe("loadsheet <dir>", () => {
           `---\nname: skill-${i}\ndescription: '${description}'\n---\n\nBody.\n`,
         );
       }
-      const result = spawnSync(process.execPath, [cli, root, "--json"], { encoding: "utf8" });
+      const result = await run(root, "--json");
       const report = parseReport(JSON.parse(result.stdout));
       expect(new Set(report.sheet[0]!.lines.map((line) => line.description))).toEqual(
         new Set(descriptions),
@@ -162,8 +185,8 @@ describe("loadsheet <dir>", () => {
     }
   });
 
-  it("--json prints a pack Report that parses, named after the directory", () => {
-    const result = run("pack", "--json");
+  it.concurrent("--json prints a pack Report that parses, named after the directory", async () => {
+    const result = await run("pack", "--json");
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const report = parseReport(JSON.parse(result.stdout));
@@ -179,8 +202,8 @@ describe("loadsheet <dir>", () => {
     expect(result.stdout).not.toContain(fixtures);
   });
 
-  it("prints a table by default", () => {
-    const result = run(fixtures + "pack");
+  it.concurrent("prints a table by default", async () => {
+    const result = await run(fixtures + "pack");
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/^loadsheet@[^:]+: pack pack\n/u);
     expect(result.stdout).toContain("claude-code: 3 lines, ~124 tokens listed");
@@ -224,11 +247,11 @@ describe("loadsheet <dir>", () => {
     }
   });
 
-  it("weighs a ./pack directory identically via the fast pack path and checks disallowed flags", () => {
-    const bare = run("pack", "--json");
-    const dotted = run("./pack", "--json");
-    const bareExplicit = run("pack", "--harness", "claude-code", "--json");
-    const explicit = run("./pack", "--harness", "claude-code", "--json");
+  it.concurrent("weighs a ./pack directory identically via the fast pack path and checks disallowed flags", async () => {
+    const bare = await run("pack", "--json");
+    const dotted = await run("./pack", "--json");
+    const bareExplicit = await run("pack", "--harness", "claude-code", "--json");
+    const explicit = await run("./pack", "--harness", "claude-code", "--json");
     expect(dotted.status).toBe(0);
     expect(dotted.stderr).toBe("");
     expect(explicit.status).toBe(0);
@@ -239,12 +262,12 @@ describe("loadsheet <dir>", () => {
     expect(strip(dotted.stdout)).toEqual(strip(bare.stdout));
     expect(strip(explicit.stdout)).toEqual(strip(bareExplicit.stdout));
 
-    const codex = run("./pack", "--harness", "codex", "--json");
+    const codex = await run("./pack", "--harness", "codex", "--json");
     expect(codex.status).toBe(0);
     expect(parseReport(JSON.parse(codex.stdout)).sheet[0]?.harness).toBe("codex");
 
     for (const flag of ["--all", "--fleet", "--scan"]) {
-      const rejected = run("./pack", flag);
+      const rejected = await run("./pack", flag);
       expect(rejected.status).toBe(2);
     }
   });
@@ -696,12 +719,14 @@ it("diagnoses rejected Codex YAML and leaves unobserved project overrides alone"
 // with HOME set to that folder to let an agent apply a fix there.
 describe("loadsheet on fixtures/home", () => {
   const home = join(fixtures, "home");
-  let cache: string;
   const inHome = (...args: string[]) =>
-    spawnSync(process.execPath, [cli, ...args], {
-      encoding: "utf8",
+    invoke([cli, ...args], {
       cwd: home,
-      env: { PATH: process.env.PATH ?? "", HOME: home, XDG_CACHE_HOME: cache },
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        XDG_CACHE_HOME: mkdtempSync(join(temp, "cache-")),
+      },
     });
   /** Every file under the home and a digest of its content. */
   const digests = () =>
@@ -713,14 +738,9 @@ describe("loadsheet on fixtures/home", () => {
       })
       .sort();
 
-  beforeAll(() => {
-    cache = mkdtempSync(join(tmpdir(), "loadsheet-home-"));
-  });
-  afterAll(() => rmSync(cache, { recursive: true, force: true }));
-
-  it("--json prints only the Report, with a run fix and two set fixes", () => {
+  it.concurrent("--json prints only the Report, with a run fix and two set fixes", async () => {
     const before = digests();
-    const result = inHome("--json");
+    const result = await inHome("--json");
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const report = parseReport(JSON.parse(result.stdout));
@@ -747,8 +767,8 @@ describe("loadsheet on fixtures/home", () => {
     expect(digests()).toEqual(before);
   });
 
-  it("--json puts findings first and usage last, one to a line, for a tool that cuts output", () => {
-    const { stdout } = inHome("--json");
+  it.concurrent("--json puts findings first and usage last, one to a line, for a tool that cuts output", async () => {
+    const { stdout } = await inHome("--json");
     const report: Report = JSON.parse(stdout);
     expect(Object.keys(report).slice(0, 3)).toEqual(["schema", "skipped", "findings"]);
     expect(Object.keys(report).at(-1)).toBe("usage");
@@ -763,8 +783,8 @@ describe("loadsheet on fixtures/home", () => {
     expect(stdout.length).toBeLessThan(JSON.stringify(report).length + lines.length + 1);
   });
 
-  it("prints what a chat starts with and what it can get back", () => {
-    const result = inHome();
+  it.concurrent("prints what a chat starts with and what it can get back", async () => {
+    const result = await inHome();
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(
       /^loadsheet \d+\.\d+\.\d+\n\nClaude Code {2}[\d.]+k tokens · \d+% context window\n/u,
@@ -777,8 +797,8 @@ describe("loadsheet on fixtures/home", () => {
     expect(result.stdout).not.toContain("\u001b[");
   });
 
-  it("hands the agent only the fixes from the filtered report", () => {
-    const result = inHome("--ignore", "skill:old-notes");
+  it.concurrent("hands the agent only the fixes from the filtered report", async () => {
+    const result = await inHome("--ignore", "skill:old-notes");
     expect(result.status).toBe(0);
     const path = /in <script id="report"> in ("[^\n]+?") as data/u.exec(result.stdout)?.[1];
     expect(path).toBeDefined();
@@ -796,28 +816,33 @@ describe("loadsheet on fixtures/home", () => {
     expect(result.stdout).not.toContain("npx loadsheet --json");
   });
 
-  it("loadsheet claude breaks Claude Code down, and colours it when asked", () => {
-    const result = inHome("claude");
+  it.concurrent("loadsheet claude breaks Claude Code down, and colours it when asked", async () => {
+    const result = await inHome("claude");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("skills · 3 listed");
     expect(result.stdout).toContain("~/.claude/skills/<name>  $ rm -r ~/.claude/skills/<name>");
     expect(result.stdout).toMatch(/old-notes +\d+ +never +hide\n/u);
-    const coloured = spawnSync(process.execPath, [cli, "claude"], {
+    const coloured = await invoke([cli, "claude"], {
       encoding: "utf8",
       cwd: home,
-      env: { PATH: process.env.PATH ?? "", HOME: home, XDG_CACHE_HOME: cache, FORCE_COLOR: "1" },
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        XDG_CACHE_HOME: mkdtempSync(join(temp, "cache-")),
+        FORCE_COLOR: "1",
+      },
     });
     expect(coloured.stdout).toContain("\u001b[");
   });
 
-  it("--all is for one harness", () => {
-    const result = inHome("--all");
+  it.concurrent("--all is for one harness", async () => {
+    const result = await inHome("--all");
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("--all lists every skill of one harness");
   });
 
-  it("--full prints every fix as text and ends by naming the prompt", () => {
-    const result = inHome("--full");
+  it.concurrent("--full prints every fix as text and ends by naming the prompt", async () => {
+    const result = await inHome("--full");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(
       "remove ~/.claude/skills/old-notes  $ rm -r ~/.claude/skills/old-notes",
@@ -837,17 +862,22 @@ describe("loadsheet usage", { timeout: 20_000 }, () => {
   let root: string;
   let home: string;
   let env: Record<string, string>;
-  const inUsage = (...args: string[]) =>
-    spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", cwd: home, env });
+  const usageRunner = () => {
+    // Keep the path in the report box short enough for an 80-column terminal.
+    const cache = mkdtempSync(join(home, "c"));
+    return (...args: string[]) =>
+      invoke([cli, ...args], { cwd: home, env: { ...env, XDG_CACHE_HOME: cache } });
+  };
 
-  it.each([["usage"], ["usage", "query"], ["usage", "audit"]])(
+  it.concurrent.each([["usage"], ["usage", "query"], ["usage", "audit"]])(
     "%j accepts its suggested --full rerun",
-    (...command) => {
-      const budgeted = inUsage(...command, "--format", "agent", "--max-chars", "100");
+    async (...command) => {
+      const inUsage = usageRunner();
+      const budgeted = await inUsage(...command, "--format", "agent", "--max-chars", "100");
       expect(budgeted.status).toBe(0);
       expect(budgeted.stdout).toContain(`rerun: loadsheet ${command.join(" ")} --full`);
 
-      const full = inUsage(...command, "--format", "agent", "--max-chars", "100", "--full");
+      const full = await inUsage(...command, "--format", "agent", "--max-chars", "100", "--full");
       expect(full.status).toBe(0);
       expect(full.stdout).not.toContain("rerun: loadsheet");
       expect(full.stdout.length).toBeGreaterThan(budgeted.stdout.length);
@@ -1007,8 +1037,11 @@ describe("loadsheet usage", { timeout: 20_000 }, () => {
     return rows;
   };
 
-  it("counts sessions, compactions and tokens per project and org, as --json's cells sum", () => {
-    const report = parseReport(JSON.parse(inUsage("usage", "--json", "--days", "3650").stdout));
+  it.concurrent("counts sessions, compactions and tokens per project and org, as --json's cells sum", async () => {
+    const inUsage = usageRunner();
+    const report = parseReport(
+      JSON.parse((await inUsage("usage", "--json", "--days", "3650")).stdout),
+    );
     const usage = report.usage!;
     const tokensOf = (keep: (project: string) => boolean) =>
       usage.tokens
@@ -1027,7 +1060,7 @@ describe("loadsheet usage", { timeout: 20_000 }, () => {
     ).toBe(1);
     expect(tokensOf(() => true)).toBe(5915);
 
-    const result = inUsage("usage", "--days", "3650");
+    const result = await inUsage("usage", "--days", "3650");
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const text = result.stdout;
@@ -1064,45 +1097,52 @@ describe("loadsheet usage", { timeout: 20_000 }, () => {
     for (const line of text.split("\n")) expect(line.length, line).toBeLessThanOrEqual(80);
   });
 
-  it("--json prints the Report --json prints, and --scan carries the usage", () => {
+  it.concurrent("--json prints the Report --json prints, and --scan carries the usage", async () => {
+    const inUsage = usageRunner();
     const strip = (stdout: string) => {
       const { generatedAt: _, machines: __, ...rest } = JSON.parse(stdout);
       return rest;
     };
-    const usage = strip(inUsage("usage", "--json", "--days", "3650").stdout);
+    const usage = strip((await inUsage("usage", "--json", "--days", "3650")).stdout);
     // Only the usage view's --days bounds usage; the report keeps every day.
     expect(usage.config.usageWindow).toBe(3650);
     delete usage.config.usageWindow;
-    expect(usage).toEqual(strip(inUsage("--json", "--days", "3650").stdout));
-    expect(strip(inUsage("usage", "--json").stdout).config.usageWindow).toBeUndefined();
-    const scan = parseScan(JSON.parse(inUsage("--scan", "--days", "3650").stdout));
+    expect(usage).toEqual(strip((await inUsage("--json", "--days", "3650")).stdout));
+    expect(strip((await inUsage("usage", "--json")).stdout).config.usageWindow).toBeUndefined();
+    const scan = parseScan(JSON.parse((await inUsage("--scan", "--days", "3650")).stdout));
     expect(scan.usage?.tokens.length).toBeGreaterThan(0);
   });
 
-  it("is not read as a pack, unless it comes after --", () => {
+  it("is not read as a pack, unless it comes after --", async () => {
+    const inUsage = usageRunner();
     mkdirSync(join(home, "usage"), { recursive: true });
     try {
-      expect(inUsage("usage", "--days", "3650").stdout).toContain("Orgs");
-      const asPack = inUsage("--json", "--", "usage");
+      expect((await inUsage("usage", "--days", "3650")).stdout).toContain("Orgs");
+      const asPack = await inUsage("--json", "--", "usage");
       expect(asPack.status).toBe(0);
       expect(parseReport(JSON.parse(asPack.stdout)).mode).toBe("pack");
     } finally {
       rmSync(join(home, "usage"), { recursive: true });
     }
-    const extra = inUsage("usage", "claude");
+    const extra = await inUsage("usage", "claude");
     expect(extra.status).toBe(2);
     expect(extra.stderr).toContain("loadsheet usage takes no pack");
   });
 
-  it("says so when no session counted any usage", () => {
-    const result = inUsage("usage", "--days", "1");
+  it.concurrent("says so when no session counted any usage", async () => {
+    const inUsage = usageRunner();
+    const result = await inUsage("usage", "--days", "1");
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("nothing to count yet");
   });
 });
 
-describe("CLI cold-start fast paths", () => {
-  const traceModules = (args: string[], homeDir: string, extraEnv: Record<string, string> = {}) => {
+describe("CLI cold-start fast paths", async () => {
+  const traceModules = async (
+    args: string[],
+    homeDir: string,
+    extraEnv: Record<string, string> = {},
+  ) => {
     const traceFile = join(homeDir, "modules.trace");
     const hookFile = join(homeDir, "trace-hook.mjs");
     writeFileSync(
@@ -1118,7 +1158,7 @@ registerHooks({
 });
 `,
     );
-    const result = spawnSync(process.execPath, ["--import", hookFile, cli, ...args], {
+    const result = await invoke(["--import", hookFile, cli, ...args], {
       encoding: "utf8",
       cwd: homeDir,
       env: {
@@ -1136,7 +1176,7 @@ registerHooks({
     return { result, loaded };
   };
 
-  it("prints non-bare --help via __LOADSHEET_HELP__ without loading core, harnesses or valibot", () => {
+  it.concurrent("prints non-bare --help via __LOADSHEET_HELP__ without loading core, harnesses or valibot", async () => {
     const dir = mkdtempSync(join(tmpdir(), "loadsheet-help-fast-"));
     try {
       const expected = formatUsage({
@@ -1150,7 +1190,7 @@ registerHooks({
         ["usage", "--help"],
         ["-h", "--no-color"],
       ]) {
-        const { result, loaded } = traceModules(args, dir);
+        const { result, loaded } = await traceModules(args, dir);
         expect(result.status, result.stderr).toBe(0);
         expect(result.stdout).toBe(expected);
         expect(loaded.some((u) => u.includes("valibot"))).toBe(false);
@@ -1163,10 +1203,10 @@ registerHooks({
     }
   });
 
-  it("uses the zero-Valibot default config fast path on default --json scans", () => {
+  it.concurrent("uses the zero-Valibot default config fast path on default --json scans", async () => {
     const dir = mkdtempSync(join(tmpdir(), "loadsheet-default-config-"));
     try {
-      const { result, loaded } = traceModules(["--json"], dir);
+      const { result, loaded } = await traceModules(["--json"], dir);
       expect(result.status, result.stderr).toBe(0);
       const report = parseReport(JSON.parse(result.stdout));
       expect(report.config).toEqual(resolveConfig());

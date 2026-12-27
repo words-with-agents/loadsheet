@@ -90,34 +90,41 @@ async function read(
   return result!;
 }
 
-// Reads `content` up to each split in turn, resuming from the previous position each time,
-// and checks the pieces add up to one read of the whole.
-async function expectResumeMatchesFull(content: Buffer, splits: number[], options: ReadOptions) {
-  const path = NodePath.join(dir, "t.jsonl");
-  await NodeFSP.writeFile(path, content);
-  const full = await read(path, undefined, options);
+// Each split sequence grows its own file. All sequences share the same whole-file read.
+async function expectResumeMatchesFull(content: Buffer, cases: number[][], options: ReadOptions) {
+  const whole = NodePath.join(dir, "whole.jsonl");
+  await NodeFSP.writeFile(whole, content);
+  const full = await read(whole, undefined, options);
 
-  await NodeFSP.writeFile(path, "");
-  let written = 0;
-  let position: ReadPosition | undefined;
-  const records: Entry[] = [];
-  let skipped = 0;
-  let last = full;
-  for (const split of [...splits, content.length]) {
-    await NodeFSP.appendFile(path, content.subarray(written, split));
-    written = split;
-    // A cache round-trips the position through JSON.
-    const resumeFrom = position && (JSON.parse(JSON.stringify(position)) as ReadPosition);
-    last = await read(path, resumeFrom, options);
-    if (position !== undefined && position.offset > 0) expect(last.resumed).toBe(true);
-    records.push(...last.records);
-    skipped += last.skippedLines;
-    position = last.position;
+  async function check(splits: number[], index: number) {
+    const path = NodePath.join(dir, `split-${index}.jsonl`);
+    let written = 0;
+    let position: ReadPosition | undefined;
+    const records: Entry[] = [];
+    let skipped = 0;
+    let last = full;
+    for (const split of [...splits, content.length]) {
+      const bytes = content.subarray(written, split);
+      if (position === undefined) await NodeFSP.writeFile(path, bytes);
+      else await NodeFSP.appendFile(path, bytes);
+      written = split;
+      // A cache round-trips the position through JSON.
+      const resumeFrom = position && (JSON.parse(JSON.stringify(position)) as ReadPosition);
+      last = await read(path, resumeFrom, options);
+      if (position !== undefined && position.offset > 0) expect(last.resumed).toBe(true);
+      records.push(...last.records);
+      skipped += last.skippedLines;
+      position = last.position;
+    }
+    expect(records).toEqual(full.records);
+    expect(last.tail).toEqual(full.tail);
+    expect(last.position).toEqual(full.position);
+    expect(skipped).toBe(full.skippedLines);
   }
-  expect(records).toEqual(full.records);
-  expect(last.tail).toEqual(full.tail);
-  expect(last.position).toEqual(full.position);
-  expect(skipped).toBe(full.skippedLines);
+
+  for (let start = 0; start < cases.length; start += 16) {
+    await Promise.all(cases.slice(start, start + 16).map(check));
+  }
 }
 
 describe("resume property", () => {
@@ -126,9 +133,8 @@ describe("resume property", () => {
     async (seed) => {
       const content = generate(seed, 8, 40);
       const options = { chunkBytes: 16, maxLineBytes: 90 };
-      for (let split = 0; split <= content.length; split += 1) {
-        await expectResumeMatchesFull(content, [split], options);
-      }
+      const cases = Array.from({ length: content.length + 1 }, (_, split) => [split]);
+      await expectResumeMatchesFull(content, cases, options);
     },
     60_000,
   );
@@ -139,12 +145,12 @@ describe("resume property", () => {
       const content = generate(seed, 600, 700);
       const next = random(seed * 7919);
       const options = { chunkBytes: 1024, maxLineBytes: 1500 };
-      for (let round = 0; round < 25; round += 1) {
-        const splits = Array.from({ length: 1 + Math.floor(next() * 3) }, () =>
+      const cases = Array.from({ length: 25 }, () =>
+        Array.from({ length: 1 + Math.floor(next() * 3) }, () =>
           Math.floor(next() * content.length),
-        ).sort((a, b) => a - b);
-        await expectResumeMatchesFull(content, splits, options);
-      }
+        ).sort((a, b) => a - b),
+      );
+      await expectResumeMatchesFull(content, cases, options);
     },
     60_000,
   );
@@ -169,16 +175,35 @@ describe("reading modes", () => {
     "gives the same result for any chunk size, async or sync, seed %i",
     async (seed) => {
       const path = NodePath.join(dir, "t.jsonl");
-      await NodeFSP.writeFile(path, generate(seed, 200, 300));
+      const content = generate(seed, 200, 300);
+      await NodeFSP.writeFile(path, content);
       const expected = await read(path, undefined, { maxLineBytes: 600 });
       expect(expected.records.length).toBeGreaterThan(100);
       expect(expected.skippedLines).toBeGreaterThan(0);
-      for (const chunkBytes of [1, 2, 3, 7, 13, 64, 1021, 1 << 20]) {
-        for (const sync of [false, true]) {
-          const result = await read(path, undefined, { maxLineBytes: 600, chunkBytes, sync });
-          expect(result, `chunkBytes ${chunkBytes}, sync ${sync}`).toEqual(expected);
-        }
-      }
+
+      // Tiny async chunks cost a round trip per read. Keep the final line, including its ending.
+      const small = NodePath.join(dir, "small.jsonl");
+      const lines = content.toString().split(/(?<=\n)/u);
+      await NodeFSP.writeFile(small, [...lines.slice(0, 39), lines.at(-1)!].join(""));
+      const short = await read(small, undefined, { maxLineBytes: 600 });
+      expect(short.skippedLines).toBeGreaterThan(0);
+      expect(short.tail.length).toBe(expected.tail.length);
+
+      await Promise.all(
+        [1, 2, 3, 7, 13, 64, 1021, 1 << 20].flatMap((chunkBytes) =>
+          [false, true].map(async (sync) => {
+            const tiny = !sync && chunkBytes <= 7;
+            const result = await read(tiny ? small : path, undefined, {
+              maxLineBytes: 600,
+              chunkBytes,
+              sync,
+            });
+            expect(result, `chunkBytes ${chunkBytes}, sync ${sync}`).toEqual(
+              tiny ? short : expected,
+            );
+          }),
+        ),
+      );
     },
   );
 
@@ -199,13 +224,12 @@ describe("reading modes", () => {
     "resumes from a position in sync mode as in async mode, seed %i",
     async (seed) => {
       const content = generate(seed, 8, 40);
-      for (let split = 0; split <= content.length; split += 3) {
-        await expectResumeMatchesFull(content, [split], {
-          chunkBytes: 16,
-          maxLineBytes: 90,
-          sync: true,
-        });
-      }
+      const cases = Array.from({ length: Math.floor(content.length / 3) + 1 }, (_, i) => [i * 3]);
+      await expectResumeMatchesFull(content, cases, {
+        chunkBytes: 16,
+        maxLineBytes: 90,
+        sync: true,
+      });
     },
     60_000,
   );

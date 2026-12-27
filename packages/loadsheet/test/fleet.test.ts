@@ -208,7 +208,7 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
 
   it("lists a host that sends no Scan with a fixed phrase, and nothing it printed", () => {
     recorded(["box", "extra", "gone", "junk", "broken", "slow"]);
-    const json = loadsheet(["--fleet", "--json", "--timeout", "4", ...findings]);
+    const json = loadsheet(["--fleet", "--json", "--timeout", "1", ...findings]);
     expect(json.status, json.stderr).toBe(0);
     expect(json.stderr).toBe("Read 3 of 7 machines\n");
     const report = parseReport(JSON.parse(json.stdout));
@@ -224,7 +224,7 @@ describe("loadsheet with a fleet", { timeout: 20_000 }, () => {
       { name: "slow", reachable: false, error: "timed out" },
     ]);
     // The text says the same, from the same Report.
-    const text = loadsheet(["--fleet", "--timeout", "4", ...findings]);
+    const text = loadsheet(["--fleet", "--timeout", "1", ...findings]);
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).toContain("not read: junk (sent no Scan)");
     for (const output of [json.stdout, json.stderr, text.stdout, text.stderr]) {

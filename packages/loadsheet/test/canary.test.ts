@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -78,6 +78,25 @@ const write = (path: string, text: string) => {
 const jsonl = (lines: unknown[]) => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
 const run = (...args: string[]) =>
   spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", cwd: home, env });
+
+// A read still populates the scan cache. Keep concurrent writers apart and include each
+// cache in the final privacy check.
+function isolatedRun() {
+  const dir = mkdtempSync(join(home, ".cache-"));
+  return (...args: string[]) =>
+    new Promise<{ status: number; stdout: string; stderr: string }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [cli, ...args],
+        { cwd: home, env: { ...env, XDG_CACHE_HOME: dir } },
+        (error, stdout, stderr) => {
+          const status = error ? error.code : 0;
+          if (typeof status !== "number") return reject(error);
+          resolve({ status, stdout, stderr });
+        },
+      );
+    });
+}
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "loadsheet-canary-"));
@@ -414,22 +433,24 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     );
   });
 
-  it.each([
+  it.concurrent.each([
     { args: [] as string[], shows: "Claude Code" },
     { args: ["claude-code", "--all"], shows: "brew-notes" },
     { args: ["--full"], shows: "brew-notes" },
     // Sessions in the home itself count under no repository.
     { args: ["usage", "--days", "3650"], shows: "no repository" },
-  ])("the text report, $args", ({ args, shows }) => {
-    const result = run(...args);
+  ])("the text report, $args", async ({ args, shows }) => {
+    const run = isolatedRun();
+    const result = await run(...args);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(shows);
     expect(leaks(result.stdout + result.stderr)).toEqual([]);
     expect(result.stdout).not.toContain(root);
   });
 
-  it("--json", () => {
-    const result = run("--json");
+  it.concurrent("--json", async () => {
+    const run = isolatedRun();
+    const result = await run("--json");
     expect(result.status).toBe(0);
     expect(leaks(result.stdout + result.stderr)).toEqual([]);
     const report = parseReport(JSON.parse(result.stdout));
@@ -442,7 +463,7 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
 
   const since = ["--since", new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)];
 
-  it.each([
+  it.concurrent.each([
     "spend-share",
     "skill-weight",
     "first-turn-context",
@@ -451,21 +472,23 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     "spend-after-pull",
     "cost-per-merged-pull",
     "memory-weight",
-  ])("usage query %s, as text and --json", (id) => {
+  ])("usage query %s, as text and --json", async (id) => {
+    const run = isolatedRun();
     for (const args of [[], ["--json"]]) {
-      const result = run("usage", "query", id, ...since, ...args);
+      const result = await run("usage", "query", id, ...since, ...args);
       expect(result.status).toBe(0);
       expect(leaks(result.stdout + result.stderr)).toEqual([]);
       expect(result.stdout).not.toContain(root);
     }
-    const answer = JSON.parse(run("usage", "query", id, ...since, "--json").stdout);
+    const answer = JSON.parse((await run("usage", "query", id, ...since, "--json")).stdout);
     expect(answer.query).toBe(id);
     expect(answer.coverage.length).toBeGreaterThan(0);
     expect(findCanary(answer, canaries)).toEqual([]);
   });
 
-  it("usage query memory-weight counts the project's memory, and names it by ~", () => {
-    const answer = JSON.parse(run("usage", "query", "memory-weight", "--json").stdout);
+  it.concurrent("usage query memory-weight counts the project's memory, and names it by ~", async () => {
+    const run = isolatedRun();
+    const answer = JSON.parse((await run("usage", "query", "memory-weight", "--json")).stdout);
     expect(answer.sections[0].rows).toEqual([
       { project: "~-site", files: 2, lines: 1, bytes: expect.any(Number), stale: 1 },
     ]);
@@ -509,13 +532,14 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     },
   );
 
-  it("usage audit runs every named query from one scan, as text and --json", () => {
-    const text = run("usage", "audit", ...since);
+  it.concurrent("usage audit runs every named query from one scan, as text and --json", async () => {
+    const run = isolatedRun();
+    const text = await run("usage", "audit", ...since);
     expect(text.status).toBe(0);
     for (const title of ["Spend by model and thread", "Skill weight", "Memory weight"])
       expect(text.stdout).toContain(title);
     expect(text.stdout).toContain("Coverage");
-    const json = run("usage", "audit", ...since, "--json");
+    const json = await run("usage", "audit", ...since, "--json");
     expect(json.status).toBe(0);
     for (const result of [text, json]) {
       expect(leaks(result.stdout + result.stderr)).toEqual([]);
@@ -534,11 +558,12 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     ]);
     for (const each of answer.queries) expect(each.coverage.length).toBeGreaterThan(0);
     expect(findCanary(answer, canaries)).toEqual([]);
-    expect(run("usage", "audit", "spend-share").status).toBe(2);
+    expect((await run("usage", "audit", "spend-share")).status).toBe(2);
   });
 
-  it("stale-memory archives the memory with a command that holds no home path", () => {
-    const report = parseReport(JSON.parse(run("--json").stdout));
+  it.concurrent("stale-memory archives the memory with a command that holds no home path", async () => {
+    const run = isolatedRun();
+    const report = parseReport(JSON.parse((await run("--json")).stdout));
     const finding = report.findings.find((each) => each.rule === "stale-memory");
     expect(finding).toMatchObject({ item: "memory:~-site", evidence: { stale: 1, files: 2 } });
     expect(finding!.fixes[0]!.run).toContain('cd "$memory_dir"');
@@ -824,8 +849,11 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     },
   );
 
-  it("usage query skill-weight counts the skills the sessions loaded", () => {
-    const answer = JSON.parse(run("usage", "query", "skill-weight", ...since, "--json").stdout);
+  it.concurrent("usage query skill-weight counts the skills the sessions loaded", async () => {
+    const run = isolatedRun();
+    const answer = JSON.parse(
+      (await run("usage", "query", "skill-weight", ...since, "--json")).stdout,
+    );
     expect(answer.sections[0].rows).toEqual([
       expect.objectContaining({ skill: "brew-notes", loads: 1 }),
       expect.objectContaining({ skill: "tide-table", loads: 1 }),
@@ -871,21 +899,26 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     }
   });
 
-  it.each([
+  it.concurrent.each([
     ["--sql", "select 1"],
     ["--split-at", "2026-12-01"],
-  ])("usage thread rejects %s", (flag, value) => {
-    const result = run("usage", "thread", "missing", flag, value);
+  ])("usage thread rejects %s", async (flag, value) => {
+    const run = isolatedRun();
+    const result = await run("usage", "thread", "missing", flag, value);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(flag);
     expect(result.stderr).toContain("loadsheet usage thread");
   });
 
-  it.each(["since", "until", "split-at"])("usage query rejects a nonexistent --%s day", (flag) => {
-    const result = run("usage", "query", "spend-share", `--${flag}`, "2026-02-31");
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain(`--${flag} takes a day as YYYY-MM-DD`);
-  });
+  it.concurrent.each(["since", "until", "split-at"])(
+    "usage query rejects a nonexistent --%s day",
+    async (flag) => {
+      const run = isolatedRun();
+      const result = await run("usage", "query", "spend-share", `--${flag}`, "2026-02-31");
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`--${flag} takes a day as YYYY-MM-DD`);
+    },
+  );
 
   it("usage query labels Codex main and subagent first turns as recorded sessions", () => {
     const timestamp = new Date().toISOString();
@@ -933,19 +966,24 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     }
   });
 
-  it("usage query wakes counts the pull request's update by its kind alone", () => {
-    const answer = JSON.parse(run("usage", "query", "wakes", ...since, "--json").stdout);
+  it.concurrent("usage query wakes counts the pull request's update by its kind alone", async () => {
+    const run = isolatedRun();
+    const answer = JSON.parse((await run("usage", "query", "wakes", ...since, "--json")).stdout);
     expect(answer.sections[0].rows).toEqual([{ kind: "pull", wakes: 1, threads: 1 }]);
   });
 
-  it.skipIf(hasSqlAuthorizer)("usage query --sql explains the missing runtime capability", () => {
-    const result = run("usage", "query", ...since, "--sql", "select 1");
-    expect(result.status).toBe(2);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toMatch(
-      /--sql: .*needs node:sqlite|--sql: node:sqlite with setAuthorizer is required/u,
-    );
-  });
+  it.skipIf(hasSqlAuthorizer).concurrent(
+    "usage query --sql explains the missing runtime capability",
+    async () => {
+      const run = isolatedRun();
+      const result = await run("usage", "query", ...since, "--sql", "select 1");
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toMatch(
+        /--sql: .*needs node:sqlite|--sql: node:sqlite with setAuthorizer is required/u,
+      );
+    },
+  );
 
   it("usage query --sql explains when SQLite is disabled", () => {
     const result = spawnSync(
@@ -960,7 +998,8 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     );
   });
 
-  it.runIf(hasSqlAuthorizer)("usage query --sql, every row of every table", () => {
+  it.runIf(hasSqlAuthorizer).concurrent("usage query --sql, every row of every table", async () => {
+    const run = isolatedRun();
     for (const table of [
       "tokens",
       "conversations",
@@ -971,7 +1010,14 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
       "first_turns",
       "wakes",
     ]) {
-      const result = run("usage", "query", ...since, "--sql", `select * from ${table}`, "--json");
+      const result = await run(
+        "usage",
+        "query",
+        ...since,
+        "--sql",
+        `select * from ${table}`,
+        "--json",
+      );
       expect(result.status).toBe(0);
       expect(leaks(result.stdout + result.stderr)).toEqual([]);
       expect(result.stdout).not.toContain(root);
@@ -980,7 +1026,7 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
       expect(answer.rows.length).toBeGreaterThan(0);
       expect(findCanary(answer, canaries)).toEqual([]);
     }
-    const text = run(
+    const text = await run(
       "usage",
       "query",
       ...since,
@@ -993,12 +1039,13 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     expect(leaks(text.stdout + text.stderr)).toEqual([]);
   });
 
-  it.runIf(hasSqlAuthorizer)(
+  it.runIf(hasSqlAuthorizer).concurrent(
     "usage query --sql preserves a single column's heading and full values",
-    () => {
+    async () => {
+      const run = isolatedRun();
       const label = "full project name";
       const prefix = "a-long-shared-project-name-prefix";
-      const result = run(
+      const result = await run(
         "usage",
         "query",
         ...since,
@@ -1012,32 +1059,35 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
 
   it
     .runIf(hasSqlAuthorizer)
-    .each([
+    .concurrent.each([
       "drop table tokens",
       "select 1; drop table tokens",
       "insert into items (id) values ('x')",
       "attach database 'x.db' as x",
       "pragma table_info(tokens)",
       "select * from pragma_table_info('tokens')",
-    ])("usage query --sql refuses %s", (sql) => {
-    const result = run("usage", "query", ...since, "--sql", sql);
+    ])("usage query --sql refuses %s", async (sql) => {
+    const run = isolatedRun();
+    const result = await run("usage", "query", ...since, "--sql", sql);
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/not authorized|prohibited|takes one SELECT statement/u);
     expect(readdirSync(home)).not.toContain("x.db");
   });
 
-  it("the Scan a fleet host prints for --scan", () => {
-    const result = run("--scan", "--days", "3650");
+  it.concurrent("the Scan a fleet host prints for --scan", async () => {
+    const run = isolatedRun();
+    const result = await run("--scan", "--days", "3650");
     expect(result.status).toBe(0);
     expect(leaks(result.stdout + result.stderr)).toEqual([]);
     expect(findCanary(parseScan(JSON.parse(result.stdout)), canaries)).toEqual([]);
     expect(result.stdout).not.toContain(root);
   });
 
-  it("the page loadsheet build writes", async () => {
+  it.concurrent("the page loadsheet build writes", async () => {
+    const run = isolatedRun();
     const out = join(root, "site");
-    const result = run("build", "--out", out);
+    const result = await run("build", "--out", out);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     expect(leaks(readFileSync(join(out, "index.html"), "utf8"))).toEqual([]);
@@ -1087,5 +1137,10 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     );
     expect(files.length).toBeGreaterThan(0);
     expect(await findCanaryInDir(cache, [...all, root])).toEqual([]);
+    for (const name of readdirSync(home).filter((entry) => entry.startsWith(".cache-"))) {
+      const dir = join(home, name);
+      rmSync(join(dir, "loadsheet", "reports"), { force: true, recursive: true });
+      expect(await findCanaryInDir(dir, [...all, root])).toEqual([]);
+    }
   });
 });
