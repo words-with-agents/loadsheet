@@ -1432,4 +1432,204 @@ describe("the scan cache file", () => {
     expect(afterRebuild.get(k2)).toEqual(t3);
     expect(decodeTally(openTally(enc3), local3.strings)).toEqual(t3.tally);
   });
+
+  it("retables untouched preserved F entries in-place on full table rebuild and skips malformed ones", async () => {
+    const first = await open();
+    const paths = ["/p/1.jsonl", "/p/2.jsonl", "/p/3.jsonl", "/p/4.jsonl", "/p/bad.jsonl"];
+    const base1: CachedFile = {
+      ...cachedFile(1),
+      position: { ...cachedFile(1).position, parentAnswers: answers },
+    };
+    const base2: CachedFile = {
+      ...cachedFile(2),
+      position: { ...cachedFile(2).position, names: ["mcp-a", "mcp-b"] },
+    };
+    const base3: CachedFile = {
+      ...cachedFile(3),
+      position: { ...cachedFile(3).position, parentAnswers: answers, names: ["mcp-c"] },
+    };
+    const base4 = cachedFile(4);
+    const baseBad = cachedFile(5);
+    await first.save(
+      new Map([
+        [first.key(paths[0]!), base1],
+        [first.key(paths[1]!), base2],
+        [first.key(paths[2]!), base3],
+        [first.key(paths[3]!), base4],
+        [first.key(paths[4]!), baseBad],
+      ]),
+    );
+
+    // Corrupt `bad` entry's tally (hasSessions mismatch) with a valid CRC32 so readStored accepts it.
+    const all = await lines();
+    const badKey = first.key(paths[4]!);
+    const badEntry = entryOf(all, badKey);
+    badEntry.meta[3] = 0; // hasSessions = false, but tally[0] is non-empty -> Malformed
+    setEntry(all, badKey, badEntry);
+    await writeLines(all);
+
+    // Reopen without ever calling `get()` on paths[0..2] or bad; delete path[3] and replace with
+    // enough churn + torn line so compact(reuse = false) rebuilds the string table in-place.
+    await NodeFSP.appendFile(cacheFile(), "F\ttorn");
+    const second = await open();
+    // Replace paths[3] and drop nothing else except bad; force reuse = false by replacing >10% bytes.
+    const third = await open();
+    const k3 = third.key(paths[3]!);
+    const replacement = cachedFile(25);
+    await third.save(new Map([[k3, replacement]]), new Map(), new Map(), true, {
+      files: [paths[0]!, paths[1]!, paths[2]!, paths[4]!],
+    });
+    expect(second.get(badKey)).toBeUndefined();
+
+    const reopened = await open();
+    expect(reopened.get(reopened.key(paths[0]!))).toEqual(base1);
+    expect(reopened.get(reopened.key(paths[1]!))).toEqual(base2);
+    expect(reopened.get(reopened.key(paths[2]!))).toEqual(base3);
+    expect(reopened.get(reopened.key(paths[3]!))).toEqual(replacement);
+    expect(reopened.get(badKey)).toBeUndefined();
+  });
+
+  it("lazily decodes P/C lines, rejects malformed P/C lines, and raw-copies valid ones on compact", async () => {
+    const first = await open();
+    const p1 = { stamp: "ps1", names: new Set(["srv-a", "srv-b"]) };
+    const p2 = { stamp: "ps2", names: new Set(["srv-c"]) };
+    const c1 = {
+      stamp: "cs1",
+      fact: { type: "usage-agent" as const, threadId: "t1", agent: "a1", parent: "p1" },
+    };
+    const c2 = { stamp: "cs2" };
+    await first.save(
+      new Map([["f1", cachedFile(1)]]),
+      new Map([
+        ["p1", p1],
+        ["p2", p2],
+      ]),
+      new Map([
+        ["c1", c1],
+        ["c2", c2],
+      ]),
+    );
+
+    // Append malformed P and C lines with valid CRC32 (and one missing tab).
+    const all = await lines();
+    const gen = generationOf(all);
+    await append(
+      gen,
+      ["P", "pbad", JSON.stringify({ not: "an array" })],
+      ["C", "cbad", JSON.stringify([123])],
+      ["P", "pnotab"],
+    );
+
+    const second = await open();
+    // Memoization: repeated lookups return the exact same object reference.
+    const gotP1 = second.getParent("p1");
+    expect(gotP1).toEqual(p1);
+    expect(second.getParent("p1")).toBe(gotP1);
+    const gotC1 = second.getSidecar("c1");
+    expect(gotC1).toEqual(c1);
+    expect(second.getSidecar("c1")).toBe(gotC1);
+    expect(second.getParent("pbad")).toBeUndefined();
+    expect(second.getSidecar("cbad")).toBeUndefined();
+    expect(second.getParent("pnotab")).toBeUndefined();
+
+    // Force compaction without having decoded p2 or c2: raw-copy preserves them verbatim.
+    await NodeFSP.appendFile(cacheFile(), "C\ttorn");
+    const third = await open();
+    await third.save(new Map([["f1", cachedFile(2)]]), new Map(), new Map(), false);
+
+    const fourth = await open();
+    expect(fourth.getParent("p1")).toEqual(p1);
+    expect(fourth.getParent("p2")).toEqual(p2);
+    expect(fourth.getSidecar("c1")).toEqual(c1);
+    expect(fourth.getSidecar("c2")).toEqual(c2);
+    expect(fourth.getParent("pbad")).toBeUndefined();
+    expect(fourth.getSidecar("cbad")).toBeUndefined();
+  });
+
+  it("skips hashing covered preserve.parents and preserve.sidecars and still drops uncovered ones", async () => {
+    const first = await open();
+    const fPaths = ["/f/1.jsonl", "/f/2.jsonl"];
+    const pPaths = ["/p/1.jsonl", "/p/2.jsonl"];
+    const cPaths = ["/c/1.jsonl", "/c/2.jsonl"];
+    await first.save(
+      new Map(fPaths.map((p, i) => [first.key(p), cachedFile(i + 1)])),
+      new Map(pPaths.map((p, i) => [first.key(p), { stamp: `ps${i}`, names: new Set([`s${i}`]) }])),
+      new Map(cPaths.map((p, i) => [first.key(p), { stamp: `cs${i}` }])),
+      true,
+    );
+
+    // Whole save with matching stamp covering all stored files, parents, and sidecars.
+    const second = await open();
+    const stamp = second.stamp!;
+    await second.save(
+      new Map([[second.key(fPaths[1]!), cachedFile(20)]]),
+      new Map([[second.key(pPaths[1]!), second.getParent(second.key(pPaths[1]!))!]]),
+      new Map([[second.key(cPaths[1]!), second.getSidecar(second.key(cPaths[1]!))!]]),
+      true,
+      {
+        stamp,
+        files: [fPaths[0]!],
+        parents: [pPaths[0]!],
+        sidecars: [cPaths[0]!],
+      },
+    );
+    const afterCovered = await open();
+    expect(afterCovered.get(afterCovered.key(fPaths[0]!))).toEqual(cachedFile(1));
+    expect(afterCovered.get(afterCovered.key(fPaths[1]!))).toEqual(cachedFile(20));
+    expect(afterCovered.getParent(afterCovered.key(pPaths[0]!))).toEqual({
+      stamp: "ps0",
+      names: new Set(["s0"]),
+    });
+    expect(afterCovered.getSidecar(afterCovered.key(cPaths[0]!))).toEqual({ stamp: "cs0" });
+
+    // Add a new parent & sidecar while dropping pPaths[1] and cPaths[1]: same counts, different membership!
+    const stamp2 = afterCovered.stamp!;
+    const newP = "/p/new.jsonl";
+    const newC = "/c/new.jsonl";
+    await afterCovered.save(
+      new Map([[afterCovered.key(fPaths[1]!), afterCovered.get(afterCovered.key(fPaths[1]!))!]]),
+      new Map([[afterCovered.key(newP), { stamp: "pnew", names: new Set(["sn"]) }]]),
+      new Map([[afterCovered.key(newC), { stamp: "cnew" }]]),
+      true,
+      {
+        stamp: stamp2,
+        files: [fPaths[0]!],
+        parents: [pPaths[0]!],
+        sidecars: [cPaths[0]!],
+      },
+    );
+    const afterSwap = await open();
+    expect(afterSwap.getParent(afterSwap.key(pPaths[0]!))).toBeDefined();
+    expect(afterSwap.getParent(afterSwap.key(pPaths[1]!))).toBeUndefined();
+    expect(afterSwap.getParent(afterSwap.key(newP))).toEqual({
+      stamp: "pnew",
+      names: new Set(["sn"]),
+    });
+    expect(afterSwap.getSidecar(afterSwap.key(cPaths[0]!))).toBeDefined();
+    expect(afterSwap.getSidecar(afterSwap.key(cPaths[1]!))).toBeUndefined();
+    expect(afterSwap.getSidecar(afterSwap.key(newC))).toEqual({ stamp: "cnew" });
+  });
+
+  it("compacts with exact UTF-8 byte-length threshold when multibyte strings enter the table", async () => {
+    await fill(3);
+    const cache = await open();
+    const beforeIno = (await NodeFSP.stat(cacheFile())).ino;
+    // Add an entry with multibyte UTF-8 title while dropping two of three entries (dead > 50%).
+    const multi: CachedFile = {
+      ...cachedFile(10),
+      tally: {
+        ...cachedFile(10).tally,
+        usage: {
+          ...cachedFile(10).tally.usage!,
+          titles: [{ harness: "fake", id: "t-utf8", title: "🚀 café 日本語".repeat(20) }],
+        },
+      },
+    };
+    await cache.save(new Map([["f3", multi]]), new Map(), new Map(), true);
+    const afterIno = (await NodeFSP.stat(cacheFile())).ino;
+    expect(afterIno).not.toBe(beforeIno);
+    const reopened = await open();
+    expect(reopened.get("f3")).toEqual(multi);
+    expect(reopened.get("f1")).toBeUndefined();
+  });
 });

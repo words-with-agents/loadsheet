@@ -120,6 +120,41 @@ export interface OpenTurn {
   subagents: boolean;
 }
 
+const isAgentIdChar = (code: number): boolean =>
+  (code >= 48 && code <= 57) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 97 && code <= 122) ||
+  code === 95 ||
+  code === 45;
+
+/** Zero-regex equivalent of `AGENT_SIDECAR` matching + `.jsonl(.zst)` -> `.meta.json`. */
+const sidecarPath = (path: string): string | undefined => {
+  let end: number;
+  if (path.endsWith(".jsonl")) end = path.length - 6;
+  else if (path.endsWith(".jsonl.zst")) end = path.length - 10;
+  else return undefined;
+  if (end < 19) return undefined;
+  let sep = path.lastIndexOf("/", end - 1);
+  if (sep === -1 || path.indexOf("\\", sep + 1) !== -1) {
+    sep = Math.max(sep, path.lastIndexOf("\\", end - 1));
+  }
+  if (sep < 11) return undefined;
+  const idStart = sep + 7;
+  const idLen = end - idStart;
+  if (idLen < 1 || idLen > 64 || !path.startsWith("agent-", sep + 1)) return undefined;
+  const subStart = sep - 9;
+  const beforeSub = path.charCodeAt(subStart - 1);
+  if ((beforeSub !== 47 && beforeSub !== 92) || !path.startsWith("subagents", subStart)) {
+    return undefined;
+  }
+  const sessionLast = path.charCodeAt(subStart - 2);
+  if (sessionLast === 47 || sessionLast === 92) return undefined;
+  for (let i = idStart; i < end; i += 1) {
+    if (!isAgentIdChar(path.charCodeAt(i))) return undefined;
+  }
+  return `${path.slice(0, end)}.meta.json`;
+};
+
 /**
  * Claude Code's JSONL transcripts. A turn starts at a prompt the user wrote, or at the expansion
  * of a skill or command run as `/name`, and runs to its thread's last assistant line before the
@@ -136,10 +171,7 @@ export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
   forkState,
   parent,
   sidecar: {
-    path: (path) =>
-      path.includes("subagents") && AGENT_SIDECAR.test(path)
-        ? path.replace(/\.jsonl(?:\.zst)?$/u, ".meta.json")
-        : undefined,
+    path: sidecarPath,
     fact(path, text) {
       const identity = AGENT_SIDECAR.exec(path);
       if (!identity) return undefined;

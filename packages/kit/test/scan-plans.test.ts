@@ -1,6 +1,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { Fact, MachineReader, TranscriptFormat } from "../src/index.ts";
 import { foldFacts, sumTallies } from "../src/index.ts";
@@ -512,6 +513,177 @@ describe("parent priority scheduling", () => {
         place: { home: dir, env: {} },
       });
       expect(cachedQueries.every((q) => q === undefined)).toBe(true);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("compressed .jsonl.zst parent resolution and rollup hits", () => {
+  it("resolves .jsonl.zst parents across same-tier, cross-tier and warm rollup scans", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-zst-parent-"));
+    try {
+      const sessions = `${dir}/.fake/sessions`;
+      const cache = `${dir}/cache`;
+      await NodeFSP.mkdir(`${sessions}/same-tier/subagents`, { recursive: true });
+      await NodeFSP.mkdir(`${sessions}/cross-tier/subagents`, { recursive: true });
+      await NodeFSP.mkdir(`${sessions}/hot-parent/subagents`, { recursive: true });
+
+      const zstParentFormat: TranscriptFormat<object> = {
+        markers: ['"t":"'],
+        initial: () => ({}),
+        parent: {
+          path(child) {
+            const match = /^(.*)\/subagents\/[^/]+\.jsonl(?:\.zst)?$/u.exec(child);
+            return match ? `${match[1]}.jsonl` : undefined;
+          },
+          markers: ['"t":"mcp"'],
+          collect(line, names) {
+            const rec = JSON.parse(line) as { t?: string; text?: string };
+            if (rec.t === "mcp" && rec.text) names.add(rec.text);
+          },
+        },
+        parse(line, _state, _place, parentNames): Fact[] {
+          const rec = JSON.parse(line) as { t?: string; text?: string };
+          if (rec.t === "session") return [{ type: "session", day: rec.text!, via: "cli" }];
+          if (rec.t === "check") {
+            const tool = parentNames?.has(rec.text!) ? `mcp:${rec.text}` : "other";
+            return [{ type: "usage-tool", day: "2026-11-20", thread: "subagent", tool }];
+          }
+          return [];
+        },
+      };
+      const zstMachine = {
+        ...machine,
+        roots: (place) => [`${place.home}/.fake/sessions`],
+        transcripts: zstParentFormat,
+      } as MachineReader<object>;
+
+      const zst = (rows: object[]) =>
+        NodeZlib.zstdCompressSync(
+          Buffer.from(`${rows.map((r) => JSON.stringify(r)).join("\n")}\n`),
+        );
+
+      const oldTime = new Date("2026-11-01T12:00:00Z");
+      const recentTime = new Date("2026-11-20T12:00:00Z");
+      const hotTime = new Date("2026-11-24T12:00:00Z");
+
+      // 1) Same-tier compressed parent + subagent (both Tier 1 / old).
+      await NodeFSP.writeFile(
+        `${sessions}/same-tier.jsonl.zst`,
+        zst([
+          { t: "session", text: "2026-11-01" },
+          { t: "mcp", text: "alpha" },
+        ]),
+      );
+      await NodeFSP.writeFile(
+        `${sessions}/same-tier/subagents/agent-1.jsonl`,
+        `${JSON.stringify({ t: "check", text: "alpha" })}\n`,
+      );
+      await NodeFSP.utimes(`${sessions}/same-tier.jsonl.zst`, oldTime, oldTime);
+      await NodeFSP.utimes(`${sessions}/same-tier/subagents/agent-1.jsonl`, oldTime, oldTime);
+
+      // 2) Cross-tier compressed parent (old Tier 1) with recent subagent (Tier 2).
+      await NodeFSP.writeFile(
+        `${sessions}/cross-tier.jsonl.zst`,
+        zst([
+          { t: "session", text: "2026-11-01" },
+          { t: "mcp", text: "beta" },
+        ]),
+      );
+      await NodeFSP.writeFile(
+        `${sessions}/cross-tier/subagents/agent-2.jsonl`,
+        `${JSON.stringify({ t: "check", text: "beta" })}\n`,
+      );
+      await NodeFSP.utimes(`${sessions}/cross-tier.jsonl.zst`, oldTime, oldTime);
+      await NodeFSP.utimes(
+        `${sessions}/cross-tier/subagents/agent-2.jsonl`,
+        recentTime,
+        recentTime,
+      );
+
+      // 3) Hot compressed parent (Tier 3) with older subagent (must be promoted to Tier 3).
+      await NodeFSP.writeFile(
+        `${sessions}/hot-parent.jsonl.zst`,
+        zst([
+          { t: "session", text: "2026-11-24" },
+          { t: "mcp", text: "gamma" },
+        ]),
+      );
+      await NodeFSP.writeFile(
+        `${sessions}/hot-parent/subagents/agent-3.jsonl`,
+        `${JSON.stringify({ t: "check", text: "gamma" })}\n`,
+      );
+      await NodeFSP.utimes(`${sessions}/hot-parent.jsonl.zst`, hotTime, hotTime);
+      await NodeFSP.utimes(`${sessions}/hot-parent/subagents/agent-3.jsonl`, oldTime, oldTime);
+
+      const run = async (useCache: string | false) => {
+        const planned = (await planTranscripts(
+          zstMachine,
+          "fake",
+          { home: dir, env: {} },
+          { listMs: 0, windowMs: Date.parse("2026-11-14") },
+          {
+            code: "test",
+            cacheDir: useCache,
+            concurrency: 4,
+            window: WINDOW,
+            usageWindow: ["2026-11-01", "2026-11-24"],
+            queries: "rules",
+          },
+          Promise.resolve(undefined),
+        ))!;
+        await readPlans([planned], {
+          concurrency: 4,
+          pool: undefined,
+          place: { home: dir, env: {} },
+        });
+        const tally = planTally(planned);
+        await planned.save();
+        return { planned, tally };
+      };
+
+      const uncached = await run(false);
+      const cold = await run(cache);
+      expect(cold.tally).toEqual(uncached.tally);
+      // Verify all three subagents saw their compressed parent's MCP server name.
+      expect(cold.tally.usage?.tools?.map((t) => t.tool).sort()).toEqual([
+        "mcp:alpha",
+        "mcp:beta",
+        "mcp:gamma",
+      ]);
+
+      // Warm scan hits all 3 rollup tiers without opening `.cache` or reading any files.
+      const warm = await run(cache);
+      expect(warm.planned.cache).toBeUndefined();
+      expect(warm.planned.toRead).toHaveLength(0);
+      expect(warm.planned.parentReads).toHaveLength(0);
+      expect(warm.tally).toEqual(uncached.tally);
+
+      // Updating the hot `.jsonl.zst` parent only busts Tier 3 (which promoted its old subagent),
+      // leaving Tiers 1 and 2 as rollup hits and re-reading only the hot parent + its subagent.
+      await NodeFSP.writeFile(
+        `${sessions}/hot-parent.jsonl.zst`,
+        zst([
+          { t: "session", text: "2026-11-24" },
+          { t: "mcp", text: "delta" },
+        ]),
+      );
+      await NodeFSP.utimes(
+        `${sessions}/hot-parent.jsonl.zst`,
+        new Date("2026-11-24T13:00:00Z"),
+        new Date("2026-11-24T13:00:00Z"),
+      );
+      const updatedUncached = await run(false);
+      const updatedWarm = await run(cache);
+      expect(updatedWarm.tally).toEqual(updatedUncached.tally);
+      expect(updatedWarm.tally.usage?.tools?.map((t) => t.tool).sort()).toEqual([
+        "mcp:alpha",
+        "mcp:beta",
+        "other",
+      ]);
+      // Only Tier 3's 2 files were uncovered; Tiers 1 & 2 (4 files) hit rollups.
+      expect(updatedWarm.planned.cachedCount).toBe(4);
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

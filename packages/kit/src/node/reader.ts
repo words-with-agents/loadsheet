@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 import type {
   LineBytes,
   ParentNames,
@@ -33,7 +34,13 @@ import type {
   TranscriptFormat,
   TranscriptParent,
 } from "../index.ts";
-import { decodeZstdFrames } from "./zstd.ts";
+import { classifyZstdBuffer, decodeZstdFrames } from "./zstd.ts";
+
+export interface SidecarInfo {
+  readonly source: string;
+  readonly size: number;
+  readonly stamp: string;
+}
 
 export interface TranscriptFile {
   readonly path: string;
@@ -199,11 +206,16 @@ export async function listTranscriptFiles(
   sinceMs: number,
   sidecar?: (transcript: string) => string | undefined,
   shouldDescend?: (name: string, depth: number) => boolean,
-): Promise<{ files: TranscriptFile[]; failedPaths: number }> {
+): Promise<{
+  files: TranscriptFile[];
+  failedPaths: number;
+  sidecars: Map<string, SidecarInfo>;
+}> {
   type Listing = (Listing | TranscriptFile | undefined)[];
   const pending: MetadataTask[] = [];
+  const sidecars = new Map<string, SidecarInfo>();
   let failedPaths = 0;
-  const queueFile = (listing: Listing, path: string, hasSidecar: boolean) => {
+  const queueFile = (listing: Listing, path: string, beside: string | undefined) => {
     const index = listing.push(undefined) - 1;
     pending.push((done) => {
       NodeFS.stat(path, (error, info) => {
@@ -212,7 +224,27 @@ export async function listTranscriptFiles(
           if (error.code !== "ENOENT") failedPaths++;
         } else if (info.mtimeMs >= sinceMs) {
           const { size, mtimeMs, ctimeMs } = info;
-          listing[index] = { path, size, mtimeMs, ctimeMs, ...(hasSidecar ? { hasSidecar } : {}) };
+          listing[index] = {
+            path,
+            size,
+            mtimeMs,
+            ctimeMs,
+            ...(beside !== undefined ? { hasSidecar: true } : {}),
+          };
+          if (beside !== undefined) {
+            pending.push((doneSidecar) => {
+              NodeFS.lstat(beside, (lstatError, lstatInfo) => {
+                if (!lstatError && lstatInfo.isFile()) {
+                  sidecars.set(path, {
+                    source: beside,
+                    size: lstatInfo.size,
+                    stamp: JSON.stringify([lstatInfo.size, lstatInfo.mtimeMs, lstatInfo.ctimeMs]),
+                  });
+                }
+                doneSidecar();
+              });
+            });
+          }
         }
         done();
       });
@@ -233,11 +265,15 @@ export async function listTranscriptFiles(
         } else if (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) {
           const path = child(name);
           const beside = sidecar?.(path);
-          if (beside !== undefined && !names) {
-            names = new Set();
-            for (const entry of entries) names.add(entry.name);
+          let matchedSidecar: string | undefined;
+          if (beside !== undefined) {
+            if (!names) {
+              names = new Set();
+              for (const entry of entries) names.add(entry.name);
+            }
+            if (names.has(NodePath.basename(beside))) matchedSidecar = beside;
           }
-          queueFile(listing, path, beside !== undefined && names!.has(NodePath.basename(beside)));
+          queueFile(listing, path, matchedSidecar);
         }
       }
     };
@@ -267,7 +303,7 @@ export async function listTranscriptFiles(
     }
   };
   collect(tree);
-  return { files, failedPaths };
+  return { files, failedPaths, sidecars };
 }
 
 /** Stat only sidecars seen beside a listed file. A link is never read as metadata. */
@@ -647,8 +683,14 @@ export async function readTranscript<State, Entry>(
   };
   const resetAsked = () => asked.clear();
   let result: ReadResult<Entry> | null;
-  if (path.endsWith(".jsonl.zst")) result = await readCompressed(path, splitting);
-  else {
+  if (path.endsWith(".jsonl.zst")) {
+    const size = options?.size;
+    const fast =
+      options?.sync && !splitting.wipe && size !== undefined && size >= 0 && size <= CHUNK_BYTES
+        ? readCompressedSync(path, splitting, size)
+        : undefined;
+    result = fast !== undefined ? fast : await readCompressed(path, splitting);
+  } else {
     let size = options?.size;
     if (!resumeFrom && !options?.chunkBytes && size === undefined) {
       try {
@@ -659,7 +701,7 @@ export async function readTranscript<State, Entry>(
     }
     result =
       !resumeFrom && !options?.chunkBytes && size !== undefined && size >= 0 && size <= CHUNK_BYTES
-        ? options?.sync && !splitting.wipe
+        ? options?.sync
           ? readSmallSync(path, splitting, size, resetAsked)
           : await readSmall(path, splitting, options?.sync)
         : options?.sync
@@ -827,24 +869,78 @@ function readSmallSync<State, Entry>(
     return null;
   }
   const buf = (smallReadBuffer ??= Buffer.allocUnsafe(SMALL_BUFFER_BYTES));
+  let bytesRead = 0;
+  try {
+    try {
+      bytesRead = NodeFS.readSync(fd, buf, 0, knownSize + 1, 0);
+    } catch {
+      if (splitting.wipe) buf.fill(0, 0, knownSize + 1);
+      return null;
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    if (bytesRead !== knownSize) {
+      if (splitting.wipe && bytesRead > 0) buf.fill(0, 0, bytesRead);
+      bytesRead = 0;
+      return readPlainSync(path, splitting, undefined, onRetry);
+    }
+    let lines: LineSplitter<State, Entry> | undefined;
+    try {
+      const bytes = buf.subarray(0, bytesRead);
+      lines = new LineSplitter(splitting);
+      lines.push(bytes);
+      const { offset } = lines;
+      const guardLength = Math.min(offset, GUARD_LENGTH);
+      const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
+      return resultOf(lines, false, { offset, guardLength, guardHash });
+    } catch {
+      return null;
+    } finally {
+      lines?.close();
+    }
+  } finally {
+    if (splitting.wipe && bytesRead > 0) buf.fill(0, 0, bytesRead);
+  }
+}
+
+/**
+ * Blocking single-frame fast path for small `.jsonl.zst` files. Returns `undefined` to fall back
+ * to streaming `readCompressed` for multi-frame/skippable streams, size changes or zstd errors.
+ */
+function readCompressedSync<State, Entry>(
+  path: string,
+  splitting: Splitting<State, Entry>,
+  knownSize: number,
+): ReadResult<Entry> | null | undefined {
+  let fd: number;
+  try {
+    fd = NodeFS.openSync(path, "r");
+  } catch {
+    return null;
+  }
+  const buf = (smallReadBuffer ??= Buffer.allocUnsafe(SMALL_BUFFER_BYTES));
   let bytesRead: number;
   try {
     bytesRead = NodeFS.readSync(fd, buf, 0, knownSize + 1, 0);
   } catch {
-    return null;
+    return undefined;
   } finally {
     NodeFS.closeSync(fd);
   }
-  if (bytesRead !== knownSize) return readPlainSync(path, splitting, undefined, onRetry);
+  if (bytesRead !== knownSize) return undefined;
+  const raw = buf.subarray(0, bytesRead);
+  if (classifyZstdBuffer(raw) !== "single") return undefined;
+  let decompressed: Buffer;
+  try {
+    decompressed = NodeZlib.zstdDecompressSync(raw);
+  } catch {
+    return undefined;
+  }
   let lines: LineSplitter<State, Entry> | undefined;
   try {
-    const bytes = buf.subarray(0, bytesRead);
     lines = new LineSplitter(splitting);
-    lines.push(bytes);
-    const { offset } = lines;
-    const guardLength = Math.min(offset, GUARD_LENGTH);
-    const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
-    return resultOf(lines, false, { offset, guardLength, guardHash });
+    lines.push(decompressed);
+    return resultOf(lines, false, { offset: 0, guardLength: 0, guardHash: 0 });
   } catch {
     return null;
   } finally {

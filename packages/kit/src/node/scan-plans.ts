@@ -36,9 +36,9 @@ import {
   listTranscriptFiles,
   parentFile,
   sameAnswers,
-  statSidecars,
   type ParentContext,
   type ParentFile,
+  type SidecarInfo,
   type TranscriptFile,
 } from "./reader.ts";
 import {
@@ -96,21 +96,29 @@ const eachLimited = async <T>(
   await Promise.all(items.map((item) => limited(() => task(item))));
 };
 
-/** Every transcript file under `roots` changed since `sinceMs`, each once. */
+/** Every transcript file under `roots` changed since `sinceMs`, each once, with overlapped sidecar stats. */
 const transcriptFiles = async (
   roots: readonly string[],
   sinceMs: number,
   { sidecar, shouldDescend }: TranscriptFormat<unknown>,
-) => {
+): Promise<{ files: TranscriptFile[]; sidecars: Map<string, SidecarInfo> }> => {
   const listed = await Promise.all(
     roots.map((root) =>
       listTranscriptFiles(root, sinceMs, sidecar && ((file) => sidecar.path(file)), shouldDescend),
     ),
   );
-  if (listed.length === 1) return listed[0]!.files;
+  if (listed.length === 1) return { files: listed[0]!.files, sidecars: listed[0]!.sidecars };
   const files = new Map<string, TranscriptFile>();
-  for (const { files: found } of listed) for (const file of found) files.set(file.path, file);
-  return [...files.values()];
+  const sidecars = new Map<string, SidecarInfo>();
+  for (const { files: found, sidecars: foundSidecars } of listed) {
+    for (const file of found) {
+      files.set(file.path, file);
+      const info = foundSidecars.get(file.path);
+      if (info) sidecars.set(file.path, info);
+      else sidecars.delete(file.path);
+    }
+  }
+  return { files: [...files.values()], sidecars };
 };
 
 /**
@@ -525,23 +533,33 @@ const resolveExternalParents = async (
   const external = new Set<string>();
   for (const file of candidates) {
     const source = parentPathOf(file.path);
-    if (source !== undefined && !candidatePaths.has(source)) external.add(source);
+    if (
+      source !== undefined &&
+      !candidatePaths.has(source) &&
+      !candidatePaths.has(`${source}.zst`)
+    ) {
+      external.add(source);
+    }
   }
   if (external.size === 0) return { stamps: [], outsideAllPaths: [] };
   const stamps: [string, string][] = [];
   const outsideAllPaths: string[] = [];
   const toStat: string[] = [];
+  const listedByPath = byPath();
   for (const source of external) {
-    const listed = byPath().get(source);
+    const listed = listedByPath.get(source) ?? listedByPath.get(`${source}.zst`);
     if (listed) {
-      stamps.push([source, JSON.stringify([listed.size, listed.mtimeMs, listed.ctimeMs])]);
+      stamps.push([
+        source,
+        JSON.stringify([listed.path !== source, listed.size, listed.mtimeMs, listed.ctimeMs]),
+      ]);
     } else {
-      outsideAllPaths.push(source);
       toStat.push(source);
     }
   }
   await eachLimited(toStat, concurrency, async (source) => {
-    const found = await parentFile(source, byPath());
+    const found = await parentFile(source, listedByPath);
+    if (found) outsideAllPaths.push(source);
     stamps.push([source, found?.stamp ?? ""]);
   });
   return { stamps, outsideAllPaths };
@@ -599,7 +617,7 @@ export const planTranscripts = async (
   const activityFloor = options.queries === "all" ? undefined : options.activityFloor;
   const hotMs = Math.max(since.windowMs, Date.parse(options.window[1]));
 
-  const [rollup, initialCache, allFiles, driven] = await Promise.all([
+  const [rollup, initialCache, listedTranscripts, driven] = await Promise.all([
     tryRollup ? readRollup(options.cacheDir as string, harness, options.code, whole) : undefined,
     !tryRollup && options.cacheDir !== false
       ? openCache(options.cacheDir, harness, options.code)
@@ -611,6 +629,7 @@ export const planTranscripts = async (
     ),
     drivenIds,
   ]);
+  const { files: allFiles, sidecars: sidecarInfos } = listedTranscripts;
 
   const files = since.wholeSessions
     ? sessionsSince(allFiles, since.listMs, machine)
@@ -656,8 +675,6 @@ export const planTranscripts = async (
     return id === undefined ? undefined : drivenVia(driven, id);
   };
 
-  const sidecarInfos = await statSidecars(files, sidecar);
-
   const salt = rollup?.salt ?? rollupSalt();
   const manifests = new Map<readonly TranscriptFile[], string>();
   const manifestOf = (entries: readonly TranscriptFile[]) => {
@@ -690,13 +707,16 @@ export const planTranscripts = async (
     for (const file of files) {
       order++;
       const p = parent ? parentPathOf(file.path) : undefined;
-      if (file.mtimeMs >= hotMs || (p !== undefined && hotPaths.has(p))) {
+      if (
+        file.mtimeMs >= hotMs ||
+        (p !== undefined && (hotPaths.has(p) || hotPaths.has(`${p}.zst`)))
+      ) {
         hotOrders[baseTier3.length] = order;
         baseTier3.push(file);
       } else if (
         readRecentOnly ||
         file.mtimeMs >= since.windowMs ||
-        (p !== undefined && recentPaths.has(p))
+        (p !== undefined && (recentPaths.has(p) || recentPaths.has(`${p}.zst`)))
       ) {
         recentOrders[baseTier2.length] = order;
         baseTier2.push(file);
@@ -1035,6 +1055,7 @@ export const planTranscripts = async (
 
   const kept = new Map<string, CachedFile>();
   const keptParents = new Map<string, ParentContext>();
+  const keptParentPaths = new Set<string>();
   const keptSidecars = new Map<string, SidecarEntry>();
   const sidecarFacts: UsageAgentFact[] = [];
   const incompleteTiers = new Set<TierBuilder>();
@@ -1081,17 +1102,23 @@ export const planTranscripts = async (
   const parentReads: ParentRead[] = [];
   if (parent) {
     const uncoveredPaths = new Set(uncoveredFiles.map((file) => file.path));
+    const listedByPath = byPath();
     const alone = new Set<string>();
     for (const file of uncoveredFiles) {
       const source = parentPathOf(file.path);
       if (source === undefined || contexts.has(source) || alone.has(source)) continue;
-      if (!uncoveredPaths.has(source)) {
+      const actual = uncoveredPaths.has(source)
+        ? source
+        : !listedByPath.has(source) && uncoveredPaths.has(`${source}.zst`)
+          ? `${source}.zst`
+          : undefined;
+      if (actual === undefined) {
         alone.add(source);
         continue;
       }
       const { promise, resolve } = Promise.withResolvers<ParentContext>();
       contexts.set(source, promise);
-      parentDone.set(source, (context) => {
+      parentDone.set(actual, (context) => {
         contexts.set(source, context);
         resolve(context);
       });
@@ -1099,9 +1126,9 @@ export const planTranscripts = async (
     await eachLimited([...alone], options.concurrency, async (source) => {
       const key = cache?.key(source);
       // A parent that belongs to a hit tier is already in `.cache` as an `F` entry with `names`.
-      const listedParent = byPath().get(source);
-      if (listedParent && key !== undefined && cache) {
-        const cachedParent = cache.get(key, "lazy");
+      const listedParent = listedByPath.get(source) ?? listedByPath.get(`${source}.zst`);
+      if (listedParent && cache) {
+        const cachedParent = cache.get(cache.key(listedParent.path), "lazy");
         if (
           cachedParent &&
           cachedParent.size === listedParent.size &&
@@ -1114,11 +1141,14 @@ export const planTranscripts = async (
         }
       }
       const prior = key === undefined ? undefined : cache?.getParent(key);
-      const found = await parentFile(source, byPath());
+      const found = await parentFile(source, listedByPath);
       if (!found) contexts.set(source, { names: new Set() });
       else if (prior && found.stamp === prior.stamp) {
         contexts.set(source, prior);
-        if (!listedParent) keptParents.set(key!, prior);
+        if (!listedParent) {
+          keptParents.set(key!, prior);
+          keptParentPaths.add(source);
+        }
       } else {
         const { promise, resolve } = Promise.withResolvers<ParentContext>();
         contexts.set(source, promise);
@@ -1128,6 +1158,7 @@ export const planTranscripts = async (
           done: (context) => {
             if (key !== undefined && context.stamp !== undefined && !listedParent) {
               keptParents.set(key, context);
+              keptParentPaths.add(source);
             }
             resolve(context);
           },
@@ -1340,18 +1371,31 @@ export const planTranscripts = async (
       const known = new Map(extStamps);
       const next: [string, string][] = [];
       const seen = new Set<string>();
+      const listedByPath = byPath();
       for (const file of candidates) {
         const source = parentPathOf(file.path);
-        if (source === undefined || candidatePaths.has(source) || seen.has(source)) continue;
+        if (
+          source === undefined ||
+          candidatePaths.has(source) ||
+          candidatePaths.has(`${source}.zst`) ||
+          seen.has(source)
+        ) {
+          continue;
+        }
         seen.add(source);
         const stamp = known.get(source);
         if (stamp !== undefined) next.push([source, stamp]);
         else {
-          const listedFile = byPath().get(source);
+          const listedFile = listedByPath.get(source) ?? listedByPath.get(`${source}.zst`);
           if (listedFile) {
             next.push([
               source,
-              JSON.stringify([listedFile.size, listedFile.mtimeMs, listedFile.ctimeMs]),
+              JSON.stringify([
+                listedFile.path !== source,
+                listedFile.size,
+                listedFile.mtimeMs,
+                listedFile.ctimeMs,
+              ]),
             ]);
           }
         }
@@ -1592,14 +1636,17 @@ export const planTranscripts = async (
         ...(tier2Hit?.candidates ?? []),
         ...(tier3Hit?.candidates ?? []),
       ];
+      const hitParents = new Set<string>();
+      for (const hit of [tier1Hit, tier2Hit, tier3Hit]) {
+        if (!hit) continue;
+        for (const p of hit.externalParentPaths) {
+          if (!keptParentPaths.has(p)) hitParents.add(p);
+        }
+      }
       preserve = {
         ...(rollup ? { stamp: rollup.stamp } : {}),
         files: hitFiles.map((f) => f.path),
-        parents: [
-          ...(tier1Hit?.externalParentPaths ?? []),
-          ...(tier2Hit?.externalParentPaths ?? []),
-          ...(tier3Hit?.externalParentPaths ?? []),
-        ],
+        parents: [...hitParents],
         sidecars: hitFiles.filter((f) => sidecarInfos.has(f.path)).map((f) => f.path),
       };
     }
@@ -1901,7 +1948,13 @@ export const readPlans = async (
       waitingByParent.set(parent, (waitingByParent.get(parent) ?? 0) + bytes);
     }
     for (const read of plan.toRead) {
-      const priority = read.bytes + (waitingByParent.get(read.file.path) ?? 0);
+      const waitingBytes =
+        waitingByParent.get(read.file.path) ??
+        (read.file.path.endsWith(".zst")
+          ? waitingByParent.get(read.file.path.slice(0, -4))
+          : undefined) ??
+        0;
+      const priority = read.bytes + waitingBytes;
       work.push({ priority, plan, read });
     }
     for (const read of plan.parentReads) {

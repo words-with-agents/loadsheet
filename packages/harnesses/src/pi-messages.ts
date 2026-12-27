@@ -363,6 +363,7 @@ export const piMessages: RecordMessageFormat<PiMessagesState> = {
     '"type":"branch_summary"',
     '"type":"custom_message"',
   ],
+  freshInitialState: true,
   initial: () => ({ started: false }),
   seek: {
     prepare: (state) => (state.started ? "ready" : "more"),

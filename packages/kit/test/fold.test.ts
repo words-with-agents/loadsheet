@@ -1186,8 +1186,8 @@ describe("sorted scan counters", () => {
     expect(build(repeated).usage!.tools).toStrictEqual(sumTallies([repeated.tally]).usage!.tools);
   });
 
-  it("tree-merges more than 12 scans with exact left-to-right semantics and without mutating inputs", () => {
-    for (const count of [13, 25, 32]) {
+  it("tree-merges K = 1..13, 25, 32 scans with exact left-to-right semantics and without mutating inputs", () => {
+    for (const count of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 25, 32]) {
       const scans = Array.from({ length: count }, (_, idx) => {
         const p = part("a", [
           { type: "usage-title", threadId: "shared", title: `title-${idx}` },
@@ -1221,7 +1221,7 @@ describe("sorted scan counters", () => {
       expect(scans).toStrictEqual(snapshot);
     }
 
-    // Unsorted scan falls back cleanly even when K > 12.
+    // Unsorted scan falls back cleanly.
     const scans = Array.from({ length: 15 }, (_, idx) => ({
       ...build(part("a")),
       scannedAt: new Date(Date.UTC(2026, 10, 1, 0, 0, idx)).toISOString(),
@@ -1229,5 +1229,71 @@ describe("sorted scan counters", () => {
     const expected = mergeScans(scans[0]!, ...scans.slice(1));
     scans[7]!.cells.reverse();
     expect(mergeScans(scans[0]!, ...scans.slice(1))).toStrictEqual(expected);
+  });
+
+  it("handles 200k rows in buildScan without call stack overflow", () => {
+    const N = 200_000;
+    const cells = Array.from({ length: N }, (_, i) => ({
+      day: "2026-11-20",
+      harness: "a",
+      via: "cli",
+      item: `skill:s_${String(i).padStart(6, "0")}`,
+      sessions: 1,
+      bare: 0,
+      chars: 10,
+      byModel: 0,
+      byUser: 0,
+    }));
+    const listedSkills = Array.from({ length: N }, (_, i) => ({
+      day: "2026-11-19",
+      item: `skill:u_${String(i).padStart(6, "0")}`,
+    }));
+    const scan = buildScan({
+      tool: "loadsheet@0.0.0",
+      machine: "m",
+      scannedAt: "2026-11-24T00:00:00.000Z",
+      window: ["2026-11-01", "2026-11-24"],
+      harnesses: [
+        {
+          harness: "a",
+          installed: true,
+          signals,
+          items: [],
+          tally: {
+            sessions: [
+              {
+                day: "2026-11-20",
+                harness: "a",
+                via: "cli",
+                sessions: N,
+                fixedTokens: 0,
+                measured: 0,
+              },
+            ],
+            cells,
+            versions: [],
+            listedSkills,
+            usage: {
+              sessions: [],
+              tokens: [],
+              skills: [
+                {
+                  day: "2026-11-19",
+                  harness: "a",
+                  via: "cli",
+                  project: "acme/web",
+                  thread: "main",
+                  item: `skill:u_${String(N - 1).padStart(6, "0")}`,
+                  calls: 3,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    expect(scan.cells).toHaveLength(N);
+    expect(scan.usage?.skills).toHaveLength(1);
+    expect(scan.coverage[0]?.sessions).toBe(N);
   });
 });

@@ -55,6 +55,64 @@ const ZSTD_MAGIC = 0xfd2fb528;
 /** The first of the sixteen magic numbers a skippable frame may start with. */
 const ZSTD_SKIPPABLE_MAGIC = 0x184d2a50;
 
+const readU32LE = (buf: Uint8Array, at: number): number =>
+  (buf[at]! | (buf[at + 1]! << 8) | (buf[at + 2]! << 16) | (buf[at + 3]! << 24)) >>> 0;
+
+/**
+ * Classifies an in-memory zstd buffer by walking RFC 8878 frame and block headers synchronously:
+ * - `"single"`: exactly one standard zstd frame covering the whole buffer (safe for `zstdDecompressSync`);
+ * - `"multi"`: more than one valid frame, or at least one valid skippable frame (must stream);
+ * - `"invalid"`: empty, truncated, reserved bits/block types, or unknown magic.
+ */
+export function classifyZstdBuffer(buf: Uint8Array): "single" | "multi" | "invalid" {
+  const len = buf.length;
+  if (len < 4) return "invalid";
+  let at = 0;
+  let frames = 0;
+  let hasSkippable = false;
+  while (at < len) {
+    if (at + 4 > len) return "invalid";
+    const magic = readU32LE(buf, at);
+    if (magic === ZSTD_MAGIC) {
+      if (at + 5 > len) return "invalid";
+      const descriptor = buf[at + 4]!;
+      // Bit 3 is RFC 8878 Reserved_Bit and must be zero.
+      if ((descriptor & 8) !== 0) return "invalid";
+      const singleSegment = (descriptor >> 5) & 1;
+      const fcsFlag = descriptor >> 6;
+      const fcsSize = fcsFlag === 0 ? singleSegment : 1 << fcsFlag;
+      const dictFlag = descriptor & 3;
+      const dictSize = dictFlag === 0 ? 0 : 1 << (dictFlag - 1);
+      const checksum = (descriptor >> 2) & 1 ? 4 : 0;
+      at += 5 + (singleSegment ? 0 : 1) + dictSize + fcsSize;
+      if (at > len) return "invalid";
+      for (;;) {
+        if (at + 3 > len) return "invalid";
+        const header = buf[at]! | (buf[at + 1]! << 8) | (buf[at + 2]! << 16);
+        const type = (header >> 1) & 3;
+        if (type === 3) return "invalid";
+        // Raw (0) and Compressed (2) store Block_Size bytes; RLE (1) stores 1 byte.
+        const stored = type === 1 ? 1 : header >>> 3;
+        at += 3 + stored;
+        if (at > len) return "invalid";
+        if (header & 1) break;
+      }
+      at += checksum;
+      if (at > len) return "invalid";
+      frames += 1;
+    } else if (magic >>> 4 === ZSTD_SKIPPABLE_MAGIC >>> 4) {
+      if (at + 8 > len) return "invalid";
+      at += 8 + readU32LE(buf, at + 4);
+      if (at > len) return "invalid";
+      frames += 1;
+      hasSkippable = true;
+    } else {
+      return "invalid";
+    }
+  }
+  return frames === 1 && !hasSkippable ? "single" : "multi";
+}
+
 /**
  * Follows a zstd stream's frames and blocks without decoding them, to tell whether the stream
  * stops where a frame does. Node 24's decoder throws on a frame cut short; Node 22's ends as if
