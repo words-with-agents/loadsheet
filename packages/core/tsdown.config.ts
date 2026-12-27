@@ -8,5 +8,6 @@ export default definePackage({
     queries: "src/queries-entry.ts",
     report: "src/report-entry.ts",
     setup: "src/setup.ts",
+    text: "src/text.ts",
   },
 });

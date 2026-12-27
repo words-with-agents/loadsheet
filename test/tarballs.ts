@@ -117,8 +117,8 @@ try {
         problem(`${name}: exports or bin name ${path}, which is not in the tarball`);
     }
     // `loadsheet build` and `loadsheet --ui` read the web UI's page from here.
-    if (name === "loadsheet" && !files.includes("dist/web/index.html"))
-      problem(`${name}: no dist/web/index.html, so this build has no web UI`);
+    if (name === "loadsheet" && !files.includes("dist/web/index.html.br"))
+      problem(`${name}: no dist/web/index.html.br, so this build has no web UI`);
     for (const required of [/^README(?:\.md)?$/iu, /^LICENSE(?:\.md)?$/iu]) {
       if (!files.some((path) => required.test(path)))
         problem(`${name}: no ${required.source.slice(1, 7)}`);

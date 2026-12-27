@@ -7,7 +7,7 @@ import type { StorePull, TallyPart } from "@loadsheet/core";
 import type { RunResult } from "fleethosts";
 import type { Files } from "@loadsheet/kit";
 import type { Config, Report, Scan } from "@loadsheet/schema";
-import { createProgress, type Progress } from "readerly";
+import type { Progress } from "readerly";
 import pkg from "../package.json" with { type: "json" };
 import { formatUsage } from "./help.ts";
 import type { WrittenPage } from "./page.ts";
@@ -36,7 +36,7 @@ declare const __LOADSHEET_HELP__: string | undefined;
 const usageText = async () => {
   if (typeof __LOADSHEET_HELP__ === "string") return __LOADSHEET_HELP__;
   const [{ PROMPT_DOC }, { claudeCode, harnesses }, { RULES }] = await Promise.all([
-    import("@loadsheet/core"),
+    import("@loadsheet/core/text"),
     import("@loadsheet/harnesses"),
     import("@loadsheet/schema/helpers"),
   ]);
@@ -323,8 +323,14 @@ const print = async (
     }
     return;
   }
-  const { renderSummary, renderText, renderUsage } = await import("@loadsheet/core");
   const style = terminalStyle();
+  const textOnly = !usageView && (report.mode === "pack" || values.full);
+  const renderPromise = textOnly
+    ? import("@loadsheet/core/text").then(({ renderText }) => ({ renderText }))
+    : import("@loadsheet/core").then(({ renderSummary, renderUsage }) => ({
+        renderSummary,
+        renderUsage,
+      }));
   let page: WrittenPage | undefined;
   let pageModule: typeof import("./page.ts") | undefined;
   if (!values.full && !values["no-cache"]) {
@@ -340,17 +346,19 @@ const print = async (
       warn("Cannot write the report's web page.");
     }
   }
-  const text = usageView
-    ? renderUsage(report, { style, fleetFlag })
-    : report.mode === "pack" || values.full
-      ? renderText(report)
-      : renderSummary(report, {
-          style,
-          fleetFlag,
-          harness: breakdown,
-          all: values.all,
-          pagePath: page === undefined ? undefined : pageModule!.tildify(page.file),
-        });
+  const renderers = await renderPromise;
+  const text =
+    "renderText" in renderers
+      ? renderers.renderText(report)
+      : usageView
+        ? renderers.renderUsage(report, { style, fleetFlag })
+        : renderers.renderSummary(report, {
+            style,
+            fleetFlag,
+            harness: breakdown,
+            all: values.all,
+            pagePath: page === undefined ? undefined : pageModule!.tildify(page.file),
+          });
   // A link only on a terminal: piped text never holds the file's URL, and with it the home path.
   const box =
     page === undefined
@@ -636,7 +644,10 @@ const execute = async (
         })
       : undefined;
     if (values.github) {
-      const { githubRefresh, GITHUB_PROGRESS } = await import("./github.ts");
+      const [{ githubRefresh, GITHUB_PROGRESS }, { createProgress }] = await Promise.all([
+        import("./github.ts"),
+        import("readerly"),
+      ]);
       // `reader.progress` counts files; this is its own gate with the unit named.
       const shown =
         options.showProgress &&

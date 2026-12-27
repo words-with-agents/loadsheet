@@ -5,19 +5,50 @@ import { availableParallelism } from "node:os";
 import pkg from "../package.json" with { type: "json" };
 
 declare const __LOADSHEET_HELP__: string | undefined;
+declare const __LOADSHEET_BUILD_HELP__: string | undefined;
+declare const __LOADSHEET_QUERY_HELP__: string | undefined;
+declare const __LOADSHEET_THREAD_HELP__: string | undefined;
 
 const argv = process.argv.slice(2);
 const [first, ...rest] = argv;
+const isHelp = (arg: string | undefined) => arg === "--help" || arg === "-h";
 
-// Fast-path bare `-v` / `--version` and `-h` / `--help` before loading readerly or workspace packages.
-if (argv.length === 1 && process.env.LOADSHEET_FORMAT === undefined) {
-  if (first === "--version" || first === "-v") {
-    process.stdout.write(`${pkg.version}\n`);
-    process.exit(0);
-  }
-  if ((first === "--help" || first === "-h") && typeof __LOADSHEET_HELP__ === "string") {
-    process.stdout.write(__LOADSHEET_HELP__);
-    process.exit(0);
+// Fast-path bare `-v` / `--version`, `-h` / `--help`, and subcommand `--help` before loading
+// readerly or workspace packages.
+if (process.env.LOADSHEET_FORMAT === undefined) {
+  if (argv.length === 1) {
+    if (first === "--version" || first === "-v") {
+      process.stdout.write(`${pkg.version}\n`);
+      process.exit(0);
+    }
+    if (isHelp(first) && typeof __LOADSHEET_HELP__ === "string") {
+      process.stdout.write(__LOADSHEET_HELP__);
+      process.exit(0);
+    }
+  } else if (argv.length === 2 && isHelp(rest[0])) {
+    if (first === "usage" && typeof __LOADSHEET_HELP__ === "string") {
+      process.stdout.write(__LOADSHEET_HELP__);
+      process.exit(0);
+    }
+    if (
+      (first === "build" || first === "wrapped" || first === "--ui") &&
+      typeof __LOADSHEET_BUILD_HELP__ === "string"
+    ) {
+      process.stdout.write(__LOADSHEET_BUILD_HELP__);
+      process.exit(0);
+    }
+  } else if (argv.length === 3 && first === "usage" && isHelp(rest[1])) {
+    if (
+      (rest[0] === "query" || rest[0] === "audit") &&
+      typeof __LOADSHEET_QUERY_HELP__ === "string"
+    ) {
+      process.stdout.write(__LOADSHEET_QUERY_HELP__);
+      process.exit(0);
+    }
+    if (rest[0] === "thread" && typeof __LOADSHEET_THREAD_HELP__ === "string") {
+      process.stdout.write(__LOADSHEET_THREAD_HELP__);
+      process.exit(0);
+    }
   }
 }
 

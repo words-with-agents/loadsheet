@@ -5,6 +5,53 @@ import { defineConfig, type Plugin } from "vite-plus";
 
 const UI_SDK_LAYER = "@layer ui-sdk{";
 const VIRTUAL_WHOHOSTS_ADAPTERS = "\0loadsheet:whohosts-adapters";
+const VIRTUAL_DIRECT_REPORT = "\0loadsheet:direct-report";
+
+/**
+ * In the single-file offline page (`codeSplitting: false`), replace `@loadsheet/schema/report`'s
+ * `parseReport` with the zero-Valibot `parseReportDirect` so neither Valibot nor the Valibot
+ * schema definitions are bundled into `dist/index.html`.
+ */
+function directReportOnly(): Plugin {
+  const reportSrc = fileURLToPath(new URL("../../packages/schema/src/report.ts", import.meta.url));
+  const virtualCode = `export {
+  ACTIVITY_SECONDS,
+  DATED_STATE,
+  isProjectKey,
+  isRepositoryKey,
+  joinRuns,
+  MAX_FILE_BYTES,
+  MEMORY_ARCHIVABLE_FRONTMATTER,
+  MEMORY_FRONTMATTER,
+  MEMORY_FRONTMATTER_START,
+  orgOf,
+  parseId,
+  parseReportDirect,
+  parseReportDirect as parseReport,
+  refId,
+  RULES,
+  RUN_GAP_SECONDS,
+  SchemaError,
+  shareableReport,
+  SIGNALS,
+  STALE_MEMORY_DAYS,
+  titleKey,
+  TURN_LENGTH_SECONDS,
+} from ${JSON.stringify(reportSrc)};\n`;
+  return {
+    name: "loadsheet:direct-report-only",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === VIRTUAL_DIRECT_REPORT || source === "@loadsheet/schema/report")
+        return VIRTUAL_DIRECT_REPORT;
+      return null;
+    },
+    load(id) {
+      if (id === VIRTUAL_DIRECT_REPORT) return virtualCode;
+      return null;
+    },
+  };
+}
 
 /**
  * In the static browser bundle, `@loadsheet/core`'s `unreadUsageStores` only reads each host
@@ -315,7 +362,7 @@ export default defineConfig({
   // Relative paths, so the page works from whatever folder `loadsheet build` copies it into.
   base: "./",
   define: { __VUE_OPTIONS_API__: false },
-  plugins: [browserWhohostsMetadata(), vue(), singleFile()],
+  plugins: [browserWhohostsMetadata(), directReportOnly(), vue(), singleFile()],
   resolve: {
     dedupe: ["vue", "vue-router"],
     // Read the contract from source so the app needs no package build.
@@ -323,9 +370,7 @@ export default defineConfig({
       "@loadsheet/schema/helpers": fileURLToPath(
         new URL("../../packages/schema/src/helpers.ts", import.meta.url),
       ),
-      "@loadsheet/schema/report": fileURLToPath(
-        new URL("../../packages/schema/src/report.ts", import.meta.url),
-      ),
+      "@loadsheet/schema/report": VIRTUAL_DIRECT_REPORT,
       "@loadsheet/schema": fileURLToPath(
         new URL("../../packages/schema/src/index.ts", import.meta.url),
       ),

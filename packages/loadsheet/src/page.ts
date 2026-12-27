@@ -2,11 +2,12 @@
 // and a box that links to it: the person opens the web view without running anything else.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, rm, type FileHandle } from "node:fs/promises";
+import { lstatSync, readFileSync } from "node:fs";
+import { mkdir, open, readdir, rename, rm, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { brotliDecompressSync } from "node:zlib";
 import type { Style } from "@loadsheet/core";
 import type { Report } from "@loadsheet/schema";
 
@@ -31,6 +32,7 @@ const LARGE_ARRAY_THRESHOLD = 512;
 const LARGE_ARRAY_SLICE = 1024;
 const OBJECT_BREAK = /\},\{(?="\w)/gu;
 const OBJECT_START = /^\{"\w/u;
+const CHUNK_CHARS = 256 * 1024;
 const WRITEV_FLUSH_BYTES = 512 * 1024;
 const WRITEV_MAX_BUFFERS = 128;
 
@@ -165,23 +167,77 @@ export const writeInjectedReport = async (
   try {
     const buffers: Buffer[] = [];
     let bufferedBytes = 0;
+    let pending = "";
+    const sealPending = () => {
+      if (!pending) return;
+      const buffer = Buffer.from(pending, "utf8");
+      pending = "";
+      buffers.push(buffer);
+      bufferedBytes += buffer.length;
+    };
     const flush = async () => {
+      sealPending();
       if (buffers.length === 0) return;
       await writevAll(handle, buffers);
       buffers.length = 0;
       bufferedBytes = 0;
     };
-    const push = async (chunk: string) => {
+    const append = (chunk: string) => {
       if (!chunk) return;
-      const buffer = Buffer.from(chunk, "utf8");
-      buffers.push(buffer);
-      bufferedBytes += buffer.length;
+      if (pending.length + chunk.length >= CHUNK_CHARS) {
+        if (pending) sealPending();
+        if (chunk.length >= CHUNK_CHARS) {
+          const buffer = Buffer.from(chunk, "utf8");
+          buffers.push(buffer);
+          bufferedBytes += buffer.length;
+          return;
+        }
+      }
+      pending += chunk;
+    };
+    const writeValue = async (current: unknown, depth: number): Promise<void> => {
+      if (Array.isArray(current) && current.length > LARGE_ARRAY_THRESHOLD) {
+        append("[");
+        for (let index = 0; index < current.length; index += LARGE_ARRAY_SLICE) {
+          const slice = current.slice(index, index + LARGE_ARRAY_SLICE);
+          const body = escapeReportJson(JSON.stringify(slice).slice(1, -1));
+          if (index > 0) append(",");
+          append(body);
+          if (bufferedBytes >= WRITEV_FLUSH_BYTES || buffers.length >= WRITEV_MAX_BUFFERS)
+            await flush();
+        }
+        append("]");
+        return;
+      }
+      if (
+        depth > 0 &&
+        current !== null &&
+        typeof current === "object" &&
+        !Array.isArray(current) &&
+        typeof (current as { toJSON?: unknown }).toJSON !== "function" &&
+        hasLargeArray(current as Record<string, unknown>, depth)
+      ) {
+        const record = current as Record<string, unknown>;
+        append("{");
+        let first = true;
+        for (const key of Object.keys(record)) {
+          const entry = record[key];
+          if (entry === undefined) continue;
+          const keyJson = escapeReportJson(JSON.stringify(key));
+          append(first ? `${keyJson}:` : `,${keyJson}:`);
+          first = false;
+          await writeValue(entry, depth - 1);
+        }
+        append("}");
+        return;
+      }
+      append(escapeReportJson(JSON.stringify(current)));
       if (bufferedBytes >= WRITEV_FLUSH_BYTES || buffers.length >= WRITEV_MAX_BUFFERS)
         await flush();
     };
-    await push(before);
-    await streamReportJson(report, push, { htmlEscape: true });
-    await push(after);
+    append(before);
+    await writeValue(report, 2);
+    append(after);
     await flush();
   } finally {
     await handle.close();
@@ -202,7 +258,34 @@ export const webDir = (): string | undefined => {
   const web = resolve(
     process.env.LOADSHEET_WEB_DIR || fileURLToPath(new URL("./web/", import.meta.url)),
   );
-  return lstatSync(join(web, "index.html"), { throwIfNoEntry: false })?.isFile() ? web : undefined;
+  return lstatSync(join(web, "index.html.br"), { throwIfNoEntry: false })?.isFile() ||
+    lstatSync(join(web, "index.html"), { throwIfNoEntry: false })?.isFile()
+    ? web
+    : undefined;
+};
+
+let cachedTemplate: { file: string; mtimeMs: number; size: number; html: string } | undefined;
+
+/**
+ * Reads the web UI's HTML template from `web`, decompressing `index.html.br` once and memoizing
+ * the result, or reading an uncompressed `index.html` otherwise.
+ */
+export const readWebTemplate = (web: string): string => {
+  const brPath = join(web, "index.html.br");
+  const brStat = lstatSync(brPath, { throwIfNoEntry: false });
+  if (brStat?.isFile()) {
+    if (
+      cachedTemplate !== undefined &&
+      cachedTemplate.file === brPath &&
+      cachedTemplate.mtimeMs === brStat.mtimeMs &&
+      cachedTemplate.size === brStat.size
+    )
+      return cachedTemplate.html;
+    const html = brotliDecompressSync(readFileSync(brPath)).toString("utf8");
+    cachedTemplate = { file: brPath, mtimeMs: brStat.mtimeMs, size: brStat.size, html };
+    return html;
+  }
+  return readFileSync(join(web, "index.html"), "utf8");
 };
 
 export interface WrittenPage {
@@ -241,13 +324,13 @@ export const writePage = async (
 ): Promise<WrittenPage | undefined> => {
   const web = webDir();
   if (web === undefined) return undefined;
-  const templatePromise = readFile(join(web, "index.html"), "utf8");
   const dirPromise = import("@loadsheet/kit/files").then(async ({ defaultCacheDir }) => {
     const dir = join(defaultCacheDir({ home: homedir(), env: process.env }), "reports");
     await mkdir(dir, { recursive: true, mode: 0o700 });
     return dir;
   });
-  const [template, dir] = await Promise.all([templatePromise, dirPromise]);
+  const template = readWebTemplate(web);
+  const dir = await dirPromise;
   // Through a temporary file, so a browser that opens the page never reads half of it.
   const id = randomBytes(13).toString("hex");
   const temporary = join(dir, `${id}.tmp`);

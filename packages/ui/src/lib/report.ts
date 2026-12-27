@@ -1,6 +1,6 @@
 import { managedSource, NO_REPOSITORY, oversizedSubagentModel } from "@loadsheet/core";
 import {
-  parseReport,
+  parseReportDirect,
   type Finding,
   type Fix,
   type Line,
@@ -72,8 +72,8 @@ export type ShareForm = "hash" | "path";
 export const sharePath = (route: { name?: unknown; path: string }, setup: string) =>
   route.name === "usage" || route.name === "activity" ? setup : route.path;
 
-/** Parses a serialized Report JSON string through the schema validator. */
-export const parseReportJson = (text: string): Report => parseReport(JSON.parse(text));
+/** Parses a serialized Report JSON string through the direct schema validator. */
+export const parseReportJson = (text: string): Report => parseReportDirect(JSON.parse(text));
 
 /**
   Where a page the CLI wrote opens: the user's own report, or the pack it read, which it names by its source so the
