@@ -9,13 +9,14 @@ export interface MemoryInstall {
   memory: MemoryStats;
 }
 
-const memoryItemsCache = new WeakMap<RuleSheet["itemsOn"], Map<string, Item[]>>();
+// runRules creates fresh visible sheets each run and shares them across rules.
+const memoryItemsCache = new WeakMap<RuleSheet, Map<string, Item[]>>();
 
 const memoryItemsOn = (sheet: RuleSheet, machine: string): Item[] => {
-  let byMachine = memoryItemsCache.get(sheet.itemsOn);
+  let byMachine = memoryItemsCache.get(sheet);
   if (!byMachine) {
     byMachine = new Map();
-    memoryItemsCache.set(sheet.itemsOn, byMachine);
+    memoryItemsCache.set(sheet, byMachine);
   }
   let cached = byMachine.get(machine);
   if (cached !== undefined) return cached;

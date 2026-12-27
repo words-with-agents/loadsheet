@@ -232,7 +232,7 @@ export const spendAfterPull = defineQuery({
       : [{ name: "", states: new Map(), top: [] }];
     for (let i = 0; i < spends.length; i++) {
       const spend = spends[i]!;
-      const bucket = splitAt !== undefined && spend.pull.day >= splitAt ? buckets[1]! : buckets[0]!;
+      const bucket = splitAt && spend.pull.day >= splitAt ? buckets[1]! : buckets[0]!;
       let state = bucket.states.get(spend.pull.state);
       if (!state) {
         state = { pulls: 0, spent: 0, tokens: 0, max: 0 };

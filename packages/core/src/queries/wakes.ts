@@ -62,7 +62,7 @@ export const wakes = defineQuery({
     const wakeRows = tables.wakes;
     for (let i = 0; i < wakeRows.length; i++) {
       const row = wakeRows[i]!;
-      const bucket = splitAt !== undefined && row.day >= splitAt ? buckets[1]! : buckets[0]!;
+      const bucket = splitAt && row.day >= splitAt ? buckets[1]! : buckets[0]!;
       let kind = bucket.kinds.get(row.kind);
       if (!kind) {
         kind = { wakes: 0, threads: createCounter() };
@@ -72,7 +72,7 @@ export const wakes = defineQuery({
       countThread(kind.threads, row.harness, row.id);
       bucket.allWakes += row.wakes;
       countThread(bucket.all, row.harness, row.id);
-      if (splitAt !== undefined) countThread(woken, row.harness, row.id);
+      if (splitAt) countThread(woken, row.harness, row.id);
     }
     const sections = buckets.map((bucket) => {
       const entries = [...bucket.kinds.entries()];

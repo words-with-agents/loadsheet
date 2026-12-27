@@ -25,7 +25,6 @@ import {
   type RuleSheet,
   type Unfiltered,
 } from "../src/index.ts";
-import { memoryInstalls } from "../src/rules/memory.ts";
 
 const FULL_SIGNALS: Record<Signal, Grade> = {
   listing: "exact",
@@ -815,7 +814,7 @@ describe("heavy-skill early checks", () => {
 });
 
 describe("memoryInstalls WeakMap cache", () => {
-  it("scans itemsOn once per machine across rules while respecting per-call config.ignore", () => {
+  it("shares inventory across memory rules and refreshes it on each run", () => {
     const mem1: Item = {
       id: "memory:p1",
       ref: { kind: "memory", name: "p1" },
@@ -826,13 +825,13 @@ describe("memoryInstalls WeakMap cache", () => {
       chars: { listed: 100, body: 100 },
       modelInvocable: true,
       digest: "0",
-      memory: { lines: 10, bytes: 100, files: 1, stale: 0, folderDigest: "d1" },
+      memory: { lines: 10_000, bytes: 100_000, files: 1, stale: 0, folderDigest: "d1" },
     };
     const memNoDigest: Item = {
       ...mem1,
       id: "memory:p2",
       ref: { kind: "memory", name: "p2" },
-      memory: { lines: 10, bytes: 100, files: 1, stale: 0 },
+      memory: { lines: 10_000, bytes: 100_000, files: 1, stale: 0 },
     };
     const itemsOn = vi.fn(() => [makeSkillItem("s1"), mem1, memNoDigest]);
     const sheet: RuleSheet = {
@@ -852,15 +851,17 @@ describe("memoryInstalls WeakMap cache", () => {
       settingsOn: () => undefined,
     };
 
-    const first = memoryInstalls({ mode: "local", sheets: [sheet], config: resolveConfig() });
-    const second = memoryInstalls({
-      mode: "local",
-      sheets: [sheet],
-      config: resolveConfig({ ignore: ["memory:p1"] }),
-    });
+    const run = (ignore: Config["ignore"] = []) =>
+      runRules({
+        mode: "local",
+        sheets: [sheet],
+        config: onlyRules(["heavy-memory", "stale-memory"], { ignore }),
+      }).findings.map((finding) => finding.item);
+    expect(run()).toEqual(["memory:p1"]);
     expect(itemsOn).toHaveBeenCalledTimes(1);
-    expect([...first.keys()]).toEqual(["memory:p1"]);
-    expect([...second.keys()]).toEqual([]);
+    expect(run(["memory:p1"])).toEqual([]);
+    itemsOn.mockReturnValue([]);
+    expect(run()).toEqual([]);
   });
 });
 
@@ -947,7 +948,9 @@ describe("core query optimizations parity and edge cases", () => {
         since: 180,
       },
     ];
-    const ans = findQuery("cost-per-merged-pull")!.run(tables, { splitAt: "2026-11-20" });
+    const query = findQuery("cost-per-merged-pull")!;
+    expect(query.run(tables, { splitAt: "" })).toEqual(query.run(tables, {}));
+    const ans = query.run(tables, { splitAt: "2026-11-20" });
     expect(ans.sections).toHaveLength(2);
     // Before 2026-11-20: zero-run (0 tokens, joined) + half of shared (500 tokens, joined)
     expect(ans.sections[0]!.rows).toEqual([
@@ -1130,7 +1133,9 @@ describe("core query optimizations parity and edge cases", () => {
         since: 0,
       },
     ];
-    const whole = findQuery("wakes")!.run(tables, {});
+    const query = findQuery("wakes")!;
+    expect(query.run(tables, { splitAt: "" })).toEqual(query.run(tables, {}));
+    const whole = query.run(tables, {});
     expect(whole.sections[0]!.rows).toEqual([
       { kind: "pull", wakes: 7, threads: 2 },
       { kind: "agent", wakes: 3, threads: 1 },
@@ -1138,7 +1143,7 @@ describe("core query optimizations parity and edge cases", () => {
     ]);
     expect(whole.coverage[0]).toMatchObject({ matched: 1, total: 2 });
 
-    const split = findQuery("wakes")!.run(tables, { splitAt: "2026-11-20" });
+    const split = query.run(tables, { splitAt: "2026-11-20" });
     expect(split.sections[0]!.rows).toEqual([
       { kind: "agent", wakes: 3, threads: 1 },
       { kind: "pull", wakes: 2, threads: 1 },
@@ -1290,7 +1295,9 @@ describe("core query optimizations parity and edge cases", () => {
         since: 50,
       });
     }
-    const spent = findQuery("spend-after-pull")!.run(topTables, { splitAt: "2026-11-20" });
+    const query = findQuery("spend-after-pull")!;
+    expect(query.run(topTables, { splitAt: "" })).toEqual(query.run(topTables, {}));
+    const spent = query.run(topTables, { splitAt: "2026-11-20" });
     // Before splitAt is empty; from splitAt keeps first 10 in stable order (p-08 and p-09 before p-10/p-11)
     expect(spent.sections[1]!.rows).toEqual([]);
     expect(spent.sections[3]!.rows).toHaveLength(10);

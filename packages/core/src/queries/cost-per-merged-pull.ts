@@ -89,7 +89,7 @@ export const costPerMergedPull = defineQuery({
       let lastById: Map<string, ThreadAcc> | undefined;
       for (let i = 0; i < pulls.length; i++) {
         const pull = pulls[i]!;
-        const bucket = splitAt !== undefined && pull.day >= splitAt ? buckets[1]! : buckets[0]!;
+        const bucket = splitAt && pull.day >= splitAt ? buckets[1]! : buckets[0]!;
         let byModel = bucket.byProject.get(pull.project);
         if (!byModel) {
           byModel = new Map();
