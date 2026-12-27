@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { toJsonSchema } from "@valibot/to-json-schema";
 import * as v from "valibot";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { parser } from "../src/compile.ts";
+import { parser } from "../src/parser.ts";
 import {
   parseReport as parseRootReport,
   ReportSchema as rootReportSchema,
@@ -141,8 +141,7 @@ describe("@loadsheet/schema/report subpath", () => {
     expect(withoutComments).not.toContain("One installed piece of context found on disk");
     expect(withoutComments).not.toContain("What loadsheet found: one sheet per harness");
     expect(withoutComments).not.toContain("User config file. Every field is optional.");
-    expect(withoutComments).not.toContain("stripFallback");
-    expect(withoutComments).not.toContain("SESSION_CELL_KEYS");
+    expect(withoutComments).not.toContain("readScan");
     expect(withoutComments).not.toContain("parseScan");
     expect(withoutComments).not.toContain("parseConfig");
     expect(withoutComments).not.toContain("v.description");
@@ -151,6 +150,7 @@ describe("@loadsheet/schema/report subpath", () => {
 
   it("defers Valibot schema construction until first use on both root and report entries", async () => {
     vi.resetModules();
+    const parseSpy = vi.fn(v.safeParse);
     const looseSpy = vi.fn(v.looseObject);
     const strictSpy = vi.fn(v.strictObject);
     const descSpy = vi.fn(v.description);
@@ -158,6 +158,7 @@ describe("@loadsheet/schema/report subpath", () => {
       const actual = await importOriginal<typeof import("valibot")>();
       return {
         ...actual,
+        safeParse: parseSpy,
         looseObject: looseSpy,
         strictObject: strictSpy,
         description: descSpy,
@@ -171,8 +172,19 @@ describe("@loadsheet/schema/report subpath", () => {
       expect(strictSpy).not.toHaveBeenCalled();
       expect(descSpy).not.toHaveBeenCalled();
 
-      // Calling parseReport only builds the description-free Report schema.
+      // Valid documents never construct a Valibot schema.
       reportMod.parseReport(example("report.example.json"));
+      reportMod.parseReport(example("report.pack.example.json"));
+      rootMod.parseScan(example("scan.example.json"));
+      rootMod.parseScan(example("scan.example.json"), { strip: true });
+      expect(looseSpy).not.toHaveBeenCalled();
+      expect(descSpy).not.toHaveBeenCalled();
+
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(() => rootMod.parseScan({})).toThrow(rootMod.SchemaError);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(() => reportMod.parseReport({})).toThrow(reportMod.SchemaError);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
       expect(looseSpy).toHaveBeenCalled();
       expect(strictSpy).not.toHaveBeenCalled();
       expect(descSpy).not.toHaveBeenCalled();

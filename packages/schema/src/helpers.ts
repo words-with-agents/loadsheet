@@ -122,7 +122,7 @@ export const isCalendarDay = (day: string): boolean => {
 const SEP = String.raw`(?:/(?:\.{1,2}(?=/))?)+`;
 const POSIX_HOME = String.raw`${SEP}(?:home|Users|var${SEP}home)${SEP}|${SEP}root(?:/|$)`;
 const DRIVE = String.raw`[A-Za-z]:[\\/]`;
-export const HOME = `(?:${POSIX_HOME}|${DRIVE})`;
+const HOME = `(?:${POSIX_HOME}|${DRIVE})`;
 export const NOT_HOME = new RegExp(`^(?!${HOME})`);
 const WIN_SEP = String.raw`(?:[\\/](?:\.{1,2}(?=[\\/]))?)+`;
 const foldCase = (word: string) =>
@@ -130,6 +130,23 @@ const foldCase = (word: string) =>
 const WIN_HOME = `[A-Za-z]:${WIN_SEP}(?:${foldCase("users")}|${foldCase("documents and settings")})${WIN_SEP}`;
 export const NOT_HOME_PATH = new RegExp(`^(?!(?:${POSIX_HOME}|${WIN_HOME}))`);
 export const RULE_SLUG = "[a-z][a-z0-9-]*";
+
+// An entrypoint or harness a config may name, in the shapes the adapters accept, so a typo or a
+// private path in a filter never reaches a Report's `config`: words without markup, quotes,
+// slashes or invisible characters, joined by single spaces. JSON Schema takes no regex flags, so
+// the invisible characters are spelled out.
+const CHAR = String.raw`[^\s<>"'\x60/\\\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]`;
+const WORD = `${CHAR}+(?: ${CHAR}+)*`;
+export const ENTRYPOINT = new RegExp(String.raw`^(?=.{1,128}$)${WORD}$`);
+
+export const ITEM_ID = new RegExp(String.raw`^(${KINDS.join("|")}):(?!\s*${HOME}).+$`);
+export const SETTINGS_PATH = new RegExp(
+  String.raw`^~/(?:(?!\.{1,2}/)[^/\\\x00-\x1f\x7f]+/)*settings\.json$`,
+);
+export const SKILL_ID = new RegExp(String.raw`^skill:(?!\s*${HOME}).+$`);
+export const FINDING_ID = new RegExp(
+  String.raw`^${RULE_SLUG}:(?!(?:(?:${KINDS.join("|")}):)?${HOME})[\s\S]+`,
+);
 
 // A store's name, such as `opencode.db` or `paseo-agents`: never a path.
 export const STORE = /^[a-z0-9][a-z0-9._-]*$/;

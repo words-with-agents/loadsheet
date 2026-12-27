@@ -1,6 +1,11 @@
 import * as v from "valibot";
+import * as checks from "./checks.ts";
 import {
-  HOME,
+  ENTRYPOINT,
+  FINDING_ID,
+  ITEM_ID,
+  SETTINGS_PATH,
+  SKILL_ID,
   isCalendarDay,
   KINDS,
   KNOB,
@@ -41,6 +46,10 @@ import type {
   UsageTurnCell,
   UsageWakeCell,
 } from "./types.ts";
+
+// Infer the loose object's full output from the pipe, including its unknown keys.
+export const check = <T>(predicate: (value: NoInfer<T>) => boolean, message: string) =>
+  v.check<T, string>(predicate, message);
 
 /** Defers constructing a Valibot schema until a caller inspects or executes it. */
 export const lazySchema = <T>(
@@ -86,12 +95,12 @@ const buildReportPartsInternal = () => {
   const timestamp = v.pipe(
     v.string(),
     v.isoTimestamp("must be an ISO 8601 timestamp"),
-    v.check((value) => isCalendarDay(value.slice(0, 10)), "must be a real calendar day"),
+    check(checks.timestampDay, "must be a real calendar day"),
   );
 
   const windowSchema = v.pipe(
     v.strictTuple([DaySchema, DaySchema]),
-    v.check(([first, last]) => first <= last, "the first day must not be after the last"),
+    check(checks.windowOrder, "the first day must not be after the last"),
   );
 
   const relativePath = v.pipe(
@@ -136,18 +145,10 @@ const buildReportPartsInternal = () => {
   const IdSchema = v.pipe(
     v.string(),
     v.regex(
-      new RegExp(String.raw`^(${KINDS.join("|")}):(?!\s*${HOME}).+$`),
+      ITEM_ID,
       "must be kind:name, where kind is skill, instructions, mcp or subagent and name is not an absolute home path",
     ),
   );
-
-  // An entrypoint or harness a config may name, in the shapes the adapters accept, so a typo or a
-  // private path in a filter never reaches a Report's `config`: words without markup, quotes,
-  // slashes or invisible characters, joined by single spaces. JSON Schema takes no regex flags, so
-  // the invisible characters are spelled out.
-  const CHAR = String.raw`[^\s<>"'\x60/\\\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]`;
-  const WORD = `${CHAR}+(?: ${CHAR}+)*`;
-  const ENTRYPOINT = new RegExp(String.raw`^(?=.{1,128}$)${WORD}$`);
 
   const entrypoints = v.array(
     v.pipe(
@@ -181,13 +182,7 @@ const buildReportPartsInternal = () => {
 
   const SettingsSchema = v.looseObject({
     settingsPath: v.optional(
-      v.pipe(
-        v.string(),
-        v.regex(
-          new RegExp(String.raw`^~/(?:(?!\.{1,2}/)[^/\\\x00-\x1f\x7f]+/)*settings\.json$`),
-          "must be a home-relative settings file",
-        ),
-      ),
+      v.pipe(v.string(), v.regex(SETTINGS_PATH, "must be a home-relative settings file")),
     ),
     cacheTtl: v.optional(TtlSchema),
     cacheTtlFrom: v.optional(
@@ -223,7 +218,7 @@ const buildReportPartsInternal = () => {
       lastDay: DaySchema,
       sessions: count,
     }),
-    v.check((each) => each.firstDay <= each.lastDay, "the first day must not be after the last"),
+    check(checks.backfillOrder, "the first day must not be after the last"),
   );
 
   const CoverageSchema = v.looseObject({
@@ -278,13 +273,10 @@ const buildReportPartsInternal = () => {
       spoke: v.optional(count),
       yelled: v.optional(count),
     }),
-    v.check((cell) => cell.compacted <= cell.compactions, "compacted must not exceed compactions"),
-    v.check((cell) => (cell.spoke ?? 0) <= cell.sessions, "spoke must not exceed sessions"),
-    v.check((cell) => (cell.yelled ?? 0) <= (cell.spoke ?? 0), "yelled must not exceed spoke"),
-    v.check(
-      (cell) => cell.manualCompactions <= cell.compactions,
-      "manualCompactions must not exceed compactions",
-    ),
+    check(checks.compacted, "compacted must not exceed compactions"),
+    check(checks.sessionsSpoke, "spoke must not exceed sessions"),
+    check(checks.sessionsYelled, "yelled must not exceed spoke"),
+    check(checks.manualCompactions, "manualCompactions must not exceed compactions"),
   );
 
   const UsageTokenCellSchema = v.pipe(
@@ -307,15 +299,9 @@ const buildReportPartsInternal = () => {
       unsplit: v.optional(count),
       activeSeconds: v.optional(count),
     }),
-    v.check((cell) => cell.reasoning <= cell.output, "reasoning must not exceed output"),
-    v.check(
-      (cell) => cell.cacheWrite5m + cell.cacheWrite1h <= cell.cacheWrite,
-      "cacheWrite5m and cacheWrite1h must not exceed cacheWrite",
-    ),
-    v.check(
-      (cell) => cell.cacheRewrite <= cell.cacheWrite,
-      "cacheRewrite must not exceed cacheWrite",
-    ),
+    check(checks.reasoning, "reasoning must not exceed output"),
+    check(checks.cacheWrites, "cacheWrite5m and cacheWrite1h must not exceed cacheWrite"),
+    check(checks.cacheRewrite, "cacheRewrite must not exceed cacheWrite"),
   );
 
   const UsageTurnCellSchema = v.pipe(
@@ -335,10 +321,7 @@ const buildReportPartsInternal = () => {
         v.pipe(
           v.array(count),
           v.length(TURN_LENGTH_SECONDS.length, `must have ${TURN_LENGTH_SECONDS.length} entries`),
-          v.check(
-            (counts) => counts.every((n, index) => index === 0 || n <= counts[index - 1]!),
-            "must never rise",
-          ),
+          check(checks.descending, "must never rise"),
         ),
       ),
       spoke: v.optional(count),
@@ -347,14 +330,11 @@ const buildReportPartsInternal = () => {
       swore: v.optional(count),
       thanked: v.optional(count),
     }),
-    v.check((cell) => (cell.longer?.[0] ?? 0) <= cell.timed, "longer[0] must not exceed timed"),
-    v.check((cell) => (cell.spoke ?? 0) <= cell.turns, "spoke must not exceed turns"),
-    v.check((cell) => (cell.yelled ?? 0) <= (cell.spoke ?? 0), "yelled must not exceed spoke"),
-    v.check(
-      (cell) => Math.max(cell.shouted ?? 0, cell.swore ?? 0) <= (cell.yelled ?? 0),
-      "shouted and swore must not exceed yelled",
-    ),
-    v.check((cell) => (cell.thanked ?? 0) <= cell.turns, "thanked must not exceed turns"),
+    check(checks.longer, "longer[0] must not exceed timed"),
+    check(checks.turnsSpoke, "spoke must not exceed turns"),
+    check(checks.turnsYelled, "yelled must not exceed spoke"),
+    check(checks.shouted, "shouted and swore must not exceed yelled"),
+    check(checks.thanked, "thanked must not exceed turns"),
   );
 
   const UsageHourCellSchema = v.looseObject({
@@ -387,10 +367,7 @@ const buildReportPartsInternal = () => {
     thread: ThreadSchema,
     item: v.pipe(
       v.string(),
-      v.regex(
-        new RegExp(String.raw`^skill:(?!\s*${HOME}).+$`),
-        "must be skill:name, where name is not an absolute home path",
-      ),
+      v.regex(SKILL_ID, "must be skill:name, where name is not an absolute home path"),
     ),
     calls: count,
   });
@@ -456,7 +433,7 @@ const buildReportPartsInternal = () => {
     runs: v.pipe(
       // At most the last second a JavaScript Date can hold, so every time is a valid one.
       v.array(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(8_640_000_000_000))),
-      v.check((runs) => runs.length % 3 === 0, "must hold whole runs of three numbers"),
+      check(checks.wholeRuns, "must hold whole runs of three numbers"),
     ),
   });
 
@@ -613,7 +590,7 @@ const buildReportPartsInternal = () => {
           share: v.pipe(v.number(), v.minValue(0), v.maxValue(1)),
           bare: count,
         }),
-        v.check((exposure) => exposure.bare <= exposure.sessions, "bare must not exceed sessions"),
+        check(checks.exposure, "bare must not exceed sessions"),
       ),
       use: v.looseObject({
         byModel: count,
@@ -622,15 +599,8 @@ const buildReportPartsInternal = () => {
       }),
       description: v.optional(v.string()),
     }),
-    v.check(
-      (line) => line.item === `${line.ref.kind}:${line.ref.name}`,
-      "item must be ref.kind:ref.name",
-    ),
-    v.check(
-      (line) =>
-        line.description === undefined || line.ref.kind === "skill" || line.ref.kind === "subagent",
-      "only a skill or subagent line carries a description",
-    ),
+    check(checks.lineId, "item must be ref.kind:ref.name"),
+    check(checks.lineDescription, "only a skill or subagent line carries a description"),
   );
 
   const SheetSchema = v.looseObject({
@@ -657,23 +627,14 @@ const buildReportPartsInternal = () => {
         }),
       ),
     }),
-    v.check(
-      (fix) =>
-        (fix.action !== "set" && fix.action !== "hide-from-model") ||
-        fix.set !== undefined ||
-        fix.run !== undefined,
-      "set and hide-from-model need set or run",
-    ),
+    check(checks.fixAction, "set and hide-from-model need set or run"),
   );
 
   const FindingSchema = v.pipe(
     v.looseObject({
       id: v.pipe(
         v.string(),
-        v.regex(
-          new RegExp(String.raw`^${RULE_SLUG}:(?!(?:(?:${KINDS.join("|")}):)?${HOME})[\s\S]+`),
-          "must be rule:target, where the target is not an absolute home path",
-        ),
+        v.regex(FINDING_ID, "must be rule:target, where the target is not an absolute home path"),
       ),
       rule: ruleId,
       level: LevelSchema,
@@ -700,7 +661,7 @@ const buildReportPartsInternal = () => {
       savesTokens: v.optional(TokensSchema),
       fixes: v.array(FixSchema),
     }),
-    v.check((finding) => finding.id.startsWith(`${finding.rule}:`), "id must start with rule:"),
+    check(checks.findingId, "id must start with rule:"),
   );
 
   const SkippedSchema = v.looseObject({
@@ -733,59 +694,18 @@ const buildReportPartsInternal = () => {
       skipped: v.array(SkippedSchema),
       usage: v.optional(UsageSchema),
     }),
-    v.forward(
-      v.check(
-        (report) => report.mode !== "pack" || report.machines.length === 0,
-        "a pack report does not name machines",
-      ),
-      ["machines"],
-    ),
-    v.forward(
-      v.check(
-        (report) => report.mode !== "pack" || report.coverage.length === 0,
-        "a pack report does not carry machine coverage",
-      ),
-      ["coverage"],
-    ),
-    v.forward(
-      v.check(
-        (report) =>
-          report.mode !== "pack" ||
-          report.sheet.every((sheet) => sheet.lines.every((line) => line.machines.length === 0)),
-        "a pack line does not name machines",
-      ),
-      ["sheet"],
-    ),
-    v.forward(
-      v.check(
-        (report) =>
-          report.mode !== "pack" || report.findings.every((finding) => finding.where.length === 0),
-        "a pack finding does not name machines in where",
-      ),
-      ["findings"],
-    ),
-    v.forward(
-      v.check(
-        (report) =>
-          report.mode !== "pack" ||
-          report.findings.every((finding) =>
-            finding.fixes.every((fix) => fix.machine === undefined),
-          ),
-        "a pack fix does not name a machine",
-      ),
-      ["findings"],
-    ),
-    v.forward(
-      v.check(
-        (report) =>
-          report.mode === "pack" ||
-          report.findings.every((finding) =>
-            finding.fixes.every((fix) => fix.machine !== undefined),
-          ),
-        "outside pack mode every fix names its machine",
-      ),
-      ["findings"],
-    ),
+    v.forward(check(checks.packMachines, "a pack report does not name machines"), ["machines"]),
+    v.forward(check(checks.packCoverage, "a pack report does not carry machine coverage"), [
+      "coverage",
+    ]),
+    v.forward(check(checks.packLines, "a pack line does not name machines"), ["sheet"]),
+    v.forward(check(checks.packFindings, "a pack finding does not name machines in where"), [
+      "findings",
+    ]),
+    v.forward(check(checks.packFixes, "a pack fix does not name a machine"), ["findings"]),
+    v.forward(check(checks.machineFixes, "outside pack mode every fix names its machine"), [
+      "findings",
+    ]),
   );
 
   return {

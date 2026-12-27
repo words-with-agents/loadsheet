@@ -4,8 +4,9 @@
 // Scan and Report use loose objects so a reader keeps keys a newer writer added; Config uses strict
 // objects so a typo is an error.
 import * as v from "valibot";
+import * as checks from "./checks.ts";
 import { isCalendarDay, RULES, SIGNALS } from "./helpers.ts";
-import { getReportParts, lazySchema } from "./report-schema.ts";
+import { check, getReportParts, lazySchema } from "./report-schema.ts";
 import type { Cell, Config, Item, Report, RuleId, Scan, SessionCell } from "./types.ts";
 
 /** @internal */
@@ -46,6 +47,8 @@ const attachDocs = (schema: AnySchema, doc: DocNode): AnySchema => {
   if (node.type === "optional" && !node.pipe && node.wrapped) {
     return v.optional(attachDocs(node.wrapped, doc));
   }
+  if (node.type === "nullable" && !node.pipe && node.wrapped)
+    return v.nullable(attachDocs(node.wrapped, doc));
   if (typeof doc === "string") {
     return v.pipe(schema, v.description(doc));
   }
@@ -763,256 +766,237 @@ const buildDocs = () => {
     },
   };
 
-  return {
-    DAY_DOC,
-    ID_DOC,
-    REF_DOCS,
-    CHARS_DOCS,
-    COVERAGE_DOCS,
-    USAGE_DOCS,
-    REPORT_DOCS,
-    ruleDocs,
-    ruleEntryDocs,
+  const SCAN_DOCS: DocNode = {
+    _: "One machine's counters for a window: what is installed and how it was used, with no text but thread titles. Scans of the same machine merge by summing their counters; Scans of different machines stay separate, and a Report is built from the list.",
+    entries: {
+      schema: "The schema version, 1.",
+      tool: "The tool and version that wrote it, such as loadsheet@0.0.1.",
+      machine: "The machine's name.",
+      scannedAt: "When it was scanned, as an ISO 8601 timestamp.",
+      rejectedSkills: {
+        _: "Skills rejected for invalid YAML, separate from the installed inventory.",
+        item: {
+          entries: {
+            harness: "The harness id.",
+            item: "The skill's id, named by its folder.",
+            path: "The skill folder.",
+          },
+        },
+      },
+      items: {
+        _: "Installed pieces of context.",
+        item: {
+          _: "One installed piece of context found on disk (or in a pack). The same id at two paths is two Items.",
+          entries: {
+            id: "Its id, `${kind}:${name}`.",
+            ref: { ...REF_DOCS, _: "Its kind and name." },
+            harnesses: "Ids of the harnesses that load it from this path.",
+            scope: "Where it is installed.",
+            pack: "Where it came from: a plugin name, `owner/repo`, or a fleetrc source.",
+            managedBy: "What installed it.",
+            path: "Its file or folder, relative to the home directory (`~/...`) or to the project.",
+            reaches: {
+              _: "The paths of the other Items of this machine that removing this one would take or break, worked out on the machine's disk; absent when that is not known.",
+              item: "Its file or folder, relative to the home directory (`~/...`) or to the project.",
+            },
+            digest:
+              "The sha256 of its file content (or metadata for an oversized memory index), as lowercase hex.",
+            chars: {
+              ...CHARS_DOCS,
+              _: "Its size in characters: listed is paid by every session that lists or loads it, body only by a session that invokes it.",
+            },
+            modelInvocable: "Whether the model may invoke it on its own.",
+            description:
+              "A skill's or subagent's description, the text the harness lists for it; absent for other kinds.",
+            frontmatter:
+              "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing.",
+            memory: {
+              _: "A memory index's size and its folder's, as counts; absent for other kinds.",
+              entries: {
+                lines: "Lines in the index; null when it exceeds the inventory read cap.",
+                bytes: "The index's size in bytes.",
+                files: "Files in the memory folder, the index among them and `archive/` left out.",
+                modified:
+                  "The UTC day the index or a file beside it last changed; absent when the files carry no times.",
+                stale:
+                  "Of those files, non-durable notes whose body names a pull request, a branch or a date, unchanged for over 30 days.",
+              },
+            },
+            dated: {
+              _: "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds.",
+              entries: {
+                pressure:
+                  'Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful".',
+                scaffolds:
+                  'Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps.',
+                fossils:
+                  "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits.",
+              },
+            },
+            missingReferences:
+              "How many relative paths a skill's or instruction file's text names that are not there, outside code blocks; absent when none and for other kinds.",
+          },
+        },
+      },
+      sessions: {
+        _: "Session totals.",
+        item: {
+          _: "Additive session totals for one harness, day and entrypoint: the denominator for every share.",
+          entries: {
+            day: "The day the sessions started.",
+            harness: "The harness id.",
+            via: "The entrypoint or originator that started the sessions.",
+            sessions: "Sessions started.",
+            fixedTokens: "First-request input tokens, summed over the sessions that reported them.",
+            measured: "Sessions that reported their first-request input tokens.",
+          },
+        },
+      },
+      cells: {
+        _: "Usage counters.",
+        item: {
+          _: "Additive usage counters for one item, in one harness, on one day, through one entrypoint.",
+          entries: {
+            day: "The day the sessions started.",
+            harness: "The harness id.",
+            via: "The entrypoint or originator that started the sessions, such as cli or an app's name.",
+            item: "The item's id.",
+            sessions: "Sessions that listed it (skill, mcp, subagent) or loaded it (instructions).",
+            bare: "Of those sessions, how many listed it without its description.",
+            chars: "Characters it occupied, summed over those sessions.",
+            byModel: "Times the model invoked it.",
+            byUser: "Times the user invoked it.",
+          },
+        },
+      },
+      coverage: {
+        _: "What each harness on this machine could tell.",
+        item: COVERAGE_DOCS,
+      },
+      usage: {
+        ...USAGE_DOCS,
+        _: "Sessions and tokens per project, on every day the machine has a record of, not only the window's; absent when no harness read reports them.",
+      },
+      window: {
+        _: "The first and last day it covers, inclusive.",
+        items: [DAY_DOC, DAY_DOC],
+      },
+    },
   };
+  return { ID_DOC, SCAN_DOCS, REPORT_DOCS, ruleDocs, ruleEntryDocs };
 };
 
 let cachedDocs: ReturnType<typeof buildDocs> | undefined;
 const getDocs = () => (cachedDocs ??= buildDocs());
 
 const buildScanSchemasInternal = () => {
-  const parts = getReportParts();
-  const { DAY_DOC, REF_DOCS, CHARS_DOCS, COVERAGE_DOCS, USAGE_DOCS } = getDocs();
-  const count = (text: string) => describe(parts.count, text);
-  const nonEmpty = (text: string) => describe(parts.nonEmpty, text);
-  const strings = (text: string) => describe(parts.strings, text);
-  const day = (text: string) => describe(parts.DaySchema, text);
-  const inventoryPath = (text: string) => describe(parts.inventoryPath, text);
-  const name = (text: string) => describe(parts.name, text);
-  const id = (text: string) => describe(parts.IdSchema, text);
+  const {
+    count,
+    nonEmpty,
+    strings,
+    DaySchema,
+    inventoryPath,
+    name,
+    IdSchema,
+    RefSchema,
+    CharsSchema,
+    CoverageSchema,
+    UsageSchema,
+    ScopeSchema,
+    ManagedBySchema,
+    version,
+    timestamp,
+    windowSchema,
+  } = getReportParts();
 
-  const RefSchema = attachDocs(parts.RefSchema, {
-    ...REF_DOCS,
-    _: "Its kind and name.",
-  }) as unknown as typeof parts.RefSchema;
-  const CharsSchema = attachDocs(parts.CharsSchema, {
-    ...CHARS_DOCS,
-    _: "Its size in characters: listed is paid by every session that lists or loads it, body only by a session that invokes it.",
-  }) as unknown as typeof parts.CharsSchema;
-  const CoverageSchema = attachDocs(
-    parts.CoverageSchema,
-    COVERAGE_DOCS,
-  ) as unknown as typeof parts.CoverageSchema;
-  const UsageSchema = attachDocs(parts.UsageSchema, {
-    ...USAGE_DOCS,
-    _: "Sessions and tokens per project, on every day the machine has a record of, not only the window's; absent when no harness read reports them.",
-  }) as unknown as typeof parts.UsageSchema;
-
-  const MemoryStatsSchema = v.pipe(
-    v.looseObject({
-      folderDigest: v.optional(
-        v.pipe(
-          v.string(
-            "Digest of the exact on-disk project folder name for resolving local fixes; absent for inventory-only folders.",
-          ),
-          v.regex(/^[a-f0-9]{64}$/),
+  const MemoryStatsSchema = v.looseObject({
+    folderDigest: v.optional(
+      v.pipe(
+        v.string(
+          "Digest of the exact on-disk project folder name for resolving local fixes; absent for inventory-only folders.",
         ),
+        v.regex(/^[a-f0-9]{64}$/),
       ),
-      lines: v.nullable(count("Lines in the index; null when it exceeds the inventory read cap.")),
-      bytes: count("The index's size in bytes."),
-      files: count("Files in the memory folder, the index among them and `archive/` left out."),
-      modified: v.optional(
-        day(
-          "The UTC day the index or a file beside it last changed; absent when the files carry no times.",
-        ),
-      ),
-      stale: count(
-        "Of those files, non-durable notes whose body names a pull request, a branch or a date, unchanged for over 30 days.",
-      ),
-    }),
-    v.description(
-      "An auto memory folder as counts, read on the machine: never a memory's text or file name.",
     ),
-  );
+    lines: v.nullable(count),
+    bytes: count,
+    files: count,
+    modified: v.optional(DaySchema),
+    stale: count,
+  });
 
-  const DatedPromptSchema = v.pipe(
-    v.looseObject({
-      pressure: count(
-        'Pressure language: MUST, NEVER, ALWAYS, CRITICAL or IMPORTANT in caps, `!!`, and boosters such as "be extra careful".',
-      ),
-      scaffolds: count(
-        'Reasoning scaffolds: "think step by step", "show your reasoning", `<scratchpad>` tags, word caps.',
-      ),
-      fossils: count(
-        "Fossils: retired model names, update suppressors, anti-formatting rules, delegation mandates, verification rituals, stated limits.",
-      ),
-    }),
-    v.description(
-      "Prompt patterns written for older models in a skill's or instruction file's text, outside code, as counts per group of the Claude Code prompt audit: never the text that matched.",
-    ),
-  );
+  const DatedPromptSchema = v.looseObject({
+    pressure: count,
+    scaffolds: count,
+    fossils: count,
+  });
 
   const ItemSchema = v.pipe(
     v.looseObject({
-      id: id("Its id, `${kind}:${name}`."),
+      id: IdSchema,
       ref: RefSchema,
-      harnesses: strings("Ids of the harnesses that load it from this path."),
-      scope: describe(parts.ScopeSchema, "Where it is installed."),
-      pack: v.optional(
-        name("Where it came from: a plugin name, `owner/repo`, or a fleetrc source."),
-      ),
-      managedBy: describe(parts.ManagedBySchema, "What installed it."),
-      path: inventoryPath(
-        "Its file or folder, relative to the home directory (`~/...`) or to the project.",
-      ),
-      reaches: v.optional(
-        v.pipe(
-          v.array(
-            inventoryPath(
-              "Its file or folder, relative to the home directory (`~/...`) or to the project.",
-            ),
-          ),
-          v.description(
-            "The paths of the other Items of this machine that removing this one would take or break, worked out on the machine's disk; absent when that is not known.",
-          ),
-        ),
-      ),
-      digest: v.pipe(
-        v.string(),
-        v.regex(/^[0-9a-f]{64}$/, "must be a lowercase hex sha256"),
-        v.description(
-          "The sha256 of its file content (or metadata for an oversized memory index), as lowercase hex.",
-        ),
-      ),
+      harnesses: strings,
+      scope: ScopeSchema,
+      pack: v.optional(name),
+      managedBy: ManagedBySchema,
+      path: inventoryPath,
+      reaches: v.optional(v.array(inventoryPath)),
+      digest: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/, "must be a lowercase hex sha256")),
       chars: CharsSchema,
-      modelInvocable: describe(v.boolean(), "Whether the model may invoke it on its own."),
-      description: v.optional(
-        describe(
-          v.string(),
-          "A skill's or subagent's description, the text the harness lists for it; absent for other kinds.",
-        ),
-      ),
-      frontmatter: v.optional(
-        describe(
-          v.picklist(["lenient", "invalid"]),
-          "A skill's or subagent's frontmatter that is not valid YAML: lenient when quoting its values that hold `: ` makes it parse, invalid when nothing does; absent when it is valid or missing.",
-        ),
-      ),
-      memory: v.optional(
-        describe(
-          MemoryStatsSchema,
-          "A memory index's size and its folder's, as counts; absent for other kinds.",
-        ),
-      ),
-      dated: v.optional(
-        describe(
-          DatedPromptSchema,
-          "A skill's or instruction file's prompt patterns written for older models, as counts; absent when none matched and for other kinds.",
-        ),
-      ),
-      missingReferences: v.optional(
-        count(
-          "How many relative paths a skill's or instruction file's text names that are not there, outside code blocks; absent when none and for other kinds.",
-        ),
-      ),
+      modelInvocable: v.boolean(),
+      description: v.optional(v.string()),
+      frontmatter: v.optional(v.picklist(["lenient", "invalid"])),
+      memory: v.optional(MemoryStatsSchema),
+      dated: v.optional(DatedPromptSchema),
+      missingReferences: v.optional(count),
     }),
-    v.check(
-      (item) => item.id === `${item.ref.kind}:${item.ref.name}`,
-      "id must be ref.kind:ref.name",
-    ),
-    v.description(
-      "One installed piece of context found on disk (or in a pack). The same id at two paths is two Items.",
-    ),
+    check(checks.itemId, "id must be ref.kind:ref.name"),
+    check(checks.itemDescription, "only a skill or subagent carries a description"),
+    check(checks.memory, "only a memory index carries memory counts"),
   );
 
   const CellSchema = v.pipe(
     v.looseObject({
-      day: day("The day the sessions started."),
-      harness: nonEmpty("The harness id."),
-      via: nonEmpty(
-        "The entrypoint or originator that started the sessions, such as cli or an app's name.",
-      ),
-      item: id("The item's id."),
-      sessions: count(
-        "Sessions that listed it (skill, mcp, subagent) or loaded it (instructions).",
-      ),
-      bare: count("Of those sessions, how many listed it without its description."),
-      chars: count("Characters it occupied, summed over those sessions."),
-      byModel: count("Times the model invoked it."),
-      byUser: count("Times the user invoked it."),
+      day: DaySchema,
+      harness: nonEmpty,
+      via: nonEmpty,
+      item: IdSchema,
+      sessions: count,
+      bare: count,
+      chars: count,
+      byModel: count,
+      byUser: count,
     }),
-    v.check((cell) => cell.bare <= cell.sessions, "bare must not exceed sessions"),
-    v.description(
-      "Additive usage counters for one item, in one harness, on one day, through one entrypoint.",
-    ),
+    check(checks.bare, "bare must not exceed sessions"),
   );
 
   const SessionCellSchema = v.pipe(
     v.looseObject({
-      day: day("The day the sessions started."),
-      harness: nonEmpty("The harness id."),
-      via: nonEmpty("The entrypoint or originator that started the sessions."),
-      sessions: count("Sessions started."),
-      fixedTokens: count(
-        "First-request input tokens, summed over the sessions that reported them.",
-      ),
-      measured: count("Sessions that reported their first-request input tokens."),
+      day: DaySchema,
+      harness: nonEmpty,
+      via: nonEmpty,
+      sessions: count,
+      fixedTokens: count,
+      measured: count,
     }),
-    v.check((cell) => cell.measured <= cell.sessions, "measured must not exceed sessions"),
-    v.description(
-      "Additive session totals for one harness, day and entrypoint: the denominator for every share.",
-    ),
+    check(checks.measured, "measured must not exceed sessions"),
   );
 
-  const scanSchema = v.pipe(
-    v.looseObject({
-      schema: describe(parts.version, "The schema version, 1."),
-      tool: nonEmpty("The tool and version that wrote it, such as loadsheet@0.0.1."),
-      machine: nonEmpty("The machine's name."),
-      scannedAt: describe(parts.timestamp, "When it was scanned, as an ISO 8601 timestamp."),
-      window: attachDocs(parts.windowSchema, {
-        _: "The first and last day it covers, inclusive.",
-        items: [DAY_DOC, DAY_DOC],
-      }) as unknown as typeof parts.windowSchema,
-      coverage: describe(v.array(CoverageSchema), "What each harness on this machine could tell."),
-      rejectedSkills: v.optional(
-        describe(
-          v.array(
-            v.looseObject({
-              harness: nonEmpty("The harness id."),
-              item: id("The skill's id, named by its folder."),
-              path: inventoryPath("The skill folder."),
-            }),
-          ),
-          "Skills rejected for invalid YAML, separate from the installed inventory.",
-        ),
-      ),
-      items: describe(
-        v.array(
-          v.pipe(
-            ItemSchema,
-            v.check(
-              (item) =>
-                item.description === undefined ||
-                item.ref.kind === "skill" ||
-                item.ref.kind === "subagent",
-              "only a skill or subagent carries a description",
-            ),
-            v.check(
-              (item) => item.memory === undefined || item.ref.kind === "memory",
-              "only a memory index carries memory counts",
-            ),
-          ),
-        ),
-        "Installed pieces of context.",
-      ),
-      sessions: describe(v.array(SessionCellSchema), "Session totals."),
-      cells: describe(v.array(CellSchema), "Usage counters."),
-      usage: v.optional(UsageSchema),
-    }),
-    v.description(
-      "One machine's counters for a window: what is installed and how it was used, with no text but thread titles. Scans of the same machine merge by summing their counters; Scans of different machines stay separate, and a Report is built from the list.",
+  const scanSchema = v.looseObject({
+    schema: version,
+    tool: nonEmpty,
+    machine: nonEmpty,
+    scannedAt: timestamp,
+    window: windowSchema,
+    coverage: v.array(CoverageSchema),
+    rejectedSkills: v.optional(
+      v.array(v.looseObject({ harness: nonEmpty, item: IdSchema, path: inventoryPath })),
     ),
-  );
+    items: v.array(ItemSchema),
+    sessions: v.array(SessionCellSchema),
+    cells: v.array(CellSchema),
+    usage: v.optional(UsageSchema),
+  });
 
   return { ItemSchema, CellSchema, SessionCellSchema, scanSchema };
 };
@@ -1124,7 +1108,9 @@ export const getConfigSchema = (): v.GenericSchema<unknown, Config> =>
 // The exported schemas carry only their output type. Their inferred valibot types would put
 // ~100 KB of declarations in the package's d.ts; the assertions above check those types instead.
 /** Validates a Scan with valibot; see parseScan. */
-export const ScanSchema: v.GenericSchema<unknown, Scan> = /* @__PURE__ */ lazySchema(getScanSchema);
+export const ScanSchema: v.GenericSchema<unknown, Scan> = /* @__PURE__ */ lazySchema(
+  () => attachDocs(getScanSchema(), getDocs().SCAN_DOCS) as v.GenericSchema<unknown, Scan>,
+);
 /** Validates a Report with valibot; see parseReport. */
 export const ReportSchema: v.GenericSchema<unknown, Report> =
   /* @__PURE__ */ lazySchema(getDescribedReportSchema);

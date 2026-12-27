@@ -1,5 +1,7 @@
 import type * as v from "valibot";
-import { compiledReportParser, SchemaError, type SchemaIssue } from "./compile.ts";
+import { readReport } from "./direct.ts";
+import { parser, SchemaError, type SchemaIssue } from "./parser.ts";
+import { direct } from "./read.ts";
 import { getReportSchema, lazySchema } from "./report-schema.ts";
 import type { Report } from "./types.ts";
 
@@ -31,8 +33,7 @@ export { SchemaError, type SchemaIssue };
 export const ReportSchema: v.GenericSchema<unknown, Report> =
   /* @__PURE__ */ lazySchema(getReportSchema);
 
+const report = /* @__PURE__ */ direct(readReport, parser(getReportSchema, "Report"));
+
 /** Validates a Report; keys it does not know are kept. */
-export const parseReport: (input: unknown) => Report = /* @__PURE__ */ compiledReportParser(
-  getReportSchema,
-  "Report",
-);
+export const parseReport = (input: unknown): Report => report(input);
