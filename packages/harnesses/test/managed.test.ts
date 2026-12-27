@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { readManagers } from "../src/managed.ts";
 
 describe("readManagers", () => {
-  it("reads and parses .skill-lock.json once per Files and shares parsing across Files via once", async () => {
+  it("reads the lock once per Files and shares lock and fleetrc parsing across harnesses", async () => {
     const lockJson = JSON.stringify({
       version: 3,
       skills: {
@@ -57,13 +57,13 @@ describe("readManagers", () => {
     expect(codexSkills("local")).toEqual({ managedBy: "skills" });
     expect(commands("alpha")).toEqual({ managedBy: "hand" });
     expect(first.getLockReads()).toBe(1);
-    expect(parseRuns).toBe(1);
+    expect(parseRuns).toBe(2);
 
-    // A second Files sharing the same scan's `once` reuses the parsed lock map without re-parsing.
     const second = makeFiles();
-    const secondSkills = await readManagers(second.files, "~/.codex/skills");
+    const secondSkills = await readManagers(second.files, "~/.claude/skills");
+    expect(secondSkills("fleet")).toEqual({ managedBy: "fleetrc", pack: "my-pack" });
     expect(secondSkills("alpha")).toEqual({ managedBy: "skills", pack: "acme/skills" });
     expect(second.getLockReads()).toBe(1);
-    expect(parseRuns).toBe(1);
+    expect(parseRuns).toBe(2);
   });
 });

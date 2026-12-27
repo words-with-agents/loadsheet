@@ -17,6 +17,7 @@ const linkPath = (url: string) => {
 };
 
 const EMPTY_PATHS: readonly string[] = [];
+const NEEDS_NORMALIZATION = /^[a-z]:|^\.(?:\/|$)|\.\.|\/\/|\/\.|\\|\/$/iu;
 
 /** How many relative paths `file` names that are not there; paths that leave its root are not judged. */
 const missingReferences = async (
@@ -25,10 +26,16 @@ const missingReferences = async (
   relativePaths: readonly string[],
 ): Promise<number> => {
   const dir = dirOf(file);
+  const prefix = dir ? `${dir}/` : "";
+  const cleanDir = !NEEDS_NORMALIZATION.test(dir);
   const homeRooted = file.startsWith("~/");
   const judged = new Set<string>();
   for (const path of relativePaths) {
-    const resolved = normalPath(dir ? `${dir}/${path}` : path);
+    const rel = path.startsWith("./") ? path.slice(2) : path;
+    const resolved =
+      cleanDir && rel && !rel.startsWith("/") && !NEEDS_NORMALIZATION.test(rel)
+        ? prefix + rel
+        : normalPath(prefix + path);
     const inside = homeRooted
       ? resolved.startsWith("~/")
       : resolved !== ".." && !resolved.startsWith("../");

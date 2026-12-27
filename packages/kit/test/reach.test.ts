@@ -14,8 +14,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import type { Item } from "@loadsheet/schema";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { MAX_REACH_ENTRIES, reachesOf } from "../src/node/reach.ts";
+import { diskReads } from "../src/node/files.ts";
+import { MAX_REACH_ENTRIES, reachesOf, withReach } from "../src/node/reach.ts";
 
 // A layout is a list of folders, files and links under a base folder; `abs` link targets are
 // written as absolute paths under the base, others as given.
@@ -334,6 +336,52 @@ const skill = (path: string, text = "skill"): Op[] => [
 ];
 
 describe("reaches, by hand", () => {
+  it("keeps nested skills and file targets when reusing the inventory's raw links", async () => {
+    const home = join(realpathSync(tmp), "nested-links");
+    build(home, [
+      ...skill("outer"),
+      ...skill("outer/inner"),
+      relLink("pointer", "outer/inner/SKILL.md"),
+      ...skill("other"),
+    ]);
+    const items = ["~/outer", "~/outer/inner", "~/pointer", "~/other"];
+    const reads = diskReads();
+    await reads.folder(home, home);
+    const pointer = join(home, "pointer");
+    expect(reads.preReadLinks.get(pointer)).toBe("outer/inner/SKILL.md");
+    const found = reachesOf(items, home, reads.preReadDirs, reads.preReadLinks);
+    expect(found).toEqual(reachesOf(items, home));
+    expect(Object.fromEntries(found)).toEqual({
+      "~/outer": ["~/outer/inner", "~/pointer"],
+      "~/outer/inner": ["~/outer", "~/pointer"],
+      "~/pointer": ["~/outer", "~/outer/inner"],
+      "~/other": [],
+    });
+    reads.preReadLinks.set(pointer, "\uFFFD");
+    expect(
+      reachesOf(items, home, reads.preReadDirs, reads.preReadLinks).get("~/pointer"),
+    ).toBeUndefined();
+  });
+
+  it("adds, replaces or removes reaches without copying an unchanged unknown item", () => {
+    const item: Item = {
+      id: "skill:a",
+      ref: { kind: "skill", name: "a" },
+      harnesses: ["codex"],
+      scope: "user",
+      managedBy: "hand",
+      path: "~/a",
+      digest: "0".repeat(64),
+      chars: { listed: 10, body: 20 },
+      modelInvocable: true,
+    };
+    expect(withReach(item, new Map())).toBe(item);
+    const known = withReach(item, new Map([[item.path, ["~/b"]]]));
+    expect(known).toEqual({ ...item, reaches: ["~/b"] });
+    expect(withReach(known, new Map([[item.path, []]]))).toEqual({ ...item, reaches: [] });
+    expect(withReach(known, new Map())).toStrictEqual(item);
+  });
+
   it("is empty for every Item of a home of plain folders", () => {
     expect(
       reachesIn(
@@ -638,12 +686,14 @@ describe("reaches, by hand", () => {
     },
   );
 
-  it("retains a file item hard linked inside an unrelated assets directory", () => {
+  it("retains a file item hard linked at a skill root and in an unrelated assets directory", () => {
     const home = join(tmp, "hardlink");
     mkdirSync(join(home, "a/assets"), { recursive: true });
+    mkdirSync(join(home, "b"));
     writeFileSync(join(home, "file"), "");
     linkSync(join(home, "file"), join(home, "a/assets/link"));
-    expect(reachesOf(["~/a", "~/file"], home).get("~/file")).toEqual(["~/a"]);
+    linkSync(join(home, "file"), join(home, "b/link"));
+    expect(reachesOf(["~/a", "~/b", "~/file"], home).get("~/file")).toEqual(["~/a", "~/b"]);
   });
 
   it("keeps absolute link prefixes and resolves .. from the link destination", () => {

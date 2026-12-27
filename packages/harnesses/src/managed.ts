@@ -25,11 +25,6 @@ export const skillsLockPath = (home: string, env: Readonly<Record<string, string
     : `${home}/.agents/${SKILLS_LOCK}`;
 };
 
-const readJson = async (files: Files, path: string): Promise<unknown> => {
-  const text = await files.text(path);
-  return text === undefined ? undefined : parseJson(text);
-};
-
 /** A fleetrc source id, as fleetrc's manifest allows it: one word, never a path. */
 const FLEETRC_SOURCE = /^(?=.{1,128}$)[a-z\d][a-z\d._-]*$/iu;
 /** A source the skills CLI fetched, such as `owner/repo` or `vercel/.github`: one or two words, neither of them `.` or `..`. */
@@ -37,15 +32,23 @@ const SKILLS_SOURCE = /^(?=.{1,128}$)(?!\.{1,2}(?:\/|$))[\w.-]+(?:\/(?!\.{1,2}$)
 /** The source types the skills CLI writes for what it fetched; `local` and anything else is taken for a path on this machine. */
 const FETCHED = new Set(["github", "gitlab", "git", "well-known", "download"]);
 
-/** Name to source, for the links fleetrc's manifest says it made in `dir`. */
-const fleetrcLinks = async (files: Files, dir: string) => {
-  const manifest = await readJson(files, `${dir}/${FLEETRC_MANIFEST}`);
+const EMPTY_LINKS: ReadonlyMap<string, string> = new Map();
+
+const parseFleetrcLinks = (text: string): ReadonlyMap<string, string> => {
+  const manifest = parseJson(text);
+  if (!isRecord(manifest) || manifest.version !== 1 || !isRecord(manifest.links))
+    return EMPTY_LINKS;
   const links = new Map<string, string>();
-  if (!isRecord(manifest) || manifest.version !== 1 || !isRecord(manifest.links)) return links;
   for (const [name, link] of Object.entries(manifest.links)) {
     if (isRecord(link) && typeof link.source === "string") links.set(name, link.source);
   }
   return links;
+};
+
+/** Name to source, for the links fleetrc's manifest says it made in `dir`. */
+const fleetrcLinks = async (files: Files, dir: string) => {
+  const text = await files.text(`${dir}/${FLEETRC_MANIFEST}`);
+  return text === undefined ? EMPTY_LINKS : once(files, parseFleetrcLinks, text);
 };
 
 const EMPTY_LOCKED: ReadonlyMap<string, string | undefined> = new Map();

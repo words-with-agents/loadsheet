@@ -98,10 +98,14 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
   const stats = new Map<string, Stats | undefined>();
   const texts = new Map<string, string | undefined>();
   const links = new Map<string, string>();
+  let shortestAlias = Infinity;
   let longestAlias = 0;
   const resolvedDirs = new Map<string, string>();
   const targets = new Map<string, string>();
   const preReadDirs = new Map<string, Dirent[]>();
+  const preReadLinks = new Map<string, string>();
+  let shortestPreRead = Infinity;
+  const byName = new Map<Dirent[], Map<string, Dirent>>();
   let reads = 0;
   let folders = 0;
 
@@ -122,7 +126,7 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     let resolved = dir;
     // Only registered aliases can redirect a prefix, regardless of destination depth.
     let end = dir.length <= longestAlias ? dir.length : dir.lastIndexOf("/", longestAlias);
-    while (end > 0) {
+    while (end >= shortestAlias) {
       const target = links.get(dir.slice(0, end));
       if (target !== undefined) {
         resolved = target + dir.slice(end);
@@ -134,18 +138,59 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     return resolved;
   };
 
+  const entryOf = (entries: Dirent[], name: string) => {
+    if (entries.length <= 16) return entries.find((entry) => entry.name === name);
+    let index = byName.get(entries);
+    if (!index) {
+      index = new Map(entries.map((entry) => [entry.name, entry]));
+      byName.set(entries, index);
+    }
+    return index.get(name);
+  };
+
   const exists = (path: string) => {
-    if (links.size === 0) return !!info(path);
     const slash = path.lastIndexOf("/");
     if (slash <= 0) return !!info(path);
     const dir = path.slice(0, slash);
-    const resolved = resolveDir(dir);
-    return !!info(resolved === dir ? path : resolved + path.slice(slash));
+    const resolved = dir.length < shortestAlias ? dir : resolveDir(dir);
+    const target = resolved === dir ? path : resolved + path.slice(slash);
+    if (stats.has(target)) return !!stats.get(target);
+    if (resolved.length < shortestPreRead) return !!info(target);
+    const name = path.slice(slash + 1);
+    if (
+      !name ||
+      name === "." ||
+      name === ".." ||
+      path.includes("/../") ||
+      path.includes("//") ||
+      path.includes("/./")
+    )
+      return !!info(target);
+    const entries = preReadDirs.get(resolved);
+    if (entries) {
+      const entry = entryOf(entries, name);
+      return entry?.isSymbolicLink() ? !!info(target) : !!entry;
+    }
+    // A listing can rule out a whole subtree, but an unvisited directory needs a stat.
+    let end = resolved.length;
+    while (end > shortestPreRead) {
+      const start = resolved.lastIndexOf("/", end - 1);
+      if (start < shortestPreRead) break;
+      const parent = preReadDirs.get(resolved.slice(0, start));
+      if (parent) {
+        const child = entryOf(parent, resolved.slice(start + 1, end));
+        if (!child?.isDirectory() && !child?.isSymbolicLink()) return false;
+        break;
+      }
+      end = start;
+    }
+    return !!info(target);
   };
 
   const targetOf = (path: string) => {
     try {
       const raw = readlinkSync(path);
+      preReadLinks.set(path, raw);
       // Resolve .. on disk when it follows a component that could itself be a link.
       const target = isAbsolute(raw)
         ? raw
@@ -162,6 +207,13 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     } catch {
       return undefined;
     }
+  };
+
+  const remember = (dir: string, entries: Dirent[]) => {
+    dirCache.set(dir, entries);
+    preReadDirs.set(dir, entries);
+    shortestPreRead = Math.min(shortestPreRead, dir.length);
+    return entries;
   };
 
   const walkFolder = async (real: string, stopAtSkillMd?: boolean | "plugin") => {
@@ -261,22 +313,26 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
         return cached.then((entries) => walkEntries(dir, prefix, direct, entries));
       }
       if (prefix && ++folders % 128 !== 0) {
-        const entries = readdirSync(dir, { withFileTypes: true });
-        dirCache.set(dir, entries);
-        preReadDirs.set(dir, entries);
+        const entries = remember(dir, readdirSync(dir, { withFileTypes: true }));
         return walkEntries(dir, prefix, direct, entries);
       }
-      const pending = fsLimit(() => readdir(dir, { withFileTypes: true })).then((entries) => {
-        dirCache.set(dir, entries);
-        preReadDirs.set(dir, entries);
-        return entries;
-      });
+      const pending = fsLimit(() => readdir(dir, { withFileTypes: true })).then((entries) =>
+        remember(dir, entries),
+      );
       dirCache.set(dir, pending);
       return pending.then((entries) => walkEntries(dir, prefix, direct, entries));
     };
 
     await walk(real, "", true);
     return { files, aliases, cycle };
+  };
+
+  const addAlias = (path: string, target: string) => {
+    if (links.get(path) === target) return false;
+    links.set(path, target);
+    shortestAlias = Math.min(shortestAlias, path.length);
+    longestAlias = Math.max(longestAlias, path.length);
+    return true;
   };
 
   // A cut at a cycle depends on the ancestors. Share complete roots, and only listings below them.
@@ -290,19 +346,11 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     }
     const { files, aliases, cycle } = await pending;
     if (cycle) roots.delete(key);
-    if (source !== real && links.get(source) !== real) {
-      links.set(source, real);
-      longestAlias = Math.max(longestAlias, source.length);
-      resolvedDirs.clear();
-    }
+    let changed = source !== real && addAlias(source, real);
     for (const [path, target] of aliases) {
-      const aliasKey = joinChild(source, path);
-      if (links.get(aliasKey) !== target) {
-        links.set(aliasKey, target);
-        longestAlias = Math.max(longestAlias, aliasKey.length);
-        resolvedDirs.clear();
-      }
+      if (addAlias(joinChild(source, path), target)) changed = true;
     }
+    if (changed) resolvedDirs.clear();
     return files;
   };
 
@@ -320,7 +368,7 @@ export const diskReads = (dirCache = new Map<string, Dirent[] | Promise<Dirent[]
     return texts.get(key);
   };
 
-  return { folder, info, exists, text, stats, preReadDirs };
+  return { folder, info, exists, text, stats, preReadDirs, preReadLinks };
 };
 
 /**

@@ -1,8 +1,10 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { memoryFiles, sha256 } from "../src/index.ts";
+import { diskReads } from "../src/node/files.ts";
 import { dirFiles } from "../src/node/index.ts";
 
 describe("memoryFiles", () => {
@@ -24,6 +26,57 @@ describe("sha256", () => {
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
   });
+});
+
+it("answers existence from listings and follows links and unlisted subtrees on disk", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loadsheet-exists-"));
+  try {
+    const skill = join(root, "skill");
+    await mkdir(join(skill, "assets"), { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "");
+    await writeFile(join(skill, "assets/file"), "");
+    for (let i = 0; i < 17; i++) await writeFile(join(root, String(i)), "");
+    await symlink("skill", join(root, "alias"));
+    await symlink("SKILL.md", join(skill, "link"));
+    await symlink("link", join(skill, "chain"));
+    await symlink("missing", join(skill, "broken"));
+    await symlink("cycle", join(skill, "cycle"));
+    const reads = diskReads();
+    await reads.folder(root, root, true);
+    for (const name of [
+      "0",
+      "16",
+      "absent",
+      "missing/dir/file",
+      "0/file",
+      "alias/SKILL.md",
+      "alias/no",
+    ]) {
+      const path = `${root}/${name}`;
+      expect(reads.exists(path)).toBe(existsSync(path));
+      expect(reads.stats.has(path.replace("/alias/", "/skill/"))).toBe(false);
+    }
+    for (const name of [
+      "link",
+      "chain",
+      "broken",
+      "cycle",
+      "assets/file",
+      "assets/../SKILL.md",
+      "assets//file",
+      "./SKILL.md",
+      ".",
+      "..",
+      "assets/",
+      "SKILL.md/",
+    ]) {
+      const path = `${root}/alias/${name}`;
+      expect(reads.exists(path), name).toBe(existsSync(path));
+    }
+    expect(reads.preReadDirs.has(join(skill, "assets"))).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 describe("dirFiles", () => {

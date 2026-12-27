@@ -352,7 +352,7 @@ const cacheCode = (
   adapterModules
     ? loadedCodeKey(
         adapterModules,
-        [worker, storeWorker].filter((module) => module !== undefined).map(String),
+        [...new Set([worker, storeWorker].filter((module) => module !== undefined).map(String))],
         cacheDir,
       )
     : `${loadedCodeKey([], [], cacheDir)} ${tool}`;
@@ -655,6 +655,7 @@ export async function scanMachine(
       inventories.flatMap(({ items }) => items.map((item) => item.path)),
       place.home,
       reads?.preReadDirs,
+      reads?.preReadLinks,
     );
 
     await reading;

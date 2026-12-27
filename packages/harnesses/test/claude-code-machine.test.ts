@@ -2,7 +2,7 @@ import { findCanary } from "@loadsheet/fixtures";
 import { memoryFiles, sha256, type Files } from "@loadsheet/kit";
 import { describe, expect, it } from "vite-plus/test";
 import { claudeCode } from "../src/index.ts";
-import { looksDated } from "../src/claude-code-memory.ts";
+import { claudeMemoryItems, looksDated } from "../src/claude-code-memory.ts";
 
 const machine = claudeCode.machine!;
 
@@ -602,6 +602,26 @@ describe("Claude Code's session ids", () => {
 });
 
 describe("Claude Code auto memory", () => {
+  it("limits memory to the configured projects, keeping other roots when no config is given", async () => {
+    const files = memoryFiles({
+      "a/projects/first/memory/MEMORY.md": "one",
+      "b/projects/second/memory/MEMORY.md": "two",
+      "b/projects/third/memory/MEMORY.md": "three",
+      "b/projects-old/old/memory/MEMORY.md": "old",
+      "c/projects/last/memory/MEMORY.md": "four",
+    });
+    const all = await claudeMemoryItems(files, undefined, undefined);
+    expect(all.map((item) => item.id)).toEqual([
+      "memory:first",
+      "memory:second",
+      "memory:third",
+      "memory:last",
+    ]);
+    expect(await claudeMemoryItems(files, "b", undefined)).toEqual(all.slice(1, 3));
+    const reversed = { ...files, paths: [...files.paths].reverse() };
+    expect(await claudeMemoryItems(reversed, "b", undefined)).toEqual(all.slice(1, 3).reverse());
+  });
+
   const DAY = 86_400_000;
   const place = (env: Record<string, string | undefined> = {}) => ({ home: "/home/jo", env });
   const memory = "~/.claude/projects/-home-jo-work-app/memory";

@@ -308,6 +308,8 @@ it("skips non-dirs in wildcard sources and matches directFrom for every symlink 
 
 it("shares reads and missing asset probes across links below different roots", async () => {
   const reads = scanReads();
+  const skill = NodePath.dirname(skillFile("alpha"));
+  await NodeFSP.mkdir(`${skill}/assets`);
   for (const name of ["one", "two"]) {
     await NodeFSP.mkdir(`${home}/${name}/skills`, { recursive: true });
     await NodeFSP.symlink("../../.agents/skills/alpha", `${home}/${name}/skills/link`);
@@ -319,9 +321,12 @@ it("shares reads and missing asset probes across links below different roots", a
     const prefix = `~/${name}/skills/link`;
     expect(await files!.text(`${prefix}/SKILL.md`)).toContain("alpha");
     expect(await files!.exists(`${prefix}/assets/missing`)).toBe(false);
+    expect(await files!.exists(`${prefix}/absent/missing`)).toBe(false);
   }
   expect(calls(NodeFS.openSync, skillFile("alpha"))).toBe(1);
-  expect(calls(NodeFS.statSync, `${home}/.agents/skills/alpha/assets/missing`)).toBe(1);
+  expect(calls(NodeFS.statSync, `${skill}/assets/missing`)).toBe(1);
+  expect(calls(NodeFS.statSync, `${skill}/absent/missing`)).toBe(0);
+  expect(calls(NodeFS.readdirSync, `${skill}/assets`)).toBe(0);
 });
 
 it("keeps separate limits for a named source and a directory entry pointing to it", async () => {
