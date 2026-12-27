@@ -7,6 +7,7 @@ import type { MessageContext, MessageLine, MessageWindow, TurnMark } from "@load
 import { claudeRoots, NAME } from "./claude-code-names.ts";
 import { notPrompt, stopsTurn, userText } from "./claude-code-transcripts.ts";
 import { textOf } from "./claude-code-transcripts/messages.ts";
+import { projectRecord } from "./json-bytes.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 import {
   BRACKET,
@@ -320,6 +321,23 @@ const marked = (
   line: MessageLine,
   turn: TurnMark["state"] | undefined,
 ): MessageLine[] => (turn === undefined ? [line] : [line, { ...where, turn: { at, state: turn } }]);
+
+const MESSAGE_FIELDS = {
+  type: true,
+  uuid: true,
+  timestamp: true,
+  sessionId: true,
+  agentId: true,
+  entrypoint: true,
+  cwd: true,
+  isSidechain: true,
+  isCompactSummary: true,
+  isApiErrorMessage: true,
+  origin: true,
+  isMeta: true,
+  toolUseResult: { agentId: true, interrupted: true },
+  message: { model: true, stop_reason: true, content: [{ type: true, name: true, text: true }] },
+} as const;
 
 /** What `parse` does with the line once it is JSON, for a caller that already parsed it. */
 const parseClaudeRecord = (
@@ -716,6 +734,33 @@ export const claudeMessages: RecordMessageFormat<ClaudeMessagesState> = {
     },
   },
   skip: skipClaudeLine,
+  quick(line, state, context) {
+    if (line.length < 4096) return undefined;
+    const record = projectRecord(line, MESSAGE_FIELDS);
+    if (!record || typeof record.uuid !== "string" || !record.uuid) return undefined;
+    if (record.type === "user") {
+      // Commands depend on adjacent physical lines. Agent results need the result body.
+      if (
+        record.isMeta === true ||
+        notPrompt(record) === "wrapper" ||
+        recordOf(record.toolUseResult)?.agentId
+      )
+        return undefined;
+    } else if (record.type === "assistant") {
+      const blocks = recordOf(record.message)?.content;
+      if (
+        Array.isArray(blocks) &&
+        blocks.some(
+          (block) =>
+            isRecord(block) &&
+            block.type === "tool_use" &&
+            (block.name === "Agent" || block.name === "Task"),
+        )
+      )
+        return undefined;
+    } else return undefined;
+    return parseClaudeRecord(record, state, { ...context, lineIndex: 0 });
+  },
   parseRecord: parseClaudeRecord,
   parse(line, state, context) {
     return parseClaudeRecord(jsonRecord(line), state, context);

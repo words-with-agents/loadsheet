@@ -53,7 +53,7 @@ import {
   turnFact,
   turnStart,
 } from "./store-facts.ts";
-import { BRACKET, COMMA, OPEN, QUOTE, isToken } from "./transcript-usage.ts";
+import { BRACKET, COMMA, OPEN, QUOTE, isToken, tokenIn, OTHER } from "./transcript-usage.ts";
 
 /** What the reader remembers within one session file: numbers, days, names and hashes only. */
 export interface PiState {
@@ -345,7 +345,7 @@ const readContent = (
   }
 };
 
-const ENTRIES = new Set([
+const ENTRIES = [
   "session",
   "message",
   "usage",
@@ -353,10 +353,39 @@ const ENTRIES = new Set([
   "branch_summary",
   "model_change",
   "session_info",
-]);
-// Anchor at the entry itself so a nested message in a different field cannot supply the role.
-const ROLE =
-  /^\{"type":"message",(?:"id":"[^"\\]*",)?(?:"parentId":(?:"[^"\\]*"|null),)?(?:"timestamp":"[^"\\]*",)?"message":\{"role":"([^"\\]+)"/u;
+] as const;
+const ROLES = ["user", "assistant"] as const;
+
+/** Stop at the entry's own type or message role. Scalar headers include numeric timestamps. */
+const readPiSkipHead = (bytes: Uint8Array): boolean => {
+  let message = false;
+  let skip = false;
+  try {
+    members(bytes, skipSpace(bytes, 0), (key, end, value) => {
+      if (isToken(bytes, key, end, "type")) {
+        const close = asciiEnd(bytes, value);
+        if (close === -1) return -1;
+        const type = tokenIn(bytes, value, close, ENTRIES);
+        skip = type === OTHER;
+        message = type === "message";
+        return message ? close + 1 : -1;
+      }
+      if (message && isToken(bytes, key, end, "message") && bytes[value] === OPEN) {
+        members(bytes, value, (inner, innerEnd, at) => {
+          if (!isToken(bytes, inner, innerEnd, "role")) return -1;
+          const close = asciiEnd(bytes, at);
+          skip = close !== -1 && tokenIn(bytes, at, close, ROLES) === OTHER;
+          return -1;
+        });
+        return -1;
+      }
+      return bytes[value] === OPEN || bytes[value] === BRACKET ? -1 : valueEnd(bytes, value);
+    });
+  } catch {
+    return false;
+  }
+  return skip;
+};
 
 /**
  * Pi's session JSONL. The header opens a session in its working directory's project. A turn is a
@@ -368,14 +397,10 @@ const ROLE =
 export const piTranscripts: TranscriptFormat<PiState> = {
   markers: ["}"],
   skip(line) {
-    const head = line.slice(0, 256);
-    const type = /^\{"type":"([^"\\]+)"/u.exec(head)?.[1];
-    if (type !== "message") return type !== undefined && !ENTRIES.has(type);
-    const role = ROLE.exec(head)?.[1];
-    return role !== undefined && role !== "user" && role !== "assistant";
+    return readPiSkipHead(line.bytes.subarray(0, 512));
   },
   quick(line, state) {
-    if (line.length < 4096 || state.day === undefined) return undefined;
+    if (line.length < 512 || state.day === undefined) return undefined;
     const { bytes } = line;
     let type: "message" | "compaction" | "branch_summary" | undefined;
     let entryTs: string | number | undefined;

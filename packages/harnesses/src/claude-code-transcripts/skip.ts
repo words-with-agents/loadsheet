@@ -78,6 +78,7 @@ interface Head {
   compactSummary?: boolean;
   /** The attachment's `type`, when the attachment starts with it: one of LISTINGS, or OTHER. */
   attachment?: string;
+  message?: number;
   /** Where the message's `id` string sits, its quotes left out, when the message starts with it. */
   id?: readonly [start: number, end: number];
   /** Whether the message's string `content` opens with Claude Code's compaction summary text. */
@@ -137,7 +138,7 @@ const readHead = (bytes: Uint8Array): Head => {
     const first = bytes[at];
     if (first === OPEN) {
       if (isToken(bytes, key, keyEnd, "message")) {
-        readMessageHead(bytes, at, head);
+        head.message = at;
         return head;
       }
       if (!isToken(bytes, key, keyEnd, "attachment")) return head;
@@ -238,7 +239,8 @@ export const isEmpty = (record: Record<string, unknown>) => {
  */
 export const skip = (line: LineBytes, state: ClaudeState): boolean => {
   const { bytes } = line;
-  const head = readHead(bytes.subarray(0, HEAD_BYTES));
+  const prefix = bytes.subarray(0, HEAD_BYTES);
+  const head = readHead(prefix);
   const type = head.type ?? tailType(bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES)));
   if (type === CUSTOM_TITLE) return false;
   if (type === AI_TITLE) return state.named === true;
@@ -248,10 +250,6 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
   const side = head.side === true;
   if (!side && !state.started) return false;
   const quiet = state.command === undefined && isEmpty(state.mcp) && isEmpty(state.project);
-  const repeats =
-    head.id !== undefined &&
-    state.last !== undefined &&
-    bytesHash(bytes, head.id[0], head.id[1]) === state.last;
   const noop = (as: string) => {
     if (as === "attachment") {
       if (side && head.attachment !== undefined) {
@@ -266,6 +264,8 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
     if (!quiet) return false;
     if (as === "user") {
       if (state.calls !== undefined) return false;
+      if (head.compactSummary && head.message !== undefined)
+        readMessageHead(prefix, head.message, head);
       if (
         head.compactSummary === true &&
         head.compactContent === true &&
@@ -294,7 +294,11 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
       // Every line of a turn in progress moves its end; every tool call counts.
       if (state.open !== undefined && !isEmpty(state.open)) return false;
       // A request is counted once, at its first line; a line with its id repeats it.
-      if (!repeats && line.includes(USAGE)) return false;
+      if (line.includes(USAGE)) {
+        if (state.last === undefined || head.message === undefined) return false;
+        readMessageHead(prefix, head.message, head);
+        if (!head.id || bytesHash(bytes, head.id[0], head.id[1]) !== state.last) return false;
+      }
       if (line.includes(API_ERROR_MESSAGE)) return false;
       return !holds(line, TOOL_USE);
     }

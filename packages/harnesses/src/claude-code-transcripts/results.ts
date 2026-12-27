@@ -25,7 +25,15 @@ import {
   valueEnd,
 } from "../json-bytes.ts";
 import { BRACKET, COMMA, OPEN, QUOTE, holdsAt } from "../transcript-usage.ts";
-import { agentType, answered, setPending, unlistedCall, usageTokens } from "./agents.ts";
+import { instantOf } from "../store-facts.ts";
+import {
+  sessionHash,
+  agentType,
+  answered,
+  setPending,
+  unlistedCall,
+  usageTokens,
+} from "./agents.ts";
 import {
   BUILT_IN_AGENTS,
   BUILT_IN_TOOLS,
@@ -35,7 +43,6 @@ import {
   count,
   knownServer,
   mcpToolLabel,
-  momentOf,
 } from "./records.ts";
 import { isEmpty, isToken } from "./skip.ts";
 
@@ -124,7 +131,8 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
     state.day === undefined ||
     state.command !== undefined ||
     !isEmpty(state.mcp) ||
-    !isEmpty(state.project)
+    !isEmpty(state.project) ||
+    !line.includes('"tool_result"')
   )
     return undefined;
   const { bytes } = line;
@@ -212,7 +220,7 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
         { content: [{ tool_use_id: line.slice(found[0]![0], found[0]![1]) }] },
         agentTypeStart !== -1 ? { agentType: line.slice(agentTypeStart, agentTypeEnd) } : {},
         line.slice(agentIdStart, agentIdEnd),
-        threadHash(line.slice(sessionIdStart, sessionIdEnd)),
+        sessionHash(state, line.slice(sessionIdStart, sessionIdEnd)),
         state,
       ),
     );
@@ -468,10 +476,10 @@ const quickAssistant = (
   }
 
   delete state.command;
-  const time = timestamp !== undefined ? Date.parse(timestamp) : NaN;
-  const moment = momentOf(time);
+  const moment = instantOf(timestamp);
+  const time = moment?.ms ?? NaN;
   const thread: Thread = side ? "subagent" : "main";
-  const threadId = sessionId ? threadHash(sessionId) : undefined;
+  const threadId = sessionId ? sessionHash(state, sessionId) : undefined;
   const agent = side && agentId ? threadHash(agentId) : undefined;
   const day = state.day;
   const via = state.via ?? "unknown";
@@ -520,7 +528,7 @@ const quickAssistant = (
       if (id === undefined) delete state.last;
       else state.last = id;
       delete state.limited;
-      const tokens = usageTokens(usage, model, time, state, thread, threadId, agent);
+      const tokens = usageTokens(usage, model, time, state, thread, threadId, agent, moment?.day);
       facts.push(thread === "main" ? { ...tokens, since: state.since ?? 0 } : tokens);
       if (moment) facts.push(...requestHours(time, thread, tokens.activeSeconds));
     }

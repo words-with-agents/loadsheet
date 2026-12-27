@@ -82,7 +82,7 @@ const turnsOf = (facts: readonly Fact[]) =>
   );
 
 describe("VS Code chat sessions", () => {
-  it("reads large operations from bytes only when all retained fields are ASCII", () => {
+  it("decodes retained Unicode fields in large operations without reading response bodies", () => {
     const initial = parseAll([opening({ requests: [request("one", T0)] })]).state;
     const check = (line: string, fast: boolean) => {
       const bytes = Buffer.from(line);
@@ -130,9 +130,9 @@ describe("VS Code chat sessions", () => {
       { source: { type: "mcp", label: "café" } },
       { startedAt: "é" },
     ])
-      check(response(extra), false);
-    check(result("módèle"), false);
-    check(result("model", "é"), false);
+      check(response(extra), true);
+    check(result("módèle"), true);
+    check(result("model", "é"), true);
     check(response({}).slice(0, -1), false);
     check(response({}).replace('"kind":2', '"kind":1'), false);
     const small = entry({

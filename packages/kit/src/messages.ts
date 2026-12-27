@@ -231,6 +231,13 @@ export interface MessageFormat<State = unknown> {
    * the line is decoded.
    */
   skip?(line: LineBytes, state: State, window: MessageWindow): boolean;
+  /** Read a complete line without decoding it. Return undefined before mutating state
+   * when the record needs a physical line index or the full parser. */
+  quick?(
+    line: LineBytes,
+    state: State,
+    context: Omit<MessageContext, "lineIndex">,
+  ): readonly MessageLine[] | undefined;
   /** May mutate `state`. A throw fails the whole file, and the walk, so catch malformed lines inside. */
   parse(line: string, state: State, context: MessageContext): readonly MessageLine[];
 }

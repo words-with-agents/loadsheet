@@ -22,6 +22,7 @@ import {
 } from "@loadsheet/kit";
 import type { Day, Thread } from "@loadsheet/schema";
 import { mcpToolName, SKILL_NAME } from "./claude-code-names.ts";
+import { projectRecord } from "./json-bytes.ts";
 import { jsonRecord, stringOf } from "./json.ts";
 import {
   count,
@@ -140,7 +141,7 @@ const callTool = (data: Record<string, unknown>, state: CopilotState) => {
   const server = stringOf(data.mcpConfigServerName) ?? stringOf(data.mcpServerName);
   if (server !== undefined) return toolName(server ? `mcp:${mcpToolName(server)}` : undefined);
   const name = stringOf(data.toolName);
-  return name !== undefined && state.tools.includes(name) ? toolName(name) : "other";
+  return name !== undefined && stringSetOf(state.tools).has(name) ? toolName(name) : "other";
 };
 
 /** The open turn, closed: timed when a model turn ended in it, interrupted when the user stopped it. */
@@ -266,13 +267,13 @@ const skillInvoked = ({ data, day, via, project, on }: InSession): Fact[] => {
   ];
 };
 
-const compactedSets = new WeakMap<string[], Set<string>>();
+const stringSets = new WeakMap<string[], Set<string>>();
 
-const compactedSetOf = (compacted: string[]): Set<string> => {
-  let set = compactedSets.get(compacted);
-  if (set === undefined || set.size !== compacted.length) {
-    set = new Set(compacted);
-    compactedSets.set(compacted, set);
+const stringSetOf = (values: string[]): Set<string> => {
+  let set = stringSets.get(values);
+  if (set === undefined || set.size !== values.length) {
+    set = new Set(values);
+    stringSets.set(values, set);
   }
   return set;
 };
@@ -284,7 +285,7 @@ const compactionCompleted = (
 ): Fact[] => {
   if (data.success !== true) return [];
   const key = conversation(event);
-  const seen = compactedSetOf(state.compacted);
+  const seen = stringSetOf(state.compacted);
   const first = !seen.has(key);
   if (first) {
     seen.add(key);
@@ -353,6 +354,21 @@ const readEventType = (bytes: Uint8Array): string | undefined => {
   }
 };
 
+const EVENT_FIELDS = {
+  type: true,
+  timestamp: true,
+  agentId: true,
+  ephemeral: true,
+  checkpoint: true,
+  data: {
+    source: true,
+    isAutopilotContinuation: true,
+    toolName: true,
+    mcpConfigServerName: true,
+    mcpServerName: true,
+  },
+} as const;
+
 /**
  * Copilot CLI's `events.jsonl`. `session.start` opens a session; `system.message` holds its
  * skill listing; `skill.invoked` says who invoked a skill; `session.usage_record` holds each model
@@ -368,17 +384,11 @@ export const copilotTranscripts: TranscriptFormat<CopilotState> = {
     return type !== undefined && (type === OTHER || (state.listed && type === "system.message"));
   },
   quick(line, state) {
-    if (line.length < 4096 || !line.slice(0, 64).startsWith('{"type":"tool.execution_start"'))
-      return undefined;
-    // Validate the entire event without UTF-8 decoding its arguments. Only the
-    // timestamp and tool names need their actual characters for this event.
-    const event = jsonRecord(line.slice(0));
-    if (!event || !isRecord(event.data)) return [];
-    if (event.type !== "tool.execution_start") return undefined;
-    const { toolName, mcpConfigServerName, mcpServerName } = event.data;
-    for (const field of [event.timestamp, toolName, mcpConfigServerName, mcpServerName]) {
-      if (typeof field === "string" && /[^\x20-\x7e]/u.test(field)) return undefined;
-    }
+    if (line.length < 4096) return undefined;
+    const type = readEventType(line.bytes.subarray(0, HEAD_BYTES));
+    if (type !== "tool.execution_start" && type !== "user.message") return undefined;
+    const event = projectRecord(line, EVENT_FIELDS);
+    if (event?.type !== type) return undefined;
     return eventFacts(event, state);
   },
   freshInitialState: true,
@@ -420,9 +430,11 @@ const eventFacts = (
 
   if (type === "session.tool_baseline") {
     const tools = Array.isArray(data.tools) ? data.tools : [];
+    const known = stringSetOf(state.tools);
     for (const tool of tools) {
       const name = isRecord(tool) ? stringOf(tool.name) : undefined;
-      if (name && state.tools.length < MAX_TOOLS && !state.tools.includes(name)) {
+      if (name && state.tools.length < MAX_TOOLS && !known.has(name)) {
+        known.add(name);
         state.tools.push(name);
       }
     }

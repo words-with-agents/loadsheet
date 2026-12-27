@@ -13,7 +13,12 @@ import type { Day, Id, Thread } from "@loadsheet/schema";
 import { NAME } from "./claude-code-names.ts";
 import { jsonRecord, parseJson } from "./json.ts";
 import { projectOfCwd } from "./path.ts";
-import { AGENT_ID, AGENT_SIDECAR, forkState } from "./claude-code-transcripts/agents.ts";
+import {
+  sessionHash,
+  AGENT_ID,
+  AGENT_SIDECAR,
+  forkState,
+} from "./claude-code-transcripts/agents.ts";
 import {
   type LineRead,
   listed,
@@ -161,7 +166,7 @@ export const claudeTranscripts: TranscriptFormat<ClaudeState> = {
     // A subagent's transcript has its session's id, so its requests count in its parent's thread.
     const threadId =
       typeof record.sessionId === "string" && record.sessionId
-        ? threadHash(record.sessionId)
+        ? sessionHash(state, record.sessionId)
         : undefined;
     if (type === CUSTOM_TITLE || (type === AI_TITLE && !state.named)) {
       const title = threadTitle(type === CUSTOM_TITLE ? record.customTitle : record.aiTitle);
