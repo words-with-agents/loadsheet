@@ -1,9 +1,10 @@
 import { deepStrictEqual } from "node:assert";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   lineGate,
   listTranscriptFiles,
@@ -1082,5 +1083,67 @@ describe("cold initial state", () => {
     expect(savedState.count).toBe(1);
     expect((resumed!.position.state as { count: number }).count).toBe(2);
     expect(seen[1]).not.toBe(savedState);
+  });
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof NodeFS>();
+  return { ...fs, readSync: vi.fn(fs.readSync) };
+});
+
+describe("readSmallSync reusable buffer and growth fallback", () => {
+  it("matches plain reads across empty, exact-size, grown, shrunk and wiped files", async () => {
+    const empty = NodePath.join(dir, "empty.jsonl");
+    await NodeFSP.writeFile(empty, "");
+    const emptyRes = await readTranscript(empty, counting, undefined, { sync: true, size: 0 });
+    expect(emptyRes?.records).toEqual([]);
+    expect(emptyRes?.position.offset).toBe(0);
+
+    const small = NodePath.join(dir, "small.jsonl");
+    const lines =
+      Array.from({ length: 10 }, (_, i) =>
+        JSON.stringify({ k: "rec", n: i + 1, text: `line-${i}` }),
+      ).join("\n") + "\n";
+    await NodeFSP.writeFile(small, lines);
+    const actualSize = Buffer.byteLength(lines);
+
+    const baseline = await readTranscript(small, counting, undefined, { sync: false });
+    // Exact knownSize uses reusable readSmallSync buffer.
+    expect(
+      await readTranscript(small, counting, undefined, { sync: true, size: actualSize }),
+    ).toEqual(baseline);
+    // A short read on an unchanged file must not truncate the cached tally.
+    vi.mocked(NodeFS.readSync).mockReturnValueOnce(32);
+    expect(
+      await readTranscript(small, counting, undefined, { sync: true, size: actualSize }),
+    ).toEqual(baseline);
+    // Concurrent growth (knownSize < actualSize): falls back cleanly to readPlainSync.
+    for (const staleSize of [0, 10, actualSize - 1]) {
+      expect(
+        await readTranscript(small, counting, undefined, { sync: true, size: staleSize }),
+      ).toEqual(baseline);
+    }
+    // Concurrent shrink (knownSize > actualSize): reads full shrunken file cleanly.
+    expect(
+      await readTranscript(small, counting, undefined, { sync: true, size: actualSize + 100 }),
+    ).toEqual(baseline);
+    // Wipe mode skips reusable buffer and returns identical records.
+    expect(
+      await readTranscript(small, counting, undefined, {
+        sync: true,
+        size: actualSize,
+        wipe: true,
+      }),
+    ).toEqual(baseline);
+
+    // Growth past CHUNK_BYTES (256 KB) also falls back cleanly to readPlainSync.
+    const grown = NodePath.join(dir, "grown.jsonl");
+    const bigLine = JSON.stringify({ k: "rec", n: 1, text: "x".repeat(150_000) }) + "\n";
+    const bigContent = bigLine + bigLine;
+    await NodeFSP.writeFile(grown, bigContent);
+    const bigBaseline = await readTranscript(grown, counting, undefined, { sync: false });
+    expect(await readTranscript(grown, counting, undefined, { sync: true, size: 1024 })).toEqual(
+      bigBaseline,
+    );
   });
 });

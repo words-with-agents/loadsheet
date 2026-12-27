@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies } from "../src/index.ts";
 import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
+import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
 import { Accumulator } from "../src/sum.ts";
 
 const CODE = "test-code";
@@ -1356,5 +1357,79 @@ describe("the scan cache file", () => {
     expect(fifth.get(fifth.key(paths[2]!))).toEqual(cachedFile(5));
     expect(fifth.getSidecar(fifth.key(paths[0]!))).toEqual({ stamp: "s1" });
     expect(fifth.getSidecar(fifth.key(paths[1]!))).toEqual({ stamp: "s2" });
+  });
+
+  it("pre-serializes keep() entries with lazy .tally decoding across append and full compaction", async () => {
+    const cache = await open();
+    const t1 = cachedFile(1);
+    const t2 = cachedFile(2);
+    const local1 = new StringTable();
+    const enc1 = openTally(encodeTally(t1.tally, local1));
+    const entry1 = cache.keep(
+      {
+        size: t1.size,
+        mtimeMs: t1.mtimeMs,
+        ctimeMs: t1.ctimeMs,
+        hasTail: t1.hasTail,
+        position: t1.position,
+      },
+      enc1,
+      local1.strings,
+    );
+    // Lazy .tally getter parses and decodes identically on demand.
+    expect(entry1.tally).toEqual(t1.tally);
+    expect(entry1.hasSessions).toBe(t1.hasSessions);
+
+    // Save cold (reuse = true), then reopen and verify round-trip.
+    const k1 = cache.key("/pre/1.jsonl");
+    const k2 = cache.key("/pre/2.jsonl");
+    await cache.save(new Map([[k1, entry1]]));
+    const reopened = await open();
+    expect(reopened.get(k1)).toEqual(t1);
+
+    // Append a second pre-serialized keep() entry on a warm cache.
+    const local2 = new StringTable();
+    const enc2 = openTally(encodeTally(t2.tally, local2));
+    const entry2 = reopened.keep(
+      {
+        size: t2.size,
+        mtimeMs: t2.mtimeMs,
+        ctimeMs: t2.ctimeMs,
+        hasTail: t2.hasTail,
+        position: t2.position,
+      },
+      enc2,
+      local2.strings,
+    );
+    await reopened.save(
+      new Map([
+        [k1, reopened.get(k1)!],
+        [k2, entry2],
+      ]),
+    );
+    const afterAppend = await open();
+    expect(afterAppend.get(k1)).toEqual(t1);
+    expect(afterAppend.get(k2)).toEqual(t2);
+
+    // Force a full table-rebuild compaction (delete k1, replace k2 with a fresh keep() entry).
+    const t3 = cachedFile(3);
+    const local3 = new StringTable();
+    const enc3 = openTally(encodeTally(t3.tally, local3));
+    const entry3 = afterAppend.keep(
+      {
+        size: t3.size,
+        mtimeMs: t3.mtimeMs,
+        ctimeMs: t3.ctimeMs,
+        hasTail: t3.hasTail,
+        position: t3.position,
+      },
+      enc3,
+      local3.strings,
+    );
+    await afterAppend.save(new Map([[k2, entry3]]), new Map(), new Map(), true);
+    const afterRebuild = await open();
+    expect(afterRebuild.get(k1)).toBeUndefined();
+    expect(afterRebuild.get(k2)).toEqual(t3);
+    expect(decodeTally(openTally(enc3), local3.strings)).toEqual(t3.tally);
   });
 });

@@ -10,10 +10,12 @@ import {
   MIN_POOLED_BYTES,
   openStoreReader,
   openTranscriptPool,
+  readTranscriptTally,
   scanMachine,
   workersFor,
   type ScanProgress,
 } from "../src/node/index.ts";
+import { decodeTally, openTally } from "../src/node/cache-tally.ts";
 import { countingFormat, usageFacts } from "./workers/format.ts";
 import { driverStore, jsonDriver, sqliteDriver, storedHarness } from "./workers/stored.ts";
 
@@ -467,5 +469,105 @@ describe("scheduling reads", () => {
     expect(workersFor(2, 8 * 1024 * MB, 15)).toBe(2);
     expect(workersFor(2_000, 8 * 1024 * MB, 0)).toBe(0);
     expect(workersFor(3, 100, 15, 0)).toBe(1);
+  });
+});
+
+describe("readTranscriptTally query filtering", () => {
+  it("drops query-only sections for rules and none modes while keeping all counters needed", async () => {
+    const file = `${home}/.counting/sessions/query-filter.jsonl`;
+    await NodeFSP.writeFile(file, '{"t":"all"}\n');
+    const format = {
+      markers: ['"t":"'] as const,
+      initial: () => ({}),
+      parse: (): ReturnType<typeof countingFormat.parse> => [
+        { type: "session", day: "2026-11-20", via: "cli" },
+        {
+          type: "tokens",
+          day: "2026-11-20",
+          via: "cli",
+          tokens: 500,
+          threadId: "th1",
+          project: "~/p",
+          at: 1_795_100_000,
+        },
+        {
+          type: "usage-tokens",
+          day: "2026-11-20",
+          via: "cli",
+          project: "~/p",
+          thread: "main",
+          model: "m1",
+          threadId: "th1",
+          at: 1_795_100_000,
+          since: 1_795_100_000,
+          input: 100,
+          output: 20,
+          reasoning: 0,
+          cacheRead: 200,
+          cacheWrite: 10,
+          cacheWrite5m: 10,
+          cacheWrite1h: 0,
+          cacheRewrite: 0,
+        },
+        { type: "usage-tool", day: "2026-11-20", thread: "main", tool: "Read", threadId: "th1" },
+        {
+          type: "compaction",
+          day: "2026-11-20",
+          via: "cli",
+          project: "~/p",
+          thread: "main",
+          threadId: "th1",
+          first: true,
+          manual: false,
+        },
+        {
+          type: "usage-wake",
+          day: "2026-11-20",
+          via: "cli",
+          project: "~/p",
+          thread: "main",
+          threadId: "th1",
+          kind: "pull",
+        },
+      ],
+    };
+    const size = (await NodeFSP.stat(file)).size;
+    const decode = async (queries: "all" | "rules" | "none") => {
+      const res = await readTranscriptTally(format, {
+        harness: "counting",
+        path: file,
+        size,
+        queries,
+      });
+      return decodeTally(openTally(res!.fresh), res!.strings);
+    };
+    const all = await decode("all");
+    const rules = await decode("rules");
+    const none = await decode("none");
+
+    expect(all.threadTokens?.length).toBe(1);
+    expect(all.threadTools?.length).toBe(1);
+    expect(all.threadCompactions?.length).toBe(1);
+    expect(all.firsts?.length).toBe(1);
+    expect(all.spend?.length).toBe(1);
+    expect(all.wakes?.length).toBe(1);
+
+    expect(rules.threadTokens).toBeUndefined();
+    expect(rules.threadTools).toBeUndefined();
+    expect(rules.threadCompactions).toBeUndefined();
+    expect(rules.firsts).toBeUndefined();
+    expect(rules.spend).toEqual(all.spend);
+    expect(rules.wakes).toEqual(all.wakes);
+    expect(rules.usage).toEqual(all.usage);
+    expect(rules.sessions).toEqual(all.sessions);
+
+    expect(none.threadTokens).toBeUndefined();
+    expect(none.threadTools).toBeUndefined();
+    expect(none.threadCompactions).toBeUndefined();
+    expect(none.firsts).toBeUndefined();
+    expect(none.spend).toBeUndefined();
+    expect(none.wakes).toBeUndefined();
+    expect(none.usage).toEqual(all.usage);
+    expect(none.sessions).toEqual(all.sessions);
   });
 });

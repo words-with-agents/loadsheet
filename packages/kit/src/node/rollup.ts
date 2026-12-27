@@ -1,6 +1,7 @@
-// Two-tier scan rollup snapshots (`<harness>.rollup` and `.rollup2`): stores pre-folded Tallies for unchanged old
-// transcripts (Tier 1, frozen) and unchanged recent transcripts (Tier 2), so warm scans skip
-// opening and folding the full `.cache` file.
+// Three-tier scan rollup snapshots (`<harness>.rollup`, `.rollup2` and `.rollup3`): stores
+// pre-folded Tallies for unchanged old transcripts (Tier 1, frozen), recent settled transcripts
+// (Tier 2, in-window before today's UTC midnight) and today's hot transcripts (Tier 3), so warm
+// scans skip opening `.cache` and busy-day edits only rebuild Tier 3.
 //
 // Privacy: holds only folded Tallies (same schema as `.cache`), a salted streaming SHA-256 digest
 // of each tier's file manifest, hashed fallback dependencies, and a `hasSessions` bitset. No
@@ -8,29 +9,38 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { LATER } from "./cache-tally-sections.ts";
 import type { Day } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { isRecord } from "../helpers.ts";
 import { Decoder, Malformed, StringTable } from "./cache-table.ts";
 import { checkTally, encodeTally, openTally, type EncodedTally } from "./cache-tally.ts";
+import { LATER } from "./cache-tally-sections.ts";
 
 const MAGIC = "loadsheet-rollup";
-const VERSION = 2;
+const VERSION = 3;
 const HEADER_SUM_BYTES = 65;
 const HEX32 = /^[\da-f]{32}$/u;
 const HEX64 = /^[\da-f]{64}$/u;
 const DAY = /^\d{4}-\d{2}-\d{2}$/u;
 
+export type RollupTierNumber = 1 | 2 | 3;
+
 const sha256 = (data: string | Uint8Array): string =>
   createHash("sha256").update(data).digest("hex");
+
+/** Recheck before publishing because a directory can be replaced between scans. */
+export const ensureDir700 = async (dir: string): Promise<void> => {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const info = await stat(dir);
+  if ((info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
+};
 
 export const rollupSalt = (): string => randomBytes(16).toString("hex");
 
 export const rollupKey = (salt: string, path: string): string => sha256(`${salt}\u0000${path}`);
 
-const rollupPath = (dir: string, harness: string, tier: 1 | 2): string =>
-  join(dir, `${harness.replace(/[^\w.-]/gu, "_")}.rollup${tier === 1 ? "" : "2"}`);
+const rollupPath = (dir: string, harness: string, tier: RollupTierNumber): string =>
+  join(dir, `${harness.replace(/[^\w.-]/gu, "_")}.rollup${tier === 1 ? "" : String(tier)}`);
 
 const cacheFilePath = (dir: string, harness: string): string =>
   join(dir, `${harness.replace(/[^\w.-]/gu, "_")}.cache`);
@@ -106,7 +116,8 @@ const bitset = (bits: readonly boolean[]): Uint8Array => {
 export const bitAt = (bytes: Uint8Array, index: number): boolean =>
   ((bytes[index >> 3]! >> (index & 7)) & 1) === 1;
 
-export interface RollupTier {
+/** Validation metadata stored in the signed header so misses skip hashing and parsing the body. */
+interface RollupMeta {
   readonly queries: "none" | "rules";
   readonly window: readonly [Day, Day];
   readonly usageWindow: readonly [Day, Day];
@@ -117,6 +128,10 @@ export interface RollupTier {
   readonly skippedKeys: readonly string[];
   readonly externalParentsHash: string;
   readonly fallbackDeps: readonly (readonly [string, boolean])[];
+}
+
+export interface RollupBody {
+  readonly strings: readonly string[];
   readonly hasSessions: Uint8Array;
   readonly tally: EncodedTally;
   readonly sidecar: EncodedTally | undefined;
@@ -126,33 +141,46 @@ export interface RollupTier {
 }
 
 export interface RollupData {
-  readonly strings: readonly string[];
-  readonly tier: RollupTier;
+  readonly meta: RollupMeta;
+  readonly body: RollupBody;
 }
 
-export interface RollupFile extends RollupData {
+type Vouched = Readonly<Partial<Record<RollupTierNumber, string>>>;
+
+export interface RollupHeader {
+  readonly tier: RollupTierNumber;
   readonly salt: string;
   readonly checksum: string;
   readonly cacheStamp: string;
-  readonly frozenHash?: string;
+  readonly vouched?: Vouched;
+  readonly meta: RollupMeta;
+  /** Verifies the body SHA-256, parses and validates it lazily; undefined if corrupt. */
+  readonly loadBody: () => RollupBody | undefined;
 }
 
-interface RollupTierInput extends Omit<RollupTier, "tally" | "sidecar" | "hasSessions"> {
+interface RollupTierInput extends RollupMeta {
   readonly hasSessions: readonly boolean[];
   readonly tally: Tally;
   readonly sidecar?: Tally;
+  readonly titleOrders: readonly number[];
+  readonly agentOrders: readonly number[];
+  readonly openerOrders: readonly number[];
 }
 
 /** Encode a rebuilt tier once for both the sorted merge and the subsequent save. */
 export const encodeTier = (input: RollupTierInput): RollupData => {
+  const { hasSessions, tally, sidecar, titleOrders, agentOrders, openerOrders, ...meta } = input;
   const table = new StringTable();
   return {
-    strings: table.strings,
-    tier: {
-      ...input,
-      hasSessions: bitset(input.hasSessions),
-      tally: openTally(encodeTally(input.tally, table)),
-      sidecar: input.sidecar && openTally(encodeTally(input.sidecar, table)),
+    meta,
+    body: {
+      strings: table.strings,
+      hasSessions: bitset(hasSessions),
+      tally: openTally(encodeTally(tally, table)),
+      sidecar: sidecar && openTally(encodeTally(sidecar, table)),
+      titleOrders,
+      agentOrders,
+      openerOrders,
     },
   };
 };
@@ -183,8 +211,7 @@ const metadataCount = (tally: EncodedTally, kind: "titles" | "agents" | "openers
   return 0;
 };
 
-const checkTier = (raw: unknown, decoder: Decoder): RollupTier | undefined => {
-  if (raw === null || raw === undefined) return undefined;
+const checkMeta = (raw: unknown): RollupMeta => {
   if (!isRecord(raw)) throw new Malformed();
   const {
     queries,
@@ -197,12 +224,6 @@ const checkTier = (raw: unknown, decoder: Decoder): RollupTier | undefined => {
     skippedKeys,
     externalParentsHash,
     fallbackDeps,
-    hasSessions,
-    tally: rawTally,
-    sidecar: rawSidecar,
-    titleOrders,
-    agentOrders,
-    openerOrders,
   } = raw;
   if (queries !== "none" && queries !== "rules") throw new Malformed();
   if (!isDayTuple(window) || !isDayTuple(usageWindow)) throw new Malformed();
@@ -230,15 +251,6 @@ const checkTier = (raw: unknown, decoder: Decoder): RollupTier | undefined => {
   ) {
     throw new Malformed();
   }
-  if (typeof hasSessions !== "string") throw new Malformed();
-  const bits = Buffer.from(hasSessions, "base64");
-  if (bits.length !== Math.ceil(fileCount / 8)) throw new Malformed();
-  const tally = checkTally(rawTally, decoder);
-  const sidecar =
-    rawSidecar === undefined || rawSidecar === null ? undefined : checkTally(rawSidecar, decoder);
-  const checkedTitles = checkOrders(titleOrders, metadataCount(tally, "titles"), fileCount);
-  const checkedAgents = checkOrders(agentOrders, metadataCount(tally, "agents"), fileCount);
-  const checkedOpeners = checkOrders(openerOrders, metadataCount(tally, "openers"), fileCount);
   return {
     queries,
     window,
@@ -247,15 +259,60 @@ const checkTier = (raw: unknown, decoder: Decoder): RollupTier | undefined => {
     drivenByThreadHash,
     fileCount,
     manifestHash,
-    skippedKeys: skippedKeys,
+    skippedKeys,
     externalParentsHash,
     fallbackDeps: fallbackDeps as (readonly [string, boolean])[],
+  };
+};
+
+const checkVouched = (raw: unknown): Vouched | undefined => {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Malformed();
+  const out: Partial<Record<RollupTierNumber, string>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      (key !== "1" && key !== "2" && key !== "3") ||
+      typeof value !== "string" ||
+      !HEX64.test(value)
+    )
+      throw new Malformed();
+    out[Number(key) as RollupTierNumber] = value;
+  }
+  return out;
+};
+
+const checkBody = (raw: unknown, fileCount: number): RollupBody => {
+  if (
+    !isRecord(raw) ||
+    !Array.isArray(raw.strings) ||
+    !raw.strings.every((s): s is string => typeof s === "string")
+  ) {
+    throw new Malformed();
+  }
+  const {
+    strings,
+    hasSessions,
+    tally: rawTally,
+    sidecar: rawSidecar,
+    titleOrders,
+    agentOrders,
+    openerOrders,
+  } = raw;
+  if (typeof hasSessions !== "string") throw new Malformed();
+  const bits = Buffer.from(hasSessions, "base64");
+  if (bits.length !== Math.ceil(fileCount / 8)) throw new Malformed();
+  const decoder = new Decoder(strings);
+  const tally = checkTally(rawTally, decoder);
+  const sidecar =
+    rawSidecar === undefined || rawSidecar === null ? undefined : checkTally(rawSidecar, decoder);
+  return {
+    strings,
     hasSessions: new Uint8Array(bits.buffer, bits.byteOffset, bits.byteLength),
     tally,
     sidecar,
-    titleOrders: checkedTitles,
-    agentOrders: checkedAgents,
-    openerOrders: checkedOpeners,
+    titleOrders: checkOrders(titleOrders, metadataCount(tally, "titles"), fileCount),
+    agentOrders: checkOrders(agentOrders, metadataCount(tally, "agents"), fileCount),
+    openerOrders: checkOrders(openerOrders, metadataCount(tally, "openers"), fileCount),
   };
 };
 
@@ -263,8 +320,8 @@ const readTier = async (
   dir: string,
   harness: string,
   code: string,
-  tierNumber: 1 | 2,
-): Promise<RollupFile | undefined> => {
+  tierNumber: RollupTierNumber,
+): Promise<RollupHeader | undefined> => {
   const bytes = await readFile(rollupPath(dir, harness, tierNumber)).catch(() => undefined);
   if (!bytes) return undefined;
   const headerEnd = bytes.indexOf(10);
@@ -294,56 +351,73 @@ const readTier = async (
     !HEX64.test(header.bodyHash) ||
     typeof header.cacheStamp !== "string" ||
     !header.cacheStamp ||
-    header.tier !== tierNumber ||
-    (header.frozenHash !== undefined &&
-      (typeof header.frozenHash !== "string" || !HEX64.test(header.frozenHash)))
+    header.tier !== tierNumber
   ) {
     return undefined;
   }
-  const bodyBytes = bytes.subarray(headerEnd + 1);
-  if (sha256(bodyBytes) !== header.bodyHash) return undefined;
+  let meta: RollupMeta;
+  let vouched: Vouched | undefined;
   try {
-    const body = JSON.parse(bodyBytes.toString("utf8")) as unknown;
-    if (
-      !isRecord(body) ||
-      !Array.isArray(body.strings) ||
-      !body.strings.every((s): s is string => typeof s === "string")
-    ) {
-      return undefined;
-    }
-    const decoder = new Decoder(body.strings);
-    const tier = checkTier(body.tier, decoder);
-    if (!tier) return undefined;
-    return {
-      salt: header.salt,
-      strings: body.strings,
-      tier,
-      checksum: headerSum,
-      cacheStamp: header.cacheStamp,
-      ...(header.frozenHash ? { frozenHash: header.frozenHash } : {}),
-    };
+    meta = checkMeta(header.meta);
+    vouched = checkVouched(header.vouched);
   } catch {
     return undefined;
   }
+  const { bodyHash } = header;
+  let rawBytes: Buffer | undefined = bytes;
+  let loaded: RollupBody | null | undefined;
+  const loadBody = (): RollupBody | undefined => {
+    if (loaded !== undefined) return loaded ?? undefined;
+    const buf = rawBytes!;
+    rawBytes = undefined;
+    const bodyBytes = buf.subarray(headerEnd + 1);
+    if (sha256(bodyBytes) !== bodyHash) {
+      loaded = null;
+      return undefined;
+    }
+    try {
+      loaded = checkBody(JSON.parse(bodyBytes.toString("utf8")), meta.fileCount);
+      return loaded;
+    } catch {
+      loaded = null;
+      return undefined;
+    }
+  };
+  return {
+    tier: tierNumber,
+    salt: header.salt,
+    checksum: headerSum,
+    cacheStamp: header.cacheStamp,
+    ...(vouched ? { vouched } : {}),
+    meta,
+    loadBody,
+  };
 };
 
-/** A recent snapshot made after a successful whole save can vouch for the exact
- * frozen snapshot it reused. Its header checksum covers the frozen body hash too. */
+/**
+ * Reads rollup headers without hashing or parsing their bodies. Any tier written at the current
+ * `.cache` stamp can vouch for unchanged hit tiers' checksums so those files stay untouched.
+ */
 export const readRollup = async (dir: string, harness: string, code: string, whole = true) => {
-  const [stamp, frozen, recent] = await Promise.all([
+  const [stamp, t1, t2, t3] = await Promise.all([
     cacheFileStamp(dir, harness),
     whole ? readTier(dir, harness, code, 1) : undefined,
     readTier(dir, harness, code, 2),
+    readTier(dir, harness, code, 3),
   ]);
-  const tier2 = recent?.cacheStamp === stamp ? recent : undefined;
-  const tier1 =
-    frozen &&
-    (!tier2 || tier2.salt === frozen.salt) &&
-    (frozen.cacheStamp === stamp || tier2?.frozenHash === frozen.checksum)
-      ? frozen
-      : undefined;
-  const salt = tier1?.salt ?? tier2?.salt;
-  return salt ? { salt, tier1, tier2, stamp } : undefined;
+  const loaded = [t1, t2, t3];
+  const anchored = loaded.filter(
+    (t): t is RollupHeader => t !== undefined && t.cacheStamp === stamp,
+  );
+  if (anchored.length === 0) return undefined;
+  const salt = anchored[anchored.length - 1]!.salt;
+  const validAnchored = anchored.filter((t) => t.salt === salt);
+  const valid = (t: RollupHeader | undefined): RollupHeader | undefined => {
+    if (!t || t.salt !== salt) return undefined;
+    if (t.cacheStamp === stamp) return t;
+    return validAnchored.some((a) => a.vouched?.[t.tier] === t.checksum) ? t : undefined;
+  };
+  return { salt, tier1: valid(t1), tier2: valid(t2), tier3: valid(t3), stamp };
 };
 
 const writeTier = async (
@@ -352,32 +426,56 @@ const writeTier = async (
   code: string,
   salt: string,
   cacheStamp: string,
-  tierNumber: 1 | 2,
+  tierNumber: RollupTierNumber,
   input: RollupData | undefined,
-  frozenHash?: string,
+  vouched?: Vouched,
 ): Promise<void> => {
   const file = rollupPath(dir, harness, tierNumber);
   if (!input) {
     await rm(file, { force: true }).catch(() => undefined);
     return;
   }
-  const { tier, strings } = input;
+  const { meta, body } = input;
   const bodyBytes = Buffer.from(
     JSON.stringify({
-      tier: { ...tier, hasSessions: Buffer.from(tier.hasSessions).toString("base64") },
-      strings,
+      strings: body.strings,
+      hasSessions: Buffer.from(body.hasSessions).toString("base64"),
+      tally: body.tally,
+      ...(body.sidecar ? { sidecar: body.sidecar } : {}),
+      titleOrders: body.titleOrders,
+      agentOrders: body.agentOrders,
+      openerOrders: body.openerOrders,
     }),
   );
   const bodyHash = sha256(bodyBytes);
-  const prefix = `${MAGIC}\t${JSON.stringify({ v: VERSION, code, salt, tier: tierNumber, bodyHash, cacheStamp, frozenHash })}`;
+  const hasVouched = vouched && Object.keys(vouched).length > 0;
+  const prefix = `${MAGIC}\t${JSON.stringify({
+    v: VERSION,
+    code,
+    salt,
+    tier: tierNumber,
+    bodyHash,
+    cacheStamp,
+    ...(hasVouched ? { vouched } : {}),
+    meta,
+  })}`;
   const headerBytes = Buffer.from(`${prefix}\t${sha256(prefix)}\n`);
   const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await chmod(dir, 0o700);
-    const handle = await open(temporary, "w", 0o600);
+    await ensureDir700(dir);
+    let handle: Awaited<ReturnType<typeof open>>;
     try {
-      await handle.writeFile(Buffer.concat([headerBytes, bodyBytes]));
+      handle = await open(temporary, "w", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await ensureDir700(dir);
+      handle = await open(temporary, "w", 0o600);
+    }
+    try {
+      const expected = headerBytes.length + bodyBytes.length;
+      if ((await handle.writev([headerBytes, bodyBytes])).bytesWritten !== expected) {
+        throw new Error("Incomplete rollup write");
+      }
     } finally {
       await handle.close();
     }
@@ -387,19 +485,49 @@ const writeTier = async (
   }
 };
 
-/** Publish independently. A frozen hit needs no encoding, hashing or disk write. */
+/** Publish tiers independently. Hit tiers need no encoding, hashing or disk write. */
 export const writeRollup = async (
   dir: string,
   harness: string,
   code: string,
   salt: string,
   stamp: string,
-  frozen: RollupData | RollupFile | undefined,
-  recent: RollupData | undefined,
+  tier1: RollupData | RollupHeader | undefined,
+  tier2: RollupData | RollupHeader | undefined,
+  tier3: RollupData | RollupHeader | undefined,
+  previousStamp?: string,
 ): Promise<void> => {
-  const hit = frozen && "checksum" in frozen ? frozen : undefined;
-  await Promise.all([
-    hit ? undefined : writeTier(dir, harness, code, salt, stamp, 1, frozen),
-    writeTier(dir, harness, code, salt, stamp, 2, recent, hit?.checksum),
-  ]);
+  const slots: [
+    RollupData | RollupHeader | undefined,
+    RollupData | RollupHeader | undefined,
+    RollupData | RollupHeader | undefined,
+  ] = [tier1, tier2, tier3];
+  const isHit = (entry: RollupData | RollupHeader | undefined): entry is RollupHeader =>
+    entry !== undefined && "checksum" in entry;
+  const hasDirty = slots.some((entry) => entry !== undefined && !isHit(entry));
+  // If every present tier hit (e.g. only a skipped tail changed .cache), re-anchor the hottest
+  // present tier so its header vouches for the others against the new cache stamp.
+  if (!hasDirty && stamp !== previousStamp) {
+    for (let i = 2; i >= 0; i -= 1) {
+      const entry = slots[i];
+      if (isHit(entry)) {
+        const body = entry.loadBody();
+        if (body) slots[i] = { meta: entry.meta, body };
+        break;
+      }
+    }
+  }
+  const vouched: Partial<Record<RollupTierNumber, string>> = {};
+  for (let i = 0; i < 3; i += 1) {
+    const entry = slots[i];
+    if (isHit(entry)) vouched[(i + 1) as RollupTierNumber] = entry.checksum;
+  }
+  await Promise.all(
+    slots.flatMap((entry, index) => {
+      if (isHit(entry)) return [];
+      return [
+        writeTier(dir, harness, code, salt, stamp, (index + 1) as RollupTierNumber, entry, vouched),
+      ];
+    }),
+  );
 };

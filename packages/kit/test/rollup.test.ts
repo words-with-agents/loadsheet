@@ -27,6 +27,7 @@ import {
 } from "../src/node/cache-tally.ts";
 import { resolveProjects, scanMachine, type QueryMode } from "../src/node/index.ts";
 import { manifestDigest, readRollup } from "../src/node/rollup.ts";
+import { mergeSortedTiers } from "../src/node/scan-plans.ts";
 import { Accumulator } from "../src/sum.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -332,6 +333,7 @@ const runScan = async (
     transcriptDays?: number;
     queries?: QueryMode;
     drivers?: SessionDriver[];
+    onProgress?: (progress: { total: number }) => void;
     onTallies?: (parts: readonly { harness: string; tally: Tally }[]) => void;
   } = {},
 ) => {
@@ -348,6 +350,7 @@ const runScan = async (
     cacheDir: opts.cache === undefined ? cacheDir : opts.cache,
     ...(opts.queries ? { queries: opts.queries } : {}),
     ...(opts.drivers ? { drivers: opts.drivers } : {}),
+    ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
     ...(opts.onTallies ? { onTallies: opts.onTallies } : {}),
   });
 };
@@ -503,7 +506,7 @@ describe("two-tier scan rollup", () => {
     await writeFileAt(path, content.trimEnd(), RECENT_DATE);
     const skipped = async () => {
       const raw = await NodeFSP.readFile(NodePath.join(cacheDir, "fake-rollup.rollup2"), "utf8");
-      return JSON.parse(raw.split("\n")[1]!).tier.skippedKeys;
+      return JSON.parse(raw.split("\n")[0]!.split("\t")[1]!).meta.skippedKeys;
     };
     await runScan();
     expect(await skipped()).toHaveLength(1);
@@ -835,6 +838,31 @@ describe("two-tier scan rollup", () => {
     expect(open.mock.calls.some(([path]) => path === cache)).toBe(true);
   });
 
+  it("counts settled files once when a bounded scan misses today's tier", async () => {
+    await populateSessions();
+    await runScan({ queries: "rules" });
+    await writeFileAt(NodePath.join(home, ".fake/sessions/new.jsonl"), "{}\n", NOW);
+    const totals: number[] = [];
+    await runScan({
+      usageDays: 30,
+      queries: "rules",
+      onProgress: ({ total }) => totals.push(total),
+    });
+    expect(totals.at(-1)).toBe(3);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "restores private permissions before republishing",
+    async () => {
+      await populateSessions();
+      await runScan();
+      await NodeFSP.chmod(cacheDir, 0o755);
+      await writeFileAt(NodePath.join(home, ".fake/sessions/new.jsonl"), "{}\n", NOW);
+      await runScan();
+      expect((await NodeFSP.stat(cacheDir)).mode & 0o777).toBe(0o700);
+    },
+  );
+
   it("hits Tier 2 read-only for bounded usage --days N without opening .cache or overwriting .rollup", async () => {
     await populateSessions();
     // Add a today-dated recent session so narrower usageDays (e.g. 1 vs 7 vs 30) filters distinctly.
@@ -993,6 +1021,266 @@ describe("two-tier scan rollup", () => {
     const actualSpan = await runScan({ days: 30, usageDays: 1, queries: "rules" });
     expect(parseCount).toBe(0);
     expect(actualSpan).toEqual(expectedSpan);
+  });
+  it("hits Tier 1 and Tier 2 on today's edits, creates and deletes, rewriting only .rollup3", async () => {
+    await populateSessions();
+    const todayAt = Math.floor(NOW.getTime() / 1000) - 3600;
+    const todayDay = NOW.toISOString().slice(0, 10);
+    const todayPath = NodePath.join(home, ".fake/sessions/secret-today-001.jsonl");
+    await writeFileAt(
+      todayPath,
+      jsonl([
+        { t: "session", day: todayDay, id: threadHash("secret-today-001"), at: todayAt },
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-001"),
+          at: todayAt,
+          since: todayAt,
+          input: 100,
+        },
+        { t: "title", id: threadHash("secret-today-001"), text: "Today one" },
+      ]),
+      NOW,
+    );
+
+    const expected0 = await runScan({ cache: false, queries: "rules" });
+    deepStrictEqual(await runScan({ queries: "rules" }), expected0);
+
+    const r1 = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const r2 = NodePath.join(cacheDir, "fake-rollup.rollup2");
+    const r3 = NodePath.join(cacheDir, "fake-rollup.rollup3");
+    const r1Before = await NodeFSP.readFile(r1);
+    const r2Before = await NodeFSP.readFile(r2);
+
+    // Warm-0 across all 3 tiers without opening .cache.
+    const cacheFile = NodePath.join(cacheDir, "fake-rollup.cache");
+    await NodeFSP.chmod(cacheFile, 0o000);
+    try {
+      parseCount = 0;
+      deepStrictEqual(await runScan({ queries: "rules" }), expected0);
+      expect(parseCount).toBe(0);
+    } finally {
+      await NodeFSP.chmod(cacheFile, 0o600);
+    }
+
+    const renames = vi.mocked(NodeFSP.rename);
+    renames.mockClear();
+
+    // 1. Edit today's file: Tier 1 & Tier 2 must stay untouched on disk!
+    await NodeFSP.appendFile(
+      todayPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-001"),
+          at: todayAt + 60,
+          since: todayAt + 60,
+          input: 250,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(todayPath, NOW, NOW);
+    parseCount = 0;
+    const afterEdit = await runScan({ queries: "rules" });
+    expect(parseCount).toBe(1);
+    deepStrictEqual(afterEdit, await runScan({ cache: false, queries: "rules" }));
+    deepStrictEqual(await NodeFSP.readFile(r1), r1Before);
+    deepStrictEqual(await NodeFSP.readFile(r2), r2Before);
+    expect(renames.mock.calls.some(([, dest]) => dest === r1 || dest === r2)).toBe(false);
+    expect(renames.mock.calls.some(([, dest]) => dest === r3)).toBe(true);
+
+    // 2. Create a new file today: Tier 1 & Tier 2 still untouched!
+    renames.mockClear();
+    const createdPath = NodePath.join(home, ".fake/sessions/secret-today-002.jsonl");
+    await writeFileAt(
+      createdPath,
+      jsonl([
+        { t: "session", day: todayDay, id: threadHash("secret-today-002"), at: todayAt + 120 },
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-002"),
+          at: todayAt + 120,
+          since: todayAt + 120,
+          input: 333,
+        },
+      ]),
+      NOW,
+    );
+    const afterCreate = await runScan({ queries: "rules" });
+    deepStrictEqual(afterCreate, await runScan({ cache: false, queries: "rules" }));
+    deepStrictEqual(await NodeFSP.readFile(r1), r1Before);
+    deepStrictEqual(await NodeFSP.readFile(r2), r2Before);
+    expect(renames.mock.calls.some(([, dest]) => dest === r1 || dest === r2)).toBe(false);
+
+    // 3. Delete created file today: Tier 1 & Tier 2 still untouched!
+    renames.mockClear();
+    await NodeFSP.unlink(createdPath);
+    const afterDelete = await runScan({ queries: "rules" });
+    deepStrictEqual(afterDelete, await runScan({ cache: false, queries: "rules" }));
+    deepStrictEqual(await NodeFSP.readFile(r1), r1Before);
+    deepStrictEqual(await NodeFSP.readFile(r2), r2Before);
+    expect(renames.mock.calls.some(([, dest]) => dest === r1 || dest === r2)).toBe(false);
+
+    // 4. Warm-0 after edit/create/delete hits all 3 vouched tiers without opening .cache!
+    await NodeFSP.chmod(cacheFile, 0o000);
+    try {
+      parseCount = 0;
+      deepStrictEqual(await runScan({ queries: "rules" }), afterDelete);
+      expect(parseCount).toBe(0);
+    } finally {
+      await NodeFSP.chmod(cacheFile, 0o600);
+    }
+
+    // 5. Recover missing or damaged .rollup3 independently.
+    const orig3 = await NodeFSP.readFile(r3);
+    const damaged3 = Buffer.from(orig3);
+    damaged3[damaged3.length - 1] = damaged3[damaged3.length - 1]! ^ 1;
+    await NodeFSP.writeFile(r3, damaged3);
+    parseCount = 0;
+    deepStrictEqual(await runScan({ queries: "rules" }), afterDelete);
+    expect(parseCount).toBe(0);
+    await NodeFSP.unlink(r3);
+    parseCount = 0;
+    deepStrictEqual(await runScan({ queries: "rules" }), afterDelete);
+    expect(parseCount).toBe(0);
+
+    // 6. Edit an old file (Tier 1 miss): Tier 2 & Tier 3 remain untouched!
+    renames.mockClear();
+    const oldPath = NodePath.join(home, ".fake/sessions/secret-old-sid-001.jsonl");
+    const oldAt = Math.floor(OLD_DATE.getTime() / 1000) + 180;
+    await NodeFSP.appendFile(
+      oldPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: OLD_DAY,
+          id: threadHash("secret-old-sid-001"),
+          at: oldAt,
+          since: oldAt,
+          input: 444,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(oldPath, OLD_DATE, OLD_DATE);
+    parseCount = 0;
+    const afterOldEdit = await runScan({ queries: "rules" });
+    expect(parseCount).toBe(1);
+    deepStrictEqual(afterOldEdit, await runScan({ cache: false, queries: "rules" }));
+    expect(renames.mock.calls.some(([, dest]) => dest === r1)).toBe(true);
+    expect(renames.mock.calls.some(([, dest]) => dest === r2 || dest === r3)).toBe(false);
+  });
+
+  it("skips hashing and parsing the rollup body on header validation miss", async () => {
+    await populateSessions();
+    const todayAt = Math.floor(NOW.getTime() / 1000) - 3600;
+    const todayDay = NOW.toISOString().slice(0, 10);
+    const todayPath = NodePath.join(home, ".fake/sessions/secret-today-lazy.jsonl");
+    await writeFileAt(
+      todayPath,
+      jsonl([
+        { t: "session", day: todayDay, id: threadHash("secret-today-lazy"), at: todayAt },
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-lazy"),
+          at: todayAt,
+          since: todayAt,
+          input: 123,
+        },
+      ]),
+      NOW,
+    );
+    await runScan({ queries: "rules" });
+
+    // Read headers via readRollup and verify JSON.parse is NOT called on the body until loadBody().
+    const r3 = NodePath.join(cacheDir, "fake-rollup.rollup3");
+    const raw = await NodeFSP.readFile(r3, "utf8");
+    const header = JSON.parse(raw.split("\n")[0]!.split("\t")[1]!) as { code: string };
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const rollup = await readRollup(cacheDir, "fake-rollup", header.code, true);
+      expect(rollup?.tier1).toBeDefined();
+      expect(rollup?.tier2).toBeDefined();
+      expect(rollup?.tier3).toBeDefined();
+      // Only the 3 small header lines were parsed — zero bodies!
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      for (const [arg] of parseSpy.mock.calls) {
+        expect(String(arg)).not.toContain('"tally"');
+      }
+      // Calling loadBody() now parses the body on demand.
+      expect(rollup!.tier3!.loadBody()?.tally).toBeDefined();
+      expect(parseSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // Mutate today's file and spy on JSON.parse: Tier 3 misses on header manifestHash, so its body
+    // is never parsed; Tier 1 & Tier 2 hit and load their bodies.
+    await NodeFSP.appendFile(
+      todayPath,
+      jsonl([
+        {
+          t: "tokens",
+          day: todayDay,
+          id: threadHash("secret-today-lazy"),
+          at: todayAt + 60,
+          since: todayAt + 60,
+          input: 456,
+        },
+      ]),
+    );
+    await NodeFSP.utimes(todayPath, NOW, NOW);
+    // Replace Tier 3's body with invalid JSON (keeping valid header checksum): if header miss
+    // tried to parse the body, JSON.parse would see the marker string.
+    const [hdrLine] = raw.split("\n");
+    const badBodyMarker = '{"corrupt_should_never_parse":true';
+    await NodeFSP.writeFile(r3, `${hdrLine}\n${badBodyMarker}`);
+    const parseSpy2 = vi.spyOn(JSON, "parse");
+    try {
+      const scan = await runScan({ queries: "rules" });
+      for (const [arg] of parseSpy2.mock.calls) {
+        expect(String(arg)).not.toContain("corrupt_should_never_parse");
+      }
+      deepStrictEqual(scan, await runScan({ cache: false, queries: "rules" }));
+    } finally {
+      parseSpy2.mockRestore();
+    }
+  });
+
+  it("merges 3 sorted tiers via mergeSortedTiers identically to Accumulator", () => {
+    const mkTier = (name: string, order: number, old: boolean) => {
+      const sum = new Accumulator();
+      for (const project of [name, "shared"]) {
+        sum.usageSession(RECENT_DAY, "fake", "cli", project, "main").spoke = order;
+        sum.usageTokens(RECENT_DAY, "fake", "cli", project, "main", "model").input = order;
+        sum.usageTurn(RECENT_DAY, "fake", "cli", project, "main").thanked = order;
+        sum.usageThread(RECENT_DAY, "fake", "cli", project, "thread").tokens = order;
+        sum.addUsageSkill(RECENT_DAY, "fake", "cli", project, "main", "skill", order);
+        sum.listedSkill(RECENT_DAY, project);
+      }
+      for (const hour of [2, 10]) sum.usageHour(RECENT_DAY, "fake", "main", hour).turns = order;
+      sum.addUsageTool(RECENT_DAY, "fake", "main", "Read", order, 1);
+      const thread = { harness: "fake", id: "thread" };
+      sum.title({ ...thread, title: name });
+      sum.agent({ ...thread, agent: "agent", type: name, parent: name });
+      const table = new StringTable();
+      const tally = openTally(encodeTally(sum.result(), table));
+      return {
+        tally,
+        strings: table.strings,
+        orders: { titles: [order], agents: [4 - order], openers: [order === 2 ? 9 : order] },
+        old,
+      };
+    };
+    const t1 = mkTier("t1", 1, true);
+    const t2 = mkTier("t2", 3, false);
+    const t3 = mkTier("t3", 2, false);
+    const expected = new Accumulator();
+    for (const t of [t1, t2, t3]) addTally(expected, t.tally, t.strings, t.old, t.orders);
+    deepStrictEqual(mergeSortedTiers(new Accumulator(), [t1, t2, t3]), expected.result());
   });
 });
 

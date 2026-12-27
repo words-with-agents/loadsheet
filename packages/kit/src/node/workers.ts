@@ -7,6 +7,7 @@ import {
   type SessionDriver,
   type TranscriptFormat,
 } from "../index.ts";
+import type { QueryMode } from "../sum.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
 import {
@@ -31,12 +32,19 @@ import {
 export interface TranscriptJob {
   readonly harness: string;
   readonly path: string;
+  /** Plain file size already known from the directory walk. */
+  readonly size?: number;
   readonly position?: ReadPosition;
   /** The machine the file is on, passed to every `parse`. */
   readonly place?: Place;
   readonly parentContext?: ParentContext;
   /** The file is a parent: collect the names it gives its subagents (`ReadOptions.asParent`). */
   readonly asParent?: boolean;
+  /**
+   * Which query-only tally parts to fold (default `"all"`, required for cached entries).
+   * `--no-cache` scans forward their actual mode to skip building and cloning unused query tables.
+   */
+  readonly queries?: QueryMode;
 }
 
 /** A parent transcript that is not read for its own counters, read for its names alone. */
@@ -73,17 +81,19 @@ export const readTranscriptTally = async (
 ): Promise<TranscriptRead | null> => {
   const placed = {
     ...options,
+    ...(job.size !== undefined && options?.size === undefined ? { size: job.size } : {}),
     ...(job.place && !options?.place ? { place: job.place } : {}),
     ...(job.parentContext ? { parentContext: job.parentContext } : {}),
     ...(job.asParent ? { asParent: true } : {}),
   };
   const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed);
   if (read === null) return null;
+  const queries = job.queries ?? "all";
   const table = new StringTable();
   return {
-    fresh: encodeTally(foldFacts(job.harness, read.records), table),
+    fresh: encodeTally(foldFacts(job.harness, read.records, queries), table),
     ...(read.tail.length > 0
-      ? { tail: encodeTally(foldFacts(job.harness, read.tail), table) }
+      ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
       : {}),
     strings: table.strings,
     position: read.position,
@@ -211,7 +221,10 @@ export const serveTranscripts = (
         // A worker does nothing but read, so blocking reads cost it no other work.
         const read =
           "job" in message
-            ? await readTranscriptTally(format, message.job, { sync: true })
+            ? await readTranscriptTally(format, message.job, {
+                sync: true,
+                ...(message.job.size !== undefined ? { size: message.job.size } : {}),
+              })
             : await readParentNames(format, message.parent, { sync: true });
         response = { id: message.id, read };
       }

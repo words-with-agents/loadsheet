@@ -9,7 +9,7 @@
 // newline, so no field holds one): a save appends the entries that changed, and rewrites the file
 // only when dead lines pass half of it.
 import { hash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import type { Tally, UsageAgentFact } from "../index.ts";
@@ -26,6 +26,7 @@ import {
   type EncodedTally,
 } from "./cache-tally.ts";
 import type { ParentContext, ReadPosition } from "./reader.ts";
+import { ensureDir700 } from "./rollup.ts";
 
 /** What the cache keeps for one transcript file. */
 export interface CachedFile {
@@ -612,8 +613,8 @@ export const openCache = async (
   const held = new WeakMap<CachedFile, Held>();
   /** The document's table, which the files read in this run are encoded into as they arrive. */
   const table = StringTable.from(stored.strings);
-  /** The tally `keep` encoded into `table` for each CachedFile it returned. */
-  const kept = new WeakMap<CachedFile, unknown[]>();
+  /** Pre-serialized `meta\tstate\ttally` lines in `table` for each CachedFile `keep` returned. */
+  const kept = new WeakMap<CachedFile, { readonly rest: string; readonly tallyStart: number }>();
 
   /** The cache file as this run last read or wrote it. */
   let disk = {
@@ -649,18 +650,23 @@ export const openCache = async (
         tally: retableTally(tally, decoder.strings, target, remap),
       };
     }
-    const raw = kept.get(entry);
+    const pre = kept.get(entry);
+    if (pre) {
+      const raw = openTally(JSON.parse(pre.rest.slice(pre.tallyStart)) as unknown[]);
+      return {
+        state: encodeValue(entry.position.state, target),
+        tally: target === table ? raw : retableTally(raw, table.strings, target, remap),
+      };
+    }
     return {
       state: encodeValue(entry.position.state, target),
-      tally: raw
-        ? target === table
-          ? raw
-          : retableTally(openTally(raw), table.strings, target, remap)
-        : encodeTally(entry.tally, target),
+      tally: encodeTally(entry.tally, target),
     };
   };
 
   const fileBody = (key: string, entry: CachedFile, target: StringTable, remap?: Int32Array) => {
+    const pre = kept.get(entry);
+    if (pre && target === table) return `F\t${key}\t${pre.rest}`;
     const { state, tally } = encodeEntry(entry, target, remap);
     return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
   };
@@ -769,10 +775,15 @@ export const openCache = async (
     const remap = reuse ? undefined : new Int32Array(table.strings.length).fill(-1);
     const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      // A directory that was already there keeps its mode, so the names in it could be listed.
-      await chmod(dir, 0o700);
-      const handle = await open(temporary, "w", 0o600);
+      await ensureDir700(dir);
+      let handle: Awaited<ReturnType<typeof open>>;
+      try {
+        handle = await open(temporary, "w", 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await ensureDir700(dir);
+        handle = await open(temporary, "w", 0o600);
+      }
       const added: object[] = [];
       let ino: number;
       let bytesWritten: number;
@@ -1001,16 +1012,23 @@ export const openCache = async (
     getSidecar: (key) => sidecars.get(key),
     keep(file, tally, strings) {
       const raw = retableTally(tally, strings, table);
+      const hasSessions = tally[0].length > 0;
       let decoded: Tally | undefined;
       const entry: CachedFile = {
         ...file,
-        hasSessions: tally[0].length > 0,
+        hasSessions,
         get tally() {
-          decoded ??= decodeTally(openTally(raw), table.strings);
+          decoded ??= decodeTally(
+            openTally(JSON.parse(rest.slice(tallyStart)) as unknown[]),
+            table.strings,
+          );
           return decoded;
         },
       };
-      kept.set(entry, raw);
+      const metaAndState = `${JSON.stringify(encodeMeta(entry, table))}\t${JSON.stringify(encodeValue(file.position.state, table))}\t`;
+      const tallyStart = metaAndState.length;
+      const rest = metaAndState + JSON.stringify(raw);
+      kept.set(entry, { rest, tallyStart });
       return entry;
     },
     get,
