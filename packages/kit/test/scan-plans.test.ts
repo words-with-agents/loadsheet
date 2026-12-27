@@ -298,3 +298,115 @@ describe("a read of part of a file, encoded", () => {
     expect(decodeTally(opened, table.strings)).toEqual(tally);
   });
 });
+
+describe("parent priority scheduling", () => {
+  it("prioritizes small parents with large waiting subagents ahead of larger standalone files", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-sched-"));
+    try {
+      const sessions = `${dir}/.fake/sessions`;
+      await NodeFSP.mkdir(`${sessions}/tiny-parent/subagents`, { recursive: true });
+      await NodeFSP.mkdir(`${sessions}/external-parent/subagents`, { recursive: true });
+
+      const parentFormat: TranscriptFormat<object> = {
+        markers: ['"t":"'],
+        initial: () => ({}),
+        parent: {
+          path(child) {
+            const match = /^(.*)\/subagents\/[^/]+\.jsonl$/u.exec(child);
+            return match ? `${match[1]}.jsonl` : undefined;
+          },
+          markers: ['"t":"mcp"'],
+          collect(line, names) {
+            const rec = JSON.parse(line) as { t?: string; text?: string };
+            if (rec.t === "mcp" && rec.text) names.add(rec.text);
+          },
+        },
+        parse(line): Fact[] {
+          const rec = JSON.parse(line) as { t?: string; text?: string };
+          return rec.t === "session" ? [{ type: "session", day: "2026-11-20", via: "cli" }] : [];
+        },
+      };
+      const parentMachine = {
+        ...machine,
+        roots: (place) => [`${place.home}/.fake/sessions`],
+        transcripts: parentFormat,
+      } as MachineReader<object>;
+
+      const bigLine = `${JSON.stringify({ t: "session", pad: "x".repeat(50_000) })}\n`;
+      const mediumLine = `${JSON.stringify({ t: "session", pad: "x".repeat(10_000) })}\n`;
+      const tinyLine = `${JSON.stringify({ t: "session" })}\n`;
+
+      // Medium standalone files (10 KB each).
+      await NodeFSP.writeFile(`${sessions}/standalone-a.jsonl`, mediumLine);
+      await NodeFSP.writeFile(`${sessions}/standalone-b.jsonl`, mediumLine);
+      // Tiny in-window parent (18 B) with a 50 KB subagent -> priority ~50 KB.
+      await NodeFSP.writeFile(`${sessions}/tiny-parent.jsonl`, tinyLine);
+      await NodeFSP.writeFile(`${sessions}/tiny-parent/subagents/agent-1.jsonl`, bigLine);
+      // Old external parent (18 B, outside listMs) with a 100 KB subagent -> priority ~100 KB.
+      await NodeFSP.writeFile(`${sessions}/external-parent.jsonl`, tinyLine);
+      await NodeFSP.utimes(
+        `${sessions}/external-parent.jsonl`,
+        new Date("2020-01-01T00:00:00Z"),
+        new Date("2020-01-01T00:00:00Z"),
+      );
+      await NodeFSP.writeFile(
+        `${sessions}/external-parent/subagents/agent-2.jsonl`,
+        bigLine + bigLine,
+      );
+
+      const planned = (await planTranscripts(
+        parentMachine,
+        "fake",
+        { home: dir, env: {} },
+        {
+          listMs: Date.parse("2026-01-01T00:00:00Z"),
+          windowMs: Date.parse("2026-01-01T00:00:00Z"),
+        },
+        {
+          code: "test",
+          cacheDir: false,
+          concurrency: 4,
+          window: WINDOW,
+          usageWindow: WINDOW,
+          queries: "all",
+        },
+        Promise.resolve(undefined),
+      ))!;
+
+      const submitted: { kind: "read" | "parent"; name: string; priority: number }[] = [];
+      const pool: TranscriptPool = {
+        size: 1,
+        grow: () => undefined,
+        read: async (job, priority) => {
+          submitted.push({ kind: "read", name: NodePath.basename(job.path), priority });
+          return readTranscriptTally(parentFormat, job);
+        },
+        parent: async (job, priority) => {
+          submitted.push({
+            kind: "parent",
+            name: NodePath.basename(job.found.file.path),
+            priority,
+          });
+          return { names: new Set(), stamp: job.found.stamp };
+        },
+        close: async () => undefined,
+      };
+
+      await readPlans([planned], { concurrency: 4, pool, place: { home: dir, env: {} } });
+
+      // Both parents must be submitted BEFORE the larger standalone files, with priorities including waiting bytes.
+      const initial = submitted.slice(0, 4);
+      expect(initial.map((entry) => entry.name)).toEqual([
+        "external-parent.jsonl",
+        "tiny-parent.jsonl",
+        "standalone-a.jsonl",
+        "standalone-b.jsonl",
+      ]);
+      expect(initial[0]!.priority).toBeGreaterThan(100_000);
+      expect(initial[1]!.priority).toBeGreaterThan(50_000);
+      expect(initial[2]!.priority).toBeLessThan(15_000);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

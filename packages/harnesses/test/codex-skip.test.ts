@@ -310,4 +310,51 @@ describe("codexTranscripts.skip", () => {
     expect(skipped(message("user", MENTION), settled)).toBe(false);
     expect(skipped(WORLD, STATES.started!)).toBe(false);
   });
+
+  it("skips guaranteed no-ops and ANSI user messages with \\u while keeping escaped <skill> mentions", () => {
+    const settled = STATES.settled!;
+    const copying = STATES["copying a fork"]!;
+    const settledCopying = after([FORK, WORLD, tokenCount(5)]);
+    const ansi = "PASS src/app.test.ts \u001b[32m✓\u001b[0m — done";
+    const worldWithU = line("world_state", {
+      state: { host_skills: { body: ansi }, agents_md: { text: ansi }, tools: { mcp__srv: ansi } },
+    });
+    const itemWithU = line("event_msg", {
+      type: "item_completed",
+      item: { type: "CommandExecution", id: "c1", output: ansi },
+    });
+    const devWithU = message("developer", ansi);
+    const otherRoleWithU = message("system", ansi);
+    const userWithU = message("user", ansi);
+
+    expect(skipped(worldWithU, settled)).toBe(true);
+    expect(skipped(worldWithU, STATES.started!)).toBe(false);
+    expect(skipped(itemWithU, settled)).toBe(true);
+    expect(skipped(itemWithU, copying)).toBe(true);
+    expect(skipped(devWithU, settled)).toBe(true);
+    expect(skipped(devWithU, STATES.started!)).toBe(false);
+    expect(skipped(otherRoleWithU, settled)).toBe(true);
+    expect(skipped(userWithU, settledCopying)).toBe(true);
+    expect(skipped(userWithU, settled)).toBe(true);
+
+    // Active mcpCalls with \u must not skip item_completed.
+    const withMcpCalls: CodexState = {
+      ...structuredClone(settled),
+      mcpCalls: { h: { tool: "mcp:srv", day: "2026-11-10", labelHash: "x" } },
+    };
+    expect(skipped(itemWithU, withMcpCalls)).toBe(false);
+
+    // RFC 8259 adversarial escapes of /^<skill>/ must NEVER be skipped on user messages.
+    const mentionLine = message("user", MENTION);
+    for (const escaped of [
+      mentionLine.replace("<skill>", "\\u003cskill>"),
+      mentionLine.replace("<skill>", "\\u003Cskill>"),
+      mentionLine.replace("<skill>", "<\\u0073kill>"),
+      mentionLine.replace("<skill>", "<s\\u006bill>"),
+    ]) {
+      expect(skipped(escaped, settled), escaped).toBe(false);
+      const copy = structuredClone(settled);
+      expect(codexTranscripts.parse(escaped, copy).some((f) => f.type === "used")).toBe(true);
+    }
+  });
 });

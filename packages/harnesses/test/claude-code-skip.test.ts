@@ -478,4 +478,111 @@ describe("claudeTranscripts.skip", () => {
     for (const body of ATTACHMENTS.slice(0, 5))
       expect(skipped(attachment(false, body), settled)).toBe(false);
   });
+
+  it("skips worktree long-head (>600B) progress and non-listing attachments and compaction summaries", () => {
+    const settled = STATES.settled!;
+    const longHead = {
+      parentUuid: "4f1c2d3e-0000-4000-8000-000000000000",
+      isSidechain: false,
+      userType: "external",
+      cwd: "/home/maxi/.t3/worktrees/loadsheet/t3-126da8c2-165bced0a68f8467/packages/frontend-web-dashboard/src/components/analytics",
+      sessionId: "5f1c2d3e-0000-4000-8000-000000000000",
+      version: "2.1.72",
+      gitBranch:
+        "feat/implement-comprehensive-streaming-telemetry-pipeline-with-backpressure-and-retry-logic-v2-final",
+      slug: "implement-comprehensive-streaming-telemetry-pipeline-with-backpressure-retry-logic-2026-12-20",
+      requestId: "req_01ABCDEFGH1234567890ABCDEFGH1234567890",
+      uuid: "22222222-2222-2222-2222-000000000001",
+    };
+    expect(JSON.stringify(longHead).length).toBeGreaterThan(600);
+
+    const agentProg = JSON.stringify({
+      ...longHead,
+      type: "progress",
+      data: {
+        type: "agent_progress",
+        message: {
+          type: "assistant",
+          message: { role: "assistant", content: [tool("Write", { content: "x".repeat(4000) })] },
+        },
+      },
+      ...at,
+    });
+    const bashProg = JSON.stringify({
+      ...longHead,
+      type: "progress",
+      data: { type: "bash_progress", output: "ok\n".repeat(1000) },
+      ...at,
+    });
+    const nonListingAtt = JSON.stringify({
+      ...longHead,
+      type: "attachment",
+      attachment: { type: "prompt_snapshot", text: `"type":"skill_listing" ${NESTED}` },
+      ...at,
+    });
+    const listingAtt = JSON.stringify({
+      ...longHead,
+      type: "attachment",
+      attachment: { type: "mcp_instructions_delta", addedNames: ["srv2"], addedBlocks: ["x"] },
+      ...at,
+    });
+
+    expect(skipped(agentProg, settled)).toBe(true);
+    expect(skipped(bashProg, settled)).toBe(true);
+    expect(skipped(nonListingAtt, settled)).toBe(true);
+    expect(skipped(listingAtt, settled)).toBe(false);
+
+    // isCompactSummary: true skips when settled and safe, and bails when stateful or abnormal.
+    const compactSummary = JSON.stringify({
+      ...longHead,
+      isCompactSummary: true,
+      type: "user",
+      message: {
+        role: "user",
+        content: `This session is being continued from a previous conversation.\n${"x".repeat(4000)}`,
+      },
+      ...at,
+    });
+    expect(skipped(compactSummary, settled)).toBe(true);
+    expect(skipped(compactSummary, STATES["pending command"]!)).toBe(false);
+    expect(skipped(compactSummary, STATES["first line of a file"]!)).toBe(false);
+    expect(skipped(compactSummary, STATES["not started"]!)).toBe(false);
+
+    const withCalls = state({
+      ...settled,
+      calls: { h: { day, thread: "main", tool: "Read", threadId: "t" } },
+    });
+    expect(skipped(compactSummary, withCalls)).toBe(false);
+
+    const withToolUseResult = JSON.stringify({
+      ...longHead,
+      isCompactSummary: true,
+      type: "user",
+      message: {
+        role: "user",
+        content: "This session is being continued from a previous conversation.",
+      },
+      toolUseResult: { interrupted: true },
+      ...at,
+    });
+    expect(skipped(withToolUseResult, settled)).toBe(false);
+
+    const withOpenAndOrigin = state({
+      ...settled,
+      open: { main: { day, timed: false, subagents: false } },
+    });
+    const compactWithOrigin = JSON.stringify({
+      ...longHead,
+      isCompactSummary: true,
+      origin: { kind: "task-notification" },
+      type: "user",
+      message: {
+        role: "user",
+        content: "This session is being continued from a previous conversation.",
+      },
+      ...at,
+    });
+    expect(skipped(compactWithOrigin, withOpenAndOrigin)).toBe(false);
+    expect(skipped(compactSummary, withOpenAndOrigin)).toBe(true);
+  });
 });

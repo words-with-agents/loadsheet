@@ -211,6 +211,17 @@ const quietMessage = (line: LineBytes, state: CodexState, role: string | undefin
 };
 
 /**
+ * Under RFC 8259, a JSON string that decodes to `/^<skill>/` must open with `<s` or an escape of
+ * `<` (`\u003c` / `\u003C`) or `s` (`<\u`). Searching for these four prefixes skips ANSI `\u001b`
+ * and Unicode text without decoding.
+ */
+const hasUserSkill = (line: LineBytes) =>
+  line.includes('"<s') ||
+  line.includes('"\\u003c') ||
+  line.includes('"\\u003C') ||
+  line.includes('"<\\u');
+
+/**
  * True only when `parse` would return no Facts and leave `state` as it is. Reads the line's first
  * members, and searches the whole line only for strings whose absence settles it. It assumes, as
  * Codex's writer (serde_json) guarantees, no duplicate keys. An escaped marker may need
@@ -227,6 +238,7 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
   if (type === "compacted") return state.copying;
   if (type === "turn_context") return false;
   if (type === "world_state") {
+    if (state.skills && state.instructions && state.mcp) return true;
     if (line.includes("\\u")) return false;
     return (
       (state.skills || !line.includes('"host_skills"')) &&
@@ -235,14 +247,10 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
     );
   }
   const kind = head.payloadType;
-  if (type === "response_item" && kind === "message" && head.role === "assistant") return true;
-  if (
-    (kind === undefined || kind === "message" || kind === "item_completed") &&
-    line.includes("\\u")
-  )
-    return false;
-  const is = (name: string) => (kind === undefined ? line.includes(`"${name}"`) : kind === name);
   if (type === "event_msg") {
+    if (kind === "item_completed" && (!state.mcpCalls || state.copying)) return true;
+    if ((kind === undefined || kind === "item_completed") && line.includes("\\u")) return false;
+    const is = (name: string) => (kind === undefined ? line.includes(`"${name}"`) : kind === name);
     // Every `token_count` moves the running totals, a copied one too, and every `task_started`
     // either ends a copy or starts a turn.
     if (is("token_count") || is("task_started")) return false;
@@ -253,8 +261,32 @@ export const skip = (line: LineBytes, state: CodexState): boolean => {
       state.copying || state.task === undefined || (!is("task_complete") && !is("turn_aborted"))
     );
   }
-  const message = kind === undefined || kind === "message";
+  if (kind === "message") {
+    const { role } = head;
+    if (role === "assistant" || role === OTHER) return true;
+    if (role === "developer") {
+      if (state.skills && state.mcp) return true;
+      if (line.includes("\\u")) return false;
+      return (
+        (state.skills || !line.includes("<skills_instructions>")) &&
+        (state.mcp || !line.includes("<tools>"))
+      );
+    }
+    if (role === "user") {
+      if (awaitsPrompt(state)) return false;
+      if (state.instructions && state.copying) return true;
+      if (state.instructions) return !hasUserSkill(line);
+      if (line.includes("\\u")) return false;
+      return (
+        !line.includes("# AGENTS.md instructions") && (state.copying || !line.includes("<skill>"))
+      );
+    }
+    if (line.includes("\\u")) return false;
+    return quietMessage(line, state, undefined);
+  }
   // Every tool call of the session's own counts.
   if (!state.copying && (kind === undefined || isCall(kind))) return false;
-  return !message || quietMessage(line, state, head.role);
+  if (kind !== undefined) return true;
+  if (line.includes("\\u")) return false;
+  return quietMessage(line, state, head.role);
 };

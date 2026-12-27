@@ -8,6 +8,7 @@ import {
   toolName,
   type Fact,
   type LineBytes,
+  type ParentNames,
 } from "@loadsheet/kit";
 import type { Thread } from "@loadsheet/schema";
 import { NAME, SKILL_NAME } from "../claude-code-names.ts";
@@ -23,8 +24,8 @@ import {
   unproven,
   valueEnd,
 } from "../json-bytes.ts";
-import { BRACKET, COMMA, OPEN, QUOTE } from "../transcript-usage.ts";
-import { answered, setPending, usageTokens } from "./agents.ts";
+import { BRACKET, COMMA, OPEN, QUOTE, holdsAt } from "../transcript-usage.ts";
+import { agentType, answered, setPending, unlistedCall, usageTokens } from "./agents.ts";
 import {
   BUILT_IN_AGENTS,
   BUILT_IN_TOOLS,
@@ -41,9 +42,27 @@ import { isEmpty, isToken } from "./skip.ts";
 /** One result: where its call's id sits, quotes left out, and whether it says the call failed. */
 type Result = [start: number, end: number, error: boolean];
 
+const SYSTEM_REMINDER = "<system-reminder>";
+const ASSISTANT_HEAD_BYTES = 2048;
+const ASSISTANT_TAIL_BYTES = 1024;
+const ASSISTANT_TOKEN = '"assistant"';
+
+const hasAsciiIn = (slice: Uint8Array, ascii: string): boolean => {
+  const first = ascii.charCodeAt(0);
+  const limit = slice.length - ascii.length;
+  for (
+    let at = slice.indexOf(first, 0);
+    at !== -1 && at <= limit;
+    at = slice.indexOf(first, at + 1)
+  ) {
+    if (holdsAt(slice, at, ascii)) return true;
+  }
+  return false;
+};
+
 /**
- * The results a message's `content` holds, when every block of it is a `tool_result`, which
- * makes the line no prompt and gives it no text. Returns where the array ends.
+ * The results a message's `content` holds, when every block is a `tool_result`, an `image`, or a
+ * `<system-reminder>` text block. Returns where the array ends.
  */
 const readContent = (bytes: Uint8Array, at: number, results: Result[]) => {
   if (bytes[at] !== BRACKET) unproven();
@@ -51,26 +70,43 @@ const readContent = (bytes: Uint8Array, at: number, results: Result[]) => {
   if (bytes[at] === CLOSE_BRACKET) return at + 1;
   for (;;) {
     // JSON.parse keeps a key's last value; so does each assignment here.
-    let result: true | undefined;
+    let blockType: "tool_result" | "image" | "text" | undefined;
     let id: readonly [number, number] | undefined;
+    let hasToolUseId: true | undefined;
     let error = false;
+    let textReminder: boolean | undefined;
     at = skipSpace(
       bytes,
       members(bytes, at, (key, keyEnd, value) => {
         const end = valueEnd(bytes, value);
         if (isToken(bytes, key, keyEnd, "type")) {
-          if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "tool_result")) unproven();
-          result = true;
+          if (bytes[value] !== QUOTE) unproven();
+          if (isToken(bytes, value, end - 1, "tool_result")) blockType = "tool_result";
+          else if (isToken(bytes, value, end - 1, "image")) blockType = "image";
+          else if (isToken(bytes, value, end - 1, "text")) blockType = "text";
+          else unproven();
         } else if (isToken(bytes, key, keyEnd, "tool_use_id")) {
+          hasToolUseId = true;
           if (bytes[value] !== QUOTE) id = undefined;
           else if (asciiEnd(bytes, value) === end - 1) id = [value + 1, end - 1];
           else unproven();
         } else if (isToken(bytes, key, keyEnd, "is_error")) error = isTrue(bytes, value);
+        else if (isToken(bytes, key, keyEnd, "text")) {
+          textReminder =
+            bytes[value] === QUOTE &&
+            end - value - 2 >= SYSTEM_REMINDER.length &&
+            holdsAt(bytes, value + 1, SYSTEM_REMINDER);
+        }
         return end;
       }),
     );
-    if (result === undefined) unproven();
-    if (id !== undefined) results.push([id[0], id[1], error]);
+    if (blockType === undefined) unproven();
+    if (blockType === "tool_result") {
+      if (id !== undefined) results.push([id[0], id[1], error]);
+    } else {
+      if (hasToolUseId) unproven();
+      if (blockType === "text" && textReminder !== true) unproven();
+    }
     if (bytes[at] === CLOSE_BRACKET) return at + 1;
     if (bytes[at] !== COMMA) unproven();
     at = skipSpace(bytes, at + 1);
@@ -78,10 +114,10 @@ const readContent = (bytes: Uint8Array, at: number, results: Result[]) => {
 };
 
 /**
- * `parse`'s Facts for a `user` line that holds only tools' results, with `state` changed as
- * `parse` changes it; undefined, with `state` as it was, for any line where `parse` may do more,
- * such as a prompt, a stop, an Agent call's result, the session's first line or a pending
- * listing, and for any line it cannot read for sure.
+ * `parse`'s Facts for a `user` line holding tools' results (optionally alongside `image` or
+ * `<system-reminder>` text blocks, and optional `toolUseResult.agentId`), with `state` changed as
+ * `parse` changes it; undefined, with `state` as it was, for any line where `parse` may do more
+ * or that cannot be validated strictly from its bytes.
  */
 const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
   if (
@@ -97,7 +133,12 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
   let message = false;
   let content = false;
   let side: boolean | undefined;
-  let agentId: true | undefined;
+  let sessionIdStart = -1;
+  let sessionIdEnd = -1;
+  let agentIdStart = -1;
+  let agentIdEnd = -1;
+  let agentTypeStart = -1;
+  let agentTypeEnd = -1;
   try {
     const end = members(bytes, skipSpace(bytes, 0), (key, keyEnd, value) => {
       // Claude Code writes a user line's type before its message, and other lines' after their
@@ -113,12 +154,32 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
           return readContent(bytes, blocks, found);
         });
       }
-      if (isToken(bytes, key, keyEnd, "toolUseResult") && bytes[value] === OPEN) {
+      if (isToken(bytes, key, keyEnd, "toolUseResult")) {
+        agentIdStart = -1;
+        agentTypeStart = -1;
+        if (bytes[value] !== OPEN) return valueEnd(bytes, value);
         return members(bytes, value, (inner, innerEnd, result) => {
-          if (isToken(bytes, inner, innerEnd, "agentId")) agentId = true;
-          else if (isToken(bytes, inner, innerEnd, "interrupted") && isTrue(bytes, result))
+          const resultEnd = valueEnd(bytes, result);
+          if (isToken(bytes, inner, innerEnd, "agentId")) {
+            if (bytes[result] === QUOTE) {
+              if (asciiEnd(bytes, result) !== resultEnd - 1) unproven();
+              agentIdStart = result + 1;
+              agentIdEnd = resultEnd - 1;
+            } else {
+              agentIdStart = -1;
+            }
+          } else if (isToken(bytes, inner, innerEnd, "agentType")) {
+            if (bytes[result] === QUOTE) {
+              if (asciiEnd(bytes, result) !== resultEnd - 1) unproven();
+              agentTypeStart = result + 1;
+              agentTypeEnd = resultEnd - 1;
+            } else {
+              agentTypeStart = -1;
+            }
+          } else if (isToken(bytes, inner, innerEnd, "interrupted") && isTrue(bytes, result)) {
             unproven();
-          return valueEnd(bytes, result);
+          }
+          return resultEnd;
         });
       }
       const end = valueEnd(bytes, value);
@@ -126,7 +187,13 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
         if (bytes[value] !== QUOTE || !isToken(bytes, value, end - 1, "user")) return -1;
         user = true;
       } else if (isToken(bytes, key, keyEnd, "isSidechain")) side = isTrue(bytes, value);
-      else if (isToken(bytes, key, keyEnd, "origin")) unproven();
+      else if (isToken(bytes, key, keyEnd, "sessionId")) {
+        if (bytes[value] !== QUOTE) sessionIdStart = -1;
+        else if (asciiEnd(bytes, value) === end - 1) {
+          sessionIdStart = value + 1;
+          sessionIdEnd = end - 1;
+        } else sessionIdStart = -2;
+      } else if (isToken(bytes, key, keyEnd, "origin")) unproven();
       return end;
     });
     if (end === -1 || skipSpace(bytes, end) !== bytes.length || found.length === 0)
@@ -134,9 +201,22 @@ const results = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
   } catch {
     return undefined;
   }
-  // The main chain's first line starts the session; an Agent call's result names a subagent.
-  if (side ? state.agents !== undefined : !state.started || agentId) return undefined;
+  // The main chain's first line starts the session; a subagent's pending Agent call is parsed from text.
+  if (side ? state.agents !== undefined : !state.started) return undefined;
+  const hasAgentId = !side && agentIdStart !== -1 && agentIdEnd > agentIdStart;
+  if (hasAgentId && sessionIdStart === -2) return undefined;
   const facts: Fact[] = [];
+  if (hasAgentId && sessionIdStart !== -1 && sessionIdEnd > sessionIdStart) {
+    facts.push(
+      ...agentType(
+        { content: [{ tool_use_id: line.slice(found[0]![0], found[0]![1]) }] },
+        agentTypeStart !== -1 ? { agentType: line.slice(agentTypeStart, agentTypeEnd) } : {},
+        line.slice(agentIdStart, agentIdEnd),
+        threadHash(line.slice(sessionIdStart, sessionIdEnd)),
+        state,
+      ),
+    );
+  }
   for (const [start, end, error] of found)
     answered(state, bytesHash(bytes, start, end), error, facts);
   return facts;
@@ -281,7 +361,11 @@ const readInputField = (line: LineBytes, start: number, fieldName: string): stri
  * decoding and allocation of `thinking`, `text`, `signature`, and tool `input` payloads while
  * strictly validating them as RFC 8259 JSON.
  */
-const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined => {
+const quickAssistant = (
+  line: LineBytes,
+  state: ClaudeState,
+  parentNames?: ParentNames,
+): Fact[] | undefined => {
   if (
     line.length < ASSISTANT_MIN_BYTES ||
     state.day === undefined ||
@@ -290,14 +374,17 @@ const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined
   ) {
     return undefined;
   }
+  const { bytes } = line;
   if (
-    !line.slice(Math.max(0, line.length - 1024)).includes('"assistant"') &&
-    !line.slice(0, 512).includes('"assistant"')
+    !hasAsciiIn(
+      bytes.subarray(Math.max(0, bytes.length - ASSISTANT_TAIL_BYTES)),
+      ASSISTANT_TOKEN,
+    ) &&
+    !hasAsciiIn(bytes.subarray(0, ASSISTANT_HEAD_BYTES), ASSISTANT_TOKEN)
   ) {
     return undefined;
   }
 
-  const { bytes } = line;
   let isAssistant: true | undefined;
   let hasMessage: true | undefined;
   let side: boolean | undefined;
@@ -370,15 +457,6 @@ const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined
     for (const tu of toolUses) {
       const name = line.slice(tu.nameStart, tu.nameEnd);
       tu.name = name;
-      // Sidechain MCP calls may need parentNames; unlisted MCP calls need replay tracking.
-      if (side && name.startsWith("mcp__")) return undefined;
-      if (name.startsWith("mcp__")) {
-        const server = knownServer(name, state.knownMcp);
-        if (server !== undefined) {
-          const label = mcpToolLabel(name, server);
-          if (label !== undefined && !state.listedMcpTools?.[label]) return undefined;
-        }
-      }
       if (name === "Skill") {
         tu.skill = readInputField(line, tu.inputStart, "skill");
       } else if (name === "Agent" || name === "Task") {
@@ -450,12 +528,15 @@ const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined
 
   for (const tu of toolUses) {
     const { name } = tu;
-    const server = knownServer(name, state.knownMcp);
+    const server = knownServer(name, state.knownMcp, side ? parentNames : undefined);
     const tool = toolName(
       server !== undefined ? `mcp:${server}` : BUILT_IN_TOOLS.has(name) ? name : undefined,
     );
     const label = server === undefined ? undefined : mcpToolLabel(name, server);
-    const threadTool = label !== undefined && state.listedMcpTools?.[label] ? label : undefined;
+    const threadTool =
+      label !== undefined && (state.listedMcpTools?.[label] || (side && parentNames?.has(label)))
+        ? label
+        : undefined;
     const call = {
       day: moment?.day ?? day,
       thread,
@@ -470,10 +551,14 @@ const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined
       ...(server === undefined && name.startsWith("mcp__") ? { unattributedMcp: 1 } : {}),
     });
     if (tu.idStart !== -1 && threadId !== undefined) {
-      setPending((state.calls ??= {}), bytesHash(bytes, tu.idStart, tu.idEnd), {
+      const id = bytesHash(bytes, tu.idStart, tu.idEnd);
+      const needsReplay = label !== undefined && threadTool === undefined;
+      setPending((state.calls ??= {}), id, {
         ...call,
         threadId,
+        ...(needsReplay ? { needsReplay: true } : {}),
       });
+      if (needsReplay) unlistedCall(state, id, label);
     }
     if (open) {
       const spawns = (name === "Agent" || name === "Task") && !open.subagents;
@@ -515,5 +600,8 @@ const quickAssistant = (line: LineBytes, state: ClaudeState): Fact[] | undefined
   return facts;
 };
 
-export const quickClaude = (line: LineBytes, state: ClaudeState): Fact[] | undefined =>
-  results(line, state) ?? quickAssistant(line, state);
+export const quickClaude = (
+  line: LineBytes,
+  state: ClaudeState,
+  parentNames?: ParentNames,
+): Fact[] | undefined => results(line, state) ?? quickAssistant(line, state, parentNames);
