@@ -16,49 +16,23 @@ import {
 } from "./direct.ts";
 import * as checks from "./checks.ts";
 import * as read from "./read.ts";
-const readScanRejectedSkillsItem = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    harness: read.nonEmpty(row.harness),
-    item: readId(row.item),
-    path: readInventoryPath(row.path),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
+const readScanRejectedSkillsItem = /* @__PURE__ */ read.looseObj({
+  harness: read.nonEmpty,
+  item: readId,
+  path: readInventoryPath,
+});
 const readScanItemsItemDigest = /* @__PURE__ */ read.pattern(/^[0-9a-f]{64}$/, 0);
 const readScanItemsItemMemoryFolderDigest = /* @__PURE__ */ read.pattern(/^[a-f0-9]{64}$/, 0);
 const readScanItemsItemMemoryLines = (x: unknown) => (x === null ? null : read.count(x));
-const readScanItemsItemMemory = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    lines: readScanItemsItemMemoryLines(row.lines),
-    bytes: read.count(row.bytes),
-    files: read.count(row.files),
-    stale: read.count(row.stale),
-  };
-  let size = 4;
-  if (row.folderDigest !== undefined) {
-    out.folderDigest = readScanItemsItemMemoryFolderDigest(row.folderDigest);
-    size++;
-  }
-  if (row.modified !== undefined) {
-    out.modified = read.day(row.modified);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
-};
-const readScanItemsItemDated = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    pressure: read.count(row.pressure),
-    scaffolds: read.count(row.scaffolds),
-    fossils: read.count(row.fossils),
-  };
-
-  return read.loose(row, out, strip, 3);
-};
+const readScanItemsItemMemory = /* @__PURE__ */ read.looseObj(
+  { lines: readScanItemsItemMemoryLines, bytes: read.count, files: read.count, stale: read.count },
+  { folderDigest: readScanItemsItemMemoryFolderDigest, modified: read.day },
+);
+const readScanItemsItemDated = /* @__PURE__ */ read.looseObj({
+  pressure: read.count,
+  scaffolds: read.count,
+  fossils: read.count,
+});
 const readScanItemsItem = (value: unknown, strip: boolean) => {
   const row = read.object(value);
   const out: read.Row = {
@@ -101,10 +75,15 @@ const readScanItemsItem = (value: unknown, strip: boolean) => {
     out.missingReferences = read.count(row.missingReferences);
     size++;
   }
-  read.check(out, checks.itemId);
-  read.check(out, checks.itemDescription);
-  read.check(out, checks.memory);
-  return read.loose(row, out, strip, size);
+  if (!checks.itemId(out as never)) read.fail();
+  if (!checks.itemDescription(out as never)) read.fail();
+  if (!checks.memory(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== size) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readScanSessionsItem = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -117,8 +96,13 @@ const readScanSessionsItem = (value: unknown, strip: boolean) => {
     measured: read.count(row.measured),
   };
 
-  read.check(out, checks.measured);
-  return read.loose(row, out, strip, 6);
+  if (!checks.measured(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 6) read.copyExtra(row, out);
+  }
+  return out;
 };
 const readScanCellsItem = (value: unknown, strip: boolean) => {
   const row = read.object(value);
@@ -134,31 +118,25 @@ const readScanCellsItem = (value: unknown, strip: boolean) => {
     byUser: read.count(row.byUser),
   };
 
-  read.check(out, checks.bare);
-  return read.loose(row, out, strip, 9);
-};
-export const readScan = (value: unknown, strip: boolean) => {
-  const row = read.object(value);
-  const out: read.Row = {
-    schema: readVersion(row.schema),
-    tool: read.nonEmpty(row.tool),
-    machine: read.nonEmpty(row.machine),
-    scannedAt: readTimestamp(row.scannedAt),
-    window: readWindow(row.window),
-    coverage: read.array(row.coverage, readCoverage, strip),
-    items: read.array(row.items, readScanItemsItem, strip),
-    sessions: read.array(row.sessions, readScanSessionsItem, strip),
-    cells: read.array(row.cells, readScanCellsItem, strip),
-  };
-  let size = 9;
-  if (row.rejectedSkills !== undefined) {
-    out.rejectedSkills = read.array(row.rejectedSkills, readScanRejectedSkillsItem, strip);
-    size++;
+  if (!checks.bare(out as never)) read.fail();
+  if (!strip) {
+    let k = 0;
+    for (const _ in row) k++;
+    if (k !== 9) read.copyExtra(row, out);
   }
-  if (row.usage !== undefined) {
-    out.usage = readUsage(row.usage, strip);
-    size++;
-  }
-
-  return read.loose(row, out, strip, size);
+  return out;
 };
+export const readScan = /* @__PURE__ */ read.looseObj(
+  {
+    schema: readVersion,
+    tool: read.nonEmpty,
+    machine: read.nonEmpty,
+    scannedAt: readTimestamp,
+    window: readWindow,
+    coverage: [readCoverage],
+    items: [readScanItemsItem],
+    sessions: [readScanSessionsItem],
+    cells: [readScanCellsItem],
+  },
+  { rejectedSkills: [readScanRejectedSkillsItem], usage: readUsage },
+);

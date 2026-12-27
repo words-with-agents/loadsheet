@@ -2,7 +2,7 @@ import { deepStrictEqual, notStrictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as v from "valibot";
 import { format } from "vite-plus/fmt";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import {
   parseReport,
   parseScan,
@@ -13,6 +13,7 @@ import {
   type Scan,
 } from "../src/index.ts";
 import { parser } from "../src/parser.ts";
+import * as read from "../src/read.ts";
 import { generate } from "./generate.ts";
 
 it("keeps the direct readers in sync with the validation schemas", async () => {
@@ -145,4 +146,278 @@ it("returns Valibot's full paths and messages, including the newer writer hint",
     );
   }
   expect(diagnostics(parseScan, newer).message).toContain("was written by a newer loadsheet");
+});
+
+describe("inlined array loops, day MRU cache, and compact looseObj parity", () => {
+  const reportBase = () => structuredClone(example("report") as Report);
+  const scanBase = () => structuredClone(example("scan") as Scan);
+  const valibotReport = parser(() => ReportSchema, "Report");
+  const valibotScan = parser(() => ScanSchema, "Scan");
+
+  const baseTurn = {
+    day: "2026-11-20",
+    harness: "codex",
+    via: "cli",
+    project: "acme/web",
+    thread: "main" as const,
+    turns: 10,
+    interrupted: 0,
+    timed: 10,
+    durationMs: 5000,
+    toolCalls: 12,
+    withSubagents: 1,
+  };
+
+  const baseActivity = {
+    harness: "codex",
+    id: "thread-1",
+    via: "cli",
+    project: "acme/web",
+    model: "gpt-5.4",
+  };
+
+  it("matches Valibot on UsageTurnCell.longer valid and invalid cases", () => {
+    for (const longer of [
+      [10, 10, 5, 5, 5, 2, 1, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+    ]) {
+      const report = reportBase();
+      report.usage = { sessions: [], tokens: [], turns: [{ ...baseTurn, longer }] };
+      const parsed = parseReport(report);
+      deepStrictEqual(parsed, v.parse(ReportSchema, report));
+      notStrictEqual(parsed.usage!.turns![0]!.longer, longer);
+    }
+
+    for (const longer of [
+      [],
+      [10, 9, 8],
+      [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+      [5, 6, 4, 3, 2, 1, 0, 0, 0, 0],
+      [10, 9, 8, 7, 6, 5, 4, 3, 1, 2],
+      [10, 9.5, 8, 7, 6, 5, 4, 3, 2, 1],
+      [10, 9, 8, 7, 6, 5, 4, 3, 2, -1],
+      [10, Number.NaN, 8, 7, 6, 5, 4, 3, 2, 1],
+      [10, "9", 8, 7, 6, 5, 4, 3, 2, 1],
+      [11, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+      null,
+      {},
+    ]) {
+      const report = reportBase();
+      report.usage = {
+        sessions: [],
+        tokens: [],
+        turns: [{ ...baseTurn, longer: longer as never }],
+      };
+      deepStrictEqual(diagnostics(parseReport, report), diagnostics(valibotReport, report));
+    }
+  });
+
+  it("matches Valibot on UsageActivityCell.runs valid and invalid cases", () => {
+    for (const runs of [[], [0, 8_640_000_000_000, 1], [100, 200, 3, 600, 700, 2]]) {
+      const report = reportBase();
+      report.usage = { sessions: [], tokens: [], activity: [{ ...baseActivity, runs }] };
+      const parsed = parseReport(report);
+      deepStrictEqual(parsed, v.parse(ReportSchema, report));
+      notStrictEqual(parsed.usage!.activity![0]!.runs, runs);
+    }
+
+    for (const runs of [
+      [1],
+      [1, 2],
+      [1, 2, 3, 4],
+      [-1, 2, 3],
+      [1, 1.5, 3],
+      [1, Number.NaN, 3],
+      [1, 8_640_000_000_001, 3],
+      [1, "2", 3],
+      null,
+      {},
+    ]) {
+      const report = reportBase();
+      report.usage = {
+        sessions: [],
+        tokens: [],
+        activity: [{ ...baseActivity, runs: runs as never }],
+      };
+      deepStrictEqual(diagnostics(parseReport, report), diagnostics(valibotReport, report));
+    }
+  });
+
+  it("caches repeated calendar days in read.day without accepting invalid days", () => {
+    for (const bad of ["", "2026-02-29", "2026-02-30", "2026-13-01", 20261120, null, undefined]) {
+      expect(() => read.day(bad)).toThrow();
+    }
+    expect(read.day("2026-11-20")).toBe("2026-11-20");
+    expect(read.day("2026-11-20")).toBe("2026-11-20");
+    expect(read.day("2024-02-29")).toBe("2024-02-29");
+    expect(read.day("2024-02-29")).toBe("2024-02-29");
+    for (const bad of ["", "2025-02-29", "2026-11-31", "2026-11-20T00:00:00Z", null]) {
+      expect(() => read.day(bad)).toThrow();
+    }
+    expect(read.day("2024-02-29")).toBe("2024-02-29");
+
+    const scan = scanBase();
+    const repeated = Array.from({ length: 10 }, () => ({
+      ...scan.sessions[0]!,
+      day: "2026-11-20",
+    }));
+    const validScan = { ...scan, sessions: repeated };
+    deepStrictEqual(parseScan(validScan), v.parse(ScanSchema, validScan));
+
+    const invalidScan = {
+      ...scan,
+      sessions: [...repeated.slice(0, 5), { ...repeated[0]!, day: "2026-02-30" }],
+    };
+    deepStrictEqual(diagnostics(parseScan, invalidScan), diagnostics(valibotScan, invalidScan));
+  });
+
+  it("handles extra keys, strip mode, and Valibot fallback on cold looseObj readers", () => {
+    const scan = scanBase();
+    const limit = {
+      day: "2026-11-20",
+      harness: "codex",
+      windowMinutes: 300,
+      reached: 1,
+      usedPercent: 42.5,
+      resetsAt: undefined,
+      extraLimit: "keep",
+    };
+    const pull = {
+      day: "2026-11-20",
+      harness: "codex",
+      via: "cli",
+      project: "acme/web",
+      model: "gpt-5.4",
+      pulls: 2,
+      merged: 1,
+      closed: 0,
+      open: 1,
+      stale: 0,
+      mergeSeconds: 600,
+      mergedIn1h: 1,
+      mergedIn1d: 1,
+      checked: 2,
+      checkedMerged: 1,
+      commits: 3,
+      commitsAfterOpen: 1,
+      oneShot: 0,
+      extraPull: 9,
+    };
+    const pullSpend = {
+      day: "2026-11-20",
+      harness: "codex",
+      via: "cli",
+      pulls: 2,
+      joined: 2,
+      tokens: 1000,
+      extraSpend: true,
+    };
+    const backfill = {
+      store: "statev2.sqlite",
+      firstDay: "2026-11-01",
+      lastDay: "2026-11-20",
+      sessions: 4,
+      extraBackfill: "ok",
+    };
+    const dirtyScan = {
+      ...scan,
+      extraRoot: "top",
+      rejectedSkills: [
+        {
+          harness: "codex",
+          item: "skill:broken",
+          path: "~/.codex/skills/broken",
+          extraRejected: 1,
+        },
+      ],
+      coverage: scan.coverage.map((row, idx) =>
+        idx === 0
+          ? {
+              ...row,
+              extraCov: true,
+              contextWindow: undefined,
+              signals: { ...row.signals, extraSig: 1 },
+              settings: { ...row.settings, caching: undefined, extraSet: "x" },
+              backfill: [backfill],
+            }
+          : row,
+      ),
+      usage: {
+        ...scan.usage!,
+        extraUsage: 42,
+        limits: [limit],
+        pulls: [pull],
+        pullSpend: [pullSpend],
+      },
+    };
+
+    const kept = parseScan(dirtyScan, { strip: false });
+    deepStrictEqual(kept, v.parse(ScanSchema, dirtyScan));
+    expect(kept).toHaveProperty("extraRoot", "top");
+    expect(kept.coverage[0]).toHaveProperty("extraCov", true);
+    expect(kept.coverage[0]).toHaveProperty("contextWindow", undefined);
+    expect(kept.coverage[0]!.signals).toHaveProperty("extraSig", 1);
+    expect(kept.coverage[0]!.settings).toHaveProperty("extraSet", "x");
+    expect(kept.coverage[0]!.settings).toHaveProperty("caching", undefined);
+    expect(kept.coverage[0]!.backfill![0]).toHaveProperty("extraBackfill", "ok");
+    expect(kept.rejectedSkills![0]).toHaveProperty("extraRejected", 1);
+    expect(kept.usage).toHaveProperty("extraUsage", 42);
+    expect(kept.usage!.limits![0]).toHaveProperty("extraLimit", "keep");
+    expect(kept.usage!.limits![0]).toHaveProperty("resetsAt", undefined);
+    expect(kept.usage!.pulls![0]).toHaveProperty("extraPull", 9);
+    expect(kept.usage!.pullSpend![0]).toHaveProperty("extraSpend", true);
+
+    const stripped = parseScan(dirtyScan, { strip: true });
+    expect(stripped).not.toHaveProperty("extraRoot");
+    expect(stripped.coverage[0]).not.toHaveProperty("extraCov");
+    expect(stripped.coverage[0]).not.toHaveProperty("contextWindow");
+    expect(stripped.coverage[0]!.signals).not.toHaveProperty("extraSig");
+    expect(stripped.coverage[0]!.settings).not.toHaveProperty("extraSet");
+    expect(stripped.coverage[0]!.settings).not.toHaveProperty("caching");
+    expect(stripped.coverage[0]!.backfill![0]).not.toHaveProperty("extraBackfill");
+    expect(stripped.rejectedSkills![0]).not.toHaveProperty("extraRejected");
+    expect(stripped.usage).not.toHaveProperty("extraUsage");
+    expect(stripped.usage!.limits![0]).not.toHaveProperty("extraLimit");
+    expect(stripped.usage!.limits![0]).not.toHaveProperty("resetsAt");
+    expect(stripped.usage!.pulls![0]).not.toHaveProperty("extraPull");
+    expect(stripped.usage!.pullSpend![0]).not.toHaveProperty("extraSpend");
+
+    // Verify Valibot diagnostic fallback on cold looseObj failures (required, optional, checks).
+    const badBackfill = structuredClone(dirtyScan);
+    badBackfill.coverage[0]!.backfill = [{ ...backfill, firstDay: "2026-11-25" }];
+    const badSettings = structuredClone(dirtyScan);
+    badSettings.coverage[0]!.settings = { cacheTtl: "2h" as never };
+    const badLimit = structuredClone(dirtyScan);
+    badLimit.usage.limits = [{ ...limit, usedPercent: -5 }];
+    const badPull = structuredClone(dirtyScan);
+    badPull.usage.pulls = [{ ...pull, project: "not-a-repo" }];
+
+    for (const invalid of [badBackfill, badSettings, badLimit, badPull]) {
+      const expected = diagnostics(valibotScan, invalid);
+      deepStrictEqual(diagnostics(parseScan, invalid), expected);
+      deepStrictEqual(
+        diagnostics((x) => parseScan(x, { strip: true }), invalid),
+        expected,
+      );
+    }
+
+    const report = reportBase();
+    const dirtyReport = {
+      ...report,
+      extraTop: true,
+      config: {
+        ...report.config,
+        extraConfig: 1,
+        rules: {
+          ...report.config.rules,
+          duplicate: { ...report.config.rules.duplicate, extraRule: "yes" },
+        },
+      },
+    };
+    deepStrictEqual(parseReport(dirtyReport), v.parse(ReportSchema, dirtyReport));
+    const badRule = structuredClone(report);
+    badRule.config.rules["dead-skill"].minDays = -1;
+    deepStrictEqual(diagnostics(parseReport, badRule), diagnostics(valibotReport, badRule));
+  });
 });

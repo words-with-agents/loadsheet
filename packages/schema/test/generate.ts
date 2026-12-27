@@ -22,10 +22,35 @@ interface Node {
 
 const quote = (text: unknown) => JSON.stringify(text);
 const access = (key: string) => (/^\w+$/.test(key) ? "." + key : "[" + quote(key) + "]");
+const propKey = (key: string) => (/^[A-Za-z_$][\w$]*$/.test(key) ? key : quote(key));
 const title = (key: string) => key.replace(/(?:^|-)(\w)/g, (_, c: string) => c.toUpperCase());
 const unsupported = (node: Node): never => {
   throw new Error("Unsupported schema action or node: " + node.type);
 };
+
+// High-cardinality array-element cell readers stay unrolled with monomorphic field access and
+// inline extra-key scans; all other loose objects compile to compact table-driven read.looseObj.
+const HOT_LOOSE_OBJECTS = new Set([
+  "UsageSessionCell",
+  "UsageTokenCell",
+  "UsageTurnCell",
+  "UsageHourCell",
+  "UsageToolCell",
+  "UsageSkillCell",
+  "UsageThreadCell",
+  "UsageTitle",
+  "UsageActivityCell",
+  "UsageAgent",
+  "UsageAgentNode",
+  "UsageSubagentCell",
+  "UsageWakeCell",
+  "Line",
+  "Ref",
+  "Chars",
+  "ScanItemsItem",
+  "ScanSessionsItem",
+  "ScanCellsItem",
+]);
 
 export const generate = () => {
   const parts = getReportParts();
@@ -59,28 +84,58 @@ export const generate = () => {
       if (withStrip.has(fn)) strip = true;
       return `${fn}(${field}${withStrip.has(fn) ? ",strip" : ""})`;
     }
+    function specOf(schema: Node, path: string): string {
+      if (schema.type === "array" && !schema.pipe) {
+        const item = reader(schema.item!, (names.get(schema) ?? path) + "Item");
+        return `[${item}]`;
+      }
+      return reader(schema, path);
+    }
 
     if (node.pipe) return unsupported(node);
     const expression = (body: string) => declare(name, "(x:unknown) => " + body);
+    const predicateName = (action: Node): string => {
+      const predicate = Object.entries(checks).find(([, fn]) => fn === action.requirement);
+      if (action.type !== "check" || !predicate) return unsupported(action);
+      return "checks." + predicate[0];
+    };
     const validate = (action: Node) => {
       if (action.type === "length")
         return "if(out.length!==" + quote(action.requirement) + ") read.fail();";
-      const predicate = Object.entries(checks).find(([, fn]) => fn === action.requirement);
-      if (action.type !== "check" || !predicate) return unsupported(action);
-      return "read.check(out,checks." + predicate[0] + ");";
+      return "if(!" + predicateName(action) + "(out as never)) read.fail();";
     };
-    const finish = (body: string, result = "out") => {
+    const finish = (body: string, result = "out", extraActions = actions) => {
       const args = strip ? "value:unknown, strip:boolean" : "value:unknown";
       return declare(
         name,
         `(${args}) => {
         ${body}
-        ${actions.map(validate).join("\n")}
+        ${extraActions.map(validate).join("\n")}
         return ${result};
       }`,
         strip,
       );
     };
+
+    if (node.type === "loose_object" && !HOT_LOOSE_OBJECTS.has(path)) {
+      const required: string[] = [];
+      const optional: string[] = [];
+      for (const [key, entry] of Object.entries(node.entries!)) {
+        const child = path + title(key);
+        if (entry.type !== "optional") {
+          required.push(`${propKey(key)}:${specOf(entry, child)}`);
+          continue;
+        }
+        if (entry.default !== undefined || entry.pipe) return unsupported(entry);
+        optional.push(`${propKey(key)}:${specOf(entry.wrapped!, child)}`);
+      }
+      const predicates = actions.map(predicateName);
+      const args = [`{${required.join(",")}}`];
+      if (optional.length) args.push(`{${optional.join(",")}}`);
+      else if (predicates.length) args.push("undefined");
+      if (predicates.length) args.push(`[${predicates.join(",")}]`);
+      return declare(name, `/* @__PURE__ */ read.looseObj(${args.join(",")})`, true);
+    }
 
     if (node.type === "loose_object" || node.type === "object") {
       const loose = node.type === "loose_object";
@@ -90,7 +145,7 @@ export const generate = () => {
         const field = "row" + access(key);
         const child = path + title(key);
         if (entry.type !== "optional") {
-          required.push(`${quote(key)}: ${invoke(entry, child, field)}`);
+          required.push(`${propKey(key)}: ${invoke(entry, child, field)}`);
           continue;
         }
         if (entry.default !== undefined || entry.pipe) return unsupported(entry);
@@ -108,12 +163,64 @@ export const generate = () => {
         const out:read.Row={${required.join(",")}};
         ${count ? `let size=${required.length};` : ""}
         ${optional.join("\n")}`;
-      return finish(
-        body,
-        loose ? `read.loose(row,out,strip,${count ? "size" : required.length})` : "out",
+      const tail = loose
+        ? `if(!strip){let k=0;for(const _ in row)k++;if(k!==${count ? "size" : required.length})read.copyExtra(row,out);}
+        return out;`
+        : "return out;";
+      const args = strip ? "value:unknown, strip:boolean" : "value:unknown";
+      return declare(
+        name,
+        `(${args}) => {
+        ${body}
+        ${actions.map(validate).join("\n")}
+        ${tail}
+      }`,
+        strip,
       );
     }
     if (node.type === "array") {
+      const itemNode = node.item!.pipe?.[0] ?? node.item!;
+      const itemActions = node.item!.pipe?.slice(1) ?? [];
+      if (itemNode.type === "number" && !itemNode.pipe) {
+        strip = false;
+        const lengthChecks: string[] = ["!Array.isArray(value)"];
+        const remaining: Node[] = [];
+        let descending = false;
+        let fixedLength: number | undefined;
+        for (const action of actions) {
+          if (action.type === "length" && typeof action.requirement === "number") {
+            fixedLength = action.requirement;
+            lengthChecks.push("value.length!==" + quote(action.requirement));
+          } else if (action.type === "check" && action.requirement === checks.wholeRuns) {
+            lengthChecks.push("value.length%3!==0");
+          } else if (action.type === "check" && action.requirement === checks.descending) {
+            descending = true;
+          } else {
+            remaining.push(action);
+          }
+        }
+        const bad: string[] = ['typeof n!=="number"'];
+        if (!itemActions.some((action) => action.type === "integer")) bad.push("Number.isNaN(n)");
+        for (const action of itemActions) {
+          if (action.type === "integer") bad.push("!Number.isInteger(n)");
+          else if (action.type === "min_value") bad.push("n<" + quote(action.requirement));
+          else if (action.type === "max_value") bad.push("n>" + quote(action.requirement));
+          else return unsupported(action);
+        }
+        if (descending) bad.push("n>prev");
+        const lenExpr = fixedLength !== undefined ? quote(fixedLength) : "len";
+        const body = `if(${lengthChecks.join("||")}) return read.fail();
+          ${fixedLength !== undefined ? "" : "const len=value.length;"}
+          const out:number[]=Array<number>(${lenExpr});
+          ${descending ? "let prev=Infinity;" : ""}
+          for(let i=0;i<${lenExpr};i++){
+            const n:unknown=value[i];
+            if(${bad.join("||")}) return read.fail();
+            out[i]=n;
+            ${descending ? "prev=n;" : ""}
+          }`;
+        return finish(body, "out", remaining);
+      }
       const item = reader(node.item!, path + "Item");
       return finish(`const out=read.array(value,${item},strip);`);
     }
