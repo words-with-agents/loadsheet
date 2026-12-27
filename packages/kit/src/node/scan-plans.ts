@@ -337,10 +337,10 @@ export const planTranscripts = async (
   if (!format || !machine.roots) return undefined;
 
   const whole = since.listMs === 0 && !since.wholeSessions;
-  const useRollup = options.cacheDir !== false && options.queries !== "all" && whole;
-  const readTier2Only =
-    options.cacheDir !== false && options.queries !== "all" && !whole && !since.wholeSessions;
-  const tryRollup = useRollup || readTier2Only;
+  const tryRollup = options.cacheDir !== false && options.queries !== "all";
+  const useRollup = tryRollup && whole;
+  // Bounded queries may reuse the recent tier only if it covers exactly the selected session files.
+  const readTier2Only = tryRollup && !whole;
   const activityFloor = options.queries === "all" ? undefined : options.activityFloor;
 
   const [rollup, initialCache, allFiles, driven] = await Promise.all([

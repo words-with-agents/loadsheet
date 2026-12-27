@@ -87,6 +87,14 @@ export const reader = createOut({
 
 /** Readerly stores a bad flag on the output; surface it before dispatching any command. */
 export function validateReader(): void {
+  // A rejected flag is absent from the resolved profile. --full can also hide a bad budget.
+  const { why } = reader.profile;
+  const needsValidation = readerArgv.some(
+    (arg) =>
+      (why.format !== "--format" && /^--format(?:=|$)/u.test(arg)) ||
+      (why.budget !== "--max-chars" && /^--max-chars(?:=|$)/u.test(arg)),
+  );
+  if (!needsValidation) return;
   try {
     resolveProfile({ tool: "loadsheet", argv: readerArgv, detection: reader.profile.detection });
   } catch (error) {

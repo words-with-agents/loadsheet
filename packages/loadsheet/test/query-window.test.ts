@@ -252,6 +252,33 @@ sql("names a Codex subagent whose parents last changed before the range", () => 
 });
 
 sql(
+  "answers summary queries from a warm rollup just as from a bounded cold scan",
+  () => {
+    const recent = claude("recent");
+    write(join(projects, "recent.jsonl"), [
+      recent.lists(1, { type: "skill_listing", names: ["brew"], content: "- brew: Brews tea" }),
+      recent.request(1, tool("call-1", "Skill", { skill: "brew" })),
+    ]);
+    write(join(projects, "old.jsonl"), [claude("old").request(60)]);
+    const commands = [
+      ["spend-share"],
+      ["skill-weight"],
+      ["--sql", "SELECT item, calls FROM skill_calls"],
+    ];
+    const answers = () =>
+      commands.map((args) => usage(["query", ...args, "--harness", "claude-code"]));
+    const cold = answers();
+    expect(cold[2].rows).toStrictEqual([["skill:brew", 1]]);
+    expect(filesRead("claude-code")).toBe(1);
+    usage(["--scan"]);
+    expect(filesRead("claude-code")).toBe(2);
+    expect(existsSync(join(home, ".cache", "loadsheet", "claude-code.rollup2"))).toBe(true);
+    expect(answers()).toStrictEqual(cold);
+  },
+  20_000,
+);
+
+sql(
   "reads older sessions for a skill only they list, and for every title",
   () => {
     const old = claude("old");

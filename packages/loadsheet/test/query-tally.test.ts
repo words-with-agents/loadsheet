@@ -1,7 +1,7 @@
 import { QUERY_TABLES, queryTables, type QueryTables } from "@loadsheet/core";
 import { splitRecordedProject, sumTallies, type Tally } from "@loadsheet/kit";
-import { expect, it } from "vite-plus/test";
-import { queryTally } from "../src/query.ts";
+import { expect, it, vi } from "vite-plus/test";
+import { queryTally, sqlAnswer } from "../src/query.ts";
 
 const day = "2026-11-11";
 const harness = "codex";
@@ -71,4 +71,30 @@ it("reuses runs when distinct threads record separate checkouts", () => {
   expect(result.spend![0]!.runs).toBe(tally.spend![0]!.runs);
   expect(queryTally(tally, splitRecordedProject, sumTallies, new Set(["items"]))).toBe(tally);
   expect(queryTally(result, splitRecordedProject, sumTallies, all)).toBe(result);
+});
+
+it("looks up an unrecorded project only once across all selected tables", () => {
+  const tally = sumTallies([part("~/local", "a"), part("~/local", "b")]);
+  const split = vi.fn(splitRecordedProject);
+  expect(queryTally(tally, split, sumTallies, all)).toBe(tally);
+  expect(split).toHaveBeenCalledExactlyOnceWith("~/local");
+});
+
+it("keeps duplicate SQL labels, nulls and column order in the rendered table", () => {
+  const columns = ["name", "name", "0"];
+  const rows = [
+    ["one", null, 1],
+    ["two", "second", 0],
+  ];
+  expect(sqlAnswer(columns, rows)).toStrictEqual({
+    sections: [
+      {
+        title: "Result",
+        columns: columns.map((label, index) => ({ key: String(index), label })),
+        rows: rows.map((row) => Object.fromEntries(row.map((value, i) => [String(i), value]))),
+      },
+    ],
+    coverage: [],
+    notes: ["2 rows"],
+  });
 });

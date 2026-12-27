@@ -2,6 +2,7 @@
 // that holds nothing else. Experimental. The database is never written to disk, and an authorizer
 // lets a statement only select, read columns, call functions and recurse: no write, ATTACH,
 // PRAGMA or schema change gets past `prepare`.
+import type { DatabaseSync } from "node:sqlite";
 import { QUERY_TABLES, type QueryTables } from "@loadsheet/core";
 import { messageOf } from "./common.ts";
 
@@ -26,6 +27,51 @@ const schema = QUERY_TABLES.map(({ name, columns }) => {
   const fields = Object.entries(columns).map(([field, type]) => `"${field}" ${SQL_TYPES[type]}`);
   return `CREATE TABLE ${name} (${fields.join(", ")})`;
 }).join("; ");
+
+const joinKeys: Partial<Record<keyof QueryTables, string[]>> = {
+  runs: ["id, harness, first"],
+  threadTokens: ["id, harness"],
+  threadTools: ["id, harness"],
+  threadCompactions: ["id, harness"],
+  titles: ["id, harness"],
+  wakes: ["id, harness"],
+  firstTurns: ["id, harness"],
+  pulls: ["thread, harness"],
+  threadLinks: ["id, harness", "thread", "opener"],
+};
+
+const insertRows = (db: DatabaseSync, name: string, columns: string[], rows: readonly object[]) => {
+  const batchRows = Math.min(32, Math.floor(999 / columns.length));
+  const tuple = `(${columns.map(() => "?").join(", ")})`;
+  let offset = 0;
+  for (const size of [batchRows, 1]) {
+    if (offset + size > rows.length) continue;
+    const insert = db.prepare(`INSERT INTO ${name} VALUES ${Array(size).fill(tuple).join(", ")}`);
+    const args: (string | number | null)[] = [];
+    while (offset + size <= rows.length) {
+      let index = 0;
+      for (let i = 0; i < size; i++) {
+        const row = rows[offset++] as Record<string, unknown>;
+        for (const column of columns) args[index++] = cell(row[column]);
+      }
+      insert.run(...args);
+    }
+  }
+};
+
+/** A single scan costs less than building an index. Look for repeated reads or SQLite's own index. */
+const needsIndexes = (db: DatabaseSync, sql: string) => {
+  // SQLite accepts empty statements and EXPLAIN itself, but neither can follow EXPLAIN QUERY PLAN.
+  if (/^\s*(?:;|EXPLAIN\b)/iu.test(withoutComments(sql))) return false;
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
+  let scans = 0;
+  return plan.some(
+    ({ detail }) =>
+      typeof detail === "string" &&
+      (/\b(?:CORRELATED|AUTOMATIC|RECURSIVE)\b/u.test(detail) ||
+        (detail.startsWith("SCAN ") && ++scans > 1)),
+  );
+};
 
 export type LoadTables = (only: ReadonlySet<keyof QueryTables>) => Promise<QueryTables>;
 
@@ -72,23 +118,19 @@ export const runSql = async (sql: string, load: LoadTables): Promise<SqlResult> 
     const selected = QUERY_TABLES.filter(({ name }) => referenced.has(name));
     if (selected.length) {
       const tables = await load(new Set(selected.map(({ key }) => key)));
-      // Only our parameterized inserts run with writes enabled. Prepare user SQL afresh afterwards.
+      // Only our inserts, query plan inspection and indexes run here. Recompile under the authorizer.
       db.setAuthorizer(null);
       db.exec("PRAGMA query_only = OFF; BEGIN");
-      for (const table of selected) {
-        const columns = Object.keys(table.columns);
-        const insert = db.prepare(
-          `INSERT INTO ${table.name} VALUES (${columns.map(() => "?").join(", ")})`,
-        );
-        const args: (string | number | null)[] = [];
-        const rows: readonly object[] = tables[table.key];
-        for (const row of rows) {
-          for (let i = 0; i < columns.length; i++)
-            args[i] = cell((row as Record<string, unknown>)[columns[i]!]);
-          insert.run(...args);
+      for (const { name, key, columns } of selected)
+        insertRows(db, name, Object.keys(columns), tables[key]);
+      db.exec("COMMIT");
+      if (needsIndexes(db, statement.sourceSQL)) {
+        for (const { name, key } of selected) {
+          if (tables[key].length < 256) continue;
+          for (const [i, fields] of (joinKeys[key] ?? []).entries())
+            db.exec(`CREATE INDEX ${name}_join_${i} ON ${name} (${fields})`);
         }
       }
-      db.exec("COMMIT");
       statement = prepare();
     }
     statement.setReturnArrays(true);
