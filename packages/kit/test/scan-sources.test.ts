@@ -368,3 +368,49 @@ it("keeps the policy and probes references without walking a skill's assets", as
   expect(calls(NodeFSP.readdir, `${skill}/assets`)).toBe(0);
   expect(calls(NodeFS.readdirSync, `${skill}/assets`)).toBe(0);
 });
+
+it("shares one reads.once instance across harnesses and caches link resolution in exists()", async () => {
+  const reads = scanReads();
+  const place = { home, env: {} };
+  const first = await harnessFiles(harnesses[0]!.machine!, place, reads);
+  const second = await harnessFiles(harnesses[1]!.machine!, place, reads);
+  expect((first.files as { readonly once?: unknown }).once).toBe(reads.once);
+  expect((second.files as { readonly once?: unknown }).once).toBe(reads.once);
+
+  // exists() works before links exist, then invalidates dir cache when a linked root is loaded.
+  const linkedFile = `${home}/.linked/skills/alpha/SKILL.md`;
+  expect(reads.exists(linkedFile)).toBe(true);
+  await harnessFiles(harnesses[2]!.machine!, place, reads);
+  expect(reads.exists(linkedFile)).toBe(true);
+  expect(reads.exists(`${home}/.linked/skills/alpha/missing.md`)).toBe(false);
+  expect(reads.exists(`${home}/.linked/skills/${"a/".repeat(20000)}x`)).toBe(false);
+  expect(reads.preReadDirs.has(`${home}/.agents/skills`)).toBe(true);
+  expect(reads.preReadDirs.has(`${home}/.agents/skills/alpha`)).toBe(true);
+});
+
+it("skips hidden subdirectories below skills when stopAtSkillMd is false while keeping top-level .system", async () => {
+  const skillsRoot = `${home}/.codex/skills`;
+  await NodeFSP.mkdir(`${skillsRoot}/.system/img`, { recursive: true });
+  await NodeFSP.writeFile(`${skillsRoot}/.system/img/SKILL.md`, "system");
+  await NodeFSP.mkdir(`${skillsRoot}/alpha/.hidden/nested`, { recursive: true });
+  await NodeFSP.writeFile(`${skillsRoot}/alpha/SKILL.md`, "alpha");
+  await NodeFSP.writeFile(`${skillsRoot}/alpha/.hidden/nested/SKILL.md`, "hidden");
+  await NodeFSP.mkdir(`${skillsRoot}/alpha/sub`, { recursive: true });
+  await NodeFSP.writeFile(`${skillsRoot}/alpha/sub/SKILL.md`, "sub");
+
+  const sources = Object.assign((place: { home: string }) => [`${place.home}/.codex/skills`], {
+    stopAtSkillMd: false,
+  });
+  const reads = scanReads();
+  const { files } = await harnessFiles(
+    { home: (p) => `${p.home}/.codex`, sources, inventory: async () => [] },
+    { home, env: {} },
+    reads,
+  );
+  expect(files?.paths).toEqual([
+    "~/.codex/skills/.system/img/SKILL.md",
+    "~/.codex/skills/alpha/SKILL.md",
+    "~/.codex/skills/alpha/sub/SKILL.md",
+  ]);
+  expect(calls(NodeFS.readdirSync, `${skillsRoot}/alpha/.hidden`)).toBe(0);
+});

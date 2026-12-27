@@ -17,7 +17,7 @@
 // config. Of sessions: those saved before the log format (`.json`), those of other harnesses VS
 // Code runs, such as the Copilot CLI agent host, which save their own, and a log whose first line
 // is past kit's line limit.
-import { defineHarness, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
+import { defineHarness, once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Item } from "@loadsheet/schema";
 import { agentItems, copilotHome } from "./copilot.ts";
 import { copilotChatTranscripts } from "./copilot-chat-transcripts.ts";
@@ -126,9 +126,12 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     async (path) => {
       const source = await files.text(path);
       if (source === undefined) return undefined;
-      const md = readSkillMd(source);
+      const md = once(files, readSkillMd, source);
       const name = md.name ?? baseOf(path).replace(/\.prompt\.md$/u, "");
-      const [digest, scan] = await Promise.all([sha256(source), promptScan(files, path, source)]);
+      const [digest, scan] = await Promise.all([
+        once(files, sha256, source),
+        promptScan(files, path, source),
+      ]);
       return {
         id: `skill:${name}`,
         ref: { kind: "skill" as const, name },

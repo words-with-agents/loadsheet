@@ -9,7 +9,7 @@ import {
   codexSessionId,
   codexTranscripts,
 } from "./codex-transcripts.ts";
-import { baseOf, dirOf, mapInventory, pathsWithPrefix, singleLine } from "./inventory.ts";
+import { baseOf, dirOf, hasPath, mapInventory, pathsWithPrefix, singleLine } from "./inventory.ts";
 import { agentLocations } from "whohosts/paths";
 import { readManagers, skillsLockPath, type Manager } from "./managed.ts";
 import { promptScan } from "./prompt-scan.ts";
@@ -38,11 +38,13 @@ const yaml = (source: string): Record<string, unknown> => {
  */
 export const codexDescription = (skill: SkillMd): string | undefined => {
   const text = singleLine(skill.description ?? "");
+  if (!text) return undefined;
+  if (text.length <= DESCRIPTION_CAP) return text;
   // Codex counts Unicode scalar values, as Rust `chars()` does.
   const points = Array.from(text);
   return points.length > DESCRIPTION_CAP
     ? `${points.slice(0, DESCRIPTION_CAP - 3).join("")}...`
-    : text || undefined;
+    : text;
 };
 
 /**
@@ -116,8 +118,14 @@ const skillItem = async (
       return { rejected: `skill:${name}`, path: dir || entry.file };
     return undefined;
   }
-  const hidden =
-    disabled(name, entry.file) || hiddenByPolicy(await files.text(`${dir}/agents/openai.yaml`));
+  const isDisabled = disabled(name, entry.file);
+  const policyPath = `${dir}/agents/openai.yaml`;
+  const [policyText, digest, scan] = await Promise.all([
+    !isDisabled && hasPath(files, policyPath) ? files.text(policyPath) : Promise.resolve(undefined),
+    once(files, sha256, source),
+    promptScan(files, entry.file, source),
+  ]);
+  const hidden = isDisabled || hiddenByPolicy(policyText);
   const rel = entry.root ? entry.file.slice(entry.root.length + 1) : entry.file;
   const item: Item = {
     id: `skill:${name}`,
@@ -126,13 +134,13 @@ const skillItem = async (
     scope: entry.plugin ? "plugin" : "user",
     managedBy: manager.managedBy,
     path: dir || entry.file,
-    digest: await once(files, sha256, source),
+    digest,
     chars: {
       listed: hidden ? 0 : codexListedChars(name, description, `${alias}/${rel}`),
       body: skill.bodyChars,
     },
     modelInvocable: !hidden,
-    ...(await promptScan(files, entry.file, source)),
+    ...scan,
     ...frontmatterOf(skill),
   };
   item.description = description;
@@ -229,12 +237,14 @@ const compareVersions = (a: string, b: string): number => {
 const pluginEntries = async (files: Files, enabled: (id: string) => boolean) => {
   const versions = new Map<string, { base: string; plugin: string; version: string }>();
   for (const path of files.paths) {
+    if (!path.includes("/plugins/cache/")) continue;
     const match = PLUGIN_CACHE.exec(path);
     if (!match) continue;
     const [, home, marketplace, plugin, version] = match;
     if (!enabled(`${plugin}@${marketplace}`)) continue;
     const key = `${home}\u0000${marketplace}\u0000${plugin}`;
     const known = versions.get(key);
+    if (known?.version === version) continue;
     if (!known || compareVersions(version!, known.version) > 0) {
       versions.set(key, {
         base: `${home}/plugins/cache/${marketplace}/${plugin}/${version}`,
@@ -248,7 +258,9 @@ const pluginEntries = async (files: Files, enabled: (id: string) => boolean) => 
   for (const { base, plugin: folder } of versions.values()) {
     let manifest: Record<string, unknown> | undefined;
     for (const path of PLUGIN_MANIFESTS) {
-      manifest = readManifest(await files.text(`${base}/${path}`));
+      const full = `${base}/${path}`;
+      if (!hasPath(files, full)) continue;
+      manifest = readManifest(await files.text(full));
       if (manifest) break;
     }
     const name = pluginName(manifest) ?? folder;
@@ -297,7 +309,7 @@ const machineInventory = async (
 ): Promise<Item[]> => {
   const configPath = topFile(files, "config.toml")[0];
   const configText = configPath === undefined ? undefined : await files.text(configPath);
-  const config = readCodexConfig(configText ?? "");
+  const config = once(files, readCodexConfig, configText ?? "");
 
   const roots = files.paths.flatMap((file) => {
     const root = userSkillRoot(file);
@@ -332,7 +344,7 @@ const machineInventory = async (
       scope: "user",
       managedBy: "hand",
       path,
-      digest: await sha256(source),
+      digest: await once(files, sha256, source),
       chars: { listed: text.length, body: 0 },
       modelInvocable: true,
       ...(await promptScan(files, path, source)),
@@ -341,7 +353,7 @@ const machineInventory = async (
   }
 
   if (!config.mcpServers.size) return items;
-  const configDigest = await sha256(configText ?? "");
+  const configDigest = await once(files, sha256, configText ?? "");
   for (const [server, enabled] of config.mcpServers) {
     if (!enabled) continue;
     const name = codexMcpName(server);
@@ -370,7 +382,7 @@ const DOC_MAX_BYTES = 32_768;
 const machineSettings = async (files: Files): Promise<Settings> => {
   const configPath = topFile(files, "config.toml")[0];
   const configText = configPath === undefined ? undefined : await files.text(configPath);
-  const config = readCodexConfig(configText ?? "");
+  const config = once(files, readCodexConfig, configText ?? "");
   return {
     docMaxBytes: config.projectDocMaxBytes ?? DOC_MAX_BYTES,
     ...(config.autoCompactTokenLimit ? { autoCompactWindow: config.autoCompactTokenLimit } : {}),
@@ -404,7 +416,7 @@ codexSources.extraSources = async (
 ) => {
   const path = topFile(files, "config.toml")[0];
   if (!path) return [];
-  const config = readCodexConfig((await files.text(path)) ?? "");
+  const config = once(files, readCodexConfig, (await files.text(path)) ?? "");
   const roots: string[] = [];
   for (const [id, enabled] of config.plugins) {
     if (!enabled) continue;

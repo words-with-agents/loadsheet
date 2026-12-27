@@ -514,18 +514,17 @@ export async function scanMachine(
     // waits on the disk, and once the stores are being read this thread is seldom free. Start
     // this async work (and the store worker above) before synchronous `cacheCode` hashing so I/O
     // and worker boot overlap with it.
-    const inventoried = only
+    const reads = only ? undefined : scanReads();
+    const inventoried = !reads
       ? Promise.resolve([])
       : (() => {
           const direct = gitRootsSync(place);
           if (direct) {
-            const reads = scanReads();
             return Promise.all(machines.map((machine) => inventoryOf(machine, direct, reads)));
           }
-          return withGitRoots(place).then((project) => {
-            const reads = scanReads();
-            return Promise.all(machines.map((machine) => inventoryOf(machine, project, reads)));
-          });
+          return withGitRoots(place).then((project) =>
+            Promise.all(machines.map((machine) => inventoryOf(machine, project, reads))),
+          );
         })();
     const items = only?.items
       ? itemsByHarness(
@@ -666,6 +665,7 @@ export async function scanMachine(
     reaches = reachesOf(
       inventories.flatMap(({ items }) => items.map((item) => item.path)),
       place.home,
+      reads?.preReadDirs,
     );
 
     await reading;

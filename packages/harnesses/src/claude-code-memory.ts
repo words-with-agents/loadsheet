@@ -157,6 +157,7 @@ export const claudeMemoryItems = async (
 ): Promise<Item[]> => {
   const folders = new Map<string, { root: string; files: string[] }>();
   for (const path of files.paths) {
+    if (!path.includes("/memory/")) continue;
     const match = MEMORY.exec(path);
     if (!match || (config !== undefined && match[1] !== config)) continue;
     const [root, folder, rest] = [match[1]!, match[2]!, match[3]!];

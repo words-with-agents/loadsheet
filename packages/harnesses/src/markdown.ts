@@ -11,6 +11,15 @@ const isAsciiPunct = (code: number): boolean =>
 const isWhitespace = (code: number): boolean =>
   code === 32 || code === 9 || code === 10 || code === 13;
 
+const isPlainStart = (ch: number): boolean =>
+  (ch >= 65 && ch <= 90) ||
+  (ch >= 97 && ch <= 122) ||
+  ch === 91 ||
+  ch === 34 ||
+  ch === 39 ||
+  ch === 40 ||
+  ch === 46;
+
 const normalizeLabel = (raw: string): string =>
   raw
     .trim()
@@ -66,8 +75,12 @@ const unescapeMarkdown = (raw: string): string => {
   return out;
 };
 
-/** Advance cursor past spaces/tabs, returning columns of indentation and the next index/column. */
-const measureIndent = (line: string, pos: number, col: number, pending: number) => {
+let indentSpaces = 0;
+let indentPos = 0;
+let indentCol = 0;
+
+/** Advance cursor past spaces/tabs, storing indentation columns and next index/column in module vars. */
+const measureIndent = (line: string, pos: number, col: number, pending: number): void => {
   let p = pos;
   let c = col;
   let spaces = pending;
@@ -86,11 +99,23 @@ const measureIndent = (line: string, pos: number, col: number, pending: number) 
       break;
     }
   }
-  return { spaces, pos: p, col: c };
+  indentSpaces = spaces;
+  indentPos = p;
+  indentCol = c;
 };
 
-/** Advance cursor by `count` columns of spaces/tabs, retaining leftover columns from partial tabs. */
-const consumeColumns = (line: string, pos: number, col: number, pending: number, count: number) => {
+let consumedPos = 0;
+let consumedCol = 0;
+let consumedPending = 0;
+
+/** Advance cursor by `count` columns of spaces/tabs, storing next index/column/pending in module vars. */
+const consumeColumns = (
+  line: string,
+  pos: number,
+  col: number,
+  pending: number,
+  count: number,
+): void => {
   let need = count;
   let p = pos;
   let c = col;
@@ -120,11 +145,13 @@ const consumeColumns = (line: string, pos: number, col: number, pending: number,
       break;
     }
   }
-  return { pos: p, col: c, pending: pend };
+  consumedPos = p;
+  consumedCol = c;
+  consumedPending = pend;
 };
 
 // A block quote marker consumes the `>` and at most one column of following whitespace.
-const consumeQuoteMarker = (line: string, pos: number, col: number) =>
+const consumeQuoteMarker = (line: string, pos: number, col: number): void =>
   consumeColumns(line, pos + 1, col + 1, 0, 1);
 
 const isThematicBreak = (line: string, pos: number): boolean => {
@@ -196,11 +223,18 @@ const matchListMarker = (line: string, pos: number, col: number, inParagraph: bo
     if (next !== 32 && next !== 9) return null;
   }
   const afterCol = col + (markerEnd - pos);
-  const ws = measureIndent(line, markerEnd, afterCol, 0);
-  const restBlank = ws.pos >= line.length;
+  measureIndent(line, markerEnd, afterCol, 0);
+  const restBlank = indentPos >= line.length;
   // CommonMark §5.2: an empty item or an ordered list not starting at 1 cannot interrupt a paragraph.
   if (inParagraph && (restBlank || !isOne)) return null;
-  return { markerEnd, afterCol, ws, restBlank };
+  return {
+    markerEnd,
+    afterCol,
+    wsSpaces: indentSpaces,
+    wsPos: indentPos,
+    wsCol: indentCol,
+    restBlank,
+  };
 };
 
 const parseDestination = (text: string, start: number): { url: string; end: number } | null => {
@@ -421,15 +455,32 @@ const scanInlineBlock = (
   definitions: ReadonlyMap<string, string>,
   codeRanges: CodeRange[],
   destinations: Set<string> | null,
+  markers: { tick: number; bracket: number },
 ): void => {
+  const blockStart = segments[0]!.start;
+  const blockEnd = segments[segments.length - 1]!.end;
+  if (blockStart === blockEnd) return;
+
+  // Blocks are ordered. Reuse a distant marker until we pass it.
+  if (markers.tick !== -1 && markers.tick < blockStart)
+    markers.tick = source.indexOf("`", blockStart);
+  if (markers.bracket !== -1 && markers.bracket < blockStart)
+    markers.bracket = source.indexOf("[", blockStart);
+  let hasTick = markers.tick !== -1 && markers.tick < blockEnd;
+  let hasBracket = markers.bracket !== -1 && markers.bracket < blockEnd;
+  if (!hasTick && !hasBracket) return;
+
   const text =
     segments.length === 1
-      ? source.slice(segments[0]!.start, segments[0]!.end)
+      ? source.slice(blockStart, blockEnd)
       : segments.map((s) => source.slice(s.start, s.end)).join("\n");
   if (!text) return;
 
-  const hasTick = text.includes("`");
-  const activeDestinations = destinations !== null && text.includes("[") ? destinations : null;
+  if (segments.length > 1) {
+    if (hasTick) hasTick = text.includes("`");
+    if (hasBracket) hasBracket = text.includes("[");
+  }
+  const activeDestinations = hasBracket ? destinations : null;
   if (!hasTick && activeDestinations === null) return;
 
   let segIdx = 0;
@@ -726,38 +777,7 @@ export const scanMarkdown = (
   source: string,
   extractLinks = true,
 ): { prose: string; destinations: Set<string> } => {
-  const lines: { start: number; contentEnd: number }[] = [];
-  if (!source.includes("\r")) {
-    let offset = 0;
-    for (;;) {
-      const end = source.indexOf("\n", offset);
-      if (end === -1) {
-        lines.push({ start: offset, contentEnd: source.length });
-        break;
-      }
-      lines.push({ start: offset, contentEnd: end });
-      offset = end + 1;
-    }
-  } else {
-    let offset = 0;
-    while (offset <= source.length) {
-      let end = offset;
-      while (end < source.length) {
-        const ch = source.charCodeAt(end);
-        if (ch === 10 || ch === 13) break;
-        end += 1;
-      }
-      let next = end;
-      if (next < source.length) {
-        if (source.charCodeAt(next) === 13 && source.charCodeAt(next + 1) === 10) next += 2;
-        else next += 1;
-      }
-      lines.push({ start: offset, contentEnd: end });
-      if (end === source.length) break;
-      offset = next;
-    }
-  }
-
+  const hasCR = source.includes("\r");
   const containers: Container[] = [];
   let fence: Fence | null = null;
   let html: { depth: number; end: RegExp } | null = null;
@@ -775,11 +795,18 @@ export const scanMarkdown = (
       let index = 0;
       while (index < currentBlock.length) {
         const first = currentBlock[index]!;
-        const line = source.slice(first.start, first.end);
-        const ws = measureIndent(line, 0, 0, 0);
-        if (ws.spaces > 3 || line.charCodeAt(ws.pos) !== 91) break;
+        if (first.start === first.end) break;
+        const firstCode = source.charCodeAt(first.start);
+        if (firstCode !== 91 && firstCode !== 32 && firstCode !== 9) break;
+        let wsPos = 0;
+        if (firstCode !== 91) {
+          const line = source.slice(first.start, first.end);
+          measureIndent(line, 0, 0, 0);
+          if (indentSpaces > 3 || line.charCodeAt(indentPos) !== 91) break;
+          wsPos = indentPos;
+        }
         joined ??= currentBlock.map((seg) => source.slice(seg.start, seg.end)).join("\n");
-        const def = tryParseDefinition(joined, cursor + ws.pos);
+        const def = tryParseDefinition(joined, cursor + wsPos);
         if (!def) break;
         if (!definitions.has(def.id)) definitions.set(def.id, def.url);
         while (cursor < def.end) {
@@ -795,7 +822,50 @@ export const scanMarkdown = (
     }
   };
 
-  for (const { start, contentEnd } of lines) {
+  let offset = 0;
+  let done = false;
+  while (!done) {
+    const start = offset;
+    let contentEnd: number;
+    if (!hasCR) {
+      const end = source.indexOf("\n", offset);
+      if (end === -1) {
+        contentEnd = source.length;
+        done = true;
+      } else {
+        contentEnd = end;
+        offset = end + 1;
+      }
+    } else {
+      let end = offset;
+      while (end < source.length) {
+        const ch = source.charCodeAt(end);
+        if (ch === 10 || ch === 13) break;
+        end += 1;
+      }
+      contentEnd = end;
+      if (end === source.length) {
+        done = true;
+      } else if (source.charCodeAt(end) === 13 && source.charCodeAt(end + 1) === 10) {
+        offset = end + 2;
+      } else {
+        offset = end + 1;
+      }
+    }
+
+    if (containers.length === 0 && fence === null && html === null) {
+      if (start === contentEnd) {
+        inParagraph = false;
+        flushBlock();
+        continue;
+      }
+      if (isPlainStart(source.charCodeAt(start))) {
+        inParagraph = true;
+        currentBlock.push({ start, end: contentEnd });
+        continue;
+      }
+    }
+
     const line = source.slice(start, contentEnd);
     let pos = 0;
     let col = 0;
@@ -804,17 +874,23 @@ export const scanMarkdown = (
     let matched = 0;
     for (; matched < containers.length; matched++) {
       const container = containers[matched]!;
-      const ws = measureIndent(line, pos, col, pending);
+      measureIndent(line, pos, col, pending);
       if (container.kind === "quote") {
-        if (ws.spaces > 3 || line[ws.pos] !== ">") break;
-        ({ pos, col, pending } = consumeQuoteMarker(line, ws.pos, ws.col));
-      } else if (ws.pos >= line.length) {
+        if (indentSpaces > 3 || line.charCodeAt(indentPos) !== 62) break;
+        consumeQuoteMarker(line, indentPos, indentCol);
+        pos = consumedPos;
+        col = consumedCol;
+        pending = consumedPending;
+      } else if (indentPos >= line.length) {
         if (container.startedBlank && !container.seenContent) break;
-        pos = ws.pos;
-        col = ws.col;
+        pos = indentPos;
+        col = indentCol;
         pending = 0;
-      } else if (ws.spaces >= container.indent) {
-        ({ pos, col, pending } = consumeColumns(line, pos, col, pending, container.indent));
+      } else if (indentSpaces >= container.indent) {
+        consumeColumns(line, pos, col, pending, container.indent);
+        pos = consumedPos;
+        col = consumedCol;
+        pending = consumedPending;
         container.seenContent = true;
       } else {
         break;
@@ -827,9 +903,9 @@ export const scanMarkdown = (
         containers.length = matched;
         inParagraph = false;
       } else {
-        const ws = measureIndent(line, pos, col, pending);
+        measureIndent(line, pos, col, pending);
         codeRanges.push({ start: start + pos, end: contentEnd, replacement: "" });
-        if (ws.spaces <= 3 && isClosingFence(line, ws.pos, fence)) {
+        if (indentSpaces <= 3 && isClosingFence(line, indentPos, fence)) {
           fence = null;
           inParagraph = false;
         }
@@ -847,8 +923,8 @@ export const scanMarkdown = (
       }
     }
 
-    let ws = measureIndent(line, pos, col, pending);
-    if (ws.pos >= line.length) {
+    measureIndent(line, pos, col, pending);
+    if (indentPos >= line.length) {
       containers.length = matched;
       inParagraph = false;
       flushBlock();
@@ -864,23 +940,28 @@ export const scanMarkdown = (
 
     let openedContainer = false;
     for (;;) {
-      ws = measureIndent(line, pos, col, pending);
-      if (ws.spaces > 3 || ws.pos >= line.length) break;
-      if (line[ws.pos] === ">") {
+      measureIndent(line, pos, col, pending);
+      if (indentSpaces > 3 || indentPos >= line.length) break;
+      const wsPos = indentPos;
+      const wsCol = indentCol;
+      if (line.charCodeAt(wsPos) === 62) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
         openedContainer = true;
-        ({ pos, col, pending } = consumeQuoteMarker(line, ws.pos, ws.col));
+        consumeQuoteMarker(line, wsPos, wsCol);
+        pos = consumedPos;
+        col = consumedCol;
+        pending = consumedPending;
         containers.push({ kind: "quote" });
         matched = containers.length;
         continue;
       }
-      if (isThematicBreak(line, ws.pos)) break;
+      if (isThematicBreak(line, wsPos)) break;
       const list = matchListMarker(
         line,
-        ws.pos,
-        ws.col,
+        wsPos,
+        wsCol,
         inParagraph && !openedContainer && containers[matched]?.kind !== "list",
       );
       if (list) {
@@ -892,18 +973,21 @@ export const scanMarkdown = (
         if (list.restBlank) {
           const indent = list.afterCol + 1 - containerStartCol;
           containers.push({ kind: "list", indent, startedBlank: true, seenContent: false });
-          pos = list.ws.pos;
-          col = list.ws.col;
+          pos = list.wsPos;
+          col = list.wsCol;
           pending = 0;
-        } else if (list.ws.spaces >= 5) {
+        } else if (list.wsSpaces >= 5) {
           const indent = list.afterCol + 1 - containerStartCol;
           containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
-          ({ pos, col, pending } = consumeColumns(line, list.markerEnd, list.afterCol, 0, 1));
+          consumeColumns(line, list.markerEnd, list.afterCol, 0, 1);
+          pos = consumedPos;
+          col = consumedCol;
+          pending = consumedPending;
         } else {
-          const indent = list.afterCol + list.ws.spaces - containerStartCol;
+          const indent = list.afterCol + list.wsSpaces - containerStartCol;
           containers.push({ kind: "list", indent, startedBlank: false, seenContent: true });
-          pos = list.ws.pos;
-          col = list.ws.col;
+          pos = list.wsPos;
+          col = list.wsCol;
           pending = 0;
         }
         matched = containers.length;
@@ -912,21 +996,23 @@ export const scanMarkdown = (
       break;
     }
 
-    ws = measureIndent(line, pos, col, pending);
-    if (ws.pos >= line.length) {
+    measureIndent(line, pos, col, pending);
+    const wsSpaces = indentSpaces;
+    const wsPos = indentPos;
+    if (wsPos >= line.length) {
       flushBlock();
       inParagraph = false;
       continue;
     }
 
-    if (!inParagraph && ws.spaces >= 4) {
+    if (!inParagraph && wsSpaces >= 4) {
       flushBlock();
       codeRanges.push({ start: start + pos, end: contentEnd, replacement: "" });
       continue;
     }
 
-    if (ws.spaces <= 3) {
-      const open = matchOpeningFence(line, ws.pos);
+    if (wsSpaces <= 3) {
+      const open = matchOpeningFence(line, wsPos);
       if (open) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
@@ -936,17 +1022,17 @@ export const scanMarkdown = (
         continue;
       }
 
-      const firstChar = line.charCodeAt(ws.pos);
-      const end = firstChar === 60 ? htmlBlockEnd(line.slice(ws.pos), inParagraph) : null;
+      const firstChar = line.charCodeAt(wsPos);
+      const end = firstChar === 60 ? htmlBlockEnd(line.slice(wsPos), inParagraph) : null;
       if (end) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
-        if (!end.test(line.slice(ws.pos))) html = { depth: containers.length, end };
+        if (!end.test(line.slice(wsPos))) html = { depth: containers.length, end };
         continue;
       }
 
-      if (firstChar === 35 && /^#{1,6}(?:[ \t]|$)/u.test(line.slice(ws.pos))) {
+      if (firstChar === 35 && /^#{1,6}(?:[ \t]|$)/u.test(line.slice(wsPos))) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
@@ -958,14 +1044,14 @@ export const scanMarkdown = (
         inParagraph &&
         matched === containers.length &&
         (firstChar === 61 || firstChar === 45) &&
-        /^(?:=+|-+)[ \t]*$/u.test(line.slice(ws.pos))
+        /^(?:=+|-+)[ \t]*$/u.test(line.slice(wsPos))
       ) {
         flushBlock();
         inParagraph = false;
         continue;
       }
 
-      if (isThematicBreak(line, ws.pos)) {
+      if (isThematicBreak(line, wsPos)) {
         if (matched < containers.length) containers.length = matched;
         flushBlock();
         inParagraph = false;
@@ -979,8 +1065,14 @@ export const scanMarkdown = (
   flushBlock();
 
   const destinations = extractLinks ? new Set<string>() : null;
-  for (const block of inlineBlocks) {
-    scanInlineBlock(block, source, definitions, codeRanges, destinations);
+  const markers = {
+    tick: source.indexOf("`"),
+    bracket: destinations === null ? -1 : source.indexOf("["),
+  };
+  if (markers.tick !== -1 || markers.bracket !== -1) {
+    for (const block of inlineBlocks) {
+      scanInlineBlock(block, source, definitions, codeRanges, destinations, markers);
+    }
   }
 
   let prose = source;

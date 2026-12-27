@@ -13,7 +13,7 @@
 // name folders anywhere, which a source list fixed before config is read cannot follow. Skills a
 // managed workspace syncs from its server. How Grok words its skill listing is not documented, so a
 // skill's listed size is the plain `- name: description` form.
-import { defineHarness, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
+import { defineHarness, once, sha256, type Files, type Place, isRecord } from "@loadsheet/kit";
 import type { Item } from "@loadsheet/schema";
 import { readCodexConfig, readTomlFlags } from "./codex-toml.ts";
 import { grokHome, grokSessions } from "./grok-sessions.ts";
@@ -75,7 +75,7 @@ const commandSkills = async (files: Files, dir: string): Promise<FoundSkill[]> =
     const source = await files.text(file);
     if (source === undefined) return undefined;
     const name = base.slice(0, -3);
-    const skill = readSkillMd(source);
+    const skill = once(files, readSkillMd, source);
     return { file, path: file, folder: name, name, source, skill, manager: managers(name) };
   });
 };
@@ -97,7 +97,7 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
   const home = keyOf(grokHome(place), place);
   const configPath = `${home}/config.toml`;
   const configText = (await files.text(configPath)) ?? "";
-  const flags = readTomlFlags(configText);
+  const flags = once(files, readTomlFlags, configText);
   const on = (vendor: Vendor, cell: Cell) => compat(flags, place, vendor, cell);
 
   // Skills: Grok's home, `~/.agents`, then Claude's and Cursor's folders, then the bundled ones.
@@ -202,8 +202,8 @@ const machineInventory = async (files: Files, given?: Place): Promise<Item[]> =>
     return true;
   };
   const mcpItems: Item[] = [];
-  const configDigest = await sha256(configText);
-  for (const [server, enabled] of readCodexConfig(configText).mcpServers) {
+  const configDigest = await once(files, sha256, configText);
+  for (const [server, enabled] of once(files, readCodexConfig, configText).mcpServers) {
     if (!enabled) {
       seen.add(server);
       continue;

@@ -15,31 +15,46 @@ const linkPath = (url: string) => {
   }
 };
 
+const EMPTY_PATHS: readonly string[] = [];
+
 /** How many relative paths `file` names that are not there; paths that leave its root are not judged. */
-const missingReferences = async (files: Files, file: string, destinations: Iterable<string>) => {
+const missingReferences = async (
+  files: Files,
+  file: string,
+  relativePaths: readonly string[],
+): Promise<number> => {
   const dir = dirOf(file);
-  const at = (path: string) => {
+  const homeRooted = file.startsWith("~/");
+  const judged = new Set<string>();
+  for (const path of relativePaths) {
     const resolved = normalPath(dir ? `${dir}/${path}` : path);
-    const inside = file.startsWith("~/")
+    const inside = homeRooted
       ? resolved.startsWith("~/")
       : resolved !== ".." && !resolved.startsWith("../");
-    return inside ? resolved : undefined;
-  };
-  const judged = new Set<string>();
-  for (const destination of destinations) {
-    const path = linkPath(destination);
-    const resolved = path && at(path);
-    if (resolved) judged.add(resolved);
+    if (inside) judged.add(resolved);
   }
+  if (judged.size === 0) return 0;
   const found = await Promise.all([...judged].map((path) => files.exists(path)));
-  return found.filter((exists) => !exists).length;
+  let missing = 0;
+  for (const exists of found) if (!exists) missing += 1;
+  return missing;
 };
 
-/** One Markdown scan of a text: its dated prompt patterns and the link targets it names. */
+/** One Markdown scan of a text: its dated prompt patterns and deduplicated relative link paths. */
 const scanned = (source: string) => {
   const { prose, destinations } = scanMarkdown(source);
-  return { dated: datedPrompt(source, prose), destinations };
+  const relativeSet = new Set<string>();
+  for (const destination of destinations) {
+    const path = linkPath(destination);
+    if (path) relativeSet.add(path);
+  }
+  return {
+    dated: datedPrompt(source, prose),
+    relativePaths: relativeSet.size ? [...relativeSet] : EMPTY_PATHS,
+  };
 };
+
+const missingByScan = new WeakMap<object, Map<string, Promise<number>>>();
 
 /**
  * What loadsheet keeps of a skill's or instruction file's text, from one Markdown scan: its dated
@@ -50,7 +65,22 @@ export const promptScan = async (
   file: string,
   source: string,
 ): Promise<Pick<Item, "dated" | "missingReferences">> => {
-  const { dated, destinations } = once(files, scanned, source);
-  const missing = await missingReferences(files, file, destinations);
-  return { ...dated, ...(missing ? { missingReferences: missing } : {}) };
+  const { dated, relativePaths } = once(files, scanned, source);
+  if (relativePaths.length === 0) return dated;
+  let pending: Promise<number>;
+  const scanKey = (files as { readonly once?: object }).once;
+  if (scanKey && (file.startsWith("~/") || file.startsWith("/"))) {
+    let byFile = missingByScan.get(scanKey);
+    if (!byFile) missingByScan.set(scanKey, (byFile = new Map()));
+    let cached = byFile.get(file);
+    if (!cached) {
+      cached = missingReferences(files, file, relativePaths);
+      byFile.set(file, cached);
+    }
+    pending = cached;
+  } else {
+    pending = missingReferences(files, file, relativePaths);
+  }
+  const missing = await pending;
+  return missing ? { ...dated, missingReferences: missing } : dated;
 };

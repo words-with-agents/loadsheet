@@ -197,3 +197,24 @@ it("matches no-format fossils with exact parity and without quadratic backtracki
   });
   expect(performance.now() - t0).toBeLessThan(100);
 });
+
+it("counts pressure, scaffolds and fossils identically with and without step-by-step", () => {
+  const withoutStep = [
+    "You often rush. Stay very careful! Don't be too verbose.",
+    "Take a deep breath and write out your reasoning; don't overthink.",
+    "Double-check your work, re-verify, and hold all findings. Step 1 is done.",
+  ].join("\n");
+  expect(datedPrompt(withoutStep, withoutStep)).toEqual({
+    dated: { pressure: 3, scaffolds: 3, fossils: 3 },
+  });
+
+  const withStep = `${withoutStep}\nThink carefully step by step.\nReason step-by-step.`;
+  expect(datedPrompt(withStep, withStep)).toEqual({
+    dated: { pressure: 3, scaffolds: 5, fossils: 3 },
+  });
+});
+
+it("counts scaffolds with mixed step separators", () => {
+  expect(datedPrompt("Think step-by step").dated?.scaffolds).toBe(1);
+  expect(datedPrompt("Reason step by-step").dated?.scaffolds).toBe(1);
+});
