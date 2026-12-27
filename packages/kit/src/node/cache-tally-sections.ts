@@ -10,29 +10,37 @@ import { Decoder, Malformed } from "./cache-table.ts";
 /** What one entry of a tuple holds: a string's index (`day`, `text`, `thread`) or a number. */
 export type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
 
-export const checkField = (field: Field, value: unknown, decoder: Decoder): void => {
-  switch (field) {
-    case "day":
-      decoder.day(value);
-      return;
-    case "text":
-      decoder.text(value);
-      return;
-    case "thread":
-      decoder.thread(value);
-      return;
-    case "count":
-      decoder.count(value);
-      return;
-    case "hour":
-      if (decoder.count(value) > 23) throw new Malformed();
-      return;
-    case "gauge":
-      decoder.gauge(value);
-      return;
-    case "since":
-      // A spend run's `since`: a count, or -1 when the run has none.
-      if (value !== -1) decoder.count(value);
+const fieldCode = { text: 0, count: 1, day: 2, thread: 3, hour: 4, gauge: 5, since: 6 } as const;
+
+export const checkSection = (section: Section, raw: unknown, decoder: Decoder): void => {
+  const { codes } = section;
+  const flat = decoder.tuples(raw, codes.length);
+  for (let start = 0; start < flat.length; start += codes.length) {
+    for (let at = 0; at < codes.length; at++) {
+      const value = flat[start + at];
+      switch (codes[at]) {
+        case fieldCode.text:
+          decoder.text(value);
+          break;
+        case fieldCode.count:
+          if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Malformed();
+          break;
+        case fieldCode.day:
+          decoder.day(value);
+          break;
+        case fieldCode.thread:
+          decoder.thread(value);
+          break;
+        case fieldCode.hour:
+          if (decoder.count(value) > 23) throw new Malformed();
+          break;
+        case fieldCode.gauge:
+          decoder.gauge(value);
+          break;
+        case fieldCode.since:
+          if (value !== -1) decoder.count(value);
+      }
+    }
   }
 };
 
@@ -78,12 +86,14 @@ export interface Section {
   readonly metadataKind?: "titles" | "agents" | "openers";
   readonly fields: readonly Field[];
   readonly refCount: number;
+  readonly codes: readonly number[];
   encode(tally: Tally, ref: Ref): number[];
   add(sum: Accumulator, tuple: Tuple): void;
 }
 
-const section = (spec: Omit<Section, "refCount">): Section => ({
+const section = (spec: Omit<Section, "refCount" | "codes">): Section => ({
   ...spec,
+  codes: spec.fields.map((field) => fieldCode[field]),
   refCount: spec.fields.filter(isRef).length,
 });
 
@@ -702,3 +712,18 @@ export const LATER: readonly Section[] = [
   threadCompactions,
   usagePulls,
 ];
+
+/** Sections sorted by their leading references, with at most one row per key. */
+export const sortedSections = {
+  usageSessions,
+  usageTokens,
+  usageTurns,
+  usageHours,
+  usageTools,
+  usageThreads,
+  titles,
+  usageSkills,
+  listedSkills,
+  agents,
+  openers,
+};

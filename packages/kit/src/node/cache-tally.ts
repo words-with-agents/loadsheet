@@ -40,37 +40,30 @@
 //                  manual, subagent (0 or 1), ...
 //   usagePulls:    day, harness, via, project, model, then PULL_COUNTERS in order, ...
 // Within each tuple the strings come first. `SECTIONS` holds every part but `cells`, in order.
-import type { Cell, Day } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS, type Cell, type Usage, type UsageTurnCell } from "@loadsheet/schema";
 import type { Tally } from "../index.ts";
 import { Accumulator } from "../sum.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
-import { LATER, Tuple, checkField, sessions, type Section } from "./cache-tally-sections.ts";
+import {
+  sortedSections,
+  LATER,
+  Tuple,
+  checkSection,
+  sessions,
+  type Section,
+} from "./cache-tally-sections.ts";
 
 // `cells` nests one item list per day, harness and entrypoint: day, harness, via, [item,
 // sessions, bare, chars, byModel, byUser, ...], ...
 const GROUP_STRIDE = 4;
 const ITEM_STRIDE = 6;
 
-/** One day, harness and entrypoint's items: item, sessions, bare, chars, byModel, byUser, ... */
-interface CellGroup {
-  readonly day: Day;
-  readonly harness: string;
-  readonly via: string;
-  readonly items: readonly number[];
-}
-
-/** One section's tuples, flat. */
-interface Part {
-  readonly section: Section;
-  readonly flat: readonly number[];
-}
-
-/** An encoded tally, as `checkTally` accepted it. */
-export interface EncodedTally {
-  readonly sessions: Part;
-  readonly cells: readonly CellGroup[];
-  readonly later: readonly Part[];
-}
+/** Checked tuples stay in the wire layout. Every section except cells is flat. */
+export type EncodedTally = readonly [
+  sessions: readonly number[],
+  cells: readonly (number | readonly number[])[],
+  ...later: (readonly number[])[],
+];
 
 const encodeCells = (tally: Tally, ref: (text: string) => number) => {
   const cells: (number | number[])[] = [];
@@ -96,70 +89,27 @@ export const encodeTally = (tally: Tally, table: StringTable): unknown[] => {
   ];
 };
 
-const checkCells = (raw: unknown, decoder: Decoder): CellGroup[] => {
-  const flat = decoder.tuples(raw, GROUP_STRIDE);
-  const groups: CellGroup[] = [];
-  for (let index = 0; index < flat.length; index += GROUP_STRIDE) {
-    const day = decoder.day(flat[index]);
-    const harness = decoder.text(flat[index + 1]);
-    const via = decoder.text(flat[index + 2]);
-    const items = decoder.tuples(flat[index + 3], ITEM_STRIDE);
-    for (let at = 0; at < items.length; at += 1) {
-      if (at % ITEM_STRIDE === 0) decoder.text(items[at]);
-      else decoder.count(items[at]);
-    }
-    groups.push({
-      day,
-      harness,
-      via,
-      // Every entry was just checked: a string's index or a count.
-      items: items as number[],
-    });
-  }
-  return groups;
-};
-
-const checkPart = (section: Section, raw: unknown, decoder: Decoder): Part => {
-  const { fields } = section;
-  const flat = decoder.tuples(raw, fields.length);
-  for (let start = 0; start < flat.length; start += fields.length)
-    for (let at = 0; at < fields.length; at += 1)
-      checkField(fields[at]!, flat[start + at], decoder);
-  // Every entry was just checked: a string's index or a number.
-  return { section, flat: flat as number[] };
-};
-
-/** Throws Malformed unless `raw` is an encoded tally. */
+/** Throws Malformed unless every field of every tuple is valid, before folding any of them. */
 export const checkTally = (raw: unknown, decoder: Decoder): EncodedTally => {
   if (!Array.isArray(raw) || raw.length !== 2 + LATER.length) throw new Malformed();
-  return {
-    sessions: checkPart(sessions, raw[0], decoder),
-    cells: checkCells(raw[1], decoder),
-    later: LATER.map((section, index) => checkPart(section, raw[index + 2], decoder)),
-  };
+  checkSection(sessions, raw[0], decoder);
+  const cells = decoder.tuples(raw[1], GROUP_STRIDE);
+  for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
+    decoder.day(cells[i]);
+    decoder.text(cells[i + 1]);
+    decoder.text(cells[i + 2]);
+    const items = decoder.tuples(cells[i + 3], ITEM_STRIDE);
+    for (let at = 0; at < items.length; at += ITEM_STRIDE) {
+      decoder.text(items[at]);
+      for (let k = 1; k < ITEM_STRIDE; k++) decoder.count(items[at + k]);
+    }
+  }
+  for (let i = 0; i < LATER.length; i++) checkSection(LATER[i]!, raw[i + 2], decoder);
+  return openTally(raw);
 };
 
-/**
- * An encoded tally this process encoded itself, as a worker sends it, with the table its indices
- * refer to. Nothing is checked: only `checkTally` opens what a cache file holds.
- */
-export const openTally = (raw: readonly unknown[], strings: readonly string[]): EncodedTally => {
-  const [first, cells, ...rest] = raw as [number[], (number | number[])[], ...number[][]];
-  const groups: CellGroup[] = [];
-  for (let index = 0; index < cells.length; index += GROUP_STRIDE) {
-    groups.push({
-      day: strings[cells[index] as number]!,
-      harness: strings[cells[index + 1] as number]!,
-      via: strings[cells[index + 2] as number]!,
-      items: cells[index + 3] as number[],
-    });
-  }
-  return {
-    sessions: { section: sessions, flat: first },
-    cells: groups,
-    later: LATER.map((section, index) => ({ section, flat: rest[index]! })),
-  };
-};
+/** Only for tuples just encoded by this process or its workers. */
+export const openTally = (raw: readonly unknown[]): EncodedTally => raw as EncodedTally;
 
 /** Per-entry listing orders for metadata sections when replaying a pre-folded rollup tally. */
 export interface MetadataOrders {
@@ -177,12 +127,12 @@ const skipSection = (section: Section, sum: Accumulator, old: boolean): boolean 
 
 const addPart = (
   sum: Accumulator,
-  part: Part,
+  section: Section,
+  flat: readonly number[],
   strings: readonly string[],
   old: boolean,
   metaOrders: MetadataOrders | undefined,
 ): void => {
-  const { section, flat } = part;
   if (!flat.length || skipSection(section, sum, old)) return;
   const stride = section.fields.length;
   const tuple = new Tuple(flat, strings);
@@ -206,9 +156,15 @@ export const addTally = (
   strings: readonly string[],
   old = false,
   metaOrders?: MetadataOrders,
+  merged?: ReadonlySet<Section>,
 ): void => {
   if (!old) {
-    for (const { day, harness, via, items } of raw.cells) {
+    const cells = raw[1];
+    for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
+      const day = strings[cells[i] as number]!;
+      const harness = strings[cells[i + 1] as number]!;
+      const via = strings[cells[i + 2] as number]!;
+      const items = cells[i + 3] as readonly number[];
       if (!sum.keep(day)) continue;
       const item = new Tuple(items, strings);
       for (; item.start < items.length; item.start += ITEM_STRIDE) {
@@ -221,9 +177,210 @@ export const addTally = (
       }
     }
   }
-  addPart(sum, raw.sessions, strings, old, metaOrders);
-  const later = raw.later;
-  for (let i = 0; i < later.length; i += 1) addPart(sum, later[i]!, strings, old, metaOrders);
+  addPart(sum, sessions, raw[0], strings, old, metaOrders);
+  for (let i = 0; i < LATER.length; i++) {
+    const section = LATER[i]!;
+    if (!merged?.has(section))
+      addPart(sum, section, raw[i + 2] as readonly number[], strings, old, metaOrders);
+  }
+};
+
+interface SortedTier {
+  readonly tally: EncodedTally;
+  readonly strings: readonly string[];
+  readonly orders: MetadataOrders;
+  readonly sidecar?: EncodedTally | undefined;
+}
+
+const sorted = new Set(Object.values(sortedSections));
+const sortedWithSidecars = new Set(
+  [...sorted].filter((s) => s !== sortedSections.agents && s !== sortedSections.openers),
+);
+
+/** Merge already sorted rollup rows without rebuilding maps and sorting them again.
+ * Table indices are local to each file, so comparisons use the referenced strings.
+ * Runs, limits and window counters still use the ordinary fold. */
+export const mergeRollupTallies = (
+  sum: Accumulator,
+  old: SortedTier,
+  recent: SortedTier,
+): Tally => {
+  const sections = old.sidecar || recent.sidecar ? sortedWithSidecars : sorted;
+  addTally(sum, old.tally, old.strings, true, old.orders, sections);
+  addTally(sum, recent.tally, recent.strings, false, recent.orders, sections);
+  sum.order = Number.MAX_SAFE_INTEGER;
+  if (old.sidecar) addTally(sum, old.sidecar, old.strings, true);
+  if (recent.sidecar) addTally(sum, recent.sidecar, recent.strings, true);
+  const rest = sum.result();
+  const usage: Usage = rest.usage ?? { sessions: [], tokens: [] };
+  let hasUsage = !!rest.usage;
+  const merge = <T>(section: Section, make: (row: Tuple) => T): T[] => {
+    const index = LATER.indexOf(section) + 2;
+    const a = new Tuple(old.tally[index] as readonly number[], old.strings);
+    const b = new Tuple(recent.tally[index] as readonly number[], recent.strings);
+    const { metadataKind: kind, refCount } = section;
+    const keys = kind ? refCount - 1 : refCount;
+    const hour = section === sortedSections.usageHours;
+    const stride = section.fields.length;
+    const totals: number[] = [];
+    const joined = new Tuple(totals, old.strings);
+    const out: T[] = [];
+    while (a.start < a.flat.length || b.start < b.flat.length) {
+      let cmp = 0;
+      if (a.start === a.flat.length) cmp = 1;
+      else if (b.start === b.flat.length) cmp = -1;
+      else {
+        for (let i = 0; i < keys; i++) {
+          const left = a.text(i),
+            right = b.text(i);
+          if (left !== right) {
+            cmp = left < right ? -1 : 1;
+            break;
+          }
+        }
+        if (!cmp && hour) cmp = a.at(refCount) - b.at(refCount);
+      }
+      let row = cmp < 0 ? a : b;
+      if (!cmp) {
+        if (kind) {
+          if (old.orders[kind][a.start / stride]! > recent.orders[kind][b.start / stride]!) row = a;
+        } else {
+          const prefix = refCount + Number(hour);
+          for (let i = 0; i < prefix; i++) totals[i] = a.at(i);
+          for (let i = prefix; i < stride; i++) totals[i] = a.at(i) + b.at(i);
+          row = joined;
+        }
+      }
+      if (kind || sum.keepUsage(row.text(0))) out.push(make(row));
+      if (cmp <= 0) a.start += stride;
+      if (cmp >= 0) b.start += stride;
+    }
+    if (out.length && section !== sortedSections.listedSkills) hasUsage = true;
+    return out;
+  };
+  const s = sortedSections;
+  usage.sessions = merge(s.usageSessions, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    sessions: r.at(5),
+    compacted: r.at(6),
+    compactions: r.at(7),
+    manualCompactions: r.at(8),
+    ...(r.at(9) ? { spoke: r.at(9) } : {}),
+    ...(r.at(10) ? { yelled: r.at(10) } : {}),
+  }));
+  usage.tokens = merge(s.usageTokens, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    model: r.text(5),
+    requests: r.at(6),
+    input: r.at(7),
+    output: r.at(8),
+    reasoning: r.at(9),
+    cacheRead: r.at(10),
+    cacheWrite: r.at(11),
+    cacheWrite5m: r.at(12),
+    cacheWrite1h: r.at(13),
+    cacheRewrite: r.at(14),
+    ...(r.at(15) ? { activeSeconds: r.at(15) } : {}),
+    ...(r.at(16) ? { unsplit: r.at(16) } : {}),
+  }));
+  const turns = merge(s.usageTurns, (r) => {
+    const cell: UsageTurnCell = {
+      day: r.text(0),
+      harness: r.text(1),
+      via: r.text(2),
+      project: r.text(3),
+      thread: r.thread(4),
+      turns: r.at(5),
+      interrupted: r.at(6),
+      timed: r.at(7),
+      durationMs: r.at(8),
+      toolCalls: r.at(9),
+      withSubagents: r.at(10),
+    };
+    if (r.at(11)) cell.spoke = r.at(11);
+    if (r.at(12)) cell.yelled = r.at(12);
+    if (r.at(13)) cell.shouted = r.at(13);
+    if (r.at(14)) cell.swore = r.at(14);
+    if (r.at(15)) cell.thanked = r.at(15);
+    for (let i = 0; i < TURN_LENGTH_SECONDS.length; i++)
+      if (r.at(16 + i)) {
+        cell.longer = TURN_LENGTH_SECONDS.map((_, k) => r.at(16 + k));
+        break;
+      }
+    return cell;
+  });
+  if (turns.length) usage.turns = turns;
+  const hours = merge(s.usageHours, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    thread: r.thread(2),
+    hour: r.at(3),
+    requests: r.at(4),
+    turns: r.at(5),
+    ...(r.at(6) ? { activeSeconds: r.at(6) } : {}),
+  }));
+  if (hours.length) usage.hours = hours;
+  const tools = merge(s.usageTools, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    thread: r.thread(2),
+    tool: r.text(3),
+    calls: r.at(4),
+    ...(r.at(5) ? { unattributedMcp: r.at(5) } : {}),
+  }));
+  if (tools.length) usage.tools = tools;
+  const skills = merge(s.usageSkills, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    item: r.text(5),
+    calls: r.at(6),
+  }));
+  if (skills.length) usage.skills = skills;
+  const threads = merge(s.usageThreads, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    id: r.text(4),
+    requests: r.at(5),
+    tokens: r.at(6),
+  }));
+  if (threads.length) usage.threads = threads;
+  const titles = merge(s.titles, (r) => ({ harness: r.text(0), id: r.text(1), title: r.text(2) }));
+  if (titles.length) usage.titles = titles;
+  if (sections.has(s.agents)) {
+    const agents = merge(s.agents, (r) => ({
+      harness: r.text(0),
+      id: r.text(1),
+      agent: r.text(2),
+      type: r.text(3),
+    }));
+    if (agents.length) usage.agents = agents;
+    const nodes = merge(s.openers, (r) => ({
+      harness: r.text(0),
+      id: r.text(1),
+      agent: r.text(2),
+      parent: r.text(3),
+    }));
+    if (nodes.length) usage.agentTree = nodes;
+  }
+  const listedSkills = merge(s.listedSkills, (r) => ({ day: r.text(0), item: r.text(1) }));
+  return {
+    ...rest,
+    ...(hasUsage ? { usage } : {}),
+    ...(listedSkills.length ? { listedSkills } : {}),
+  };
 };
 
 /** The Tally of an encoded tally. */
@@ -255,7 +412,7 @@ export const retableTally = (
         return mapped;
       }
     : (value: number): number => to.ref(from[value]!);
-  const retablePart = ({ section: { fields, refCount }, flat }: Part): number[] => {
+  const retablePart = ({ fields, refCount }: Section, flat: readonly number[]): number[] => {
     const length = flat.length;
     if (length === 0) return [];
     const stride = fields.length;
@@ -265,15 +422,18 @@ export const retableTally = (
     }
     return out;
   };
-  const cellsOut: (number | number[])[] = [];
-  for (const { day, harness, via, items } of raw.cells) {
-    const mappedItems = items.slice();
+  const cells = raw[1];
+  const cellsOut = cells.slice();
+  for (let i = 0; i < cells.length; i += GROUP_STRIDE) {
+    for (let k = 0; k < 3; k++) cellsOut[i + k] = moveRef(cells[i + k] as number);
+    const mappedItems = (cells[i + 3] as readonly number[]).slice();
     for (let base = 0; base < mappedItems.length; base += ITEM_STRIDE) {
-      mappedItems[base] = moveRef(items[base]!);
+      mappedItems[base] = moveRef(mappedItems[base]!);
     }
-    cellsOut.push(to.ref(day), to.ref(harness), to.ref(via), mappedItems);
+    cellsOut[i + 3] = mappedItems;
   }
-  const result: unknown[] = [retablePart(raw.sessions), cellsOut];
-  for (let i = 0; i < raw.later.length; i += 1) result.push(retablePart(raw.later[i]!));
+  const result: unknown[] = [retablePart(sessions, raw[0]), cellsOut];
+  for (let i = 0; i < LATER.length; i++)
+    result.push(retablePart(LATER[i]!, raw[i + 2] as readonly number[]));
   return result;
 };

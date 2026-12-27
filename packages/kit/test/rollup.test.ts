@@ -1,3 +1,5 @@
+import { deepStrictEqual } from "node:assert";
+import { createHash } from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -15,9 +17,16 @@ import {
 } from "../src/index.ts";
 import { openCache } from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
-import { decodeTally, encodeTally, openTally, retableTally } from "../src/node/cache-tally.ts";
+import {
+  addTally,
+  decodeTally,
+  encodeTally,
+  mergeRollupTallies,
+  openTally,
+  retableTally,
+} from "../src/node/cache-tally.ts";
 import { resolveProjects, scanMachine, type QueryMode } from "../src/node/index.ts";
-import { readRollup } from "../src/node/rollup.ts";
+import { manifestDigest, readRollup } from "../src/node/rollup.ts";
 import { Accumulator } from "../src/sum.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -344,6 +353,114 @@ const runScan = async (
 };
 
 describe("two-tier scan rollup", () => {
+  it("merges overlapping counters and independently ordered metadata just like the ordinary fold", () => {
+    const tier = (name: string, order: number) => {
+      const sum = new Accumulator();
+      for (const project of [name, "shared"]) {
+        sum.usageSession(RECENT_DAY, "fake", "cli", project, "main").spoke = order;
+        sum.usageTokens(RECENT_DAY, "fake", "cli", project, "main", "model").input = order;
+        sum.usageTurn(RECENT_DAY, "fake", "cli", project, "main").thanked = order;
+        sum.usageThread(RECENT_DAY, "fake", "cli", project, "thread").tokens = order;
+        sum.addUsageSkill(RECENT_DAY, "fake", "cli", project, "main", "skill", order);
+        sum.listedSkill(RECENT_DAY, project);
+      }
+      for (const hour of [2, 10]) sum.usageHour(RECENT_DAY, "fake", "main", hour).turns = order;
+      sum.addUsageTool(RECENT_DAY, "fake", "main", "Read", order, 1);
+      const thread = { harness: "fake", id: "thread" };
+      sum.title({ ...thread, title: name });
+      sum.agent({ ...thread, agent: "agent", type: name, parent: name });
+      const table = new StringTable();
+      const tally = openTally(encodeTally(sum.result(), table));
+      return {
+        tally,
+        strings: table.strings,
+        orders: { titles: [order], agents: [order], openers: [3 - order] },
+      };
+    };
+    const frozen = tier("z", 2);
+    const recent = tier("a", 1);
+    const expected = new Accumulator();
+    addTally(expected, frozen.tally, frozen.strings, true, frozen.orders);
+    addTally(expected, recent.tally, recent.strings, false, recent.orders);
+    deepStrictEqual(mergeRollupTallies(new Accumulator(), frozen, recent), expected.result());
+  });
+
+  it("hashes the ordered UTF-8 manifest exactly across buffer boundaries", () => {
+    const entries = Array.from({ length: 1000 }, (_, i) => ({
+      path: `/test/${i}/${"🦊".repeat(i === 512 ? 20000 : 25)}`,
+      size: i,
+      mtimeMs: i + 0.25,
+      ctimeMs: i + 0.5,
+    }));
+    const via = (path: string) => (path.includes("2") ? "cli" : undefined);
+    const sidecars = new Map([[entries[13]!.path, { stamp: "stamp" }]]);
+    const expected = createHash("sha256").update("salt");
+    for (const f of entries)
+      expected.update(
+        `\u0000${f.path}\u0001${f.size}\u0001${f.mtimeMs}\u0001${f.ctimeMs}\u0001${via(f.path) ?? ""}\u0001${sidecars.get(f.path)?.stamp ?? ""}\n`,
+      );
+    deepStrictEqual(manifestDigest("salt", entries, via, sidecars), expected.digest("hex"));
+  });
+
+  it.each([".rollup", ".rollup2"])(
+    "recovers a missing or damaged %s independently",
+    async (suffix) => {
+      await populateSessions();
+      const expected = await runScan({ cache: false, queries: "rules" });
+      await runScan({ queries: "rules" });
+      const path = NodePath.join(cacheDir, "fake-rollup" + suffix);
+      for (const damage of ["missing", "header", "body"]) {
+        const bytes = await NodeFSP.readFile(path);
+        if (damage === "missing") await NodeFSP.unlink(path);
+        else {
+          const pos = damage === "header" ? 0 : bytes.length - 1;
+          bytes[pos] = bytes[pos]! ^ 1;
+          await NodeFSP.writeFile(path, bytes);
+        }
+        parseCount = 0;
+        deepStrictEqual(await runScan({ queries: "rules" }), expected);
+        deepStrictEqual(await runScan({ queries: "rules" }), expected);
+        expect(parseCount).toBe(0);
+      }
+    },
+  );
+
+  it("rejects both tiers after the underlying cache stamp changes", async () => {
+    await populateSessions();
+    const expected = await runScan({ queries: "rules" });
+    const cache = NodePath.join(cacheDir, "fake-rollup.cache");
+    await NodeFSP.utimes(cache, OLD_DATE, OLD_DATE);
+    const renames = vi.mocked(NodeFSP.rename);
+    renames.mockClear();
+    deepStrictEqual(await runScan({ queries: "rules" }), expected);
+    for (const suffix of [".rollup", ".rollup2"])
+      expect(renames.mock.calls.some(([, path]) => String(path).endsWith(suffix))).toBe(true);
+  });
+
+  it("keeps the frozen file through successive recent edits and deletions", async () => {
+    await populateSessions();
+    await runScan({ queries: "rules" });
+    const frozen = NodePath.join(cacheDir, "fake-rollup.rollup");
+    const bytes = await NodeFSP.readFile(frozen);
+    const path = NodePath.join(home, ".fake/sessions/secret-recent-sid-001.jsonl");
+    const renames = vi.mocked(NodeFSP.rename);
+    renames.mockClear();
+    for (const change of ["first", "second", "delete"]) {
+      if (change === "delete") await NodeFSP.unlink(path);
+      else
+        await writeFileAt(
+          path,
+          jsonl([{ t: "title", id: threadHash("secret-recent-sid-001"), text: change }]),
+          RECENT_DATE,
+        );
+      const expected = await runScan({ cache: false, queries: "rules" });
+      deepStrictEqual(await runScan({ queries: "rules" }), expected);
+      deepStrictEqual(await runScan({ queries: "rules" }), expected);
+      deepStrictEqual(await NodeFSP.readFile(frozen), bytes);
+    }
+    expect(renames.mock.calls.some(([, dest]) => dest === frozen)).toBe(false);
+  });
+
   it("hits both tiers on 0 changed without ever opening .cache, and leaks no secrets", async () => {
     await populateSessions();
     const cold = await runScan({ cache: false, queries: "rules" });
@@ -385,8 +502,8 @@ describe("two-tier scan rollup", () => {
     const content = await NodeFSP.readFile(path, "utf8");
     await writeFileAt(path, content.trimEnd(), RECENT_DATE);
     const skipped = async () => {
-      const raw = await NodeFSP.readFile(NodePath.join(cacheDir, "fake-rollup.rollup"), "utf8");
-      return JSON.parse(raw.split("\n")[1]!).tier2.skippedKeys;
+      const raw = await NodeFSP.readFile(NodePath.join(cacheDir, "fake-rollup.rollup2"), "utf8");
+      return JSON.parse(raw.split("\n")[1]!).tier.skippedKeys;
     };
     await runScan();
     expect(await skipped()).toHaveLength(1);
@@ -717,6 +834,8 @@ describe("two-tier scan rollup", () => {
     const cacheFile = NodePath.join(cacheDir, "fake-rollup.cache");
     const rPath = NodePath.join(cacheDir, "fake-rollup.rollup");
     const rollupBefore = await NodeFSP.readFile(rPath);
+    const reads = vi.mocked(NodeFSP.readFile);
+    reads.mockClear();
 
     // Make .cache unreadable to prove bounded usageDays hits Tier 2 without ever opening .cache.
     await NodeFSP.chmod(cacheFile, 0o000);
@@ -728,6 +847,8 @@ describe("two-tier scan rollup", () => {
         expect(parseCount).toBe(0);
         expect(hit).toEqual(expected);
       }
+      expect(reads.mock.calls.some(([path]) => path === rPath)).toBe(false);
+      expect(reads.mock.calls.some(([path]) => path === rPath + "2")).toBe(true);
       // .rollup must never be modified or overwritten on !whole runs.
       expect(await NodeFSP.readFile(rPath)).toEqual(rollupBefore);
     } finally {
@@ -883,7 +1004,7 @@ describe("cold-scan double-retable fix and strided retableTally", () => {
         },
       ]);
       const local = new StringTable();
-      const encoded = openTally(encodeTally(tally, local), local.strings);
+      const encoded = openTally(encodeTally(tally, local));
       return cache.keep(
         {
           size: 100,
@@ -964,11 +1085,11 @@ describe("cold-scan double-retable fix and strided retableTally", () => {
       },
     ]);
     const fromTable = new StringTable();
-    const opened = openTally(encodeTally(tally, fromTable), fromTable.strings);
+    const opened = openTally(encodeTally(tally, fromTable));
 
     const to1 = new StringTable();
     const out1 = retableTally(opened, fromTable.strings, to1);
-    expect(decodeTally(openTally(out1, to1.strings), to1.strings)).toEqual(tally);
+    expect(decodeTally(openTally(out1), to1.strings)).toEqual(tally);
 
     const to2 = new StringTable();
     const sharedRemap = new Int32Array(fromTable.strings.length).fill(-1);

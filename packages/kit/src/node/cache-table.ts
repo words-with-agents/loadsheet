@@ -19,20 +19,24 @@ const isDay = (text: string) => {
 
 /** A cache file's strings, each stored once and referred to by index. */
 export class StringTable {
-  readonly strings: string[] = [];
-  readonly #index = new Map<string, number>();
+  readonly strings: string[];
+  #index?: Map<string, number>;
 
-  /** A table holding `strings`, at the indices they have. */
+  constructor(strings: readonly string[] = []) {
+    this.strings = strings.slice();
+  }
+
   static from(strings: readonly string[]): StringTable {
-    const table = new StringTable();
-    for (const text of strings) {
-      const index = table.strings.push(text) - 1;
-      if (!table.#index.has(text)) table.#index.set(text, index);
-    }
-    return table;
+    return new StringTable(strings);
   }
 
   ref(text: string): number {
+    if (!this.#index) {
+      const index = new Map<string, number>();
+      // Append-only tables can contain duplicates. The first occurrence wins.
+      for (let i = this.strings.length - 1; i >= 0; i--) index.set(this.strings[i]!, i);
+      this.#index = index;
+    }
     let index = this.#index.get(text);
     if (index === undefined) {
       index = this.strings.push(text) - 1;
@@ -69,7 +73,8 @@ export class Decoder {
   /** A `YYYY-MM-DD` calendar day, which the window filter compares as a string. */
   day(value: unknown): Day {
     const index = this.ref(value);
-    const text = this.text(index);
+    const text = this.strings[index];
+    if (text === undefined) throw new Malformed();
     if (this.#days[index] === 0) this.#days[index] = isDay(text) ? 1 : -1;
     if (this.#days[index] === -1) throw new Malformed();
     return text;

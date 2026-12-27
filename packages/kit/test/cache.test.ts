@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -6,6 +7,7 @@ import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies } from "../src/index.ts";
 import { openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
+import { StringTable } from "../src/node/cache-table.ts";
 import { Accumulator } from "../src/sum.ts";
 
 const CODE = "test-code";
@@ -397,6 +399,45 @@ const openAll = async (count: number) => {
 const answers = ["0123456789abcdef+", "fedcba9876543210-"];
 
 describe("the scan cache file", () => {
+  it("keeps duplicate string positions and indexes the first occurrence on append", () => {
+    const source = ["one", "two", "one", "three", "two"];
+    const table = StringTable.from(source);
+    source[0] = "changed";
+    deepStrictEqual(
+      ["two", "one", "next"].map((x) => table.ref(x)),
+      [1, 0, 5],
+    );
+    deepStrictEqual(table.strings, ["one", "two", "one", "three", "two", "next"]);
+  });
+
+  it("drops a deleted file even when a new one balances the count on a stamped save", async () => {
+    const initial = await open();
+    expect(
+      await initial.save(
+        new Map(["stay", "gone"].map((p, i) => [initial.key(p), cachedFile(i + 1)])),
+      ),
+    ).toBe(true);
+    const cache = await open();
+    const next = new Map([[cache.key("new"), cachedFile(3)]]);
+    expect(
+      await cache.save(next, undefined, undefined, true, {
+        files: ["stay"],
+        stamp: initial.stamp!,
+      }),
+    ).toBe(true);
+    const final = await open();
+    expect(final.get(final.key("gone"))).toBeUndefined();
+    for (const path of ["stay", "new"]) expect(final.get(final.key(path))).toBeDefined();
+  });
+
+  it("reports an unsuccessful save when the cache directory cannot be created", async () => {
+    const file = NodePath.join(dir, "file");
+    await NodeFSP.writeFile(file, "");
+    const cache = await openCache(file, "fake", CODE);
+    expect(await cache.save(new Map([["one", cachedFile(1)]]))).toBe(false);
+    expect(cache.stamp).toBeUndefined();
+  });
+
   it("keeps the session and tail flags independent and only opens state when needed", async () => {
     const empty = {
       ...cachedFile(1),
