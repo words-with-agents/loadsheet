@@ -658,8 +658,10 @@ export async function readTranscript<State, Entry>(
       }
     }
     result =
-      !resumeFrom && !options?.chunkBytes && size !== undefined && size <= CHUNK_BYTES
-        ? await readSmall(path, splitting, options?.sync)
+      !resumeFrom && !options?.chunkBytes && size !== undefined && size >= 0 && size <= CHUNK_BYTES
+        ? options?.sync && !splitting.wipe
+          ? readSmallSync(path, splitting, size, resetAsked)
+          : await readSmall(path, splitting, options?.sync)
         : options?.sync
           ? readPlainSync(path, splitting, resume, resetAsked)
           : await readPlain(path, splitting, resume, resetAsked);
@@ -804,6 +806,51 @@ const resultOf = <State, Entry>(
     ...(names ? { names } : {}),
   };
 };
+
+const SMALL_BUFFER_BYTES = CHUNK_BYTES + 1;
+let smallReadBuffer: Buffer | undefined;
+
+/**
+ * Blocking read of a fresh small transcript into a thread-reused buffer, avoiding `fstat` and a
+ * per-file Buffer allocation. Falls back to `readPlainSync` if the file grew past `knownSize`.
+ */
+function readSmallSync<State, Entry>(
+  path: string,
+  splitting: Splitting<State, Entry>,
+  knownSize: number,
+  onRetry?: () => void,
+): ReadResult<Entry> | null {
+  let fd: number;
+  try {
+    fd = NodeFS.openSync(path, "r");
+  } catch {
+    return null;
+  }
+  const buf = (smallReadBuffer ??= Buffer.allocUnsafe(SMALL_BUFFER_BYTES));
+  let bytesRead: number;
+  try {
+    bytesRead = NodeFS.readSync(fd, buf, 0, knownSize + 1, 0);
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+  if (bytesRead > knownSize) return readPlainSync(path, splitting, undefined, onRetry);
+  let lines: LineSplitter<State, Entry> | undefined;
+  try {
+    const bytes = buf.subarray(0, bytesRead);
+    lines = new LineSplitter(splitting);
+    lines.push(bytes);
+    const { offset } = lines;
+    const guardLength = Math.min(offset, GUARD_LENGTH);
+    const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
+    return resultOf(lines, false, { offset, guardLength, guardHash });
+  } catch {
+    return null;
+  } finally {
+    lines?.close();
+  }
+}
 
 /** A fresh transcript that fits in one chunk needs no EOF or guard read. */
 async function readSmall<State, Entry>(

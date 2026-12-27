@@ -409,4 +409,98 @@ describe("parent priority scheduling", () => {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("bounds in-flight reads to pool.size * 4 while preserving largest-first priority order", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "loadsheet-pump-"));
+    try {
+      const sessions = `${dir}/.fake/sessions`;
+      await NodeFSP.mkdir(sessions, { recursive: true });
+      const count = 16;
+      for (let i = 0; i < count; i += 1) {
+        const line = JSON.stringify({ t: "session", text: "2026-11-20", pad: "x".repeat(i * 100) });
+        await NodeFSP.writeFile(`${sessions}/f-${String(i).padStart(2, "0")}.jsonl`, `${line}\n`);
+      }
+      const planned = (await planTranscripts(
+        machine,
+        "fake",
+        { home: dir, env: {} },
+        SINCE,
+        {
+          code: "test",
+          cacheDir: false,
+          concurrency: 4,
+          window: WINDOW,
+          usageWindow: WINDOW,
+          queries: "rules",
+        },
+        Promise.resolve(undefined),
+      ))!;
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const submitted: { bytes: number; size: number | undefined; queries: string | undefined }[] =
+        [];
+      const pool: TranscriptPool = {
+        size: 1,
+        grow: () => undefined,
+        read: async (job, bytes) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          submitted.push({ bytes, size: job.size, queries: job.queries });
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          try {
+            return await readTranscriptTally(format, job);
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        parent: () => Promise.reject(new Error("no parents")),
+        close: async () => undefined,
+      };
+
+      await readPlans([planned], { concurrency: 4, pool, place: { home: dir, env: {} } });
+
+      expect(submitted).toHaveLength(count);
+      // Bounded pump limits concurrency to pool.size * 4 = 4.
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      // Exact descending priority order preserved, with size & queries forwarded for --no-cache.
+      for (let i = 1; i < submitted.length; i += 1) {
+        expect(submitted[i - 1]!.bytes).toBeGreaterThanOrEqual(submitted[i]!.bytes);
+      }
+      expect(submitted.every((entry) => entry.size === entry.bytes)).toBe(true);
+      expect(submitted.every((entry) => entry.queries === "rules")).toBe(true);
+
+      // With a cache enabled, job.queries must NOT be narrowed (full query tables are cached).
+      const cachedPlan = (await planTranscripts(
+        machine,
+        "fake",
+        { home: dir, env: {} },
+        SINCE,
+        {
+          code: "test",
+          cacheDir: `${dir}/cache`,
+          concurrency: 4,
+          window: WINDOW,
+          usageWindow: WINDOW,
+          queries: "rules",
+        },
+        Promise.resolve(undefined),
+      ))!;
+      const cachedQueries: (string | undefined)[] = [];
+      await readPlans([cachedPlan], {
+        concurrency: 4,
+        pool: {
+          ...pool,
+          read: async (job) => {
+            cachedQueries.push(job.queries);
+            return readTranscriptTally(format, job);
+          },
+        },
+        place: { home: dir, env: {} },
+      });
+      expect(cachedQueries.every((q) => q === undefined)).toBe(true);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,7 +1,7 @@
 // Each harness's transcript files sorted into those the cache holds and those to read, and the reads.
 import { readFile } from "node:fs/promises";
-import { LATER } from "./cache-tally-sections.ts";
-import type { Day } from "@loadsheet/schema";
+import { TURN_LENGTH_SECONDS, type Day, type Usage, type UsageTurnCell } from "@loadsheet/schema";
+import { LATER, sortedSections, Tuple, type Section } from "./cache-tally-sections.ts";
 import {
   foldFacts,
   threadHash,
@@ -50,8 +50,10 @@ import {
   rollupKey,
   rollupSalt,
   writeRollup,
-  type RollupFile,
+  type RollupBody,
   type RollupData,
+  type RollupHeader,
+  type RollupTierNumber,
 } from "./rollup.ts";
 import type { ScanProgress } from "./scan.ts";
 import {
@@ -128,9 +130,258 @@ const sessionsSince = (
   });
 };
 
+interface MergeTier {
+  readonly tally: EncodedTally;
+  readonly strings: readonly string[];
+  readonly orders: MetadataOrders;
+  readonly sidecar?: EncodedTally | undefined;
+  readonly old: boolean;
+}
+
+const sortedSet = new Set(Object.values(sortedSections));
+const sortedWithSidecarsSet = new Set(
+  [...sortedSet].filter((s) => s !== sortedSections.agents && s !== sortedSections.openers),
+);
+
+/**
+ * N-way merge of 2 or 3 already-sorted rollup tiers without rebuilding hash maps or re-sorting.
+ * Delegates the 2-tier (old + recent) case directly to `mergeRollupTallies`.
+ * @internal
+ */
+export const mergeSortedTiers = (sum: Accumulator, tiers: readonly MergeTier[]): Tally => {
+  if (tiers.length === 2 && tiers[0]!.old && !tiers[1]!.old) {
+    return mergeRollupTallies(sum, tiers[0]!, tiers[1]!);
+  }
+  const hasSidecar = tiers.some((t) => t.sidecar !== undefined);
+  const sections = hasSidecar ? sortedWithSidecarsSet : sortedSet;
+  for (const tier of tiers)
+    addTally(sum, tier.tally, tier.strings, tier.old, tier.orders, sections);
+  if (hasSidecar) {
+    sum.order = Number.MAX_SAFE_INTEGER;
+    for (const tier of tiers) if (tier.sidecar) addTally(sum, tier.sidecar, tier.strings, true);
+  }
+  const rest = sum.result();
+  const usage: Usage = rest.usage ?? { sessions: [], tokens: [] };
+  let hasUsage = !!rest.usage;
+  const merge = <T>(section: Section, make: (row: Tuple) => T): T[] => {
+    const index = LATER.indexOf(section) + 2;
+    const { metadataKind: kind, refCount } = section;
+    const keys = kind ? refCount - 1 : refCount;
+    const hour = section === sortedSections.usageHours;
+    const stride = section.fields.length;
+    const prefix = refCount + Number(hour);
+    const cursors: Tuple[] = [];
+    const orders: (readonly number[] | undefined)[] = [];
+    for (const tier of tiers) {
+      const flat = tier.tally[index] as readonly number[];
+      if (flat.length > 0) {
+        cursors.push(new Tuple(flat, tier.strings));
+        orders.push(kind ? tier.orders[kind] : undefined);
+      }
+    }
+    if (cursors.length === 0) return [];
+    const out: T[] = [];
+    if (cursors.length === 1) {
+      const only = cursors[0]!;
+      for (; only.start < only.flat.length; only.start += stride) {
+        if (kind || sum.keepUsage(only.text(0))) out.push(make(only));
+      }
+      if (out.length && section !== sortedSections.listedSkills) hasUsage = true;
+      return out;
+    }
+    const compare = (a: Tuple, b: Tuple): number => {
+      for (let i = 0; i < keys; i += 1) {
+        const left = a.text(i);
+        const right = b.text(i);
+        if (left !== right) return left < right ? -1 : 1;
+      }
+      return hour ? a.at(refCount) - b.at(refCount) : 0;
+    };
+    const totals: number[] = [];
+    const joined = cursors.map((cursor) => new Tuple(totals, cursor.strings));
+    const matched: number[] = [];
+    for (;;) {
+      let bestIdx = -1;
+      matched.length = 0;
+      for (let i = 0; i < cursors.length; i += 1) {
+        const cur = cursors[i]!;
+        if (cur.start >= cur.flat.length) continue;
+        if (bestIdx === -1) {
+          bestIdx = i;
+          matched.push(i);
+        } else {
+          const cmp = compare(cur, cursors[bestIdx]!);
+          if (cmp < 0) {
+            bestIdx = i;
+            matched.length = 0;
+            matched.push(i);
+          } else if (cmp === 0) {
+            matched.push(i);
+          }
+        }
+      }
+      if (bestIdx === -1) break;
+      let row: Tuple;
+      if (matched.length === 1) {
+        row = cursors[bestIdx]!;
+      } else if (kind) {
+        let winIdx = matched[0]!;
+        let winOrder = orders[winIdx]![cursors[winIdx]!.start / stride]!;
+        for (let m = 1; m < matched.length; m += 1) {
+          const idx = matched[m]!;
+          const ord = orders[idx]![cursors[idx]!.start / stride]!;
+          if (ord >= winOrder) {
+            winOrder = ord;
+            winIdx = idx;
+          }
+        }
+        row = cursors[winIdx]!;
+      } else {
+        const firstIdx = matched[0]!;
+        const first = cursors[firstIdx]!;
+        for (let k = 0; k < prefix; k += 1) totals[k] = first.at(k);
+        for (let k = prefix; k < stride; k += 1) {
+          let acc = first.at(k);
+          for (let m = 1; m < matched.length; m += 1) acc += cursors[matched[m]!]!.at(k);
+          totals[k] = acc;
+        }
+        row = joined[firstIdx]!;
+      }
+      if (kind || sum.keepUsage(row.text(0))) out.push(make(row));
+      for (let m = 0; m < matched.length; m += 1) cursors[matched[m]!]!.start += stride;
+    }
+    if (out.length && section !== sortedSections.listedSkills) hasUsage = true;
+    return out;
+  };
+  const s = sortedSections;
+  usage.sessions = merge(s.usageSessions, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    sessions: r.at(5),
+    compacted: r.at(6),
+    compactions: r.at(7),
+    manualCompactions: r.at(8),
+    ...(r.at(9) ? { spoke: r.at(9) } : {}),
+    ...(r.at(10) ? { yelled: r.at(10) } : {}),
+  }));
+  usage.tokens = merge(s.usageTokens, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    model: r.text(5),
+    requests: r.at(6),
+    input: r.at(7),
+    output: r.at(8),
+    reasoning: r.at(9),
+    cacheRead: r.at(10),
+    cacheWrite: r.at(11),
+    cacheWrite5m: r.at(12),
+    cacheWrite1h: r.at(13),
+    cacheRewrite: r.at(14),
+    ...(r.at(15) ? { activeSeconds: r.at(15) } : {}),
+    ...(r.at(16) ? { unsplit: r.at(16) } : {}),
+  }));
+  const turns = merge(s.usageTurns, (r) => {
+    const cell: UsageTurnCell = {
+      day: r.text(0),
+      harness: r.text(1),
+      via: r.text(2),
+      project: r.text(3),
+      thread: r.thread(4),
+      turns: r.at(5),
+      interrupted: r.at(6),
+      timed: r.at(7),
+      durationMs: r.at(8),
+      toolCalls: r.at(9),
+      withSubagents: r.at(10),
+    };
+    if (r.at(11)) cell.spoke = r.at(11);
+    if (r.at(12)) cell.yelled = r.at(12);
+    if (r.at(13)) cell.shouted = r.at(13);
+    if (r.at(14)) cell.swore = r.at(14);
+    if (r.at(15)) cell.thanked = r.at(15);
+    for (let i = 0; i < TURN_LENGTH_SECONDS.length; i += 1) {
+      if (r.at(16 + i)) {
+        cell.longer = TURN_LENGTH_SECONDS.map((_, k) => r.at(16 + k));
+        break;
+      }
+    }
+    return cell;
+  });
+  if (turns.length) usage.turns = turns;
+  const hours = merge(s.usageHours, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    thread: r.thread(2),
+    hour: r.at(3),
+    requests: r.at(4),
+    turns: r.at(5),
+    ...(r.at(6) ? { activeSeconds: r.at(6) } : {}),
+  }));
+  if (hours.length) usage.hours = hours;
+  const tools = merge(s.usageTools, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    thread: r.thread(2),
+    tool: r.text(3),
+    calls: r.at(4),
+    ...(r.at(5) ? { unattributedMcp: r.at(5) } : {}),
+  }));
+  if (tools.length) usage.tools = tools;
+  const skills = merge(s.usageSkills, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    thread: r.thread(4),
+    item: r.text(5),
+    calls: r.at(6),
+  }));
+  if (skills.length) usage.skills = skills;
+  const threads = merge(s.usageThreads, (r) => ({
+    day: r.text(0),
+    harness: r.text(1),
+    via: r.text(2),
+    project: r.text(3),
+    id: r.text(4),
+    requests: r.at(5),
+    tokens: r.at(6),
+  }));
+  if (threads.length) usage.threads = threads;
+  const titles = merge(s.titles, (r) => ({ harness: r.text(0), id: r.text(1), title: r.text(2) }));
+  if (titles.length) usage.titles = titles;
+  if (sections.has(s.agents)) {
+    const agents = merge(s.agents, (r) => ({
+      harness: r.text(0),
+      id: r.text(1),
+      agent: r.text(2),
+      type: r.text(3),
+    }));
+    if (agents.length) usage.agents = agents;
+    const nodes = merge(s.openers, (r) => ({
+      harness: r.text(0),
+      id: r.text(1),
+      agent: r.text(2),
+      parent: r.text(3),
+    }));
+    if (nodes.length) usage.agentTree = nodes;
+  }
+  const listedSkills = merge(s.listedSkills, (r) => ({ day: r.text(0), item: r.text(1) }));
+  return {
+    ...rest,
+    ...(hasUsage ? { usage } : {}),
+    ...(listedSkills.length ? { listedSkills } : {}),
+  };
+};
+
 /** One rollup tier being accumulated during a cold or missed-tier scan. */
 interface TierBuilder {
-  readonly tier: 1 | 2;
+  readonly tier: RollupTierNumber;
   readonly baseFiles: readonly TranscriptFile[];
   readonly baseIndex: ReadonlyMap<string, number>;
   readonly primary: Accumulator;
@@ -151,7 +402,9 @@ interface TierBuilder {
 }
 
 /** One rollup tier that hit on disk and is replayed without opening `.cache`. */
-interface TierHit extends RollupFile {
+interface TierHit {
+  readonly header: RollupHeader;
+  readonly body: RollupBody;
   readonly globalOrders: Int32Array | undefined;
   readonly candidates: readonly TranscriptFile[];
   readonly skipped: readonly TranscriptFile[];
@@ -200,6 +453,7 @@ interface ParentRead {
 export interface TranscriptPlan {
   readonly harness: string;
   readonly format: TranscriptFormat<unknown>;
+  readonly queries: QueryMode;
   readonly listed: ReadonlySet<string>;
   readonly drivenByThread: ReadonlyMap<string, string>;
   readonly cache: HarnessCache | undefined;
@@ -339,9 +593,10 @@ export const planTranscripts = async (
   const whole = since.listMs === 0 && !since.wholeSessions;
   const tryRollup = options.cacheDir !== false && options.queries !== "all";
   const useRollup = tryRollup && whole;
-  // Bounded queries may reuse the recent tier only if it covers exactly the selected session files.
-  const readTier2Only = tryRollup && !whole;
+  // Bounded queries may reuse Tiers 2 and 3 read-only if they cover exactly the selected files.
+  const readRecentOnly = tryRollup && !whole;
   const activityFloor = options.queries === "all" ? undefined : options.activityFloor;
+  const hotMs = Math.max(since.windowMs, Date.parse(options.window[1]));
 
   const [rollup, initialCache, allFiles, driven] = await Promise.all([
     tryRollup ? readRollup(options.cacheDir as string, harness, options.code, whole) : undefined,
@@ -413,105 +668,100 @@ export const planTranscripts = async (
     return digest;
   };
 
-  // Partition into Tier 1 (old files whose parent is not recent) and Tier 2 (recent + their old subagents).
+  // Partition into Tier 1 (< windowMs), Tier 2 ([windowMs, hotMs)) and Tier 3 (>= hotMs),
+  // promoting subagents whose parent sits in a hotter tier so parent edits don't bust colder tiers.
   const baseTier1: TranscriptFile[] = [];
   const baseTier2: TranscriptFile[] = [];
+  const baseTier3: TranscriptFile[] = [];
   const frozenOrders = new Int32Array(useRollup ? files.length : 0);
-  const recentOrders = new Int32Array(useRollup ? files.length : 0);
-  if (useRollup) {
+  const recentOrders = new Int32Array(useRollup || readRecentOnly ? files.length : 0);
+  const hotOrders = new Int32Array(useRollup || readRecentOnly ? files.length : 0);
+  if (useRollup || readRecentOnly) {
     const recentPaths = new Set<string>();
-    if (parent)
-      for (const file of files) if (file.mtimeMs >= since.windowMs) recentPaths.add(file.path);
+    const hotPaths = new Set<string>();
+    if (parent) {
+      for (const file of files) {
+        if (file.mtimeMs >= hotMs) hotPaths.add(file.path);
+        else if (useRollup && file.mtimeMs >= since.windowMs) recentPaths.add(file.path);
+      }
+    }
     let order = 0;
     for (const file of files) {
       order++;
-      if (file.mtimeMs < since.windowMs) {
-        const p = parentPathOf(file.path);
-        if (p === undefined || !recentPaths.has(p)) {
-          frozenOrders[baseTier1.length] = order;
-          baseTier1.push(file);
-          continue;
-        }
+      const p = parent ? parentPathOf(file.path) : undefined;
+      if (file.mtimeMs >= hotMs || (p !== undefined && hotPaths.has(p))) {
+        hotOrders[baseTier3.length] = order;
+        baseTier3.push(file);
+      } else if (
+        readRecentOnly ||
+        file.mtimeMs >= since.windowMs ||
+        (p !== undefined && recentPaths.has(p))
+      ) {
+        recentOrders[baseTier2.length] = order;
+        baseTier2.push(file);
+      } else {
+        frozenOrders[baseTier1.length] = order;
+        baseTier1.push(file);
       }
-      recentOrders[baseTier2.length] = order;
-      baseTier2.push(file);
     }
   }
 
   const checkTierHit = async (
-    snapshot: RollupFile | undefined,
-    isTier1: boolean,
+    snapshot: RollupHeader | undefined,
+    tierNumber: RollupTierNumber,
     baseFiles: readonly TranscriptFile[],
     readOnly = false,
   ): Promise<TierHit | undefined> => {
     if (!snapshot) return undefined;
-    const { tier } = snapshot;
-    const globalOrders = readOnly ? undefined : isTier1 ? frozenOrders : recentOrders;
-    if (options.queries === "rules" && tier.queries !== "rules") return undefined;
+    const { meta } = snapshot;
+    const globalOrders =
+      tierNumber === 1 ? frozenOrders : tierNumber === 2 ? recentOrders : hotOrders;
+    if (options.queries === "rules" && meta.queries !== "rules") return undefined;
     if (readOnly) {
-      if (tier.skippedKeys.length > 0) return undefined;
+      if (meta.skippedKeys.length > 0) return undefined;
       if (
-        options.usageWindow[0] < tier.usageWindow[0] ||
-        options.usageWindow[1] > tier.usageWindow[1]
+        options.usageWindow[0] < meta.usageWindow[0] ||
+        options.usageWindow[1] > meta.usageWindow[1]
       )
         return undefined;
     } else if (
-      tier.usageWindow[0] !== options.usageWindow[0] ||
-      tier.usageWindow[1] !== options.usageWindow[1]
+      meta.usageWindow[0] !== options.usageWindow[0] ||
+      meta.usageWindow[1] !== options.usageWindow[1]
     ) {
       return undefined;
     }
     if (
-      (!isTier1 || options.queries === "rules") &&
-      (tier.window[0] !== options.window[0] || tier.window[1] !== options.window[1])
+      (tierNumber !== 1 || options.queries === "rules") &&
+      (meta.window[0] !== options.window[0] || meta.window[1] !== options.window[1])
     )
       return undefined;
-    if (tier.activityFloor !== null) {
-      if (activityFloor === undefined || activityFloor < tier.activityFloor) return undefined;
+    if (meta.activityFloor !== null) {
+      if (activityFloor === undefined || activityFloor < meta.activityFloor) return undefined;
     }
-    if (readOnly) {
-      const tierStartSec = Math.max(
-        Date.parse(tier.usageWindow[0]) / 1000,
-        tier.activityFloor ?? -Infinity,
-      );
-      const optStartSec = Math.max(
-        Date.parse(options.usageWindow[0]) / 1000,
-        activityFloor ?? -Infinity,
-      );
-      const tierEndSec = Date.parse(tier.usageWindow[1]) / 1000 + 86_400;
-      const optEndSec = Date.parse(options.usageWindow[1]) / 1000 + 86_400;
-      if (
-        (optStartSec > tierStartSec || optEndSec < tierEndSec) &&
-        hasStraddlingActivity(tier.tally, optStartSec, optEndSec)
-      ) {
-        return undefined;
-      }
-    }
-    if (tier.drivenByThreadHash !== null && tier.drivenByThreadHash !== drivenHash)
+    if (meta.drivenByThreadHash !== null && meta.drivenByThreadHash !== drivenHash)
       return undefined;
-    for (const [hash, wasPresent] of tier.fallbackDeps) {
+    for (const [hash, wasPresent] of meta.fallbackDeps) {
       if (listed.has(hash) !== wasPresent) return undefined;
     }
     let candidates: TranscriptFile[];
     let skipped: TranscriptFile[];
-    if (tier.skippedKeys.length === 0) {
+    if (meta.skippedKeys.length === 0) {
       candidates = baseFiles as TranscriptFile[];
       skipped = [];
     } else {
-      const skipSet = new Set(tier.skippedKeys);
+      const skipSet = new Set(meta.skippedKeys);
       candidates = [];
       skipped = [];
       for (const file of baseFiles) {
         if (skipSet.has(rollupKey(salt, file.path))) skipped.push(file);
         else {
-          if (globalOrders)
-            globalOrders[candidates.length] = globalOrders[candidates.length + skipped.length]!;
+          globalOrders[candidates.length] = globalOrders[candidates.length + skipped.length]!;
           candidates.push(file);
         }
       }
     }
-    if (candidates.length !== tier.fileCount) return undefined;
-    if (manifestOf(baseFiles) !== tier.manifestHash) return undefined;
+    if (candidates.length !== meta.fileCount) return undefined;
+    if (manifestOf(baseFiles) !== meta.manifestHash) return undefined;
     let externalParentPaths: string[] = [];
     if (parent) {
       const { stamps, outsideAllPaths } = await resolveExternalParents(
@@ -520,25 +770,47 @@ export const planTranscripts = async (
         byPath,
         options.concurrency,
       );
-      if (externalParentsDigest(salt, stamps) !== tier.externalParentsHash) return undefined;
+      if (externalParentsDigest(salt, stamps) !== meta.externalParentsHash) return undefined;
       externalParentPaths = outsideAllPaths;
     }
-    return { ...snapshot, globalOrders, candidates, skipped, externalParentPaths };
+    // Header checks all passed: only now hash, parse and validate the body.
+    const body = snapshot.loadBody();
+    if (!body) return undefined;
+    if (readOnly) {
+      const tierStartSec = Math.max(
+        Date.parse(meta.usageWindow[0]) / 1000,
+        meta.activityFloor ?? -Infinity,
+      );
+      const optStartSec = Math.max(
+        Date.parse(options.usageWindow[0]) / 1000,
+        activityFloor ?? -Infinity,
+      );
+      const tierEndSec = Date.parse(meta.usageWindow[1]) / 1000 + 86_400;
+      const optEndSec = Date.parse(options.usageWindow[1]) / 1000 + 86_400;
+      if (
+        (optStartSec > tierStartSec || optEndSec < tierEndSec) &&
+        hasStraddlingActivity(body.tally, optStartSec, optEndSec)
+      ) {
+        return undefined;
+      }
+    }
+    return { header: snapshot, body, globalOrders, candidates, skipped, externalParentPaths };
   };
 
   let tier1Hit: TierHit | undefined;
   let tier2Hit: TierHit | undefined;
+  let tier3Hit: TierHit | undefined;
   if (useRollup && rollup) {
-    [tier1Hit, tier2Hit] = await Promise.all([
-      baseTier1.length > 0 || rollup.tier1
-        ? checkTierHit(rollup.tier1, true, baseTier1)
-        : undefined,
-      baseTier2.length > 0 || rollup.tier2
-        ? checkTierHit(rollup.tier2, false, baseTier2)
-        : undefined,
+    [tier1Hit, tier2Hit, tier3Hit] = await Promise.all([
+      baseTier1.length > 0 || rollup.tier1 ? checkTierHit(rollup.tier1, 1, baseTier1) : undefined,
+      baseTier2.length > 0 || rollup.tier2 ? checkTierHit(rollup.tier2, 2, baseTier2) : undefined,
+      baseTier3.length > 0 || rollup.tier3 ? checkTierHit(rollup.tier3, 3, baseTier3) : undefined,
     ]);
-  } else if (readTier2Only && rollup?.tier2) {
-    tier2Hit = await checkTierHit(rollup.tier2, false, files, true);
+  } else if (readRecentOnly && rollup) {
+    [tier2Hit, tier3Hit] = await Promise.all([
+      baseTier2.length > 0 ? checkTierHit(rollup.tier2, 2, baseTier2, true) : undefined,
+      baseTier3.length > 0 ? checkTierHit(rollup.tier3, 3, baseTier3, true) : undefined,
+    ]);
   }
 
   const ids = new Set<string>();
@@ -548,7 +820,7 @@ export const planTranscripts = async (
 
   const creditHit = (hit: TierHit | undefined) => {
     if (!hit) return;
-    const { candidates, tier } = hit;
+    const { candidates, body } = hit;
     cachedCount += candidates.length;
     for (let i = 0; i < candidates.length; i += 1) {
       const file = candidates[i]!;
@@ -559,43 +831,58 @@ export const planTranscripts = async (
           : machine.sessionId?.(file.path);
       if (id !== undefined) {
         ids.add(id);
-        if (bitAt(tier.hasSessions, i)) idsWithSessions.add(id);
+        if (bitAt(body.hasSessions, i)) idsWithSessions.add(id);
       }
     }
   };
   creditHit(tier1Hit);
   creditHit(tier2Hit);
+  creditHit(tier3Hit);
 
   const mapHitMetaOrders = (hit: TierHit): MetadataOrders => {
-    const { globalOrders, tier } = hit;
+    const { globalOrders, body } = hit;
     const map = (orders: readonly number[]) =>
       globalOrders ? orders.map((idx) => globalOrders[idx - 1]!) : orders;
     return {
-      titles: map(tier.titleOrders),
-      agents: map(tier.agentOrders),
-      openers: map(tier.openerOrders),
+      titles: map(body.titleOrders),
+      agents: map(body.agentOrders),
+      openers: map(body.openerOrders),
     };
   };
 
-  const sortedTier = ({ tier, strings }: RollupData, orders: MetadataOrders) => ({
-    tally: tier.tally,
-    sidecar: tier.sidecar,
-    strings,
+  const toMergeTier = (body: RollupBody, orders: MetadataOrders, old: boolean): MergeTier => ({
+    tally: body.tally,
+    sidecar: body.sidecar,
+    strings: body.strings,
     orders,
+    old,
   });
 
-  // FAST PATH: Both tiers hit (or are absent both on disk and in the rollup) and 0 uncovered
-  // files, OR read-only Tier 2 hit on a bounded `!whole` scan — `.cache` is NEVER opened at all!
+  // FAST PATH: All three tiers hit (or are absent both on disk and in the rollup) and 0 uncovered
+  // files, OR read-only Tier 2/3 hit on a bounded `!whole` scan — `.cache` is NEVER opened at all!
   const tier1Covered = !useRollup
     ? false
     : tier1Hit !== undefined || (baseTier1.length === 0 && !rollup?.tier1);
   const tier2Covered = !useRollup
     ? false
     : tier2Hit !== undefined || (baseTier2.length === 0 && !rollup?.tier2);
-  const skippedCount = (tier1Hit?.skipped.length ?? 0) + (tier2Hit?.skipped.length ?? 0);
-  const readTier2Hit = readTier2Only && tier2Hit !== undefined;
+  const tier3Covered = !useRollup
+    ? false
+    : tier3Hit !== undefined || (baseTier3.length === 0 && !rollup?.tier3);
+  const skippedCount =
+    (tier1Hit?.skipped.length ?? 0) +
+    (tier2Hit?.skipped.length ?? 0) +
+    (tier3Hit?.skipped.length ?? 0);
+  const readRecentHit =
+    readRecentOnly &&
+    (baseTier2.length === 0 || tier2Hit !== undefined) &&
+    (baseTier3.length === 0 || tier3Hit !== undefined) &&
+    (tier2Hit !== undefined || tier3Hit !== undefined);
 
-  if ((useRollup && tier1Covered && tier2Covered && skippedCount === 0) || readTier2Hit) {
+  if (
+    (useRollup && tier1Covered && tier2Covered && tier3Covered && skippedCount === 0) ||
+    readRecentHit
+  ) {
     const primary = new Accumulator(
       options.window,
       options.usageWindow,
@@ -605,7 +892,11 @@ export const planTranscripts = async (
     );
     const drivenSums = new Map<string, Accumulator>();
     const finalize = (): Tally => {
-      if (!tier1Hit && !tier2Hit) return EMPTY_TALLY;
+      const present: MergeTier[] = [];
+      if (tier1Hit) present.push(toMergeTier(tier1Hit.body, mapHitMetaOrders(tier1Hit), true));
+      if (tier2Hit) present.push(toMergeTier(tier2Hit.body, mapHitMetaOrders(tier2Hit), false));
+      if (tier3Hit) present.push(toMergeTier(tier3Hit.body, mapHitMetaOrders(tier3Hit), false));
+      if (present.length === 0) return EMPTY_TALLY;
       const sum = new Accumulator(
         options.window,
         options.usageWindow,
@@ -613,23 +904,17 @@ export const planTranscripts = async (
         options.queries,
         activityFloor,
       );
-      if (tier1Hit && tier2Hit)
-        return mergeRollupTallies(
-          sum,
-          sortedTier(tier1Hit, mapHitMetaOrders(tier1Hit)),
-          sortedTier(tier2Hit, mapHitMetaOrders(tier2Hit)),
-        );
-      if (tier1Hit)
-        addTally(sum, tier1Hit.tier.tally, tier1Hit.strings, true, mapHitMetaOrders(tier1Hit));
-      if (tier2Hit)
-        addTally(sum, tier2Hit.tier.tally, tier2Hit.strings, false, mapHitMetaOrders(tier2Hit));
-      sum.order = Number.MAX_SAFE_INTEGER;
-      if (tier1Hit?.tier.sidecar) addTally(sum, tier1Hit.tier.sidecar, tier1Hit.strings, true);
-      if (tier2Hit?.tier.sidecar) addTally(sum, tier2Hit.tier.sidecar, tier2Hit.strings, true);
+      if (present.length >= 2) return mergeSortedTiers(sum, present);
+      const only = present[0]!;
+      addTally(sum, only.tally, only.strings, only.old, only.orders);
+      if (only.sidecar) {
+        sum.order = Number.MAX_SAFE_INTEGER;
+        addTally(sum, only.sidecar, only.strings, true);
+      }
       return sum.result();
     };
     const save = async () => {
-      // Remove stale rollup if all files were deleted on a whole scan; never write on !whole runs.
+      // Remove stale rollups if all files were deleted on a whole scan; never write on !whole runs.
       if (useRollup && files.length === 0 && rollup) {
         await writeRollup(
           options.cacheDir as string,
@@ -639,12 +924,14 @@ export const planTranscripts = async (
           rollup.stamp,
           undefined,
           undefined,
+          undefined,
         );
       }
     };
     return {
       harness,
       format,
+      queries: options.queries,
       listed,
       drivenByThread,
       cache: undefined,
@@ -680,15 +967,20 @@ export const planTranscripts = async (
 
   // A concurrent replacement between reading the rollups and opening the cache
   // invalidates the proof that the preserved files belong to this cache.
-  const canPublish = !(tier1Hit || tier2Hit) || cache?.stamp === rollup?.stamp;
+  const anyHit = Boolean(tier1Hit || tier2Hit || tier3Hit);
+  const canPublish = !anyHit || cache?.stamp === rollup?.stamp;
   const orders = new Map<string, number>();
   for (let i = 0; i < files.length; i++) orders.set(files[i]!.path, i + 1);
   const uncoveredFiles: TranscriptFile[] = !useRollup
     ? files
-    : [...(tier1Hit ? tier1Hit.skipped : baseTier1), ...(tier2Hit ? tier2Hit.skipped : baseTier2)];
+    : [
+        ...(tier1Hit ? tier1Hit.skipped : baseTier1),
+        ...(tier2Hit ? tier2Hit.skipped : baseTier2),
+        ...(tier3Hit ? tier3Hit.skipped : baseTier3),
+      ];
 
   const makeBuilder = async (
-    tier: 1 | 2,
+    tier: RollupTierNumber,
     baseFiles: readonly TranscriptFile[],
   ): Promise<TierBuilder | undefined> => {
     if (!useRollup || baseFiles.length === 0) return undefined;
@@ -716,18 +1008,21 @@ export const planTranscripts = async (
     };
   };
 
-  const [tier1Builder, tier2Builder] = useRollup
+  const [tier1Builder, tier2Builder, tier3Builder] = useRollup
     ? await Promise.all([
         tier1Hit ? undefined : makeBuilder(1, baseTier1),
         tier2Hit ? undefined : makeBuilder(2, baseTier2),
+        tier3Hit ? undefined : makeBuilder(3, baseTier3),
       ])
-    : [undefined, undefined];
+    : [undefined, undefined, undefined];
 
   const builderOf = (path: string): { builder: TierBuilder; baseIdx: number } | undefined => {
     const idx1 = tier1Builder?.baseIndex.get(path);
     if (idx1 !== undefined) return { builder: tier1Builder!, baseIdx: idx1 };
     const idx2 = tier2Builder?.baseIndex.get(path);
     if (idx2 !== undefined) return { builder: tier2Builder!, baseIdx: idx2 };
+    const idx3 = tier3Builder?.baseIndex.get(path);
+    if (idx3 !== undefined) return { builder: tier3Builder!, baseIdx: idx3 };
     return undefined;
   };
 
@@ -1121,25 +1416,28 @@ export const planTranscripts = async (
 
     const built1 = tier1Builder ? buildTier(tier1Builder) : undefined;
     const built2 = tier2Builder ? buildTier(tier2Builder) : undefined;
+    const built3 = tier3Builder ? buildTier(tier3Builder) : undefined;
     const allExtraSidecars = [
       ...sidecarFacts,
       ...(built1?.skippedSidecars ?? []),
       ...(built2?.skippedSidecars ?? []),
+      ...(built3?.skippedSidecars ?? []),
     ];
     const hasExtra =
       (tier1Hit?.skipped.length ?? 0) > 0 ||
       (tier2Hit?.skipped.length ?? 0) > 0 ||
+      (tier3Hit?.skipped.length ?? 0) > 0 ||
       (tier1Builder?.skipped.size ?? 0) > 0 ||
       (tier2Builder?.skipped.size ?? 0) > 0 ||
+      (tier3Builder?.skipped.size ?? 0) > 0 ||
       allExtraSidecars.length > 0;
 
     // Fast path when only one tier has data and there are no sidecars or extra files.
-    if (built1 && !tier2Hit && !built2 && !hasExtra && !built1.sidecar) {
-      cachedFinal = built1.tally;
-      return cachedFinal;
-    }
-    if (built2 && !tier1Hit && !built1 && !hasExtra && !built2.sidecar) {
-      cachedFinal = built2.tally;
+    const activeBuilt = [built1, built2, built3].filter(
+      (b): b is NonNullable<TierBuilder["built"]> => b !== undefined,
+    );
+    if (!anyHit && activeBuilt.length === 1 && !hasExtra && !activeBuilt[0]!.sidecar) {
+      cachedFinal = activeBuilt[0]!.tally;
       return cachedFinal;
     }
 
@@ -1151,16 +1449,30 @@ export const planTranscripts = async (
       activityFloor,
     );
 
-    if (!hasExtra && tier1Hit && built2?.input) {
-      cachedFinal = mergeRollupTallies(
-        combined,
-        sortedTier(tier1Hit, mapHitMetaOrders(tier1Hit)),
-        sortedTier(built2.input, built2.metaOrders),
-      );
-      return cachedFinal;
+    // Fast N-way sorted merge when there are no extra/skipped files and every active tier is encoded.
+    if (!hasExtra) {
+      const tierSlots: [TierHit | undefined, TierBuilder["built"] | undefined, boolean][] = [
+        [tier1Hit, built1, true],
+        [tier2Hit, built2, false],
+        [tier3Hit, built3, false],
+      ];
+      const encoded: MergeTier[] = [];
+      let allEncoded = true;
+      for (const [hit, built, old] of tierSlots) {
+        if (hit) encoded.push(toMergeTier(hit.body, mapHitMetaOrders(hit), old));
+        else if (built?.input) encoded.push(toMergeTier(built.input.body, built.metaOrders, old));
+        else if (built) {
+          allEncoded = false;
+          break;
+        }
+      }
+      if (allEncoded && encoded.length >= 2) {
+        cachedFinal = mergeSortedTiers(combined, encoded);
+        return cachedFinal;
+      }
     }
     const addBuilt = (built: NonNullable<TierBuilder["built"]>, old: boolean) => {
-      // Replay metadata with exact global listing orders so Tier 1 and Tier 2 merge cleanly.
+      // Replay metadata with exact global listing orders so all tiers merge cleanly.
       const { usage } = built.tally;
       if (usage?.titles?.length || usage?.agents?.length || usage?.agentTree?.length) {
         const { titles, agents, agentTree, ...restUsage } = usage;
@@ -1186,12 +1498,34 @@ export const planTranscripts = async (
     };
 
     if (tier1Hit)
-      addTally(combined, tier1Hit.tier.tally, tier1Hit.strings, true, mapHitMetaOrders(tier1Hit));
+      addTally(
+        combined,
+        tier1Hit.body.tally,
+        tier1Hit.body.strings,
+        true,
+        mapHitMetaOrders(tier1Hit),
+      );
     else if (built1) addBuilt(built1, true);
 
     if (tier2Hit)
-      addTally(combined, tier2Hit.tier.tally, tier2Hit.strings, false, mapHitMetaOrders(tier2Hit));
+      addTally(
+        combined,
+        tier2Hit.body.tally,
+        tier2Hit.body.strings,
+        false,
+        mapHitMetaOrders(tier2Hit),
+      );
     else if (built2) addBuilt(built2, false);
+
+    if (tier3Hit)
+      addTally(
+        combined,
+        tier3Hit.body.tally,
+        tier3Hit.body.strings,
+        false,
+        mapHitMetaOrders(tier3Hit),
+      );
+    else if (built3) addBuilt(built3, false);
 
     if (hasExtra) {
       const extraMeta = primary.metadataOrders();
@@ -1227,10 +1561,15 @@ export const planTranscripts = async (
 
     // Apply all sidecars last so they take precedence over transcript agent metadata.
     combined.order = Number.MAX_SAFE_INTEGER;
-    if (tier1Hit?.tier.sidecar) addTally(combined, tier1Hit.tier.sidecar, tier1Hit.strings, true);
+    if (tier1Hit?.body.sidecar)
+      addTally(combined, tier1Hit.body.sidecar, tier1Hit.body.strings, true);
     else if (built1?.sidecar) combined.tally(built1.sidecar, true);
-    if (tier2Hit?.tier.sidecar) addTally(combined, tier2Hit.tier.sidecar, tier2Hit.strings, true);
+    if (tier2Hit?.body.sidecar)
+      addTally(combined, tier2Hit.body.sidecar, tier2Hit.body.strings, true);
     else if (built2?.sidecar) combined.tally(built2.sidecar, true);
+    if (tier3Hit?.body.sidecar)
+      addTally(combined, tier3Hit.body.sidecar, tier3Hit.body.strings, true);
+    else if (built3?.sidecar) combined.tally(built3.sidecar, true);
     if (allExtraSidecars.length) combined.tally(foldFacts(harness, allExtraSidecars), true);
 
     cachedFinal = combined.result();
@@ -1240,23 +1579,29 @@ export const planTranscripts = async (
   const save = async (): Promise<void> => {
     if (!cache) return;
     let preserve: PreserveEntries | undefined;
-    if (whole && (tier1Hit || tier2Hit)) {
-      const hitFiles = [...(tier1Hit?.candidates ?? []), ...(tier2Hit?.candidates ?? [])];
+    if (whole && anyHit) {
+      const hitFiles = [
+        ...(tier1Hit?.candidates ?? []),
+        ...(tier2Hit?.candidates ?? []),
+        ...(tier3Hit?.candidates ?? []),
+      ];
       preserve = {
-        ...(tier1Hit && rollup ? { stamp: rollup.stamp } : {}),
+        ...(rollup ? { stamp: rollup.stamp } : {}),
         files: hitFiles.map((f) => f.path),
         parents: [
           ...(tier1Hit?.externalParentPaths ?? []),
           ...(tier2Hit?.externalParentPaths ?? []),
+          ...(tier3Hit?.externalParentPaths ?? []),
         ],
         sidecars: hitFiles.filter((f) => sidecarInfos.has(f.path)).map((f) => f.path),
       };
     }
     const saved = await cache.save(kept, keptParents, keptSidecars, whole, preserve);
     if (useRollup && canPublish && saved && cache.stamp) {
-      const nextTier1 = tier1Hit ?? (tier1Builder && buildTier(tier1Builder).input);
-      const nextTier2 = tier2Hit ?? (tier2Builder && buildTier(tier2Builder).input);
-      if (nextTier1 || nextTier2 || rollup) {
+      const nextTier1 = tier1Hit?.header ?? (tier1Builder && buildTier(tier1Builder).input);
+      const nextTier2 = tier2Hit?.header ?? (tier2Builder && buildTier(tier2Builder).input);
+      const nextTier3 = tier3Hit?.header ?? (tier3Builder && buildTier(tier3Builder).input);
+      if (nextTier1 || nextTier2 || nextTier3 || rollup) {
         await writeRollup(
           options.cacheDir as string,
           harness,
@@ -1265,6 +1610,8 @@ export const planTranscripts = async (
           cache.stamp,
           nextTier1,
           nextTier2,
+          nextTier3,
+          rollup?.stamp,
         );
       }
     }
@@ -1273,6 +1620,7 @@ export const planTranscripts = async (
   return {
     harness,
     format,
+    queries: options.queries,
     listed,
     drivenByThread,
     cache,
@@ -1418,9 +1766,11 @@ export const readPlans = async (
       const job: TranscriptJob = {
         harness: plan.harness,
         path: file.path,
+        size: file.size,
         ...(resume ? { position: resume.position } : {}),
         ...(parentContext ? { parentContext } : {}),
         ...(asParent ? { asParent: true } : {}),
+        ...(!plan.cache && plan.queries !== "all" ? { queries: plan.queries } : {}),
         place: options.place,
       };
       const result = await (pool
@@ -1534,7 +1884,10 @@ export const readPlans = async (
     options.onProgress?.({ ...progress });
   };
   // Prioritize parents by their own bytes plus the waiting subagent bytes they unlock.
-  const work: { priority: number; run: () => Promise<void> }[] = [];
+  type WorkItem =
+    | { readonly priority: number; readonly plan: TranscriptPlan; readonly read: ToRead }
+    | { readonly priority: number; readonly plan: TranscriptPlan; readonly parent: ParentRead };
+  const work: WorkItem[] = [];
   for (const plan of plans) {
     const waitingByParent = new Map<string, number>();
     for (const { parent, bytes } of plan.waiting) {
@@ -1542,17 +1895,38 @@ export const readPlans = async (
     }
     for (const read of plan.toRead) {
       const priority = read.bytes + (waitingByParent.get(read.file.path) ?? 0);
-      work.push({ priority, run: () => readOne(plan, read, priority) });
+      work.push({ priority, plan, read });
     }
     for (const read of plan.parentReads) {
       const priority = read.found.file.size + (waitingByParent.get(read.source) ?? 0);
-      work.push({ priority, run: () => readAlone(plan, read, priority) });
+      work.push({ priority, plan, parent: read });
     }
   }
   work.sort((a, b) => b.priority - a.priority);
-  // The pool queues every read and starts each when a thread is free; this thread reads a few at once.
+  // Bounded concurrency pump keeps workers saturated in largest-first order without allocating
+  // thousands of async frames and TranscriptJobs at t=0.
+  const pumpLimit = pool ? Math.max(1, pool.size) * 4 : Math.max(1, options.concurrency);
+  const pumpWork = async () => {
+    if (work.length === 0) return;
+    let next = 0;
+    let failed = false;
+    const lane = async () => {
+      while (!failed && next < work.length) {
+        const item = work[next++]!;
+        try {
+          if ("read" in item) await readOne(item.plan, item.read, item.priority);
+          else await readAlone(item.plan, item.parent, item.priority);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    };
+    const lanes = Math.min(pumpLimit, work.length);
+    await Promise.all(Array.from({ length: lanes }, () => lane()));
+  };
   await Promise.all([
-    ...work.map((item) => item.run()),
+    pumpWork(),
     ...plans.flatMap((plan) => plan.waiting.map((waiting) => sortWaiting(plan, waiting))),
   ]);
   await checkpoint;
