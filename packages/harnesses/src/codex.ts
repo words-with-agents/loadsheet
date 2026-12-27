@@ -389,6 +389,61 @@ export const codexMcpName = (server: string) => server.replace(/[^A-Za-z0-9_-]/g
 /** Codex's home: `CODEX_HOME` when set, a relative one under the working directory as Codex takes it. */
 const codexHome = (place: Place) => agentLocations("codex", place).home;
 
+const codexSources = (place: Place) => {
+  const at = agentLocations("codex", place);
+  return [
+    ...at.skills!.also!,
+    at.skills!.dir,
+    ...at.instructions!.overrides!,
+    at.instructions!.file,
+    ...at.mcp!.files,
+    skillsLockPath(place.home.replace(/\/+$/u, ""), place.env),
+  ];
+};
+
+// Codex accepts nested skills, including ones below another SKILL.md.
+codexSources.stopAtSkillMd = false;
+codexSources.extraSources = async (
+  files: Files,
+  place: Place,
+  children: (dir: string) => Promise<string[]>,
+) => {
+  const path = topFile(files, "config.toml")[0];
+  if (!path) return [];
+  const config = readCodexConfig((await files.text(path)) ?? "");
+  const roots: string[] = [];
+  for (const [id, enabled] of config.plugins) {
+    if (!enabled) continue;
+    const at = id.lastIndexOf("@");
+    if (at < 1) continue;
+    const plugin = id.slice(0, at);
+    const market = id.slice(at + 1);
+    if (
+      [market, plugin].some(
+        (part) =>
+          !part ||
+          /[/\\]/u.test(part) ||
+          part === "." ||
+          part === ".." ||
+          part === ".git" ||
+          part === "node_modules",
+      )
+    )
+      continue;
+    roots.push(`${codexHome(place)}/plugins/cache/${market}/${plugin}`);
+  }
+  return Promise.all(
+    roots.map(async (root) => {
+      const versions = await children(root);
+      return versions
+        .filter((v) => v !== ".git" && v !== "node_modules")
+        .sort()
+        .sort((a, b) => compareVersions(b, a))
+        .map((v) => `${root}/${v}`);
+    }),
+  );
+};
+
 /**
  * Codex (OpenAI's coding agent): its packs, its home directory, its rollout transcripts, and its
  * state database for the threads whose rollouts are gone.
@@ -420,18 +475,7 @@ export const codex = defineHarness({
   inventory: packInventory,
   machine: {
     home: codexHome,
-    sources: (place) => {
-      const at = agentLocations("codex", place);
-      return [
-        ...at.skills!.also!,
-        at.skills!.dir,
-        `${at.home}/plugins/cache`,
-        ...at.instructions!.overrides!,
-        at.instructions!.file,
-        ...at.mcp!.files,
-        skillsLockPath(place.home.replace(/\/+$/u, ""), place.env),
-      ];
-    },
+    sources: codexSources,
     inventory: machineInventory,
     settings: machineSettings,
     roots: codexRoots,

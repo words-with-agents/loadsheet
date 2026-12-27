@@ -1,16 +1,13 @@
 // The files a harness names as its sources, as one Files, and whether the harness is installed.
 import type { Dirent, Stats } from "node:fs";
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { join, posix } from "node:path";
 import type { Files, MachineReader, Place } from "../index.ts";
-import { dirFiles, onDisk } from "./files.ts";
+import { diskReads, MAX_FILE_BYTES } from "./files.ts";
 import { limiter } from "./limit.ts";
 
 const FS_CONCURRENCY = 64;
 const fsLimit = limiter(FS_CONCURRENCY);
-const IS_DIRECT = async () => true;
-const NOT_DIRECT = async () => false;
-
 /** `path` by its spelling alone, without a trailing `/`, as the adapters' `normalPath` spells it. */
 const normal = (path: string) => posix.normalize(path).replace(/(?<=.)\/+$/u, "");
 
@@ -29,10 +26,9 @@ const homeKey = (path: string, home: string) => {
 const MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024;
 
 interface SourceFile {
-  text: () => Promise<string | undefined>;
-  size: () => Promise<number | undefined>;
-  modified: () => Promise<number | undefined>;
-  isDirect?: () => Promise<boolean | undefined>;
+  real: string;
+  max: number;
+  direct: boolean | undefined;
 }
 
 type ExpandedSource =
@@ -96,46 +92,12 @@ const expandSource = async (source: string): Promise<ExpandedSource[]> => {
   }));
 };
 
-type Folder = Awaited<ReturnType<typeof dirFiles>>;
-
-/**
- * What one scan has read and worked out. Most harnesses name `~/.agents/skills`, some through a
- * link, so a scan walks each real folder once, reads each of its files once and works each text
- * out once for all of them. The next scan starts empty, so it sees what changed on disk.
- */
-export interface ScanReads {
-  dirCache: Map<string, Promise<Dirent[]>>;
-  folders: Map<string, Promise<Folder>>;
-  worked: Map<(text: string) => unknown, Map<string, unknown>>;
-}
-
-export const scanReads = (): ScanReads => ({
-  dirCache: new Map(),
-  folders: new Map(),
-  worked: new Map(),
+/** Each scan starts with empty caches so it sees edits since the previous scan. */
+export const scanReads = () => ({
+  ...diskReads(),
+  worked: new Map<(text: string) => unknown, Map<string, unknown>>(),
 });
-
-const folderOnce = async (
-  source: string,
-  { folders, dirCache }: ScanReads,
-  knownReal?: string,
-): Promise<Folder> => {
-  const real = knownReal ?? (await fsLimit(() => realpath(source)));
-  let folder = folders.get(real);
-  if (!folder) {
-    folder = dirFiles(real, { real, dirCache }).then((files) => {
-      const texts = new Map<string, Promise<string | undefined>>();
-      const text = (path: string) => {
-        let read = texts.get(path);
-        if (!read) texts.set(path, (read = files.text(path).catch(() => undefined)));
-        return read;
-      };
-      return { ...files, text };
-    });
-    folders.set(real, folder);
-  }
-  return folder;
-};
+export type ScanReads = ReturnType<typeof scanReads>;
 
 const workOnce =
   ({ worked }: ScanReads): NonNullable<Files["once"]> =>
@@ -151,94 +113,127 @@ const workOnce =
  * may hold one `*` folder segment, which matches every folder at that level.
  */
 const sourceFiles = async (
-  sources: readonly string[],
-  home: string,
+  machine: MachineReader<unknown>,
+  place: Place,
   reads: ScanReads,
 ): Promise<Files> => {
-  // Every source is looked at once, and their files are keyed in the sources' order.
-  const expanded = (await Promise.all(sources.map(expandSource))).flat();
-  const found = await Promise.all(
-    expanded.map(async ({ source, glob }): Promise<[string, SourceFile][]> => {
-      const key = homeKey(source, home);
-      let info: Stats | undefined;
-      let prefixDirect = false;
-      let knownReal: string | undefined;
+  const { home } = place;
+  const { sources } = machine;
+  const readers = new Map<string, SourceFile>();
+  const load = async ({ source, glob }: ExpandedSource, stopAtSkillMd?: boolean) => {
+    const key = homeKey(source, home);
+    let info: Stats | undefined;
+    let prefixDirect = false;
+    let knownReal: string | undefined;
 
-      if (!glob) {
-        info = await fsLimit(() => stat(source)).catch(() => undefined);
-      } else {
-        const linfo = await fsLimit(() => lstat(source)).catch(() => undefined);
-        if (!linfo) return [];
-        const isLink = linfo.isSymbolicLink();
-        info = isLink ? await fsLimit(() => stat(source)).catch(() => undefined) : linfo;
-        if (!info) return [];
-        prefixDirect = !isLink && glob.entryDirect !== false;
-        if (prefixDirect && glob.entryDirect === undefined) {
-          const entryInfo = await fsLimit(() => lstat(`${glob.root}/${glob.entryName}`)).catch(
-            () => undefined,
-          );
-          if (!entryInfo?.isDirectory()) prefixDirect = false;
-        }
-        if (prefixDirect && glob.restSegments.length > 1) {
-          let at = `${glob.root}/${glob.entryName}`;
-          for (const segment of glob.restSegments.slice(0, -1)) {
-            at += `/${segment}`;
-            const segInfo = await fsLimit(() => lstat(at)).catch(() => undefined);
-            if (!segInfo?.isDirectory()) {
-              prefixDirect = false;
-              break;
-            }
+    if (!glob) {
+      info = reads.info(source);
+    } else {
+      const linfo = await fsLimit(() => lstat(source)).catch(() => undefined);
+      if (!linfo) return;
+      const isLink = linfo.isSymbolicLink();
+      info = isLink ? reads.info(source) : linfo;
+      if (!info) return;
+      prefixDirect = !isLink && glob.entryDirect !== false;
+      if (prefixDirect && glob.entryDirect === undefined) {
+        const entryInfo = await fsLimit(() => lstat(`${glob.root}/${glob.entryName}`)).catch(
+          () => undefined,
+        );
+        if (!entryInfo?.isDirectory()) prefixDirect = false;
+      }
+      if (prefixDirect && glob.restSegments.length > 1) {
+        let at = `${glob.root}/${glob.entryName}`;
+        for (const segment of glob.restSegments.slice(0, -1)) {
+          at += `/${segment}`;
+          const segInfo = await fsLimit(() => lstat(at)).catch(() => undefined);
+          if (!segInfo?.isDirectory()) {
+            prefixDirect = false;
+            break;
           }
         }
-        if (prefixDirect && glob.cleanRest && glob.parentReal !== undefined) {
-          knownReal = join(glob.parentReal, glob.entryName, ...glob.restSegments);
-        }
       }
+      if (prefixDirect && glob.cleanRest && glob.parentReal !== undefined) {
+        knownReal = join(glob.parentReal, glob.entryName, ...glob.restSegments);
+      }
+    }
 
-      if (info?.isDirectory()) {
-        const files = await folderOnce(source, reads, knownReal).catch(() => undefined);
-        if (!files) return [];
-        return files.paths.map((path) => [
-          `${key}/${path}`,
-          {
-            text: () => files.text(path),
-            size: () => files.size(path).catch(() => undefined),
-            modified: () => files.modified(path).catch(() => undefined),
-            ...(glob ? { isDirect: prefixDirect ? () => files.isDirect(path) : NOT_DIRECT } : {}),
-          },
-        ]);
+    if (info?.isDirectory()) {
+      const real = knownReal ?? (await fsLimit(() => realpath(source)).catch(() => undefined));
+      if (!real) return;
+      const entries = await reads.folder(source, real, stopAtSkillMd).catch(() => undefined);
+      if (entries?.size) return { key, entries, glob, prefixDirect };
+    } else if (info?.isFile()) {
+      const real = await fsLimit(() => realpath(source)).catch(() => undefined);
+      if (!real) return;
+      reads.stats.set(real, info);
+      return { key, real, glob, prefixDirect };
+    }
+  };
+  const add = (found: Awaited<ReturnType<typeof load>>) => {
+    if (!found) return;
+    const { key, glob, prefixDirect } = found;
+    if (found.entries) {
+      for (const [path, file] of found.entries) {
+        readers.set(`${key}/${path}`, {
+          real: file.real,
+          max: MAX_FILE_BYTES,
+          direct: glob ? prefixDirect && file.direct : undefined,
+        });
       }
-      if (info?.isFile()) {
-        const fileInfo = info;
-        return [
-          [
-            key,
-            {
-              text: async () =>
-                fileInfo.size > MAX_SOURCE_FILE_BYTES
-                  ? undefined
-                  : fsLimit(() => readFile(source, "utf8")).catch(() => undefined),
-              modified: async () => fileInfo.mtimeMs,
-              size: async () => fileInfo.size,
-              ...(glob ? { isDirect: prefixDirect ? IS_DIRECT : NOT_DIRECT } : {}),
-            },
-          ],
-        ];
+    } else {
+      readers.set(key, {
+        real: found.real,
+        max: MAX_SOURCE_FILE_BYTES,
+        direct: glob ? prefixDirect : undefined,
+      });
+    }
+  };
+
+  const expanded = (await Promise.all(machine.sources(place).map(expandSource))).flat();
+  const found = await Promise.all(
+    expanded.map((entry) =>
+      load(
+        entry,
+        !entry.glob && entry.source.endsWith("/skills")
+          ? (sources.stopAtSkillMd ?? true)
+          : undefined,
+      ),
+    ),
+  );
+  for (const entry of found) add(entry);
+
+  const metadata = (path: string) => {
+    const file = readers.get(path);
+    return file && reads.info(file.real);
+  };
+  const files: Files = {
+    paths: [...readers.keys()].sort(),
+    text: async (path) => {
+      const file = readers.get(path);
+      return file && reads.text(file.real, file.max);
+    },
+    size: async (path) => metadata(path)?.size,
+    modified: async (path) => metadata(path)?.mtimeMs,
+    isDirect: async (path) => readers.get(path)?.direct,
+    once: workOnce(reads),
+    exists: async (path) =>
+      reads.exists(path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path),
+  };
+  if (!sources.extraSources) return files;
+  const groups = await sources.extraSources(files, place, (dir) =>
+    fsLimit(() => readdir(dir)).catch(() => []),
+  );
+  if (!groups.length) return files;
+  const extra = await Promise.all(
+    groups.map(async (group) => {
+      for (const source of group) {
+        const root = await load({ source });
+        if (root?.entries) return root;
       }
-      return [];
     }),
   );
-  const readers = new Map(found.flat());
-  return {
-    paths: [...readers.keys()].sort(),
-    text: async (path) => readers.get(path)?.text(),
-    size: async (path) => readers.get(path)?.size(),
-    modified: async (path) => readers.get(path)?.modified(),
-    isDirect: async (path) => readers.get(path)?.isDirect?.(),
-    once: workOnce(reads),
-    exists: (path) =>
-      onDisk(path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path),
-  };
+  for (const entry of extra) add(entry);
+  return { ...files, paths: [...readers.keys()].sort() };
 };
 
 /**
@@ -252,12 +247,10 @@ export const harnessFiles = async (
   reads: ScanReads,
 ) => {
   const roots = machine.installRoots?.(place);
-  const installed = roots
-    ? (await Promise.all(roots.map(onDisk))).some(Boolean)
-    : await onDisk(machine.home(place));
+  const installed = roots ? roots.some(reads.exists) : reads.exists(machine.home(place));
   const files =
     installed || (roots === undefined && machine.transcripts)
-      ? await sourceFiles(machine.sources(place), place.home, reads)
+      ? await sourceFiles(machine, place, reads)
       : undefined;
   return { installed, files };
 };

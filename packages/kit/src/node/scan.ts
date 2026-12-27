@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { availableParallelism, homedir, hostname } from "node:os";
-import { posix } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
   ACTIVITY_SECONDS,
@@ -203,13 +203,45 @@ const herePlace = (): Place => ({
 
 const git = promisify(execFile);
 
+/** Resolve the launch folder once, including a linked checkout’s main worktree. */
 const withGitRoots = async (place: Place): Promise<Place> => {
   if (!place.cwd || place.gitWorktree) return place;
   try {
+    const overrides = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"];
+    if (!overrides.some((key) => place.env[key] !== undefined || process.env[key] !== undefined)) {
+      let dir = realpathSync.native(place.cwd);
+      for (;;) {
+        const dot = join(dir, ".git");
+        const info = statSync(dot, { throwIfNoEntry: false });
+        if (info?.isDirectory() && existsSync(join(dot, "HEAD"))) {
+          return { ...place, gitWorktree: dir, gitMainWorktree: dir };
+        }
+        if (info?.isFile()) {
+          if (info.size > 4096) return place;
+          const target = /^gitdir: (.+?)\s*$/u.exec(readFileSync(dot, "utf8"))?.[1];
+          if (!target) return place;
+          const gitDir = resolve(dir, target);
+          if (!existsSync(join(gitDir, "HEAD"))) return place;
+          const pointer = join(gitDir, "commondir");
+          const file = statSync(pointer, { throwIfNoEntry: false });
+          if (file && (!file.isFile() || file.size > 4096)) return place;
+          const common = realpathSync.native(
+            file ? resolve(gitDir, readFileSync(pointer, "utf8").trimEnd()) : gitDir,
+          );
+          const gitMainWorktree = basename(common) === ".git" ? dirname(common) : dir;
+          return { ...place, gitWorktree: dir, gitMainWorktree };
+        }
+        const parent = dirname(dir);
+        if (parent === dir) return place;
+        dir = parent;
+      }
+    }
+    const env = { ...process.env };
+    for (const key of overrides) if (place.env[key] !== undefined) env[key] = place.env[key];
     const { stdout } = await git(
       "git",
       ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-      { cwd: place.cwd, timeout: 2000, windowsHide: true },
+      { cwd: place.cwd, env, timeout: 2000, windowsHide: true },
     );
     const [gitWorktree, common] = stdout.trimEnd().split(/\r?\n/u);
     if (!gitWorktree || !common) return place;
