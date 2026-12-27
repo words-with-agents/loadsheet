@@ -6,15 +6,22 @@ import { defineNuxtConfig } from "nuxt/config";
 import viteHubNuxt from "vite-hub/nuxt";
 
 const uiStyles = fileURLToPath(import.meta.resolve("@loadsheet/ui/styles.css"));
+const uiTokensStyles = join(dirname(uiStyles), "tokens.css");
 const uiFonts = join(dirname(uiStyles), "../fonts");
 const kitScopedCss = fileURLToPath(import.meta.resolve("@vite-hub/kit/styles/default.scoped.css"));
 const docsPkg = fileURLToPath(import.meta.resolve("@vite-hub/docs/package.json"));
 const docsDir = dirname(docsPkg);
-const viteHubUiStyles = createRequire(docsPkg).resolve("@vite-hub/ui/styles.css");
+const docsRequire = createRequire(docsPkg);
+const viteHubUiStyles = docsRequire.resolve("@vite-hub/ui/styles.css");
+const comarkCodeStyles = docsRequire.resolve("comark-code/style.css");
 const stub = (name: string) => join(import.meta.dirname, "stubs", name);
 const prunedKitCssPath = join(
   import.meta.dirname,
   "node_modules/.cache/loadsheet-kit/default.pruned.css",
+);
+const prunedTokensCssPath = join(
+  import.meta.dirname,
+  "node_modules/.cache/loadsheet-kit/tokens.pruned.css",
 );
 const lazyMarkdownMiddlewarePath = join(
   import.meta.dirname,
@@ -259,6 +266,41 @@ function pruneKitUiSdkCss(css: string): string {
   return out + css.slice(pos);
 }
 
+/** Strips `@font-face` blocks from CSS already declared via `<style id="site-fonts">`. */
+function stripFontFaces(css: string): string {
+  return splitCssBlocks(css)
+    .filter((block) => !/^@font-face\b/.test(block.replace(/\/\*[\s\S]*?\*\//g, "").trim()))
+    .join("");
+}
+
+/**
+ * Prunes `@vite-hub/ui/dist/styles.css` on `/docs` to only the rules used by `CopyButton`
+ * (`data-slot="copy-button*"`), `@keyframes`, and `@layer` order declarations.
+ */
+function pruneViteHubUiCss(css: string): string {
+  const pruneBlock = (block: string): string => {
+    const trimmed = block.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+    if (!trimmed) return "";
+    const brace = block.indexOf("{");
+    if (brace < 0) return /^@layer\b/.test(trimmed) ? trimmed : "";
+    const prelude = block
+      .slice(0, brace)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .trim();
+    const body = block.slice(brace + 1, -1);
+    if (/^@(?:-webkit-)?keyframes\b/.test(prelude)) return block;
+    if (prelude.startsWith("@")) {
+      const kept = splitCssBlocks(body).map(pruneBlock).filter(Boolean).join("\n");
+      return kept ? `${prelude} {\n${kept}\n}` : "";
+    }
+    const kept = splitSelectors(prelude).filter((selector) =>
+      /\[data-slot\^?=["']?copy-button(?:-[a-z0-9-]+)?["']?\]/.test(selector),
+    );
+    return kept.length ? `${kept.join(",")} {${body}}` : "";
+  };
+  return splitCssBlocks(css).map(pruneBlock).filter(Boolean).join("\n");
+}
+
 let wrotePrunedKitCss = false;
 function ensurePrunedKitCss(): string {
   if (!wrotePrunedKitCss) {
@@ -268,6 +310,22 @@ function ensurePrunedKitCss(): string {
   }
   return prunedKitCssPath;
 }
+
+let wrotePrunedTokensCss = false;
+function ensureStrippedTokensCss(): string {
+  if (!wrotePrunedTokensCss) {
+    mkdirSync(dirname(prunedTokensCssPath), { recursive: true });
+    writeFileSync(prunedTokensCssPath, stripFontFaces(readFileSync(uiTokensStyles, "utf8")));
+    wrotePrunedTokensCss = true;
+  }
+  return prunedTokensCssPath;
+}
+
+const stripDocsKitImport = (css: string) =>
+  css.replace(
+    /^@import\s+["'][^"']*\/@vite-hub\/kit\/dist\/styles\/default\.scoped\.css["'][^;]*;\s*$/m,
+    "",
+  );
 
 /** Unused heavy docs/editor packages (no charts, Mermaid, math, Tiptap, or interactive workspaces in `content/docs`). */
 const exactStubAliases = new Map<string, string>([
@@ -279,6 +337,8 @@ const exactStubAliases = new Map<string, string>([
   ["comark-pele/html", stub("comark-pele.ts")],
   ["pele", stub("comark-pele.ts")],
   ["temml", stub("temml.ts")],
+  ["katex", stub("temml.ts")],
+  ["katex/dist/katex.min.css", stub("empty-component.ts")],
   ["@nuxt/ui/components/EditorDragHandle.vue", stub("empty-component.ts")],
   ["@nuxt/ui/components/EditorSuggestionMenu.vue", stub("empty-component.ts")],
   ["@nuxt/ui/components/EditorToolbar.vue", stub("empty-component.ts")],
@@ -384,6 +444,15 @@ export default defineNuxtConfig({
                 entry.endsWith("nuxt-fonts-global.css"))
             ),
         );
+        // Drop dead `@layer kit` from `/docs` CSS before `@tailwindcss/vite` resolves `@import`s:
+        // no `.ui-sdk` elements exist on any docs page.
+        const docsCssTemplate = nuxt.options.build?.templates?.find(
+          (t) => t.filename === "docs/docs.css",
+        );
+        if (docsCssTemplate && typeof docsCssTemplate.getContents === "function") {
+          const orig = docsCssTemplate.getContents;
+          docsCssTemplate.getContents = async (data) => stripDocsKitImport(await orig(data));
+        }
       });
     },
     "vite-doctor/nuxt",
@@ -440,6 +509,8 @@ export default defineNuxtConfig({
       "comark-pele": stub("comark-pele.ts"),
       pele: stub("comark-pele.ts"),
       temml: stub("temml.ts"),
+      katex: stub("temml.ts"),
+      "katex/dist/katex.min.css": stub("empty-component.ts"),
     },
     publicAssets: [{ dir: uiFonts, baseURL: "/fonts", maxAge: 31_536_000 }],
     // The packs /api/resolve keeps for five minutes live in each Worker's memory: a Report is some tens of kilobytes, so
@@ -473,27 +544,112 @@ export default defineNuxtConfig({
             );
           }
           // Prune `@vite-hub/kit/styles/default.scoped.css` to only the slots loadsheet's own views use,
-          // while leaving the full copy inside `#build/docs/docs.css` intact for `/docs`.
+          // and strip redundant Geist `@font-face` declarations from `tokens.css` (already in `#site-fonts`).
           if (cleanId === uiStyles)
-            return code.replace(
-              /^@import\s+["']@vite-hub\/kit\/styles\/default\.scoped\.css["'];?\s*$/m,
-              `@import ${JSON.stringify(ensurePrunedKitCss())};`,
-            );
-          // Load `/_docs/comark-*.css` (~215 KB) only on `/docs` routes; app pages do not render Comark blocks.
+            return code
+              .replace(
+                /^@import\s+["']@vite-hub\/kit\/styles\/default\.scoped\.css["'];?\s*$/m,
+                `@import ${JSON.stringify(ensurePrunedKitCss())};`,
+              )
+              .replace(
+                /^@import\s+["']\.\/tokens\.css["'];?\s*$/m,
+                `@import ${JSON.stringify(ensureStrippedTokensCss())};`,
+              );
+          if (cleanId === uiTokensStyles) return stripFontFaces(code);
+          // Fallback strip of `@layer kit` if `docs/docs.css` reaches the Vite transform with it intact.
+          if (cleanId?.endsWith("/docs/docs.css")) return stripDocsKitImport(code);
+          // Prune `#vitehub-ui-styles` on `/docs` to only `CopyButton` rules + keyframes.
+          if (cleanId === viteHubUiStyles) return pruneViteHubUiCss(code);
+          // Load only `comark-code/style.css` (~11.9 KB instead of the 210 KB 49-package bundle) on `/docs`.
           if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts")) {
-            return `import file, { names } from "#docs/comark-css"
-import { defineNuxtPlugin, useHead, useRoute, useRuntimeConfig } from "#imports"
+            return `import comarkCodeHref from ${JSON.stringify(`${comarkCodeStyles}?url`)}
+import { defineNuxtPlugin, useHead, useRoute } from "#imports"
 
 export default defineNuxtPlugin(() => {
-  const { baseURL, cdnURL } = useRuntimeConfig().app
-  const base = (cdnURL || baseURL).replace(/\\/*$/, "/")
-  const marks = Object.fromEntries(names.map((name) => [\`data-comark-\${name}\`, ""]))
   const route = useRoute()
   useHead(() =>
     route.path === "/docs" || route.path.startsWith("/docs/")
-      ? { link: [{ rel: "stylesheet", href: \`\${base}_docs/\${file}\`, tagPriority: "low", ...marks }] }
+      ? {
+          link: [
+            {
+              rel: "stylesheet",
+              href: comarkCodeHref,
+              tagPriority: "low",
+              "data-comark-code": "",
+              "data-comark-icon": "",
+            },
+          ],
+        }
       : {},
   )
+})
+`;
+          }
+          // Gate `@vite-hub/docs` icon-stroke plugin to `/docs` so `#docs/navigation` stays out of `#entry`.
+          if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/plugins/icon-stroke.ts")) {
+            return `import { defineNuxtPlugin, useAppConfig, useRoute, useRouter, useRuntimeConfig } from "#imports"
+const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")
+
+export default defineNuxtPlugin(async () => {
+  const icon = useAppConfig().icon
+  const stroke = useRuntimeConfig().public.docs?.icons?.stroke
+  if (!icon || icon.customize || stroke === false) return
+  let pending
+  const install = () =>
+    (pending ??= import("#docs/navigation").then(({ docsIconStroke }) => {
+      if (!icon.customize) icon.customize = (content) => docsIconStroke(content, stroke)
+    }))
+  if (isDocsPath(useRoute().path)) await install()
+  if (import.meta.client) {
+    useRouter().beforeResolve(async (to) => {
+      if (isDocsPath(to.path)) await install()
+    })
+  }
+})
+`;
+          }
+          // Gate `@vite-hub/docs` layout middleware to `/docs` so `#docs/manifest` and `#docs/navigation` stay out of `#entry`.
+          if (cleanId?.endsWith("/@vite-hub/docs/dist/runtime/app/middleware/docs-layout.ts")) {
+            return `import { defineNuxtRouteMiddleware, navigateTo, useRuntimeConfig } from "#imports"
+const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")
+let loaded
+
+export default defineNuxtRouteMiddleware(async (to, from) => {
+  if (!isDocsPath(to.path)) return
+  const [manifestMod, panelsMod, navMod, shellMod] = await (loaded ??= Promise.all([
+    import("#docs/manifest"),
+    import("#docs/panels"),
+    import("#docs/navigation"),
+    import("#docs/shell"),
+  ]))
+  const manifest = manifestMod.default
+  const panels = panelsMod.default
+  const config = useRuntimeConfig().public.docs
+  const isStartLink = (path) => {
+    const normalized = navMod.normalizeDocsPath(path)
+    return (config?.start?.links ?? []).some(
+      (link) => link.to !== config?.base && navMod.normalizeDocsPath(link.to) === normalized,
+    )
+  }
+  await navMod.loadDocsPanels(manifest, to.path, panels)
+  const found = navMod.findDocsPage(manifest, to.path)
+  if (found)
+    to.meta.layout =
+      navMod.isDocsWorkspaceLayout(found.page.layout) ||
+      (found.page.layout !== "home" &&
+        (found.section || found.page.path === manifest.root?.path || isStartLink(to.path)))
+        ? "docs"
+        : shellMod.articleLayout
+  else if (navMod.docsSectionForPath(manifest, to.path)) to.meta.layout = "docs"
+  else if (
+    import.meta.client &&
+    from.matched.length > 0 &&
+    to.name === "docs-page" &&
+    to.path !== from.path
+  )
+    return navigateTo(navMod.docsAppPath(to.fullPath, useRuntimeConfig().app.baseURL), {
+      external: true,
+    })
 })
 `;
           }
@@ -738,6 +894,11 @@ export default defineNuxtPlugin(async (nuxtApp) => {
     // agent-discovery) and gate the docs Markdown middleware so cold Worker starts on `/api/resolve`
     // or `/_vitehub/health` do not eagerly parse or dynamically load docs/Comark code.
     "nitro:build:before"(nitro) {
+      if (Array.isArray(nitro.options.publicAssets)) {
+        nitro.options.publicAssets = nitro.options.publicAssets.filter(
+          (asset) => asset.baseURL !== "/_docs",
+        );
+      }
       for (const handler of nitro.options.handlers) {
         if (!handler.middleware && handler.route) {
           handler.lazy = true;

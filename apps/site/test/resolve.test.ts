@@ -46,20 +46,26 @@ describe("GET /api/resolve", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const first = await get("acme/once");
     expect(first.status).toBe(200);
-    expect(first.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(first.headers.get("cache-control")).toBe(
+      "public, max-age=300, stale-while-revalidate=600",
+    );
     const report = await first.json();
     expect(report.mode).toBe("pack");
 
     vi.setSystemTime(Date.now() + 299_000);
     const cached = await get("acme/once");
-    expect(cached.headers.get("cache-control")).toBe("public, max-age=1");
+    expect(cached.headers.get("cache-control")).toBe(
+      "public, max-age=1, stale-while-revalidate=600",
+    );
     expect(await cached.json()).toEqual(report);
     expect(downloads).toHaveLength(1);
 
     vi.setSystemTime(Date.now() + 2000);
     const refreshed = await get("acme/once");
     expect(refreshed.status).toBe(200);
-    expect(refreshed.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(refreshed.headers.get("cache-control")).toBe(
+      "public, max-age=300, stale-while-revalidate=600",
+    );
     expect(downloads).toHaveLength(2);
   });
 

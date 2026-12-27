@@ -38,6 +38,11 @@ await check("/api/resolve answers a pack Report that parseReport accepts", async
   const res = await get(`/api/resolve?source=${encodeURIComponent(PACK)}`);
   const text = await res.text();
   assert.equal(res.status, 200, `status ${res.status}: ${text.slice(0, 300)}`);
+  assert.match(
+    res.headers.get("cache-control") ?? "",
+    /^public, max-age=\d+, stale-while-revalidate=600$/,
+    `unexpected cache-control: ${res.headers.get("cache-control")}`,
+  );
   const body = JSON.parse(text);
   assert.equal(body.mode, "pack");
   pack = parseReport(body);
@@ -128,20 +133,52 @@ for (const name of ["v1.json", "scan.v1.json", "config.v1.json"]) {
   });
 }
 
-await check("/docs answers 200 with the docs theme, not loadsheet's layout", async () => {
-  const res = await get("/docs");
-  assert.equal(res.status, 200);
-  const html = await res.text();
-  assert.ok(!html.includes("ui-sdk loadsheet"), "docs render inside the loadsheet layout");
-  assert.ok(html.includes('id="nuxt-ui-colors"'), "docs missing nuxt-ui-colors style");
-  assert.ok(html.includes('id="ui-sdk-layer-order"'), "docs missing ui-sdk-layer-order style");
-  const links = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
-  assert.ok(links.length > 0, "docs missing stylesheet links");
-  for (const link of links) {
-    assert.ok(!/\bdisabled\b/.test(link), `docs has disabled stylesheet link: ${link}`);
-    assert.ok(!/\/_nuxt\/entry\.[^"]+\.css/.test(link), `docs links empty entry.css: ${link}`);
-  }
-});
+for (const docsPath of ["/docs", "/docs/reference/rules"]) {
+  await check(
+    `${docsPath} answers 200 with lean docs CSS, comark-code, and CopyButton styles`,
+    async () => {
+      const res = await get(docsPath);
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.ok(
+        !html.includes("ui-sdk loadsheet"),
+        `${docsPath} renders inside the loadsheet layout`,
+      );
+      assert.ok(html.includes('id="nuxt-ui-colors"'), `${docsPath} missing nuxt-ui-colors style`);
+      assert.ok(
+        html.includes('id="ui-sdk-layer-order"'),
+        `${docsPath} missing ui-sdk-layer-order style`,
+      );
+      assert.ok(
+        html.includes("data-comark-code"),
+        `${docsPath} missing comark-code stylesheet mark`,
+      );
+      const links = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
+      assert.ok(links.length > 0, `${docsPath} missing stylesheet links`);
+      let combinedCss = "";
+      for (const link of links) {
+        assert.ok(!/\bdisabled\b/.test(link), `${docsPath} has disabled stylesheet link: ${link}`);
+        assert.ok(
+          !/\/_nuxt\/entry\.[^"]+\.css/.test(link),
+          `${docsPath} links empty entry.css: ${link}`,
+        );
+        const href = link.match(/href="([^"]+)"/)?.[1];
+        assert.ok(href, `stylesheet link missing href: ${link}`);
+        const cssRes = await fetch(`${base}${href}`);
+        assert.equal(cssRes.status, 200, `stylesheet ${href} returned ${cssRes.status}`);
+        const css = await cssRes.text();
+        assert.ok(!css.includes("KaTeX_"), `stylesheet ${href} references KaTeX fonts`);
+        combinedCss += `${css}\n`;
+      }
+      assert.ok(combinedCss.includes("copy-button"), `${docsPath} CSS missing CopyButton styles`);
+      assert.ok(combinedCss.includes(".ck-bar"), `${docsPath} CSS missing comark-code styles`);
+      assert.ok(
+        !combinedCss.includes("@layer ui-sdk"),
+        `${docsPath} CSS still includes dead kit @layer ui-sdk`,
+      );
+    },
+  );
+}
 
 for (const path of ["/", "/skills", "/skills/cursor/plugins/pstack"]) {
   await check(`${path} serves active stylesheets without nuxt-ui-colors or entry.css`, async () => {

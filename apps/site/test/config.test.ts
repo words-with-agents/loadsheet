@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -60,7 +69,7 @@ describe("site performance configuration", () => {
     ]);
   });
 
-  test("disables inlineStyles, scopes docs CSS, <UApp>, colors, and @vite-hub/ui plugin to docs layouts, and prunes kit CSS for app pages", () => {
+  test("disables inlineStyles, scopes docs CSS, <UApp>, colors, and @vite-hub/ui plugin to docs layouts, and prunes kit CSS for app pages", async () => {
     expect(nuxtConfig.features?.inlineStyles).toBe(false);
     expect(nuxtConfig.css ?? []).not.toContain("@loadsheet/ui/styles.css");
     const layerStyle = nuxtConfig.app?.head?.style?.find((s) => s.id === "ui-sdk-layer-order");
@@ -113,11 +122,35 @@ describe("site performance configuration", () => {
     ) as
       | ((
           _: unknown,
-          nuxt: { options: { css: string[] }; hook: (n: string, fn: () => void) => void },
+          nuxt: {
+            options: {
+              css: string[];
+              build?: {
+                templates?: Array<{
+                  filename?: string;
+                  getContents?: (data: unknown) => string | Promise<string>;
+                }>;
+              };
+            };
+            hook: (n: string, fn: () => void) => void;
+          },
         ) => void)
       | undefined;
     expect(cssFilterMod).toBeTypeOf("function");
     let doneHook: (() => void) | undefined;
+    const docsCssTemplate: {
+      filename: string;
+      getContents: (data: unknown) => string | Promise<string>;
+    } = {
+      filename: "docs/docs.css",
+      getContents: () =>
+        [
+          "@layer theme, base, kit, comark, components, utilities;",
+          '@import "/nm/tailwindcss/index.css";',
+          '@import "/nm/@vite-hub/kit/dist/styles/default.scoped.css" layer(kit);',
+          '@import "/nm/@vite-hub/docs/dist/runtime/theme/design.css";',
+        ].join("\n"),
+    };
     const fakeNuxt = {
       options: {
         css: [
@@ -126,6 +159,7 @@ describe("site performance configuration", () => {
           "#build/nuxt-fonts-global.css",
           "/nm/@vite-hub/ui/dist/styles.css",
         ],
+        build: { templates: [docsCssTemplate] },
       },
       hook: (name: string, fn: () => void) => {
         if (name === "modules:done") doneHook = fn;
@@ -135,6 +169,10 @@ describe("site performance configuration", () => {
     expect(doneHook).toBeTypeOf("function");
     doneHook!();
     expect(fakeNuxt.options.css).toEqual([]);
+    const renderedDocsCss = await docsCssTemplate.getContents({});
+    expect(renderedDocsCss).not.toContain("default.scoped.css");
+    expect(renderedDocsCss).toContain("tailwindcss/index.css");
+    expect(renderedDocsCss).toContain("design.css");
 
     const plugin = (nuxtConfig.vite?.plugins ?? []).find(
       (p) => p && typeof p === "object" && "name" in p && p.name === "loadsheet-site-css-dedupe",
@@ -153,6 +191,8 @@ describe("site performance configuration", () => {
     expect(rewritten).toBeDefined();
     expect(rewritten).not.toContain("@vite-hub/kit/styles/default.scoped.css");
     expect(rewritten).toContain("default.pruned.css");
+    expect(rewritten).toContain("tokens.pruned.css");
+    expect(rewritten).not.toContain('./tokens.css"');
     expect(rewritten).toContain("@vite-hub/kit/styles/tokens.css");
     expect(rewritten).toContain("./app.css");
 
@@ -174,6 +214,36 @@ describe("site performance configuration", () => {
       expect(prunedCss).not.toContain(`data-slot="${dropped}"`);
     }
 
+    const tokensMatch = rewritten!.match(/@import\s+"([^"]*tokens\.pruned\.css)";/);
+    expect(tokensMatch?.[1]).toBeDefined();
+    const prunedTokensCss = readFileSync(tokensMatch![1]!, "utf8");
+    expect(prunedTokensCss).not.toContain("@font-face");
+    expect(prunedTokensCss).not.toContain("geist.woff2");
+    expect(prunedTokensCss).toContain(".loadsheet {");
+
+    const docsPkg = fileURLToPath(import.meta.resolve("@vite-hub/docs/package.json"));
+    const viteHubUiStyles = createRequire(docsPkg).resolve("@vite-hub/ui/styles.css");
+    const prunedViteHubUi = plugin!.transform!(
+      readFileSync(viteHubUiStyles, "utf8"),
+      viteHubUiStyles,
+    );
+    expect(prunedViteHubUi).toBeDefined();
+    expect(prunedViteHubUi!).toContain('[data-slot="copy-button"]');
+    expect(prunedViteHubUi!).toContain('[data-slot="copy-button-icon"]');
+    expect(prunedViteHubUi!).toContain("@keyframes copy-button-spin");
+    expect(prunedViteHubUi!).not.toContain("comark-chat/style.css");
+    expect(prunedViteHubUi!).not.toContain("@xterm/xterm");
+    expect(prunedViteHubUi!).not.toContain('data-slot="message-group"');
+    expect(prunedViteHubUi!.length).toBeLessThan(10_000);
+
+    const strippedDocsCss = plugin!.transform!(
+      '@import "/nm/tailwindcss/index.css";\n@import "/nm/@vite-hub/kit/dist/styles/default.scoped.css" layer(kit);\n@import "/nm/design.css";',
+      "/app/.nuxt/docs/docs.css",
+    );
+    expect(strippedDocsCss).not.toContain("default.scoped.css");
+    expect(strippedDocsCss).toContain("tailwindcss/index.css");
+    expect(strippedDocsCss).toContain("design.css");
+
     const comarkTransformed = plugin!.transform!(
       'useHead({ link: [{ rel: "stylesheet" }] })',
       "/node_modules/@vite-hub/docs/dist/runtime/app/plugins/comark-css.ts",
@@ -181,6 +251,29 @@ describe("site performance configuration", () => {
     expect(comarkTransformed).toContain(
       'route.path === "/docs" || route.path.startsWith("/docs/")',
     );
+    expect(comarkTransformed).toContain("comark-code");
+    expect(comarkTransformed).toContain('"data-comark-code": ""');
+    expect(comarkTransformed).not.toContain("#docs/comark-css");
+
+    const iconStrokeTransformed = plugin!.transform!(
+      'import { docsIconStroke } from "#docs/navigation"',
+      "/node_modules/@vite-hub/docs/dist/runtime/app/plugins/icon-stroke.ts",
+    );
+    expect(iconStrokeTransformed).toContain(
+      'const isDocsPath = (path) => path === "/docs" || path.startsWith("/docs/")',
+    );
+    expect(iconStrokeTransformed).toContain('import("#docs/navigation")');
+    expect(iconStrokeTransformed).not.toContain("useDocsConfig");
+
+    const docsLayoutTransformed = plugin!.transform!(
+      'import manifest from "#docs/manifest"',
+      "/node_modules/@vite-hub/docs/dist/runtime/app/middleware/docs-layout.ts",
+    );
+    expect(docsLayoutTransformed).toContain("if (!isDocsPath(to.path)) return");
+    expect(docsLayoutTransformed).toContain('import("#docs/manifest")');
+    expect(docsLayoutTransformed).toContain('import("#docs/navigation")');
+    expect(docsLayoutTransformed).not.toContain("useDocsConfig");
+    expect(docsLayoutTransformed).not.toContain("isDocsStartLink");
 
     const colorsTransformed = plugin!.transform!(
       "export default defineNuxtPlugin(async () => {})",
@@ -220,6 +313,8 @@ import { t as createViteHubUI } from "../config-XYZ.js";`,
     expect(nitroAlias).toHaveProperty("comark-pele/html");
     expect(nitroAlias).toHaveProperty("pele");
     expect(nitroAlias).toHaveProperty("temml");
+    expect(nitroAlias).toHaveProperty("katex");
+    expect(nitroAlias).toHaveProperty("katex/dist/katex.min.css");
 
     const plugin = (nuxtConfig.vite?.plugins ?? []).find(
       (p) => p && typeof p === "object" && "name" in p && p.name === "loadsheet-site-css-dedupe",
@@ -228,6 +323,8 @@ import { t as createViteHubUI } from "../config-XYZ.js";`,
     expect(plugin?.resolveId!("comark-charts/info")).toBeUndefined();
     expect(plugin?.resolveId!("comark-pele")).toMatch(/stubs\/comark-pele\.ts$/);
     expect(plugin?.resolveId!("temml")).toMatch(/stubs\/temml\.ts$/);
+    expect(plugin?.resolveId!("katex")).toMatch(/stubs\/temml\.ts$/);
+    expect(plugin?.resolveId!("katex/dist/katex.min.css")).toMatch(/stubs\/empty-component\.ts$/);
     expect(plugin?.resolveId!("@nuxt/ui/components/EditorDragHandle.vue")).toMatch(
       /stubs\/empty-component\.ts$/,
     );
@@ -385,5 +482,48 @@ export default (event) => \`md:\${event.req.method}:\${new URL(event.req.url).pa
       rmSync(dir, { recursive: true, force: true });
       if (previousWrapper !== null) writeFileSync(cacheWrapperPath, previousWrapper);
     }
+  });
+});
+
+const outputPublicDir = fileURLToPath(new URL("../.output/public", import.meta.url));
+const outputNuxtDir = join(outputPublicDir, "_nuxt");
+
+describe.runIf(existsSync(outputNuxtDir))("built site output", () => {
+  test("emits zero KaTeX fonts, zero duplicate _nuxt Geist fonts, and zero KaTeX @font-face rules", () => {
+    const nuxtFiles = readdirSync(outputNuxtDir);
+    expect(nuxtFiles.filter((file) => file.startsWith("KaTeX_"))).toEqual([]);
+    expect(nuxtFiles.filter((file) => /^geist.*\.woff2$/i.test(file))).toEqual([]);
+
+    for (const file of nuxtFiles.filter((name) => name.endsWith(".css"))) {
+      const css = readFileSync(join(outputNuxtDir, file), "utf8");
+      expect(css).not.toMatch(/@font-face\s*\{[^}]*KaTeX/i);
+      expect(css).not.toContain("KaTeX_");
+    }
+  });
+
+  test("keeps /docs CSS lean with comark-code and CopyButton styles intact and no @layer kit", () => {
+    const docsHtml = readFileSync(join(outputPublicDir, "docs.html"), "utf8");
+    const links = [...docsHtml.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/gi)].map((m) => m[0]);
+    expect(links.length).toBeGreaterThan(0);
+    expect(docsHtml).toContain("data-comark-code");
+    expect(existsSync(join(outputPublicDir, "_docs"))).toBe(false);
+
+    let totalBytes = 0;
+    let combinedCss = "";
+    for (const link of links) {
+      const href = link.match(/href="([^"]+)"/)?.[1];
+      expect(href).toBeDefined();
+      const css = readFileSync(join(outputPublicDir, href!.replace(/^\//, "")), "utf8");
+      totalBytes += Buffer.byteLength(css);
+      combinedCss += `${css}\n`;
+    }
+
+    expect(totalBytes).toBeLessThan(380_000);
+    expect(combinedCss).toContain("copy-button");
+    expect(combinedCss).toContain("copy-button-spin");
+    expect(combinedCss).toContain(".ck-bar");
+    expect(combinedCss).toContain(".shiki");
+    expect(combinedCss).not.toContain("@layer ui-sdk");
+    expect(combinedCss).not.toContain("data-slot=message-group");
   });
 });

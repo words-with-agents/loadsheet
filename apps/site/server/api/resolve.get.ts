@@ -68,7 +68,10 @@ export default defineHandler(async (event) => {
     const { report, resolvedAt } = await weigh(source);
     // Browser and Worker share the same five minutes.
     const age = Math.max(0, Math.floor((Date.now() - resolvedAt) / 1000));
-    event.res.headers.set("cache-control", `public, max-age=${Math.max(0, MAX_AGE - age)}`);
+    event.res.headers.set(
+      "cache-control",
+      `public, max-age=${Math.max(0, MAX_AGE - age)}, stale-while-revalidate=600`,
+    );
     return report;
   } catch (error) {
     if (!(error instanceof ResolveError)) throw error;
