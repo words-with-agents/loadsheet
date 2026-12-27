@@ -27,10 +27,17 @@
 // or branch leaves SQLite, and the id of the thread that linked it leaves only to be hashed: the
 // native session id of the linking provider's thread for Claude Code, Codex and Pi, the ids their
 // transcripts are keyed by, else the host's own thread id, so pulls join to their thread's tokens.
-import { type Place, type SqliteStore, type StoreFact, type StoreRow } from "@loadsheet/kit";
+import { type Place, type StoreFact } from "@loadsheet/kit";
 import { trimSlash } from "./inventory.ts";
 import { piSessionId } from "./pi-transcripts.ts";
-import { count, instantOf, modelName, threadHashes } from "./store-facts.ts";
+import {
+  type StreamingStore,
+  count,
+  instantOf,
+  lastLookup,
+  modelName,
+  threadHashes,
+} from "./store-facts.ts";
 import type { HostStores } from "./host-code.ts";
 
 /** A GitHub repository as the host names it: `owner/repo`. */
@@ -94,66 +101,33 @@ export const githubRows = (document: unknown): GithubRow[] => {
   if (doc?.version !== 2 || typeof doc.pulls !== "object" || doc.pulls === null) {
     throw new Error("unknown github-pulls.json");
   }
-  return Object.entries(doc.pulls).flatMap(([key, pull]): GithubRow[] => {
+  const rows: GithubRow[] = [];
+  for (const key of Object.keys(doc.pulls)) {
+    const pull = doc.pulls[key];
     if (!pull || "gone" in pull || !STATES.has(pull.state) || typeof pull.createdAt !== "string") {
-      return [];
+      continue;
     }
     const known = typeof pull.commits === "number";
-    return [
-      {
-        k: key,
-        s: pull.state,
-        c: pull.createdAt,
-        m: pull.mergedAt ?? null,
-        n: known ? count(pull.commits) : null,
-        a: known ? count(pull.after) : null,
-        t: typeof pull.checkedAt === "string" ? pull.checkedAt : null,
-      },
-    ];
-  });
+    rows.push({
+      k: key,
+      s: pull.state,
+      c: pull.createdAt,
+      m: pull.mergedAt ?? null,
+      n: known ? count(pull.commits) : null,
+      a: known ? count(pull.after) : null,
+      t: typeof pull.checkedAt === "string" ? pull.checkedAt : null,
+    });
+  }
+  return rows;
 };
 
 /** The pull requests the host's agents opened, read from its database. */
 export const hostPulls = (stores: HostStores) => {
   const { host } = stores;
-  const rowFacts = (row: StoreRow, hash: (id: string) => string): StoreFact[] => {
-    const harness = stores.harnessOf(row.provider);
-    const opened = instantOf(row.opened);
-    const project = row.repo;
-    const state = row.state;
-    if (!harness || !opened || typeof project !== "string" || !REPOSITORY.test(project)) return [];
-    if (state !== "open" && state !== "merged" && state !== "closed") return [];
-    const merged = state === "merged" ? instantOf(row.merged) : undefined;
-    const checked = row.commits !== null && row.commits !== undefined;
-    const linked = instantOf(row.linked);
-    const ref = typeof row.native === "string" && row.native ? row.native : undefined;
-    const native = ref && harness === "pi" ? piSessionId(ref) : ref;
-    return [
-      {
-        type: "usage-pull",
-        harness,
-        day: opened.day,
-        via: host.id,
-        project,
-        model: modelName(row.model),
-        state,
-        ...(state === "open" && count(row.stale) ? { stale: true } : {}),
-        ...(merged
-          ? { mergeSeconds: Math.max(0, Math.round((merged.ms - opened.ms) / 1000)) }
-          : {}),
-        ...(checked ? { commits: count(row.commits), commitsAfterOpen: count(row.after) } : {}),
-        ...(native ? { threadId: hash(native) } : {}),
-        ...(linked ? { linkedAt: Math.floor(linked.ms / 1000) } : {}),
-      },
-    ];
-  };
-
   /** The host's database read for the pull requests its agents opened. */
-  const pulls: SqliteStore & {
-    readonly harness: string;
-    validUntilMs(rows: readonly StoreRow[]): number | undefined;
-  } = {
+  const pulls: StreamingStore & { readonly harness: string } = {
     kind: "sqlite",
+    stream: true,
     harness: host.id,
     id: `${stores.stateName}-pulls`,
     name: stores.stateName,
@@ -161,21 +135,51 @@ export const hostPulls = (stores: HostStores) => {
     inputs: [{ param: "$github", path: githubPullsPath, read: githubRows }],
     // Also project the instant whohosts already chose for its stale check, in Julian days.
     query: stores.sessions.queries.pulls.replace(" AS stale,", " AS stale, p.seen AS seen,"),
-    validUntilMs(rows) {
-      let earliest = Infinity;
-      for (const row of rows) {
-        if (row.state !== "open" || count(row.stale)) continue;
-        if (typeof row.seen !== "number") return 0;
-        earliest = Math.min(earliest, row.seen);
-      }
-      return earliest === Infinity
-        ? undefined
-        : Math.round((earliest - 2440587.5 + 7) * 86_400_000);
-    },
     since: "iso",
-    facts: (rows) => {
+    facts(rows, _place, expires) {
+      let earliest = Infinity;
+      let missingSeen = false;
       const hash = threadHashes();
-      return rows.flatMap((row) => rowFacts(row, hash));
+      const validRepo = lastLookup((repo: string) => REPOSITORY.test(repo));
+      const facts: StoreFact[] = [];
+      for (const row of rows) {
+        // The query checks staleness even for rows we cannot attribute to a harness.
+        if (row.state === "open" && !count(row.stale)) {
+          if (typeof row.seen === "number") earliest = Math.min(earliest, row.seen);
+          else missingSeen = true;
+        }
+        const harness = stores.harnessOf(row.provider);
+        const opened = instantOf(row.opened);
+        const project = row.repo;
+        const state = row.state;
+        if (!harness || !opened || typeof project !== "string" || !validRepo(project)) continue;
+        if (state !== "open" && state !== "merged" && state !== "closed") continue;
+        const merged = state === "merged" ? instantOf(row.merged) : undefined;
+        const checked = row.commits !== null && row.commits !== undefined;
+        const linked = instantOf(row.linked);
+        const ref = typeof row.native === "string" && row.native ? row.native : undefined;
+        const native = ref && harness === "pi" ? piSessionId(ref) : ref;
+        facts.push({
+          type: "usage-pull",
+          harness,
+          day: opened.day,
+          via: host.id,
+          project,
+          model: modelName(row.model),
+          state,
+          ...(state === "open" && count(row.stale) ? { stale: true } : {}),
+          ...(merged
+            ? { mergeSeconds: Math.max(0, Math.round((merged.ms - opened.ms) / 1000)) }
+            : {}),
+          ...(checked ? { commits: count(row.commits), commitsAfterOpen: count(row.after) } : {}),
+          ...(native ? { threadId: hash(native) } : {}),
+          ...(linked ? { linkedAt: Math.floor(linked.ms / 1000) } : {}),
+        });
+      }
+      if (missingSeen) expires?.(0);
+      else if (earliest !== Infinity)
+        expires?.(Math.round((earliest - 2440587.5 + 7) * 86_400_000));
+      return facts;
     },
   };
 

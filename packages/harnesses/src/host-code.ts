@@ -16,7 +16,6 @@ import {
   type Place,
   type SqliteSessionDriver,
   activeGap,
-  type SqliteStore,
   type StoreFact,
   type StoreRow,
   type UsageTokensFact,
@@ -32,10 +31,10 @@ import {
   harnessOf as providerHarness,
   instantOf,
   modelName,
-  noTokens,
+  lastLookup,
   projectOfCwd,
   threadHashes,
-  tokensOf,
+  type StreamingStore,
 } from "./store-facts.ts";
 
 /** An adapter that says what its host holds about the sessions of the agents it drives. */
@@ -47,10 +46,10 @@ export const hostAdapters: readonly HostAdapter[] = adapters.filter(
 
 /** The stores and readers of one host's database. */
 export interface HostStores {
-  readonly usage: SqliteStore & { readonly harness: string };
+  readonly usage: StreamingStore & { readonly harness: string };
   readonly pi: SqliteSessionDriver;
-  readonly lineage: SqliteStore & { readonly harness: string };
-  readonly titles: SqliteStore & { readonly harness: string };
+  readonly lineage: StreamingStore & { readonly harness: string };
+  readonly titles: StreamingStore & { readonly harness: string };
   readonly harnessOf: (provider: unknown) => string | undefined;
   readonly host: Host;
   readonly sessions: HostSessions;
@@ -65,25 +64,20 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
   const stateName = stateDb.slice(stateDb.lastIndexOf("/") + 1);
   const statePath = (place: Place): string => adapter.paths(trimSlash(place.home)).stateDb ?? "";
   const cache = sessions.usageCache;
-  const harnessOf = (provider: unknown): string | undefined =>
-    providerHarness(provider, sessions.providers);
+  const harnessOf = lastLookup((provider: unknown) =>
+    providerHarness(provider, sessions.providers),
+  );
 
   // Fill optional fields only when present, without copying the fact for each one.
   type HostFact<T> = { -readonly [K in keyof T]: T[K] } & { harness: string };
 
   const usageWriter = (place: Place) => {
     const hash = threadHashes();
-    const providers = new Map<string, string>();
-    return (row: StoreRow, out: StoreFact[]) => {
-      const provider = row.provider;
-      if (typeof provider !== "string") return;
-      let harness = providers.get(provider);
-      if (!harness) {
-        harness = harnessOf(provider);
-        if (!harness) return;
-        providers.set(provider, harness);
-      }
-      const at = instantOf(row.at);
+    const projectFor = lastLookup((cwd: unknown) => projectOfCwd(cwd, place));
+    const modelFor = lastLookup(modelName);
+    return (row: StoreRow, out: StoreFact[], piId?: string, at = instantOf(row.at)) => {
+      const harness = harnessOf(piId === undefined ? row.provider : "pi");
+      if (!harness) return;
       if (!at) return;
       const { day } = at;
       const thread = count(row.subagent) ? "subagent" : "main";
@@ -93,8 +87,8 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
         out.push({ type: "usage-hour", harness, day, hour, thread, requests: count(row.requests) });
         return;
       }
-      const via = count(row.driven) ? host.id : "unknown";
-      const project = projectOfCwd(row.cwd, place);
+      const via = piId !== undefined || count(row.driven) ? host.id : "unknown";
+      const project = projectFor(row.cwd);
       if (row.kind === "thread") {
         out.push({ type: "usage-session", harness, day, via, project, thread });
         const compactions = count(row.compactions);
@@ -154,19 +148,7 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
       // The cache already excludes reads and writes from input, and splits writes by lifetime.
       const cacheWrite1h = cached ? Math.min(count(row.cacheWrite1h), cacheWrite) : 0;
       const cacheWrite5m = cached ? cacheWrite - cacheWrite1h : 0;
-      const tokens = cached
-        ? {
-            input,
-            output,
-            reasoning: Math.min(reasoning, output),
-            cacheRead,
-            cacheWrite,
-            cacheWrite5m,
-            cacheWrite1h,
-            cacheRewrite: Math.min(count(row.cacheRewrite), cacheWrite5m),
-          }
-        : tokensOf({ input, output, reasoning, cacheRead, cacheWrite });
-      if ((!cached || !requests) && noTokens(tokens)) return;
+      if ((!cached || !requests) && !input && !output && !cacheRead && !cacheWrite) return;
       const fact: HostFact<UsageTokensFact> = {
         type: "usage-tokens",
         harness,
@@ -174,27 +156,28 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
         via,
         project,
         thread,
-        model: modelName(row.model),
+        model: modelFor(row.model),
         requests,
-        input: tokens.input,
-        output: tokens.output,
-        reasoning: tokens.reasoning,
+        input: cached ? input : Math.max(0, input - cacheRead - cacheWrite),
+        output,
+        reasoning: Math.min(reasoning, output),
         cacheRead,
         cacheWrite,
         cacheWrite5m,
         cacheWrite1h,
-        cacheRewrite: tokens.cacheRewrite,
+        cacheRewrite: cached ? Math.min(count(row.cacheRewrite), cacheWrite5m) : 0,
       };
       const activeSeconds = cached ? count(row.active) : 0;
       if (activeSeconds) fact.activeSeconds = activeSeconds;
-      if (typeof row.threadId === "string" && row.threadId) fact.threadId = hash(row.threadId);
+      const id = piId ?? row.threadId;
+      if (typeof id === "string" && id) fact.threadId = hash(id);
       out.push(fact);
       if (!cached)
         out.push({ type: "usage-hour", harness, day, hour: at.hour, thread, requests: 1 });
     };
   };
 
-  const usageFacts = (rows: readonly StoreRow[], place: Place) => {
+  const usageFacts = (rows: Iterable<StoreRow>, place: Place) => {
     const write = usageWriter(place);
     const out: StoreFact[] = [];
     for (const row of rows) write(row, out);
@@ -205,8 +188,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
    * the host's database, read for the usage of the agents loadsheet has no reader for, and of the
    * Claude Code sessions whose transcripts are gone.
    */
-  const usage: SqliteStore & { readonly harness: string } = {
+  const usage: StreamingStore & { readonly harness: string } = {
     kind: "sqlite",
+    stream: true,
     harness: host.id,
     name: stateName,
     native: "claude-code",
@@ -248,9 +232,12 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
       const write = usageWriter(place);
       const sessions = new Map<string, DrivenSession & { facts: StoreFact[] }>();
       const counted = new Set<string>();
+      const sessionId = lastLookup(piSessionId);
+      // Only thread rows carry the query's constant cutoff. A turn may sort first.
+      const since = instantOf(rows.find((row) => row.kind === "thread")?.since);
       for (const row of rows) {
         if (typeof row.app !== "string") continue;
-        const id = typeof row.file === "string" ? piSessionId(row.file) : undefined;
+        const id = typeof row.file === "string" ? sessionId(row.file) : undefined;
         const key = id
           ? `native:${id}`
           : typeof row.providerThread === "string"
@@ -267,21 +254,18 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
           };
           sessions.set(key, session);
         }
-        const at =
+        const at = instantOf(
           row.kind === "thread" && typeof row.file === "string"
             ? (piSessionStarted(row.file) ?? row.at)
-            : row.at;
+            : row.at,
+        );
+        if (!at) continue;
         if (row.kind === "thread") {
-          const start = instantOf(at);
-          const since = instantOf(row.since);
-          if (!start || (since && start.ms < since.ms)) continue;
+          if (since && at.ms < since.ms) continue;
           if (counted.has(key)) continue;
           counted.add(key);
         }
-        write(
-          { ...row, at: at ?? null, provider: "pi", driven: 1, threadId: id ?? row.app },
-          session.facts,
-        );
+        write(row, session.facts, id ?? row.app, at);
       }
       return [...sessions.values()];
     },
@@ -291,8 +275,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
    * Which the host thread each session belongs to and which thread opened it, as hashes, with the
    * thread's title: what `loadsheet usage thread` rolls a thread's delegates up by. It names threads only.
    */
-  const lineage: SqliteStore & { readonly harness: string } = {
+  const lineage: StreamingStore & { readonly harness: string } = {
     kind: "sqlite",
+    stream: true,
     harness: host.id,
     name: `${stateName}-lineage`,
     titles: true,
@@ -333,8 +318,9 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
   };
 
   /** the host's thread titles, for the threads loadsheet counts from any source. */
-  const titles: SqliteStore & { readonly harness: string } = {
+  const titles: StreamingStore & { readonly harness: string } = {
     kind: "sqlite",
+    stream: true,
     harness: host.id,
     name: `${stateName}-titles`,
     titles: true,
@@ -343,15 +329,15 @@ export const hostStores = (adapter: HostAdapter): HostStores => {
     since: "none",
     facts: (rows) => {
       const hash = threadHashes();
-      return rows.flatMap((row): StoreFact[] => {
+      const facts: StoreFact[] = [];
+      for (const row of rows) {
         const harness = harnessOf(row.provider);
+        if (!harness || typeof row.id !== "string") continue;
+        const id = harness === "pi" ? piSessionId(row.id) : row.id;
         const title = threadTitle(row.title);
-        const id =
-          typeof row.id !== "string" ? undefined : harness === "pi" ? piSessionId(row.id) : row.id;
-        return harness && title && id
-          ? [{ type: "usage-title", harness, threadId: hash(id), title }]
-          : [];
-      });
+        if (title && id) facts.push({ type: "usage-title", harness, threadId: hash(id), title });
+      }
+      return facts;
     },
   };
 

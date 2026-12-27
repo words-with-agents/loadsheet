@@ -9,6 +9,43 @@ it("keeps a short title and counts whole code points when trimming a long one", 
   expect(threadTitle(title + "!")).toBe("🌱".repeat(TITLE_CHARS - 1) + "…");
 });
 
+it("collapses whitespace and truncates clean and mixed titles at the same boundary", () => {
+  const edge = "a".repeat(TITLE_CHARS - 2);
+  for (const part of [
+    "",
+    " ",
+    "  ",
+    "\t",
+    "\r\n",
+    "\v\f",
+    "\0",
+    "\x7f",
+    "\u00a0",
+    "\u2028",
+    "\ufeff",
+    "🌊",
+    "é",
+  ]) {
+    for (const value of [
+      part,
+      `${part}two words${part}`,
+      `${edge}${part}xy`,
+      `${edge} ${part}xyz`,
+    ]) {
+      const title = value.replace(/\s+/gu, " ").trim();
+      const chars = Array.from(title);
+      const expected =
+        chars.length > TITLE_CHARS
+          ? `${chars
+              .slice(0, TITLE_CHARS - 1)
+              .join("")
+              .trimEnd()}…`
+          : title || undefined;
+      expect(threadTitle(value)).toBe(expected);
+    }
+  }
+});
+
 it("finds files and parent directories only at path boundaries", async () => {
   const files = memoryFiles({ "foobar/a/b.txt": "body", "other.txt": "" });
   for (const path of ["foobar", "foobar/a", "foobar/a/b.txt", "other.txt"]) {

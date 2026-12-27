@@ -20,6 +20,7 @@ import {
   sessionDrivers,
   sessionStores,
 } from "../src/index.ts";
+import { opencodeDb } from "../src/opencode-db.ts";
 import { codexStateDb } from "../src/codex-state.ts";
 import { noTokens, tokensOf } from "../src/store-facts.ts";
 import { T3_SCHEMA } from "./t3-schema.ts";
@@ -254,6 +255,22 @@ const sqlite = async (path: string, sql: string) => {
 };
 
 describe("OpenCode's database", () => {
+  it("reduces a single pass in session order, skipping invalid timestamps", () => {
+    const rows = [
+      { at: IN.getTime(), compacted: 1, input: 4, reasoning: 3 },
+      { at: "bad", compacted: 1, input: 7, reasoning: 5 },
+      { at: IN.getTime(), compacted: 0, input: 0, reasoning: 0 },
+    ];
+    const facts = opencodeDb.facts(rows.values(), { home, env: {} });
+    expect(facts.map((fact) => fact.type)).toEqual([
+      "usage-session",
+      "compaction",
+      "usage-tokens",
+      "usage-session",
+    ]);
+    expect(facts[2]).toMatchObject({ input: 4, output: 3, reasoning: 3 });
+  });
+
   it("counts each session's sums on the day it was created, with its reasoning in its output", async () => {
     const db = await sqlite(
       `${home}/.local/share/opencode/opencode.db`,
@@ -325,6 +342,25 @@ describe("OpenCode's database", () => {
     ]);
     expect(result.usage).toBeUndefined();
   });
+});
+
+it("expires pulls at the earliest fresh observation, including unattributed rows", () => {
+  const expiry = (seen: number | null) => {
+    const expires = vi.fn();
+    const rows = [
+      { state: "open", stale: 0, seen: 2440590.5 },
+      { state: "merged", stale: 0, seen: 2440587.5 },
+      { state: "open", stale: 1, seen: 2440587.5 },
+      { state: "open", stale: 0, seen },
+    ];
+    hostPulls.facts(rows.values(), { home, env: {} }, expires);
+    return expires;
+  };
+  expect(expiry(2440588.5)).toHaveBeenCalledWith(8 * 86_400_000);
+  expect(expiry(null)).toHaveBeenCalledWith(0);
+  const expires = vi.fn();
+  hostPulls.facts([{ state: "closed" }], { home, env: {} }, expires);
+  expect(expires).not.toHaveBeenCalled();
 });
 
 const usage = (input: number, cached: number, output: number, reasoning: number, creation = 0) =>
@@ -2136,6 +2172,31 @@ describe("Codex's state database", () => {
     originator: "codex_exec",
   };
 
+  it("keeps JSON and malformed source payloads inside SQLite with or without a cache", async () => {
+    const { db, row } = await makeCodexState();
+    row("plain", IN, plain, 0, null);
+    row("child", IN, spawned, 0, null);
+    row("invalid", IN, { ...plain, source: `{"private":"${SECRET}"` }, 0, null);
+    row("json", OLD, { ...plain, source: JSON.stringify({ private: SECRET }) }, 0, null);
+    const statement = db.prepare(codexStateDb(() => home).query);
+    try {
+      for (const $hasCache of [0, 1]) {
+        const rows = statement.all({ $hasCache, $since: IN.getTime() });
+        expect(
+          rows.map(({ id, source, spawned, parent }) => [id, source, spawned, parent]),
+        ).toEqual([
+          ["plain", "vscode", 0, null],
+          ["child", null, 1, "id-canary-parent"],
+          ["invalid", null, 0, null],
+          ...($hasCache ? [["json", null, 0, null]] : []),
+        ]);
+        expect(JSON.stringify(rows)).not.toContain(SECRET);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it("names a counted rollout from a thread older than the usage window", async () => {
     const id = "019a0000-0000-7000-8000-00000000c0de";
     await codexRollout(id, IN.toISOString());
@@ -2350,9 +2411,13 @@ describe("Codex's state database", () => {
     db.close();
 
     const store = codexStateDb(() => `${home}/.codex`);
-    const join = vi.spyOn(store, "join");
+    const join = store.join;
+    store.join = (rows, ...args) => {
+      const selected = [...rows];
+      expect(selected.map((row) => row.id)).toEqual(["exact", "seconds"]);
+      return join(selected, ...args);
+    };
     const result = await readStore(store, { home, env: {} }, IN.getTime());
-    expect(join.mock.calls[0]?.[0].map((row) => row.id)).toEqual(["exact", "seconds"]);
     expect(result && "facts" in result && result.facts).toHaveLength(2);
   });
 

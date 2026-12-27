@@ -43,7 +43,18 @@ export const TITLE_CHARS = 120;
  * characters; undefined when nothing is left.
  */
 export const threadTitle = (value: unknown): string | undefined => {
-  if (typeof value !== "string") return undefined;
+  if (typeof value !== "string" || !value) return undefined;
+  // Most stored titles are already single-spaced ASCII.
+  let space = true;
+  let i = 0;
+  for (; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code > 126 || (code === 32 && space)) break;
+    space = code === 32;
+  }
+  if (i === value.length && !space) {
+    return i <= TITLE_CHARS ? value : `${value.slice(0, TITLE_CHARS - 1).trimEnd()}…`;
+  }
   const title = value.replace(/\s+/gu, " ").trim();
   if (!title) return undefined;
   if (title.length <= TITLE_CHARS) return title;

@@ -141,7 +141,9 @@ const openDatabase = async (path: string): Promise<Opened> => {
   let db: Database | undefined;
   try {
     db = new module.DatabaseSync(uri, { readOnly: true });
-    db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);
+    db.exec(
+      `PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;`,
+    );
     return { db, live, path, unsafe: false };
   } catch {
     if (db) close(db);
@@ -203,14 +205,16 @@ export const querySqlite = async (
 
 // A store can join its reduced inputs in memory instead of binding them as JSON to SQLite.
 interface JoinedStore extends SqliteStore {
-  validUntilMs?(rows: readonly StoreRow[]): number | undefined;
+  // Only stores that consume rows once can take the live cursor.
+  readonly stream?: true;
+  facts(rows: Iterable<StoreRow>, place: Place, expires?: (ms: number) => void): StoreFact[];
   join?(
-    rows: readonly StoreRow[],
+    rows: Iterable<StoreRow>,
     sinceMs: number,
     native: ReadonlySet<string>,
     driven: ReadonlyMap<string, string>,
     values: readonly unknown[],
-  ): readonly StoreRow[];
+  ): Iterable<StoreRow>;
 }
 
 const readSqlite = async (
@@ -265,9 +269,19 @@ const readSqlite = async (
     return failed ? { facts, unread: true } : { facts };
   };
   if (typeof connection === "string") return () => fallback(unread || connection === "unread");
-  const rows = select(connection.db, store.query, params);
+  const { db } = connection;
+  let failed = false;
+  function* streamRows() {
+    try {
+      yield* db.prepare(store.query).iterate(params);
+    } catch {
+      // A late SQLite error invalidates all rows, even those already reduced.
+      failed = true;
+    }
+  }
+  const rows = store.stream ? streamRows() : select(db, store.query, params);
   if (rows === "unread") return () => fallback(true);
-  let joined: readonly StoreRow[] = rows;
+  let joined: Iterable<StoreRow> = rows;
   if (store.join) {
     const viaById = new Map<string, string>();
     for (const { id, via } of driven) {
@@ -276,10 +290,12 @@ const readSqlite = async (
     }
     joined = store.join(rows, sinceMs, ids, viaById, values);
   }
-  const facts = store.facts(joined, place);
+  let validUntilMs: number | undefined;
+  const facts = store.facts(joined, place, (ms) => {
+    validUntilMs = ms;
+  });
   return () => {
-    if (connection.unsafe) return fallback(true);
-    const validUntilMs = store.validUntilMs?.(joined);
+    if (failed || connection.unsafe) return fallback(true);
     return unread
       ? { facts, unread }
       : validUntilMs === undefined
