@@ -427,6 +427,34 @@ function onArc(n: SunNode, byKey = false) {
   if (n.children.length) return zoom(n, byKey);
   sel.value = sel.value === n.key ? null : n.key;
 }
+function arcEvent(event: Event) {
+  const path = event.target;
+  if (!(path instanceof Element) || path.getAttribute("role") !== "button") return;
+  const node = findNode(root.value, path.getAttribute("data-key"));
+  switch (event.type) {
+    case "mouseenter":
+      hover.value = node;
+      break;
+    case "mouseleave":
+      hover.value = null;
+      break;
+    case "focus":
+      hover.value = focused.value = node;
+      break;
+    case "blur":
+      hover.value = focused.value = null;
+      break;
+    case "click":
+      onArc(node);
+      break;
+    case "keydown":
+      if (event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        onArc(node, true);
+      }
+  }
+}
+
 function onHub(byKey = false) {
   const p = focus.value.parent;
   if (p) zoom(p, byKey);
@@ -551,6 +579,7 @@ const deadTokens = computed(() =>
     </nav>
     <svg
       class="sb-chart"
+      style="contain: layout style"
       :viewBox="`${-SIZE / 2} ${-SIZE / 2} ${SIZE} ${SIZE}`"
       role="img"
       :aria-label="`${plural(focus.value, 'skill call')} by ${order.map((o) => ({ h: 'harness', p: 'project', s: 'skill' })[o]).join(', then ')}`"
@@ -597,7 +626,18 @@ const deadTokens = computed(() =>
         <text class="b" y="18"><HubText :value="hub.b" /></text>
       </g>
       <g :mask="litRoots ? 'url(#sb-lit)' : undefined">
-        <g ref="arcsEl" v-memo="[arcs]" class="sb-arcs">
+        <g
+          ref="arcsEl"
+          v-memo="[arcs]"
+          class="sb-arcs"
+          :shape-rendering="moving ? 'optimizeSpeed' : undefined"
+          @mouseenter.capture="arcEvent"
+          @mouseleave.capture="arcEvent"
+          @focus.capture="arcEvent"
+          @blur.capture="arcEvent"
+          @click.capture="arcEvent"
+          @keydown.capture="arcEvent"
+        >
           <template v-for="{ n, c, fill, tail } in arcs" :key="n.key">
             <path
               v-if="tail"
@@ -615,12 +655,6 @@ const deadTokens = computed(() =>
               tabindex="0"
               role="button"
               :aria-label="`${fullName(n)}, ${plural(n.value, 'call')}`"
-              @mouseenter="hover = n"
-              @mouseleave="hover = null"
-              @focus="hover = focused = n"
-              @blur="hover = focused = null"
-              @click="onArc(n)"
-              @keydown="onKey($event, () => onArc(n, true))"
             />
           </template>
         </g>

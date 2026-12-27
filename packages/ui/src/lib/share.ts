@@ -32,7 +32,20 @@ export function fromBase64Url(code: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-export async function shareCode(r: Report) {
+const codes = new WeakMap<Report, Promise<string>>();
+
+export function shareCode(r: Report) {
+  const cached = codes.get(r);
+  if (cached) return cached;
+  const code = compress(r).catch((error) => {
+    codes.delete(r);
+    throw error;
+  });
+  codes.set(r, code);
+  return code;
+}
+
+async function compress(r: Report) {
   const z = await pipe(
     new TextEncoder().encode(JSON.stringify(shareableReport(r))),
     new CompressionStream("deflate-raw"),

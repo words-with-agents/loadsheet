@@ -85,7 +85,8 @@ const selectAll = () => input.value?.select();
           ref="input"
           class="inp"
           readonly
-          :value="url"
+          :value="url.length > 256 ? url.slice(0, 256) + '…' : url"
+          @copy.prevent="$event.clipboardData?.setData('text/plain', url)"
           aria-label="Share link"
           spellcheck="false"
           @focus="selectAll"

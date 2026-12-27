@@ -31,7 +31,7 @@ export const CSS = `
 #story #bg,#story #blocks,#story #parts,#story #text{position:absolute;inset:0}
 #story #bg{z-index:0}#story #blocks{z-index:1;isolation:isolate}#story #parts{z-index:2;pointer-events:none}#story #text{z-index:3}
 #story #bg>div{position:absolute;inset:0}
-#story .blk{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+#story .blk{position:absolute;left:0;top:0;transform-origin:0 0}
 #story #blocks,#story #parts,#story #text,#story .blk{contain:layout style}
 #story .fills,#story .accs{position:absolute;inset:0}
 #story .fill{position:absolute;inset:0;transform-origin:0 50%}
@@ -39,7 +39,7 @@ export const CSS = `
 #story .shape{position:absolute;inset:0}
 #story .shape.circle{border-radius:50%}
 #story .shape.ring{border-radius:50%;border-style:solid}
-#story .pt{position:absolute;border-radius:50%;will-change:transform,opacity}
+#story .pt{position:absolute;border-radius:50%}
 #story #text{pointer-events:none}
 #story .t{position:absolute;white-space:pre;margin:0}
 #story .t.num{font-family:var(--pixel);font-weight:400;font-size:calc(var(--u)*260);line-height:.8;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
@@ -86,7 +86,7 @@ export const CSS = `
 #story .shape.fav{border-radius:22%;background-color:var(--paper);background-repeat:no-repeat;background-position:50% 50%;background-size:68% 68%}
 #story #hits{position:absolute;inset:0;z-index:4;pointer-events:none}
 #story .hit{position:absolute;pointer-events:auto;outline:none;border-radius:calc(var(--u)*4)}
-#story .hit::after{content:'';position:absolute;left:calc(var(--u)*-3);right:calc(var(--u)*-3);top:var(--bt,calc(var(--u)*-3));bottom:calc(var(--u)*-3);border-radius:calc(var(--u)*5);pointer-events:none}
+#story .hit:where(:focus-visible, .dot.on)::after{content:'';position:absolute;left:calc(var(--u)*-3);right:calc(var(--u)*-3);top:var(--bt,calc(var(--u)*-3));bottom:calc(var(--u)*-3);border-radius:calc(var(--u)*5);pointer-events:none}
 #story .hit:focus-visible::after{box-shadow:0 0 0 calc(var(--u)*2) var(--focus)}
 #story #pop{position:absolute;left:0;top:0;min-width:calc(var(--u)*220);padding:max(8px,calc(var(--u)*12)) max(10px,calc(var(--u)*14));border-radius:max(6px,calc(var(--u)*8));background:var(--paper);color:var(--ink);font-family:var(--mono);font-size:max(12px,calc(var(--u)*13));line-height:1.25;max-width:calc(100% - 24px);font-variant-numeric:tabular-nums;box-shadow:0 0 0 calc(var(--u)*1) rgb(28 28 26/.16),0 calc(var(--u)*6) calc(var(--u)*24) rgb(0 0 0/.28);opacity:0;pointer-events:none;white-space:nowrap}
 #story #pop .pd{font-family:var(--sans);font-weight:600;font-size:max(13px,calc(var(--u)*15));white-space:normal;overflow-wrap:anywhere;letter-spacing:-.01em;margin-bottom:calc(var(--u)*8)}

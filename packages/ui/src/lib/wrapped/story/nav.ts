@@ -4,6 +4,7 @@ export { wrappedData };
 import {
   addAcc,
   applyStatic,
+  createBlock,
   drainCells,
   dropCells,
   enterParts,
@@ -54,7 +55,7 @@ import {
   prepareText,
   showPop,
 } from "./text.ts";
-import type { ActionName, Rect, Slide, Target } from "./types.ts";
+import type { ActionName, Block, Rect, Slide, Target } from "./types.ts";
 
 const HOLD = 3500;
 
@@ -132,6 +133,19 @@ export function clearTimers(st: Story) {
 /** The slide `n` makes from the data as it stands. */
 export const slideAt = (st: Story, n: number) => need(st.slides[n])(st);
 
+// Keep the slide's stagger order independent of which slide was opened first.
+function blocksFor(st: Story, targets: Record<string, Target>) {
+  const parent = need(st.storyEl.querySelector<HTMLElement>("#blocks"));
+  const rows: { B: Block; t: Target }[] = [];
+  for (const id of st.IDS) {
+    const t = need(Object.hasOwn(targets, id) ? targets[id] : undefined);
+    if (t.hidden && !st.pool[id]) continue;
+    const B = (st.pool[id] ??= createBlock(st, id, parent));
+    rows.push({ B, t });
+  }
+  return rows;
+}
+
 function transition(st: Story, S: Slide, T: Record<string, Target>, from: string | null) {
   const { pool } = st;
   clearTimers(st);
@@ -145,9 +159,8 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
   exitParts(st, T, false);
   // Only the Tokens flood can be carried into the Dollars background. If another slide reused its block,
   // let that block exit normally and let the wipe bring the colour.
-  const rows = Object.values(pool).map((B) => {
-    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined),
-      skipAbsorb = !t.hidden && t.absorb && (from !== "tokens" || B.hidden);
+  const rows = blocksFor(st, T).map(({ B, t }) => {
+    const skipAbsorb = !t.hidden && t.absorb && (from !== "tokens" || B.hidden);
     return { B, t: skipAbsorb ? ({ hidden: true } as const) : t, v0: visualNow(B) };
   });
   const V0s = Object.fromEntries(rows.map(({ B, v0 }) => [B.id, v0]));
@@ -163,15 +176,9 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
     leaveCells(st);
     if (S.cells) growCells(st, S.cells);
   }
-  if (!pair && S.bgFrom) {
+  if (!pair && S.bgFrom && pool[S.bgFrom]?.hidden === false) {
     const v = need(V0s[S.bgFrom]);
-    if (
-      !need(pool[S.bgFrom]).hidden &&
-      v.x <= 1 &&
-      v.y <= 1 &&
-      v.x + v.w >= st.W - 1 &&
-      v.y + v.h >= st.H - 1
-    )
+    if (v.x <= 1 && v.y <= 1 && v.x + v.w >= st.W - 1 && v.y + v.h >= st.H - 1)
       setBgInstant(st, S.bg);
   }
   const src = S.wipeFrom ? V0s[S.wipeFrom] : undefined,
@@ -247,6 +254,7 @@ function transition(st: Story, S: Slide, T: Record<string, Target>, from: string
           B.tr = null;
           B.accs.forEach((A) => A.el.remove());
           B.accs = [];
+          clearLayer(B.fillsEl);
           B.hidden = true;
           B.rest = hiddenRest(st);
           applyStatic(B);
@@ -282,7 +290,7 @@ function ghostOf(worldEl: HTMLElement) {
 }
 
 function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade: boolean) {
-  const { worldEl, pool, cellsEl } = st;
+  const { worldEl, cellsEl } = st;
   clearTimers(st);
   const a = crossfades.get(st);
   if (a) {
@@ -302,8 +310,7 @@ function applyInstant(st: Story, S: Slide, T: Record<string, Target>, crossfade:
   dropCells(st);
   clearLayer(cellsEl);
   if (S.cells) showCells(st, S.cells, "grown");
-  for (const B of Object.values(pool)) {
-    const t = need(Object.hasOwn(T, B.id) ? T[B.id] : undefined);
+  for (const { B, t } of blocksFor(st, T)) {
     const parked = B.hidden && !B.tr;
     B.tr?.anim?.cancel();
     B.tr = null;
@@ -466,7 +473,6 @@ export function openShare(st: Story, on: boolean) {
 }
 
 const release = (st: Story, e: PointerEvent) => {
-  const { hitHtml } = st;
   clearTimeout(st.holdTimer);
   if (!st.downAt) return;
   st.downAt = 0;
@@ -486,7 +492,7 @@ const release = (st: Story, e: PointerEvent) => {
         : null
       : null;
   if (hit) {
-    showPop(st, hit, need(hitHtml.get(hit)));
+    showPop(st, hit);
     return;
   }
   if (Math.hypot(dx, dy) > 40) {
