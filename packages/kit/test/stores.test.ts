@@ -516,6 +516,40 @@ const session = async (cwd: string, id: string, meta: object, mtime: number, ext
 };
 
 describe("readStore on a folder", () => {
+  it("hands 65 misses to a worker, folds 64 edits inline and immediately reuses the footer", async () => {
+    const cache = { cacheDir: NodePath.join(tmp, "cache"), code: "test" };
+    const batch = new StoreBatch();
+    let reads = 0;
+    const store: FolderStore = {
+      ...folderStore,
+      facts(record, at) {
+        reads++;
+        return folderStore.facts(record, at);
+      },
+    };
+    const probe = (only: boolean) => batch.folders(store, "fold", place(), 0, cache, only);
+    const write = (count: number, input: number) =>
+      Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          session("app", String(i), { day: "2026-11-20", input }, IN),
+        ),
+      );
+    await write(65, 1);
+    expect(await probe(true)).toEqual({});
+    expect(reads).toBe(0);
+    expect((await probe(false)).hit?.usage?.tokens[0]?.input).toBe(65);
+    await write(64, 10);
+    const edited = await probe(true);
+    expect(edited.hit?.usage?.tokens[0]?.input).toBe(641);
+    expect(reads).toBe(129);
+    const file = NodePath.join(cache.cacheDir, (await NodeFSP.readdir(cache.cacheDir))[0]!);
+    const text = await NodeFSP.readFile(file, "utf8");
+    expect(text.trimEnd().split("\n").at(-1)).toContain('"summary"');
+    expect(await probe(true)).toStrictEqual(edited);
+    expect(await NodeFSP.readFile(file, "utf8")).toBe(text);
+    expect(reads).toBe(129);
+  });
+
   it("bounds the journal when alternating windows over unchanged folders", async () => {
     await session("app", "old", { day: "2026-11-10", input: 5 }, BEFORE);
     await session("app", "new", { day: "2026-11-20", input: 7 }, IN);
@@ -577,6 +611,7 @@ describe("readStore on a folder", () => {
         await NodeFSP.writeFile(`${home}/${dir}/shared.json`, dir);
         await NodeFSP.writeFile(`${home}/${dir}/${dir || "root"}.json`, dir || "root");
       }
+      await NodeFSP.writeFile(`${home}/broken.json`, "broken");
       await NodeFSP.writeFile(`${home}/large.json`, "");
       await NodeFSP.truncate(`${home}/large.json`, 8 * 1024 * 1024 + 1);
       const result = await readDriver(
@@ -586,7 +621,10 @@ describe("readStore on a folder", () => {
           root: () => home,
           depth: 1,
           includeRoot: true,
-          read: (text) => ({ harness: "cli", via: "driver", ids: [text], facts: [] }),
+          read: (text) => {
+            if (text === "broken") throw new Error("malformed record");
+            return { harness: "cli", via: "driver", ids: [text], facts: [] };
+          },
         },
         place(),
         SINCE,

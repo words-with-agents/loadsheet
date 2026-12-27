@@ -106,7 +106,7 @@ export const databaseStamp = (path: string, info: Stats) => {
   return [...main, stamp(wal), log.toString("hex"), shm.toString("hex", 0, 48)];
 };
 
-const replace = (dir: string, file: string, text: string) => {
+export const replaceCacheFile = (dir: string, file: string, text: string) => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   const temporary = file + "." + salt();
@@ -158,7 +158,7 @@ export const probeDriver = (
   return {
     save: () => {
       try {
-        if (keyOf() === key) replace(cacheDir, file, marker);
+        if (keyOf() === key) replaceCacheFile(cacheDir, file, marker);
       } catch {
         // The query succeeded even if the cache cannot be written.
       }
@@ -258,7 +258,7 @@ export const probeSqlite = async (
       // A writer could have committed while the store was being folded.
       if (keyOf(await files()) !== key) return;
       const entry = { salt: prefix, key, cachedAtMs, validUntilMs, value };
-      replace(cacheDir, file, checked(JSON.stringify(entry)));
+      replaceCacheFile(cacheDir, file, checked(JSON.stringify(entry)));
     },
   };
 };
@@ -339,7 +339,8 @@ export const probeFolders = (
       known.clear();
     }
   }
-  if (probeOnly && known.size < keys.size) return {};
+  // A few edits cost less here than starting a worker and repeating the entire walk.
+  if (probeOnly && keys.size - known.size > 64) return {};
   // Switching windows can append summaries without adding any session rows.
   const rewrite = !last || total > keys.size * 2 || summaryBytes > rowBytes;
   const table = new StringTable();
@@ -371,17 +372,14 @@ export const probeFolders = (
     rows.push([key, encodeTally(tally, table)]);
   }
   // A separate footer lets an unchanged scan skip decoding all per-folder tuples.
-  // After edits, write just the changed rows and add a total on the next unchanged run.
   let line = rows.length
     ? checked(JSON.stringify({ salt: prefix, strings: table.strings, rows }))
     : "";
-  if (rewrite || !rows.length) {
-    const footer = new StringTable();
-    const summary = [snapshot, encodeTally(sum.result(), footer)];
-    line += checked(JSON.stringify({ salt: prefix, strings: footer.strings, rows: [], summary }));
-  }
+  const footer = new StringTable();
+  const summary = [snapshot, encodeTally(sum.result(), footer)];
+  line += checked(JSON.stringify({ salt: prefix, strings: footer.strings, rows: [], summary }));
   try {
-    if (rewrite) replace(dir, file, line);
+    if (rewrite) replaceCacheFile(dir, file, line);
     else appendFileSync(file, line, { mode: 0o600 });
   } catch {
     // The fold still counts when the cache is read-only.

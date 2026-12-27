@@ -202,7 +202,7 @@ describe("scanMachine's stores on a worker thread", () => {
     }
   });
 
-  it("only starts the store worker on a miss or for a driver on disk", async () => {
+  it("reads small folder edits and folder drivers without starting the store worker", async () => {
     const read = (storeWorker: URL | string, cacheDir: string | false = `${home}/cache`) =>
       scanMachine({
         harnesses: [storedHarness],
@@ -222,15 +222,35 @@ describe("scanMachine's stores on a worker thread", () => {
     const path = `${home}/.fold/a/meta.json`;
     await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
     await NodeFSP.writeFile(path, JSON.stringify({ day: "2026-11-20" }));
-    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
-    const cold = await read(worker);
+    const cold = await read(invalid);
     expect(cold.usage?.sessions[0]?.sessions).toBe(1);
     expect(await read(invalid)).toEqual(cold);
     await NodeFSP.appendFile(path, " ");
-    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
-    await read(worker);
-    await NodeFSP.mkdir(`${home}/.drive`);
-    await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
+    expect(await read(invalid)).toEqual(cold);
+    await NodeFSP.mkdir(`${home}/.drive/x`, { recursive: true });
+    const record = `${home}/.drive/x/session.json`;
+    const id = "unhashed-driver-session";
+    await NodeFSP.writeFile(record, JSON.stringify({ id, day: "2026-11-22" }));
+    const folderOnly = await scanMachine({
+      harnesses: [],
+      drivers: [jsonDriver],
+      days: 7,
+      now: NOW,
+      tool: "test",
+      place: { home, env: {} },
+      storeWorker: invalid,
+      cacheDir: `${home}/folder-only`,
+    });
+    expect(folderOnly.usage?.sessions[0]?.sessions).toBe(1);
+    await expect(NodeFSP.stat(`${home}/folder-only`)).rejects.toMatchObject({ code: "ENOENT" });
+    const driven = await read(invalid);
+    expect(driven.usage?.sessions).toHaveLength(2);
+    expect(driven).toStrictEqual(await read(worker, false));
+    for (const file of await NodeFSP.readdir(`${home}/cache`)) {
+      expect(await NodeFSP.readFile(`${home}/cache/${file}`, "utf8")).not.toContain(id);
+    }
+    await NodeFSP.unlink(record);
+    expect(await read(invalid)).toStrictEqual(cold);
   });
 
   it("skips the store worker for a cached empty SQLite driver, and spawns it on miss, non-empty, or cacheDir: false", async () => {
@@ -277,16 +297,14 @@ describe("scanMachine's stores on a worker thread", () => {
     expect(populated.usage?.sessions[0]).toMatchObject({ day: "2026-11-21", sessions: 1 });
     await expect(read(transcriptOnly)).rejects.toThrow("This worker reads no stores");
 
-    // A JSON driver root on disk still spawns the store worker even alongside a cached SQLite driver.
+    // A folder driver can run inline alongside a cached empty SQLite driver.
     const reset = new DatabaseSync(dbPath);
     reset.exec("DELETE FROM sessions");
     reset.close();
     await read(worker);
     expect(await read("invalid-worker")).toEqual(warm);
     await NodeFSP.mkdir(`${home}/.drive`);
-    await expect(read(transcriptOnly, cacheDir, [sqliteDriver, jsonDriver])).rejects.toThrow(
-      "This worker reads no stores",
-    );
+    expect(await read("invalid-worker", cacheDir, [sqliteDriver, jsonDriver])).toEqual(warm);
   });
 
   it("rejects missing and duplicate store ids instead of reading another store", async () => {

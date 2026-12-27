@@ -2922,7 +2922,12 @@ describe("cached session stores", () => {
     expect(changed).not.toEqual(cold);
     const after = await NodeFSP.readFile(journal, "utf8");
     expect(after.startsWith(before)).toBe(true);
-    expect(JSON.parse(after.slice(before.length))[1].rows).toHaveLength(1);
+    const appended = after.slice(before.length).trimEnd().split("\n");
+    expect(appended).toHaveLength(2);
+    expect(JSON.parse(appended[0]!)[1].rows).toHaveLength(1);
+    expect(JSON.parse(appended[1]!)[1]).toMatchObject({ rows: [], summary: expect.any(Array) });
+    expect(await read()).toEqual(changed);
+    expect(await NodeFSP.readFile(journal, "utf8")).toBe(after);
     await write(`${root}/summary.json`, {
       ...summary,
       info: { cwd },
@@ -3022,7 +3027,8 @@ describe("cached session stores", () => {
       expect(lineage).toHaveBeenCalledTimes(5);
       const dir = options().cacheDir;
       const names = await NodeFSP.readdir(dir);
-      expect(names).toHaveLength(2);
+      expect(names).toContain("code-key.json");
+      expect(names.filter((name) => name !== "code-key.json")).toHaveLength(2);
       for (const name of names) {
         const text = await NodeFSP.readFile(NodePath.join(dir, name), "utf8");
         for (const secret of [home, SECRET, "id-canary", "threadLinks", "opener", "usage-lineage"])
