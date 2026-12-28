@@ -357,8 +357,11 @@ describe("readTranscript", () => {
   it.each(["compact", "grow"])(
     "wipes every written byte when the window must %s before EOF",
     async (mode) => {
+      // A reader with no spare window yet: one another test grew would have room for this file.
+      vi.resetModules();
+      const { readTranscript } = await import("../src/node/reader.ts");
       const path = NodePath.join(dir, "t.jsonl");
-      // Fill the largest reusable window. The final read moves the tail, then returns zero bytes.
+      // Fill the first window. The final read moves the tail, then returns zero bytes.
       const chunkBytes = 1 << 20;
       const input = Buffer.alloc(4 * chunkBytes, 120);
       input[mode === "compact" ? input.length - 5 : 1] = 10;
@@ -423,6 +426,55 @@ describe("readTranscript", () => {
     }
     expect(Math.max(...windows[0]!)).toBeLessThanOrEqual((8 * 1024 + 256) * 1024);
     expect(windows[1]).toEqual([]);
+  });
+
+  it("outgrows one window at most for a long line", async () => {
+    vi.resetModules();
+    const fresh = await import("../src/node/reader.ts");
+    const path = NodePath.join(dir, "t.jsonl");
+    await NodeFSP.writeFile(path, line(1, "x".repeat(7 * 1024 * 1024)) + line(2));
+    const allocate = vi.spyOn(Buffer, "allocUnsafe");
+    try {
+      const result = await fresh.readTranscript(path, counting, undefined, { sync: true });
+      expect(result?.records).toHaveLength(2);
+      expect(allocate.mock.calls.filter(([bytes]) => bytes > 1e6)).toHaveLength(2);
+    } finally {
+      allocate.mockRestore();
+    }
+  });
+
+  it("hands complete lines' records over as it parses them, from the start again on a retry", async () => {
+    const path = NodePath.join(dir, "t.jsonl");
+    await NodeFSP.writeFile(path, line(1));
+    const { position } = await read(path);
+    await NodeFSP.appendFile(path, line(2) + line(3) + line(4).trimEnd());
+    const taken: number[][] = [];
+    let failing = true;
+    const result = await readTranscript(
+      path,
+      {
+        ...counting,
+        parse: (text, state) => {
+          const entries = counting.parse(text, state);
+          if (entries[0]?.n === 3 && failing) {
+            expect(taken).toEqual([[2]]);
+            failing = false;
+            throw new Error("unreadable from here");
+          }
+          return entries;
+        },
+      },
+      position,
+      undefined,
+      () => {
+        const records: number[] = [];
+        taken.push(records);
+        return ({ n }) => records.push(n);
+      },
+    );
+    expect(taken).toEqual([[2], [1, 2, 3]]);
+    expect(result?.records).toEqual([]);
+    expect(result?.tail.map(({ n }) => n)).toEqual([4]);
   });
 
   it("passes physical line indexes along with the place, including the tail", async () => {
