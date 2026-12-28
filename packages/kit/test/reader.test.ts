@@ -406,6 +406,25 @@ describe("readTranscript", () => {
     expect(written?.every((byte) => byte === 0)).toBe(true);
   });
 
+  it("reads every line up to the limit in one window, which the next read takes over", async () => {
+    const paths = [NodePath.join(dir, "a.jsonl"), NodePath.join(dir, "b.jsonl")];
+    const longest = "x".repeat(8 * 1024 * 1024 - 100);
+    for (const path of paths) await NodeFSP.writeFile(path, line(1, longest) + line(2));
+    const allocate = vi.spyOn(Buffer, "allocUnsafe");
+    const windows: number[][] = [];
+    try {
+      for (const path of paths) {
+        allocate.mockClear();
+        expect((await read(path, undefined, { sync: true })).records).toHaveLength(2);
+        windows.push(allocate.mock.calls.map(([bytes]) => bytes).filter((bytes) => bytes > 1e6));
+      }
+    } finally {
+      allocate.mockRestore();
+    }
+    expect(Math.max(...windows[0]!)).toBeLessThanOrEqual((8 * 1024 + 256) * 1024);
+    expect(windows[1]).toEqual([]);
+  });
+
   it("passes physical line indexes along with the place, including the tail", async () => {
     const path = NodePath.join(dir, "t.jsonl");
     const place = { home: dir, env: {} };
