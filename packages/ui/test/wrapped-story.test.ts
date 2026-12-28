@@ -248,43 +248,75 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function start(d: WrappedData, opt: { slide?: number } = {}) {
+function mount(d: WrappedData, opt: { slide?: number } = {}) {
   const host = document.createElement("div");
   document.body.append(host);
-  const story = mountWrapped(host, d, { copy: COPY, ...opt });
+  return { host, story: mountWrapped(host, d, { copy: COPY, ...opt }) };
+}
+
+async function start(d: WrappedData, opt: { slide?: number } = {}) {
+  const mounted = mount(d, opt);
   await vi.advanceTimersByTimeAsync(50);
-  return { host, story };
+  return mounted;
 }
 
 // A walk runs every animation of every slide, which takes seconds on a busy machine.
 const WALK = { timeout: 60_000 };
 
 // The page after a slide settles, with the animations it took to get there. A walk that outlives
-// its test is destroyed at `signal`, with its listeners, before the next test starts, and stops there.
+// its test is destroyed at `signal`, with its listeners, before the next test starts, and stops
+// there: the story is listening for it from before its first wait.
 async function walk(d: WrappedData, signal: AbortSignal) {
+  signal.throwIfAborted();
   const moves = recordGeometry();
-  const { host, story } = await start(d);
+  const { host, story } = mount(d);
   const stop = () => story.destroy();
   signal.addEventListener("abort", stop);
-  const out: Record<string, string> = {};
-  const settled = async (n: number) => {
-    log = [];
-    story.api.go(n);
-    await vi.advanceTimersByTimeAsync(4000);
+  const wait = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
     signal.throwIfAborted();
-    return `${storyHash(host)} ${motionHash()}`;
   };
-  for (let n = 1; n <= story.api.count; n++) {
-    const hashes = await settled(n);
-    out[`${n} ${document.documentElement.dataset.slide}`] = hashes;
+  try {
+    await wait(50);
+    const out: Record<string, string> = {};
+    const settled = async (n: number) => {
+      log = [];
+      story.api.go(n);
+      await wait(4000);
+      return `${storyHash(host)} ${motionHash()}`;
+    };
+    for (let n = 1; n <= story.api.count; n++) {
+      const hashes = await settled(n);
+      out[`${n} ${document.documentElement.dataset.slide}`] = hashes;
+    }
+    // and back again, so every slide's leaving runs from its next
+    for (let n = story.api.count - 1; n >= 1; n--) out[`back ${n}`] = await settled(n);
+    return out;
+  } finally {
+    moves.mockRestore();
+    signal.removeEventListener("abort", stop);
+    if (!signal.aborted) stop();
   }
-  // and back again, so every slide's leaving runs from its next
-  for (let n = story.api.count - 1; n >= 1; n--) out[`back ${n}`] = await settled(n);
-  moves.mockRestore();
-  signal.removeEventListener("abort", stop);
-  stop();
-  return out;
 }
+
+describe("a slide walk whose test timed out", () => {
+  it("mounts nothing when the test is already over", async () => {
+    await expect(walk(data, AbortSignal.abort())).rejects.toThrow();
+    expect(document.body.childElementCount).toBe(0);
+    expect(vi.isMockFunction(blocks.moveBlock)).toBe(false);
+  });
+
+  it("destroys the story and moves to no slide when the test ends while it starts", async () => {
+    const over = new AbortController();
+    setTimeout(() => over.abort(), 10);
+    const walked = walk(data, over.signal);
+    expect(document.title).not.toBe("");
+    await expect(walked).rejects.toThrow();
+    expect(document.title).toBe("");
+    expect(document.documentElement.dataset.slide).toBeUndefined();
+    expect(vi.isMockFunction(blocks.moveBlock)).toBe(false);
+  });
+});
 
 describe("the Wrapped story", () => {
   it("has a slide for everything the example holds", async () => {
