@@ -437,6 +437,22 @@ describe("readTranscript", () => {
     ]);
   });
 
+  it("reads in full a file that grew after a rewrite further back than the old guard", async () => {
+    const path = NodePath.join(dir, "t.jsonl");
+    const long = line(2, "x".repeat(128));
+    await NodeFSP.writeFile(path, line(1) + long);
+    const first = await read(path);
+    await NodeFSP.writeFile(path, line(1, "y") + long + line(3));
+    const second = await read(path, first.position);
+    expect(second.resumed).toBe(false);
+    expect(second.records.map((entry) => [entry.n, entry.text.length, entry.seq])).toEqual([
+      [1, 1, 1],
+      [2, 128, 2],
+      [3, 1, 3],
+    ]);
+    expect(second.records[0]!.text).toBe("y");
+  });
+
   it("reads a truncated file in full", async () => {
     const path = NodePath.join(dir, "t.jsonl");
     await NodeFSP.writeFile(path, line(1) + line(2));

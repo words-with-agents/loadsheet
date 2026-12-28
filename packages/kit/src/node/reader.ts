@@ -164,7 +164,12 @@ export interface ParentContext {
   readonly stamp?: string;
 }
 
-export const GUARD_LENGTH = 64;
+/**
+ * Bytes before a read's offset that must hash the same for the next read to resume there. One
+ * page: read in the same call as a shorter guard would be, and a short transcript is covered whole.
+ * A rewrite further back that keeps these bytes and the offset is not seen.
+ */
+export const GUARD_LENGTH = 4096;
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const CHUNK_BYTES = 256 * 1024;
 const STAT_CONCURRENCY = 64;
@@ -1015,7 +1020,7 @@ function* plainRead<State, Entry>(
           from = resumeFrom;
       }
     }
-    // Keep the last 64 bytes right-aligned, including any unfinished line. Only
+    // Keep the last `GUARD_LENGTH` bytes right-aligned, including any unfinished line. Only
     // commit a hash at a newline, even when the tail spans several chunks.
     const remember = (bytes: Buffer, start: number, end: number) => {
       const count = Math.min(end - start, GUARD_LENGTH);
