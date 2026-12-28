@@ -93,7 +93,8 @@ async function mount(url: string) {
   return { router, slideInUrl };
 }
 
-describe("Wrapped and the browser's history", () => {
+// Longer than the wait for the story in `mount`, so a slow import fails there and not in the next test.
+describe("Wrapped and the browser's history", { timeout: 30_000 }, () => {
   it("gives each slide the reader steps to its own entry, so Back and Forward walk the slides", async () => {
     const { router, slideInUrl } = await mount("/wrapped");
     expect(slideInUrl()).toBe("1");
