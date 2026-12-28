@@ -442,8 +442,12 @@ const spareWindows: Buffer[] = [];
  * few reads rather than after each one.
  */
 const WINDOW_CHUNKS = 4;
-/** A window grown past this by a long line is let go rather than kept for the next read. */
-const KEPT_WINDOW_BYTES = 4 * 1024 * 1024;
+/**
+ * A window past this is let go rather than kept for the next read. Every line up to the default
+ * limit fits in it: a new window for each long line is freed late, and the memory it took stays
+ * with the process.
+ */
+const KEPT_WINDOW_BYTES = MAX_LINE_BYTES + CHUNK_BYTES;
 
 const takeWindow = (bytes: number): Buffer => {
   const window = spareWindows.pop();
@@ -535,7 +539,8 @@ class LineSplitter<State, Entry> {
     if (window.length - this.#end < bytes) {
       const held = this.#end - this.#start;
       if (held + bytes > window.length) {
-        const grown = Buffer.allocUnsafe(Math.max(held + bytes, 2 * window.length));
+        const most = this.#maxLineBytes + bytes;
+        const grown = Buffer.allocUnsafe(Math.max(held + bytes, Math.min(2 * window.length, most)));
         window.copy(grown, 0, this.#start, this.#end);
         this.#wipeWindow();
         this.#window = window = grown;
