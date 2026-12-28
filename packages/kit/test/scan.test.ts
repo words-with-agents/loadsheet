@@ -756,6 +756,23 @@ describe("the scan cache", () => {
     expect(rewritten.sessions[0]!.fixedTokens).toBe(4321 + 800);
   });
 
+  it("reads again from the start a transcript rewritten near its start that then grew", async () => {
+    const home = await makeHome("rewritten-grown", SESSIONS);
+    await scan(home, cacheDir());
+
+    // As above, and a line more: the file grew and the last bytes before the cached offset stay.
+    const sid = SESSIONS[0]!.sid;
+    const before = await NodeFSP.readFile(transcriptPath(home, sid), "utf8");
+    const after = transcript({ ...SESSIONS[0]!, tokens: 4321 });
+    expect(after.slice(-64)).toBe(before.slice(-64));
+    const use = JSON.stringify({ t: "use", sid, item: "skill:alpha", by: "user" });
+    await writeTranscript(home, sid, `${after}${use}\n`, LATER);
+
+    const grown = await scan(home, cacheDir());
+    expect(grown).toEqual(await cold(home));
+    expect(grown.sessions[0]!.fixedTokens).toBe(4321 + 800);
+  });
+
   it("reads again a transcript rewritten at the same size with its old mtime put back", async () => {
     const home = await makeHome("same-mtime", SESSIONS);
     await scan(home, cacheDir());
