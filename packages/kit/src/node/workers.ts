@@ -7,7 +7,7 @@ import {
   type SessionDriver,
   type TranscriptFormat,
 } from "../index.ts";
-import type { QueryMode } from "../sum.ts";
+import { Accumulator, type QueryMode } from "../sum.ts";
 import { decodeValue, encodeValue } from "./cache.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
@@ -91,12 +91,17 @@ export const readTranscriptTally = async (
     ...(job.parentContext ? { parentContext: job.parentContext } : {}),
     ...(job.asParent ? { asParent: true } : {}),
   };
-  const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed);
-  if (read === null) return null;
   const queries = job.queries ?? "all";
+  let folded!: Accumulator;
+  const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed, () => {
+    const accumulator = new Accumulator(undefined, undefined, undefined, queries);
+    folded = accumulator;
+    return (fact) => accumulator.fact(job.harness, fact);
+  });
+  if (read === null) return null;
   const table = new StringTable();
   return {
-    fresh: encodeTally(foldFacts(job.harness, read.records, queries), table),
+    fresh: encodeTally(folded.result(), table),
     ...(read.tail.length > 0
       ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
       : {}),

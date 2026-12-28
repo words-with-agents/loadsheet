@@ -443,9 +443,9 @@ const spareWindows: Buffer[] = [];
  */
 const WINDOW_CHUNKS = 4;
 /**
- * A window past this is let go rather than kept for the next read. Every line up to the default
- * limit fits in it: a new window for each long line is freed late, and the memory it took stays
- * with the process.
+ * What a window grows to for a long line; one past this is let go rather than kept for the next
+ * read. Every line up to the default limit fits in it, so a thread outgrows one window at most:
+ * the memory of each one it drops stays with the process.
  */
 const KEPT_WINDOW_BYTES = MAX_LINE_BYTES + CHUNK_BYTES;
 
@@ -457,6 +457,9 @@ const giveBack = (window: Buffer): void => {
   if (window.length <= KEPT_WINDOW_BYTES) spareWindows.push(window);
 };
 
+/** Starts a read's records over, and returns what takes them one by one. */
+type RecordSink<Entry> = () => (record: Entry) => void;
+
 /** How every read of a transcript splits, parses and collects its lines. */
 interface Splitting<State, Entry> {
   readonly format: LineFormat<State, Entry>;
@@ -464,6 +467,7 @@ interface Splitting<State, Entry> {
   readonly chunkBytes: number;
   readonly wipe: boolean;
   readonly asParent: TranscriptParent | undefined;
+  readonly into: RecordSink<Entry> | undefined;
 }
 
 /**
@@ -472,6 +476,7 @@ interface Splitting<State, Entry> {
  */
 class LineSplitter<State, Entry> {
   readonly records: Entry[] = [];
+  readonly #record: (record: Entry) => void;
   skippedLines = 0;
   /** Where the line after the last complete one starts, in the file. */
   offset: number;
@@ -496,7 +501,7 @@ class LineSplitter<State, Entry> {
 
   /** Starts at `from`, with a copy of its state and its names, or at the file's start. */
   constructor(
-    { format, maxLineBytes, chunkBytes, wipe, asParent }: Splitting<State, Entry>,
+    { format, maxLineBytes, chunkBytes, wipe, asParent, into }: Splitting<State, Entry>,
     from?: ReadPosition,
   ) {
     this.#format = format;
@@ -510,6 +515,7 @@ class LineSplitter<State, Entry> {
     this.#gate = gateOf(format);
     this.#maxLineBytes = maxLineBytes;
     this.#wipe = wipe;
+    this.#record = into?.() ?? ((record) => this.records.push(record));
     this.#collecting = collecting(asParent, from?.names);
     this.#window = takeWindow(WINDOW_CHUNKS * chunkBytes);
     this.offset = this.#base = from?.offset ?? 0;
@@ -539,8 +545,9 @@ class LineSplitter<State, Entry> {
     if (window.length - this.#end < bytes) {
       const held = this.#end - this.#start;
       if (held + bytes > window.length) {
-        const most = this.#maxLineBytes + bytes;
-        const grown = Buffer.allocUnsafe(Math.max(held + bytes, Math.min(2 * window.length, most)));
+        const grown = Buffer.allocUnsafe(
+          Math.max(held + bytes, 2 * window.length, KEPT_WINDOW_BYTES),
+        );
         window.copy(grown, 0, this.#start, this.#end);
         this.#wipeWindow();
         this.#window = window = grown;
@@ -643,7 +650,7 @@ class LineSplitter<State, Entry> {
     if (gated) {
       const quick = this.#format.quick?.(this.#view, this.#state);
       if (quick !== undefined) {
-        for (const record of quick) this.records.push(record);
+        for (const record of quick) this.#record(record);
         return;
       }
     }
@@ -657,7 +664,7 @@ class LineSplitter<State, Entry> {
       undefined,
       this.#lineIndex,
     )) {
-      this.records.push(record);
+      this.#record(record);
     }
   }
 }
@@ -665,12 +672,15 @@ class LineSplitter<State, Entry> {
 /**
  * Reads a JSONL transcript from `resumeFrom` when its guard still matches, else from the start.
  * `.jsonl.zst` files are read in full each time. Returns null when the file cannot be read.
+ * With `into`, the records of complete lines go there as they are parsed and `records` stays
+ * empty, so a long file's records are not all in memory at once.
  */
 export async function readTranscript<State, Entry>(
   path: string,
   format: LineFormat<State, Entry>,
   resumeFrom?: ReadPosition,
   options?: ReadOptions,
+  into?: RecordSink<Entry>,
 ): Promise<ReadResult<Entry> | null> {
   const parent = format.parent;
   const source = parent?.path(path);
@@ -695,6 +705,7 @@ export async function readTranscript<State, Entry>(
     chunkBytes: options?.chunkBytes ?? CHUNK_BYTES,
     wipe: options?.wipe === true,
     asParent,
+    into,
   };
   const resetAsked = () => asked.clear();
   let result: ReadResult<Entry> | null;
