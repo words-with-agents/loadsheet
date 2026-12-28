@@ -260,10 +260,12 @@ async function start(d: WrappedData, opt: { slide?: number } = {}) {
 const WALK = { timeout: 60_000 };
 
 // The page after a slide settles, with the animations it took to get there. A walk that outlives
-// its test stops at `signal`, before it moves the slides the next test reads.
+// its test is destroyed at `signal`, with its listeners, before the next test starts, and stops there.
 async function walk(d: WrappedData, signal: AbortSignal) {
   const moves = recordGeometry();
   const { host, story } = await start(d);
+  const stop = () => story.destroy();
+  signal.addEventListener("abort", stop);
   const out: Record<string, string> = {};
   const settled = async (n: number) => {
     log = [];
@@ -279,7 +281,8 @@ async function walk(d: WrappedData, signal: AbortSignal) {
   // and back again, so every slide's leaving runs from its next
   for (let n = story.api.count - 1; n >= 1; n--) out[`back ${n}`] = await settled(n);
   moves.mockRestore();
-  story.destroy();
+  signal.removeEventListener("abort", stop);
+  stop();
   return out;
 }
 
