@@ -122,7 +122,10 @@ const repositories = (pulls: readonly PullKey[]) =>
     ([repo, indices], index) => ({ repo, indices, alias: `r${index}` }),
   );
 
-/** One repository field per repo. Pull aliases keep their index in the original batch. */
+/**
+ * One repository field per repo. Pull aliases keep their index in the original batch.
+ * @internal
+ */
 export const batchQuery = (pulls: readonly Request[]): string => {
   const groups = repositories(pulls).map(({ repo, indices, alias }) => {
     const [, owner, name] = REPOSITORY.exec(repo)!;

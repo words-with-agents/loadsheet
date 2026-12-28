@@ -276,6 +276,7 @@ function fromRect(st: Ctx, T: Shown, how: Shown["from"], V0s: Record<string, Vis
   return { x: L.x + L.w / 2, y: L.y + L.h / 2, w: 0, h: 0, r: 0, op: 1 };
 }
 
+/** @internal */
 export function sampledFrames(tr: BlockMove, L: Rect) {
   const kf: Keyframe[] = [];
   for (let i = 0; i <= SAMPLES; i++) {

@@ -8,7 +8,7 @@ import { SPEND_FIELDS } from "../sum-spend.ts";
 import { Decoder, Malformed, type StringTable } from "./cache-table.ts";
 
 /** What one entry of a tuple holds: a string's index (`day`, `text`, `thread`) or a number. */
-export type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
+type Field = "day" | "text" | "thread" | "count" | "hour" | "gauge" | "since";
 
 const fieldCode = { text: 0, count: 1, day: 2, thread: 3, hour: 4, gauge: 5, since: 6 } as const;
 

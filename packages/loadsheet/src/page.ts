@@ -295,7 +295,6 @@ export interface WrittenPage {
 
 const SNAPSHOT_NAME = /^\d{13}-(?:[\da-f]{26}|[\da-f-]{36})\.html$/u;
 
-/** @internal */
 export const pruneSnapshots = async (dir: string): Promise<void> => {
   let entries;
   try {

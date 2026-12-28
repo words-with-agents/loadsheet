@@ -33,6 +33,9 @@
       // Nuxt's `~` alias and its generated `#app` module, which knip does not follow.
       "paths": { "~/*": ["app/*"] },
       "ignoreUnresolved": ["#app"],
+      // `nuxt` is installed from `nuxt-nightly`, the name `#app` resolves to once `.nuxt` exists.
+      // nuxt.config.ts aliases `comark-code/style.css` to the copy comark-ui depends on.
+      "ignoreDependencies": ["nuxt-nightly", "comark-code"],
     },
   },
 }

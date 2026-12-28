@@ -94,7 +94,10 @@ const dayFlag = (name: string, value: string | undefined) => {
   return value;
 };
 
-/** The SQL result as one table in the same style as a named query's. */
+/**
+ * The SQL result as one table in the same style as a named query's.
+ * @internal
+ */
 export const sqlAnswer = (columns: string[], rows: (string | number | null)[][]): QueryAnswer => {
   const fields = columns.map((label, index) => ({ key: String(index), label }));
   const section: QuerySection = {
@@ -137,7 +140,10 @@ const parse = (argv: string[]) => {
 type Values = ReturnType<typeof parse>["values"];
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** The scan already folded each tally. Only a change of project can make two rows coincide. */
+/**
+ * The scan already folded each tally. Only a change of project can make two rows coincide.
+ * @internal
+ */
 export const queryTally = (
   tally: Tally,
   splitRecordedProject: typeof import("@loadsheet/kit").splitRecordedProject,
@@ -227,6 +233,7 @@ const auditTables = new Set<keyof QueryTables>([
   "pulls",
 ]);
 
+/** @internal */
 export const queryMode = (only: ReadonlySet<keyof QueryTables>): QueryMode => {
   if (only.has("firstTurns"))
     return [...only].every((key) => auditTables.has(key)) ? "audit" : "all";

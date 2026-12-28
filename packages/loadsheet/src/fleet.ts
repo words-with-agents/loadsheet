@@ -25,10 +25,7 @@ const unread = (result: RunResult): Unread | undefined => {
 // The Report copies some objects whole. Strip any keys another build added.
 const parse = (json: string) => parseScan(JSON.parse(json), { strip: true, inPlace: true });
 
-/**
- * A host's Scan, or why there is none; nothing else of what it printed.
- * @internal
- */
+/** A host's Scan, or why there is none; nothing else of what it printed. */
 export const scanOf = (result: RunResult): Scan | Unread => {
   const error = unread(result);
   if (error) return error;
