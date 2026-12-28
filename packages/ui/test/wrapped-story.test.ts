@@ -256,24 +256,28 @@ async function start(d: WrappedData, opt: { slide?: number } = {}) {
   return { host, story };
 }
 
-// the page after a slide settles, with the animations it took to get there
-async function walk(d: WrappedData) {
+// A walk runs every animation of every slide, which takes seconds on a busy machine.
+const WALK = { timeout: 60_000 };
+
+// The page after a slide settles, with the animations it took to get there. A walk that outlives
+// its test stops at `signal`, before it moves the slides the next test reads.
+async function walk(d: WrappedData, signal: AbortSignal) {
   const moves = recordGeometry();
   const { host, story } = await start(d);
   const out: Record<string, string> = {};
-  for (let n = 1; n <= story.api.count; n++) {
+  const settled = async (n: number) => {
     log = [];
     story.api.go(n);
     await vi.advanceTimersByTimeAsync(4000);
-    out[`${n} ${document.documentElement.dataset.slide}`] = `${storyHash(host)} ${motionHash()}`;
+    signal.throwIfAborted();
+    return `${storyHash(host)} ${motionHash()}`;
+  };
+  for (let n = 1; n <= story.api.count; n++) {
+    const hashes = await settled(n);
+    out[`${n} ${document.documentElement.dataset.slide}`] = hashes;
   }
   // and back again, so every slide's leaving runs from its next
-  for (let n = story.api.count - 1; n >= 1; n--) {
-    log = [];
-    story.api.go(n);
-    await vi.advanceTimersByTimeAsync(4000);
-    out[`back ${n}`] = `${storyHash(host)} ${motionHash()}`;
-  }
+  for (let n = story.api.count - 1; n >= 1; n--) out[`back ${n}`] = await settled(n);
   moves.mockRestore();
   story.destroy();
   return out;
@@ -288,8 +292,8 @@ describe("the Wrapped story", () => {
     expect(document.title).toBe("");
   });
 
-  it("renders and moves every slide the same, forwards and back", async () => {
-    expect(await walk(data)).toMatchInlineSnapshot(`
+  it("renders and moves every slide the same, forwards and back", WALK, async ({ signal }) => {
+    expect(await walk(data, signal)).toMatchInlineSnapshot(`
       {
         "1 1": "f4ade3e1 811c9dc5",
         "10 10": "b9e806cf a167abae",
@@ -314,9 +318,9 @@ describe("the Wrapped story", () => {
     `);
   });
 
-  it("renders every slide the same with reduced motion", async () => {
+  it("renders every slide the same with reduced motion", WALK, async ({ signal }) => {
     reduced = true;
-    expect(await walk(data)).toMatchInlineSnapshot(`
+    expect(await walk(data, signal)).toMatchInlineSnapshot(`
       {
         "1 1": "1165acc1 811c9dc5",
         "10 10": "34d50b00 18cd6bc2",
@@ -341,11 +345,11 @@ describe("the Wrapped story", () => {
     `);
   });
 
-  it("renders and moves every slide of a full year the same", async () => {
+  it("renders and moves every slide of a full year the same", WALK, async ({ signal }) => {
     const { story } = await start(rich);
     expect(story.api.count).toMatchInlineSnapshot(`15`);
     story.destroy();
-    expect(await walk(rich)).toMatchInlineSnapshot(`
+    expect(await walk(rich, signal)).toMatchInlineSnapshot(`
       {
         "1 1": "7ea02ed4 811c9dc5",
         "10 10": "2cc07d1b fd3f5222",
@@ -380,9 +384,12 @@ describe("the Wrapped story", () => {
     `);
   });
 
-  it("renders every slide of a full year the same with reduced motion", async () => {
-    reduced = true;
-    expect(await walk(rich)).toMatchInlineSnapshot(`
+  it(
+    "renders every slide of a full year the same with reduced motion",
+    WALK,
+    async ({ signal }) => {
+      reduced = true;
+      expect(await walk(rich, signal)).toMatchInlineSnapshot(`
       {
         "1 1": "f3aaa834 811c9dc5",
         "10 10": "ca867e55 18cd6bc2",
@@ -415,9 +422,10 @@ describe("the Wrapped story", () => {
         "back 9": "1684a0ea 18cd6bc2",
       }
     `);
-  });
+    },
+  );
 
-  it("renders the slides a sparse window leaves", async () => {
+  it("renders the slides a sparse window leaves", WALK, async ({ signal }) => {
     const sparse: WrappedData = {
       ...data,
       rhythm: undefined,
@@ -427,7 +435,7 @@ describe("the Wrapped story", () => {
       limits: undefined,
       perDay: data.perDay.slice(-1),
     };
-    expect(await walk(sparse)).toMatchInlineSnapshot(`
+    expect(await walk(sparse, signal)).toMatchInlineSnapshot(`
       {
         "1 1": "926eed85 811c9dc5",
         "2 2": "97f3cd03 e57963ba",

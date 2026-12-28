@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from "vue";
 import { RouterView, createMemoryHistory, createRouter } from "vue-router";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { WrappedOptions } from "../src/lib/wrapped/story";
 import { Wrapped, createLoadsheet, exampleReport } from "../src/index";
 
@@ -59,6 +59,9 @@ const settle = async () => {
   }
 };
 
+let unmount = () => {};
+afterEach(() => unmount());
+
 async function mount(url: string) {
   story.slide = 0;
   const router = createRouter({
@@ -73,12 +76,18 @@ async function mount(url: string) {
   await router.push(url);
   const el = document.createElement("div");
   document.body.append(el);
-  createApp({ render: () => h(RouterView) })
+  const app = createApp({ render: () => h(RouterView) })
     .use(
       createLoadsheet({ report: { ...exampleReport }, shareBase: () => "https://loadsheet.dev/" }),
     )
-    .use(router)
-    .mount(el);
+    .use(router);
+  app.mount(el);
+  unmount = () => {
+    app.unmount();
+    el.remove();
+  };
+  // The view imports the story before it mounts it, which can take longer than any fixed wait.
+  await vi.waitFor(() => expect(story.slide).toBeGreaterThan(0), { timeout: 20_000 });
   await settle();
   const slideInUrl = () => router.currentRoute.value.query.slide;
   return { router, slideInUrl };
