@@ -149,6 +149,7 @@ const hashFiles = (hash: Hash, dir: string, name: string, stamps?: CodeStamps, p
  * told: kit's own package, each module's, and what each of those names under `dependencies`
  * (and `optionalDependencies` or non-optional `peerDependencies`, when installed) wherever Node
  * finds it.
+ * @internal
  */
 export const codePackages = (modules: readonly string[], hash?: Hash): string[] | undefined => {
   const kit = packageOf(import.meta.url);
@@ -204,6 +205,7 @@ const keys = new Map<string, string>();
  * as `import.meta.resolve` gives it, and the worker `files` (paths or URLs) that call them. It is
  * the same for as long as the code this process loads from them is, and it is a new value each
  * time when that cannot be told, so such a process caches nothing a later one can use.
+ * @internal
  */
 export const codeKey = (
   modules: readonly string[],

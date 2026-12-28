@@ -50,10 +50,6 @@ export const compareBy =
   (a: T, b: T) =>
     dir === "desc" ? value(b) - value(a) : value(a) - value(b);
 
-/** The largest distance any of `values` sits from `all`, which a heat cell's full tint stands for. */
-export const spreadOf = (values: readonly number[], all: number) =>
-  values.reduce((max, value) => Math.max(max, Math.abs(value - all)), 0);
-
 export interface Heat {
   /** 0 to 1: how much of the spread the value sits from the All row's. */
   level: number;

@@ -84,7 +84,9 @@ const header = (path: string, size: number) => {
 };
 
 /** SQLite can reuse WAL space without changing its size or salt. The WAL-index records
- * the last committed frame. While SQLite is publishing it the two copies may disagree. */
+ * the last committed frame. While SQLite is publishing it the two copies may disagree.
+ * @internal
+ */
 export const databaseStamp = (path: string, info: Stats) => {
   const db = header(path, 100);
   if (!db || db.toString("latin1", 0, 16) !== "SQLite format 3\0") return null;

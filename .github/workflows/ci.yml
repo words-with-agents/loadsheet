@@ -80,6 +80,9 @@ jobs:
           pnpm --filter @loadsheet/site check:doctor
           pnpm --filter @loadsheet/page check:doctor
           pnpm --filter @loadsheet/ui check:doctor
+      # After Vite Doctor, whose `nuxt prepare` writes the types knip resolves the site's imports with.
+      - name: Knip
+        run: pnpm knip
       # The page tests open the built web UI in the runner's Chrome, and fail without it.
       - name: Test
         run: pnpm test --project packages

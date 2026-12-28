@@ -27,7 +27,7 @@ import {
   SKILL_NAME,
 } from "./claude-code-names.ts";
 import { frontmatterOf, readSkillMd } from "./skill-md.ts";
-export { claudeConfigDir, claudeRoots, claudeSessionId, mcpToolName };
+export { claudeConfigDir, claudeRoots, claudeSessionId };
 
 const HARNESS = "claude-code";
 

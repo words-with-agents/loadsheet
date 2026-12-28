@@ -236,7 +236,10 @@ const addRequests = (days: Hours, cell: UsageHourCell) => {
   if (cell.thread === "main" && cell.requests > 0) addHour(days, cell, cell.requests);
 };
 
-/** Requests per local weekday and hour, and local hours at work per local day. */
+/**
+ * Requests per local weekday and hour, and local hours at work per local day.
+ * @internal
+ */
 export const rhythmOf = (report: Report, timeZone?: string): WrappedRhythm | undefined => {
   const days: Hours = new Map();
   for (const cell of report.usage?.hours ?? []) addRequests(days, cell);
@@ -307,6 +310,7 @@ const rhythmFrom = (days: Hours, timeZone?: string): WrappedRhythm | undefined =
 /** Days with any work below which the agents-at-once slide has no typical day to show. */
 const TOGETHER_DAYS = 3;
 
+/** @internal */
 export const togetherOf = (report: Report, timeZone?: string): WrappedTogether | undefined => {
   const seconds: Hours = new Map();
   for (const cell of report.usage?.hours ?? []) {
@@ -381,7 +385,10 @@ const TURN_LENGTH_LABELS = [
   "2h+",
 ];
 
-/** Main conversations' turns by length, from the turn cells' `longer` counts. */
+/**
+ * Main conversations' turns by length, from the turn cells' `longer` counts.
+ * @internal
+ */
 export const turnLengthsOf = (cells: UsageTurnCell[]): WrappedTurnLengths | undefined => {
   const longer = TURN_LENGTH_SECONDS.map(() => 0);
   for (const cell of cells) addLengths(longer, cell);
@@ -424,6 +431,7 @@ const TONE_PROMPTS = 50;
 /** Sessions a harness needs for a row of its own; below 30 one yell moves its rate more than 3 points. */
 const TONE_HARNESS_SESSIONS = 30;
 
+/** @internal */
 export const toneOf = (
   turns: UsageTurnCell[],
   sessions: UsageSessionCell[],
@@ -496,6 +504,7 @@ export const conversationCounts = () => {
   };
 };
 
+/** @internal */
 export const agentTimeOf = (cells: UsageTokenCell[]): WrappedAgentTime | undefined => {
   let main = 0;
   let sub = 0;
@@ -522,6 +531,7 @@ const WEEK_MINUTES = 10_080;
 /** Weekly windows with a reading below which a price per 1% rests on a single week. */
 const LIMIT_WEEKS = 2;
 
+/** @internal */
 export const limitsOf = (
   limits: UsageLimitCell[],
   cells: UsageTokenCell[],
