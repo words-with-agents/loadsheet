@@ -728,7 +728,7 @@ export async function readTranscript<State, Entry>(
       !resumeFrom && !options?.chunkBytes && size !== undefined && size >= 0 && size <= CHUNK_BYTES
         ? options?.sync
           ? readSmallSync(path, splitting, size, resetAsked)
-          : await readSmall(path, splitting, options?.sync)
+          : await readSmall(path, splitting, size)
         : options?.sync
           ? readPlainSync(path, splitting, resume, resetAsked)
           : await readPlain(path, splitting, resume, resetAsked);
@@ -983,17 +983,24 @@ function readCompressedSync<State, Entry>(
 async function readSmall<State, Entry>(
   path: string,
   splitting: Splitting<State, Entry>,
-  sync = false,
+  knownSize: number,
 ): Promise<ReadResult<Entry> | null> {
-  let bytes: Buffer | undefined;
+  const bytes = Buffer.allocUnsafe(knownSize + 1);
   try {
-    bytes = sync ? NodeFS.readFileSync(path) : await NodeFSP.readFile(path);
-    return splitSmall(splitting, bytes, bytes.length);
+    const handle = await NodeFSP.open(path, "r");
+    try {
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+      if (bytesRead === knownSize) return splitSmall(splitting, bytes, bytesRead);
+    } finally {
+      await handle.close();
+    }
   } catch {
     return null;
   } finally {
-    if (splitting.wipe) bytes?.fill(0);
+    if (splitting.wipe) bytes.fill(0);
   }
+  // As in readSmallSync, a short read or growth since listing needs a streamed read.
+  return readPlain(path, splitting, undefined);
 }
 
 /** `length` bytes into `buffer` at `offset`, from `at` in the file; answered with the bytes read. */

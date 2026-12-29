@@ -524,6 +524,37 @@ describe("readTranscript", () => {
     expect(second.records[0]!.text).toBe("y");
   });
 
+  it("streams a file that grew since listing and resumes a split UTF-8 character", async () => {
+    vi.resetModules();
+    const fresh = await import("../src/node/reader.ts");
+    const path = NodePath.join(dir, "growing.jsonl");
+    const row = line(1, "x".repeat(4096));
+    const last = Buffer.from(line(2, "🙂"));
+    const cut = last.indexOf("🙂") + 2;
+    const body = Buffer.concat([Buffer.from(row.repeat(300)), last.subarray(0, cut)]);
+    await NodeFSP.writeFile(path, body);
+    let largest = 0;
+    const partial = await fresh.readTranscript(
+      path,
+      {
+        ...counting,
+        skip(line) {
+          largest = Math.max(largest, line.bytes.buffer.byteLength);
+          return false;
+        },
+      },
+      undefined,
+      { size: row.length },
+    );
+    expect(partial?.records).toHaveLength(300);
+    expect(partial?.tail).toEqual([]);
+    expect(largest).toBeLessThan(body.length);
+    await NodeFSP.appendFile(path, last.subarray(cut));
+    const resumed = await read(path, partial?.position);
+    expect(resumed.resumed).toBe(true);
+    expect(resumed.records).toEqual([{ n: 2, text: "🙂", seq: 301 }]);
+  });
+
   it("reads a truncated file in full", async () => {
     const path = NodePath.join(dir, "t.jsonl");
     await NodeFSP.writeFile(path, line(1) + line(2));
