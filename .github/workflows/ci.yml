@@ -88,14 +88,6 @@ jobs:
         run: pnpm test --project packages
         env:
           LOADSHEET_BROWSER: google-chrome
-      # Keep the full suite on the package minimum as well as the CI build runtime.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22.20.0
-      - name: Test on Node 22.20
-        run: node_modules/.bin/vp test
-        env:
-          LOADSHEET_BROWSER: google-chrome
 
   # The tarballs npm will receive, packed from the build without prepack: what each holds, then
   # installed together with npm and run as `npx loadsheet` (test/tarballs.ts).
@@ -120,3 +112,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Pack, install and run the tarballs
         run: pnpm check:tarballs
+      # Run the full suite on the minimum Node version alongside the package tests on Node 24.
+      - name: Test on Node 22.20
+        run: node_modules/.bin/vp test
+        env:
+          LOADSHEET_BROWSER: google-chrome
