@@ -44,6 +44,7 @@ async function render(url: string, pack?: Record<string, unknown>, report?: Repo
         ],
       },
       { path: "/wrapped", name: "wrapped", component: Wrapped },
+      { path: "/skills/:slug+", name: "skill-pack", component: { render: () => h("div") } },
       { path: "/pack/:slug+", name: "pack", component: Pack, props: () => pack ?? {} },
       { path: "/:rest(.*)*", component: NotFound },
     ],
@@ -389,7 +390,7 @@ describe("the views on a server", () => {
     "keeps %s when the pack form is submitted unchanged",
     async (slug) => {
       const html = await render(`/pack/${slug}`);
-      const input = html.match(/<input[^>]*aria-label="Skill pack on GitHub"[^>]*>/)?.[0];
+      const input = html.match(/<input[^>]*id="pack-url"[^>]*>/)?.[0];
       const value = input?.match(/value="([^"]+)"/)?.[1];
       expect(packSlug(value!)).toBe(slug);
     },
@@ -404,9 +405,19 @@ describe("the views on a server", () => {
     }
   });
 
+  it("hides the previous pack while loading and after an error", async () => {
+    const pack = bundledPacks["mattpocock/skills"];
+    for (const state of [{ pending: true }, { error: { code: "not-found", message: "" } }]) {
+      const html = await render("/pack/someone/else", { pack, ...state });
+      expect(html).not.toContain("Adds 566 tokens");
+      expect(html).toContain(state.pending ? "Reading someone/else" : "Can’t find someone/else");
+    }
+  });
+
   it.each([
     [{ pending: true }, "Reading someone/else"],
-    [{ error: { code: "not-found", message: "" } }, "GitHub has no someone/else"],
+    [{ error: { code: "not-found", message: "" } }, "Can’t find someone/else on GitHub"],
+    [{ error: { code: "not-found", message: "" } }, "npx loadsheet ./"],
     [{ error: { code: "rate-limited", message: "" } }, "Try again"],
   ])("render a pack's state %j", async (props, text) => {
     expect(await render("/pack/someone/else", props)).toContain(text);

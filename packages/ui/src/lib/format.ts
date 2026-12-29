@@ -3,12 +3,18 @@ export const lastSegment = (path: string) => path.slice(path.lastIndexOf("/") + 
 
 /** `github.com/owner/repo`, `owner/repo` or `github.com/owner/repo/tree/main/dir` → `owner/repo[/dir]`. */
 export function packSlug(input: string): string | undefined {
-  const m = input
-    .trim()
-    .replace(/^https?:\/\//, "")
-    .replace(/^github\.com\//, "")
-    .match(/^([\w.-]+)\/([\w.-]+)(?:\/tree\/[^/]+((?:\/[\w.-]+)+))?/);
-  return m ? `${m[1]}/${m[2]!.replace(/\.git$/, "")}${m[3] ?? ""}` : undefined;
+  const value = input.trim();
+  const host = /^(?:https?:\/\/)?(?:www\.)?github\.com\//i;
+  const match = host.test(value)
+    ? /^([\w-]+)\/([\w.-]+)(?:\/tree\/[^/\s]+((?:\/[\w.-]+)*))?\/?$/.exec(
+        value.replace(host, "").split(/[?#]/, 1)[0]!,
+      )
+    : /^([\w-]+)\/([\w.-]+)((?:\/[\w.-]+)*)\/?$/.exec(value);
+  if (!match) return;
+  const repo = match[2]!.replace(/\.git$/, "");
+  const slug = `${match[1]}/${repo}${match[3] ?? ""}`;
+  if (slug.split("/").some((part) => !part || part === "." || part === "..")) return;
+  return slug;
 }
 
 /** The pack page for `owner/repo[/dir]`, by route name, one `slug` segment per folder. */

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import Landing from "../src/views/Landing.vue";
 import Overlays from "../src/components/Overlays.vue";
-import { bundledPacks, exampleReport } from "../src/lib/examples";
+import { exampleReport } from "../src/lib/examples";
 import * as format from "../src/lib/format";
 import {
   costOn,
@@ -13,7 +13,6 @@ import {
   isDead,
   kindOf,
   packRoute,
-  packTokens,
   shortName,
   totals,
 } from "../src/lib/report";
@@ -26,6 +25,7 @@ async function mountLanding() {
     routes: [
       { path: "/", name: "home", component: Landing },
       { path: "/report", name: "report", component: { render: () => h("div") } },
+      { path: "/skills/:slug+", name: "skill-pack", component: { render: () => h("div") } },
       { path: "/pack/:slug+", name: "pack", component: { render: () => h("div") } },
     ],
   });
@@ -53,7 +53,7 @@ async function mountLanding() {
 }
 
 describe("Landing preview and native tabs", () => {
-  it("matches the bundled example report and pack totals without loading them at runtime", async () => {
+  it("matches the bundled report and links to the live pack and reviewed folder", async () => {
     toastsActive.value = false;
     const { root, cleanup } = await mountLanding();
     try {
@@ -79,25 +79,46 @@ describe("Landing preview and native tabs", () => {
       }
       expect(legendText).toContain(`Never used ${sum.dead.count}${fmt(sum.dead.tokens)}`);
 
-      // Example links match the exact precomputed pack titles and routes.
       const links = [...root.querySelectorAll<HTMLAnchorElement>(".ex a")];
       expect(links.map((a) => a.textContent?.trim())).toEqual([
         `${harness} report`,
         "mattpocock/skills",
-        "cursor/plugins/pstack",
+        "cursor/plugins/pstack review",
       ]);
-      for (const [index, slug] of (
-        ["mattpocock/skills", "cursor/plugins/pstack"] as const
-      ).entries()) {
-        const pack = bundledPacks[slug];
-        const expectedTitle = `${pack.title}${pack.by ? ` by ${pack.by}` : ""}, ${fmt(packTokens(pack.report))} tokens a session`;
-        expect(links[index + 1]?.title).toBe(expectedTitle);
-        expect(links[index + 1]?.getAttribute("href")).toBe(`/pack/${slug}`);
-      }
+      expect(links[1]?.getAttribute("href")).toBe("/pack/mattpocock/skills");
+      expect(links[2]?.getAttribute("href")).toBe("/skills/cursor/plugins/pstack");
 
       // ToastRegion stays unmounted until a toast is triggered.
       expect(toastsActive.value).toBe(false);
       expect(root.querySelector('[data-slot="toast-region"]')).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps an invalid pack editable and opens only the corrected source", async () => {
+    const { root, router, cleanup } = await mountLanding();
+    try {
+      const field = root.querySelector<HTMLInputElement>("#pack-url")!;
+      const submit = root.querySelector<HTMLButtonElement>(".pack button")!;
+      field.value = "missing-owner";
+      field.dispatchEvent(new Event("input"));
+      submit.focus();
+      submit.click();
+      await nextTick();
+      expect(router.currentRoute.value.path).toBe("/");
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe("missing-owner");
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(field.getAttribute("aria-describedby")).toBe(root.querySelector('[role="alert"]')?.id);
+
+      field.value = "owner/skills";
+      field.dispatchEvent(new Event("input"));
+      await nextTick();
+      expect(root.querySelector('[role="alert"]')).toBeNull();
+      expect(field.hasAttribute("aria-invalid")).toBe(false);
+      submit.click();
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/pack/owner/skills"));
     } finally {
       cleanup();
     }
@@ -152,6 +173,20 @@ describe("Landing preview and native tabs", () => {
 });
 
 describe("pure format helpers", () => {
+  it.each([
+    "",
+    "github.com/owner",
+    "https://gitlab.com/team/tools",
+    "team/tools extra",
+    "team/..",
+    "team/tools/tree/main?next=/private",
+    "team/tools/tree/main#next=/private",
+    "team/tools/../private",
+    "github.com/team/tools/issues/1",
+  ])("rejects incomplete or unrelated pack input %s", (source) => {
+    expect(format.packSlug(source)).toBeUndefined();
+  });
+
   it("exports pure formatting and route helpers safely", () => {
     expect(format.fmt(1234.6)).toBe("1,235");
     expect(format.K(950)).toBe("950");
@@ -164,6 +199,7 @@ describe("pure format helpers", () => {
     expect(format.packSlug("https://github.com/owner/repo/tree/main/plugins/p")).toBe(
       "owner/repo/plugins/p",
     );
+    expect(format.packSlug("cursor/plugins/pstack")).toBe("cursor/plugins/pstack");
     expect(format.packRoute("owner/repo/dir")).toEqual(packRoute("owner/repo/dir"));
     expect(format.routeSlug(["owner", "repo", "dir"])).toBe("owner/repo/dir");
     expect(format.harnessName("claude-code")).toBe("Claude Code");
