@@ -13,7 +13,7 @@ import {
 import type { Day, Id, Thread } from "@loadsheet/schema";
 import { NAME, SKILL_NAME } from "../claude-code-names.ts";
 import { stringList } from "../json.ts";
-import { toneCounts } from "../transcript-usage.ts";
+import { pendingRecord, toneCounts } from "../transcript-usage.ts";
 import type { ClaudeState, OpenTurn } from "../claude-code-transcripts.ts";
 import {
   agentType,
@@ -432,7 +432,7 @@ export const readAssistant = (read: LineRead, message: Json) => {
     if (typeof block.id === "string" && threadId !== undefined) {
       const id = idHash(block.id);
       const needsReplay = label !== undefined && threadTool === undefined;
-      setPending((state.calls ??= {}), id, {
+      setPending((state.calls ??= pendingRecord()), id, {
         ...call,
         threadId,
         ...(needsReplay ? { needsReplay: true } : {}),
@@ -456,7 +456,11 @@ export const readAssistant = (read: LineRead, message: Json) => {
       // A subagent's own call is kept with or without a plain type: its result is the only
       // line that says which subagent it opened.
       if ((side ? agent !== undefined : NAME.test(name)) && typeof block.id === "string") {
-        setPending((state.agents ??= {}), idHash(block.id), NAME.test(name) ? name : "");
+        setPending(
+          (state.agents ??= pendingRecord()),
+          idHash(block.id),
+          NAME.test(name) ? name : "",
+        );
       }
     } else if (server !== undefined) {
       used(read, `mcp:${server}`, "model");

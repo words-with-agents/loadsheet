@@ -252,3 +252,16 @@ it("deduplicates large server listings and per-turn skill uses with O(1) Set loo
     codexTranscripts.parse(readSkill("alpha"), resumed).filter((fact) => fact.type === "used"),
   ).toHaveLength(1);
 });
+
+it("matches ASCII and Unicode skills under the same root with or without aliases", () => {
+  const aliases = codexTranscripts.initial();
+  const absolute = codexTranscripts.initial();
+  const root = "/home/u/.agents/skills";
+  const names = ["alpha-1", "café", "日本語", "two words"];
+  const list = (base: string) =>
+    names.map((name) => `- ${name}: (file: ${base}/${name}/SKILL.md)`).join("\n");
+  readSkillListing("- `r0` = `" + root + "`\n" + list("r0"), aliases, () => {});
+  readSkillListing(list(root), absolute, () => {});
+  expect(absolute.listed).toStrictEqual(aliases.listed);
+  for (const name of names) expect(skillAt(`${root}/${name}/SKILL.md`, absolute)).toBe(name);
+});

@@ -16,6 +16,7 @@ import { withVia } from "../fold.ts";
 import { Accumulator, type QueryMode } from "../sum.ts";
 import {
   openCache,
+  KeptEntries,
   type CachedFile,
   type HarnessCache,
   type PreserveEntries,
@@ -1069,10 +1070,10 @@ export const planTranscripts = async (
     return undefined;
   };
 
-  const kept = new Map<string, CachedFile>();
-  const keptParents = new Map<string, ParentContext>();
+  const kept = new KeptEntries<CachedFile>();
+  const keptParents = new KeptEntries<ParentContext>();
   const keptParentPaths = new Set<string>();
-  const keptSidecars = new Map<string, SidecarEntry>();
+  const keptSidecars = new KeptEntries<SidecarEntry>();
   const sidecarFacts: UsageAgentFact[] = [];
   const incompleteTiers = new Set<TierBuilder>();
 
@@ -1210,7 +1211,7 @@ export const planTranscripts = async (
   };
 
   const recordFallbackDep = (builder: TierBuilder | undefined, state: unknown) => {
-    if (!builder || !format.threadFallback) return;
+    if (!builder || state === undefined || !format.threadFallback) return;
     const emptyFb = format.threadFallback(state, EMPTY_SET);
     if (emptyFb) builder.fallbackDeps.set(emptyFb.from, listed.has(emptyFb.from));
     const listedFb = format.threadFallback(state, listed);
@@ -1662,6 +1663,9 @@ export const planTranscripts = async (
       };
     }
     const saved = await cache.save(kept, keptParents, keptSidecars, whole, preserve);
+    kept.clear();
+    keptParents.clear();
+    keptSidecars.clear();
     if (useRollup && canPublish && saved && cache.stamp) {
       const nextTier1 = tier1Hit?.header ?? (tier1Builder && buildTier(tier1Builder).input);
       const nextTier2 = tier2Hit?.header ?? (tier2Builder && buildTier(tier2Builder).input);
@@ -1884,7 +1888,9 @@ export const readPlans = async (
         tail !== undefined || (!file.path.endsWith(".zst") && result.position.offset < file.size);
       const unterminated =
         hasTail && (file.path.endsWith(".zst") || result.position.offset < file.size);
-      const fallback = plan.format.threadFallback?.(result.position.state, plan.listed);
+      const state = result.fallbackHint === null ? undefined : result.position.state;
+      const fallback =
+        state === undefined ? undefined : plan.format.threadFallback?.(state, plan.listed);
       // The cache keeps the transcript's own via; a driver's is the Scan's alone.
       const { sum, order } = plan.targetFor(read, unterminated);
       sum.order = order;
@@ -1898,11 +1904,7 @@ export const readPlans = async (
         else plan.cache!.add(sum, unchangedTally, old);
       } else add(committed);
       if (tail) add({ tally: tail, strings });
-      plan.noteRead(
-        read,
-        hasSessions,
-        plan.format.threadFallback ? result.position.state : undefined,
-      );
+      plan.noteRead(read, hasSessions, state);
       const { cache } = plan;
       if (key !== undefined && cache) {
         // An unchanged unterminated line only affects this scan's tail.

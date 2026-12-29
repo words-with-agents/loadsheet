@@ -226,6 +226,14 @@ const tailType = (bytes: Uint8Array) => {
   return undefined;
 };
 
+// Only the next quick read of these exact bytes can use the classification.
+let lastBytes: Uint8Array | undefined;
+export const knownAssistant = (line: LineBytes): boolean => {
+  const match = lastBytes === line.bytes;
+  lastBytes = undefined;
+  return match;
+};
+
 export const isEmpty = (record: Record<string, unknown>) => {
   for (const _ in record) return false;
   return true;
@@ -239,9 +247,11 @@ export const isEmpty = (record: Record<string, unknown>) => {
  */
 export const skip = (line: LineBytes, state: ClaudeState): boolean => {
   const { bytes } = line;
-  const prefix = bytes.subarray(0, HEAD_BYTES);
+  const prefix = bytes.length <= HEAD_BYTES ? bytes : bytes.subarray(0, HEAD_BYTES);
   const head = readHead(prefix);
-  const type = head.type ?? tailType(bytes.subarray(Math.max(0, bytes.length - TAIL_BYTES)));
+  const type =
+    head.type ?? tailType(bytes.length <= TAIL_BYTES ? bytes : bytes.subarray(-TAIL_BYTES));
+  lastBytes = type === "assistant" ? bytes : undefined;
   if (type === CUSTOM_TITLE) return false;
   if (type === AI_TITLE) return state.named === true;
   if (type !== undefined && !READ.includes(type)) return true;
@@ -305,7 +315,10 @@ export const skip = (line: LineBytes, state: ClaudeState): boolean => {
     return !line.includes(COMPACT_TOKEN) && !line.includes(API_ERROR_TOKEN);
   };
   // A type the line's ends do not show must be a no-op as each one its bytes could hold.
-  return type === undefined
-    ? READ.every((as) => noop(as) || !line.includes(READ_TOKENS.get(as)!))
-    : noop(type);
+  const skipped =
+    type === undefined
+      ? READ.every((as) => noop(as) || !line.includes(READ_TOKENS.get(as)!))
+      : noop(type);
+  if (skipped) lastBytes = undefined;
+  return skipped;
 };

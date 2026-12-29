@@ -1397,3 +1397,46 @@ describe("zstd classification and synchronous single-frame fast path", () => {
     );
   });
 });
+
+it.each([true, false])(
+  "wipes borrowed bytes and matches streamed guards, oversized lines and tails (sync %s)",
+  async (sync) => {
+    const path = NodePath.join(dir, "borrow.jsonl");
+    const row = '{"k":"rec","n":1,"text":"é"}';
+    for (const tail of [row, row.slice(0, -2), "x".repeat(90)]) {
+      const body = [row, "x".repeat(85), row, tail].join("\r\n");
+      await NodeFSP.writeFile(path, body);
+      const held: Uint8Array[] = [];
+      const direct = await readTranscript(
+        path,
+        {
+          ...counting,
+          skip(line) {
+            held.push(line.bytes);
+            return false;
+          },
+        },
+        undefined,
+        { sync, wipe: true, size: Buffer.byteLength(body), maxLineBytes: 64 },
+      );
+      expect(held.length).toBeGreaterThanOrEqual(2);
+      expect(held.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
+      deepStrictEqual(
+        direct,
+        await read(path, undefined, { sync, chunkBytes: 9, maxLineBytes: 64 }),
+      );
+    }
+  },
+);
+
+it("finds long-line markers straddling either 512-byte cut", () => {
+  const gate = lineGate(["abc", "rècord"]);
+  for (const marker of ["abc", "rècord"]) {
+    for (const at of [0, 511, 760, 1535, 2040]) {
+      const buf = Buffer.alloc(2048, 32);
+      buf.write(marker, at);
+      expect(gate(buf)).toBe(true);
+    }
+  }
+  expect(gate(Buffer.alloc(2048, 32))).toBe(false);
+});

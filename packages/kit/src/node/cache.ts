@@ -72,6 +72,7 @@ export interface HarnessCache {
   getSidecar(key: string): SidecarEntry | undefined;
   /**
    * The entry for a file just read, whose counters are encoded as a worker sends them (`openTally`):
+   * With encodedState, ownership of both encoded values transfers to the cache.
    * `save` writes them as they are, and no Tally is built unless its `tally` is read.
    */
   keep(
@@ -105,6 +106,31 @@ export interface HarnessCache {
     sidecars: ReadonlyMap<string, SidecarEntry>,
   ): Promise<void>;
 }
+
+/** Checkpoints visit only newly kept entries. Compaction and the final save still
+ * see the complete map, including entries written by earlier checkpoints. */
+export class KeptEntries<T> extends Map<string, T> {
+  #pendingKeys = new Set<string>();
+
+  override set(key: string, value: T): this {
+    this.#pendingKeys.add(key);
+    return super.set(key, value);
+  }
+
+  override clear(): void {
+    this.#pendingKeys.clear();
+    super.clear();
+  }
+
+  takeKeys(): Set<string> {
+    const keys = this.#pendingKeys;
+    this.#pendingKeys = new Set();
+    return keys;
+  }
+}
+
+const changedKeys = <T>(next: ReadonlyMap<string, T>, final: boolean): Iterable<string> =>
+  !final && next instanceof KeptEntries ? next.takeKeys() : next.keys();
 
 /** Where the cache lives by default: `$XDG_CACHE_HOME/loadsheet`, else `~/.cache/loadsheet`. */
 export { defaultCacheDir } from "./files.ts";
@@ -243,6 +269,17 @@ const retable = (
   return raw;
 };
 
+const moveRefs =
+  (from: readonly string[], target: StringTable, remap: Int32Array) =>
+  (index: number): number => {
+    let mapped = remap[index]!;
+    if (mapped === -1) {
+      mapped = target.ref(from[index]!);
+      remap[index] = mapped;
+    }
+    return mapped;
+  };
+
 /** Moves a freshly parsed encoded value's string refs in-place without allocating copies. */
 const retableInPlace = (raw: unknown, moveRef: (index: number) => number): unknown => {
   if (typeof raw === "number") return moveRef(raw);
@@ -363,15 +400,7 @@ const retableRawFileLine = (
   const tally = checkTally(parseJson(bytes.toString("utf8", fourth + 1, sumAt)), decoder);
   if (hasSessions !== tally[0].length > 0) throw new Malformed();
 
-  const from = decoder.strings;
-  const moveRef = (index: number): number => {
-    let mapped = remap[index]!;
-    if (mapped === -1) {
-      mapped = target.ref(from[index]!);
-      remap[index] = mapped;
-    }
-    return mapped;
-  };
+  const moveRef = moveRefs(decoder.strings, target, remap);
   // Remap in the same order as `fileBody` (state, tally, meta) so the rebuilt string table matches.
   const nextState = retableInPlace(state, moveRef);
   retableTallyInPlace(tally, moveRef);
@@ -388,24 +417,24 @@ const retableRawFileLine = (
 // offset, guardLength, guardHash, parent answers?], the state and the tally. A parent's meta has its
 // answers or null and then its names.
 
-const encodeMeta = (file: CachedFile, table: StringTable): unknown[] => {
-  const { position } = file;
-  const { parentAnswers, names } = position;
+const encodeMeta = (file: CachedFile, table: StringTable): string => {
+  const { size, mtimeMs, ctimeMs, position } = file;
+  const { parentAnswers, names, offset, guardLength, guardHash } = position;
+  const flags = Number(file.hasTail) | (Number(file.hasSessions) << 1);
+  if (parentAnswers === undefined && names === undefined)
+    return `[${size},${mtimeMs},${ctimeMs},${flags},${offset},${guardLength},${guardHash}]`;
   const refs = (texts: readonly string[]) => texts.map((text) => table.ref(text));
-  return [
-    file.size,
-    file.mtimeMs,
-    file.ctimeMs,
-    Number(file.hasTail) | (Number(file.hasSessions) << 1),
-    position.offset,
-    position.guardLength,
-    position.guardHash,
-    ...(names !== undefined
-      ? [parentAnswers ? refs(parentAnswers) : null, refs(names)]
-      : parentAnswers === undefined
-        ? []
-        : [refs(parentAnswers)]),
-  ];
+  return JSON.stringify([
+    size,
+    mtimeMs,
+    ctimeMs,
+    flags,
+    offset,
+    guardLength,
+    guardHash,
+    parentAnswers ? refs(parentAnswers) : null,
+    ...(names === undefined ? [] : [refs(names)]),
+  ]);
 };
 
 /** What the cache file holds for an entry `get` returned: its state, and where its tally is. */
@@ -783,7 +812,7 @@ export const openCache = async (
   const originalStamp = stamp();
 
   /** The entries, parents and sidecars this run has written. */
-  const written = new Set<object>();
+  const written = new WeakSet<object>();
   let checkpoints = true;
 
   const keyOf = (path: string) => sha256(`${keySalt}\u0000${path}`);
@@ -822,7 +851,7 @@ export const openCache = async (
     const pre = kept.get(entry);
     if (pre && target === table) return `F\t${key}\t${pre.rest}`;
     const { state, tally } = encodeEntry(entry, target, remap);
-    return `F\t${key}\t${JSON.stringify(encodeMeta(entry, target))}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
+    return `F\t${key}\t${encodeMeta(entry, target)}\t${JSON.stringify(state)}\t${JSON.stringify(tally)}`;
   };
   const parentBody = (key: string, { stamp, names }: ParentContext) =>
     `P\t${key}\t${JSON.stringify([stamp, [...names]])}`;
@@ -1090,6 +1119,9 @@ export const openCache = async (
     preserve?: PreserveEntries,
   ): Promise<boolean> => {
     try {
+      const files = changedKeys(next, final);
+      const parentKeys = changedKeys(nextParents, final);
+      const sidecarKeys = changedKeys(nextSidecars, final);
       let preserved: PreservedKeys | undefined;
       if (!disk.mustCompact) {
         const bodies: string[] = [];
@@ -1115,15 +1147,18 @@ export const openCache = async (
           bodies.push(body);
           batchBytes += size;
         };
-        for (const [key, entry] of next) {
+        for (const key of files) {
+          const entry = next.get(key)!;
           if (opened.get(key) !== entry && !written.has(entry))
             put("F", key, entry, fileBody(key, entry, disk.table));
         }
-        for (const [key, context] of nextParents) {
+        for (const key of parentKeys) {
+          const context = nextParents.get(key)!;
           if (parents.get(key) !== context && !written.has(context))
             put("P", key, context, parentBody(key, context));
         }
-        for (const [key, entry] of nextSidecars) {
+        for (const key of sidecarKeys) {
+          const entry = nextSidecars.get(key)!;
           if (sidecars.get(key) !== entry && !written.has(entry))
             put("C", key, entry, sidecarBody(key, entry));
         }
@@ -1184,16 +1219,29 @@ export const openCache = async (
         }
         if (bodies.length === 0) return true;
         if ((dead + deleted) * 2 <= disk.size + batchBytes) {
-          const batch = Buffer.from(bodies.map((body) => lineOf(disk.seed, body)).join(""));
           const handle = await open(file, "a", 0o600);
           try {
             const { ino, size } = await handle.stat();
             if (ino === disk.ino && size === disk.size) {
-              // One write on an O_APPEND descriptor, so another process's lines stay whole. A
-              // short write leaves a torn last line, which the next open compacts.
-              if ((await handle.write(batch)).bytesWritten !== batch.length) return false;
+              // Each writev appends whole lines. A short write or another appender
+              // invalidates this generation for subsequent checkpoints.
+              const chunk: Buffer[] = [];
+              let length = 0;
+              for (let i = 0; i < bodies.length; i++) {
+                const line = Buffer.from(lineOf(disk.seed, bodies[i]!));
+                chunk.push(line);
+                length += line.length;
+                if (
+                  length >= CHUNK_BYTES ||
+                  chunk.length >= CHUNK_LINES ||
+                  i + 1 === bodies.length
+                ) {
+                  if ((await handle.writev(chunk)).bytesWritten !== length) return false;
+                  chunk.length = length = 0;
+                }
+              }
               const after = await handle.stat();
-              if (after.size !== size + batch.length) return false;
+              if (after.size !== size + batchBytes) return false;
               disk = { ...disk, size: after.size, mtimeMs: after.mtimeMs, strings, dead };
               for (const entry of added) written.add(entry);
               return true;
@@ -1225,7 +1273,11 @@ export const openCache = async (
       if (strings.length > remapBuffer.length)
         remapBuffer = new Int32Array(Math.max(strings.length, remapBuffer.length * 2));
       const remap = remapBuffer.fill(-1, 0, strings.length);
-      const raw = retableTally(tally, strings, table, remap);
+      const moveRef = moveRefs(strings, table, remap);
+      const raw =
+        encodedState === undefined
+          ? retableTally(tally, strings, table, remap)
+          : retableTallyInPlace(tally, moveRef);
       const hasSessions = tally[0].length > 0;
       const { offset, guardLength, guardHash, parentAnswers, names } = file.position;
       let decoded: Tally | undefined;
@@ -1254,12 +1306,12 @@ export const openCache = async (
           return decoded;
         },
       };
-      const meta = JSON.stringify(encodeMeta(entry, table));
+      const meta = encodeMeta(entry, table);
       const stateStart = meta.length + 1;
       const encoded =
         encodedState === undefined
           ? encodeValue(file.position.state, table)
-          : retable(encodedState, strings, table, remap);
+          : retableInPlace(encodedState, moveRef);
       const metaAndState = `${meta}\t${JSON.stringify(encoded)}\t`;
       const tallyStart = metaAndState.length;
       const rest = metaAndState + JSON.stringify(raw);

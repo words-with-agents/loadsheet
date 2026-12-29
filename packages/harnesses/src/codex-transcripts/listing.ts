@@ -353,6 +353,7 @@ export const readSkillListing = (
 ) => {
   const lines = body.split("\n");
   const roots = new Map<string, string>();
+  const hashes = new Map<string, string>();
   for (const line of lines) {
     const root = ROOT_LINE.exec(line);
     if (root) roots.set(root[1]!, trimSlash(root[2]!));
@@ -363,7 +364,11 @@ export const readSkillListing = (
     const parsed = parseSkillLine(line);
     // Codex writes a skill's name and description on one line, so a line whose name is not a
     // skill's name is other text, such as a description's second line holding a path.
-    if (!parsed || !SKILL_NAME.test(parsed.name)) continue;
+    if (
+      !parsed ||
+      (!/^[a-zA-Z0-9._:-]{1,128}$/u.test(parsed.name) && !SKILL_NAME.test(parsed.name))
+    )
+      continue;
     const { name, bare, locator } = parsed;
     const known = chars.get(name);
     chars.set(name, {
@@ -379,11 +384,14 @@ export const readSkillListing = (
       rel = locator.slice(slash + 1);
     } else {
       // An unaliased locator is the whole path: its root is above the skill's folder.
-      const parts = locator.split("/");
-      root = parts.slice(0, -2).join("/");
-      rel = parts.slice(-2).join("/");
+      const last = locator.lastIndexOf("/");
+      const boundary = last > 0 ? locator.lastIndexOf("/", last - 1) : -1;
+      root = boundary === -1 ? "" : locator.slice(0, boundary);
+      rel = locator.slice(boundary + 1);
     }
-    const entry: CodexState["listed"][number] = [name, rootHash(root)];
+    let hash = hashes.get(root);
+    if (hash === undefined) hashes.set(root, (hash = rootHash(root)));
+    const entry: CodexState["listed"][number] = [name, hash];
     if (rel !== `${baseOf(name)}/SKILL.md`) entry.push(rootHash(rel));
     state.listed.push(entry);
   }

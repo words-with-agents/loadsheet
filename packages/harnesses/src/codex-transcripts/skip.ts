@@ -221,6 +221,19 @@ const hasUserSkill = (line: LineBytes) =>
   line.includes('"\\u003C') ||
   line.includes('"<\\u');
 
+let lastBytes: Uint8Array | undefined;
+let lastHead: CodexHead | undefined;
+const headOf = (bytes: Uint8Array) =>
+  readHead(bytes.length <= HEAD_BYTES ? bytes : bytes.subarray(0, HEAD_BYTES));
+
+export const quickHead = (line: LineBytes): CodexHead | undefined => {
+  const known = lastBytes === line.bytes ? lastHead : undefined;
+  lastBytes = undefined;
+  if (known) return known;
+  if (line.length < 2048 && !line.includes('"compacted"')) return undefined;
+  return headOf(line.bytes);
+};
+
 /**
  * True only when `parse` would return no Facts and leave `state` as it is. Reads the line's first
  * members, and searches the whole line only for strings whose absence settles it. It assumes, as
@@ -228,7 +241,14 @@ const hasUserSkill = (line: LineBytes) =>
  * the full JSON reader.
  */
 export const skip = (line: LineBytes, state: CodexState): boolean => {
-  const head = readHead(line.bytes.subarray(0, HEAD_BYTES));
+  const head = headOf(line.bytes);
+  const skipped = shouldSkip(line, state, head);
+  lastBytes = skipped ? undefined : line.bytes;
+  lastHead = head;
+  return skipped;
+};
+
+const shouldSkip = (line: LineBytes, state: CodexState, head: CodexHead): boolean => {
   const { type } = head;
   if (type === undefined) return false;
   if (type === OTHER) return true;

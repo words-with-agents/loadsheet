@@ -86,7 +86,13 @@ export const tokenIn = (bytes: Uint8Array, at: number, close: number, names: rea
 
 /** Where the string token at `at` closes, escapes and all; -1 when it does not in `bytes`. */
 export const stringEnd = (bytes: Uint8Array, at: number) => {
-  let close = bytes.indexOf(QUOTE, at + 1);
+  let pos = at + 1;
+  const limit = Math.min(pos + 32, bytes.length);
+  for (; pos < limit; pos++) {
+    if (bytes[pos] === QUOTE) return pos;
+    if (bytes[pos] === BACKSLASH) pos++;
+  }
+  let close = bytes.indexOf(QUOTE, pos);
   while (close !== -1 && bytes[close - 1] === BACKSLASH) {
     let start = close - 1;
     while (start > at + 1 && bytes[start - 1] === BACKSLASH) start--;
@@ -104,3 +110,8 @@ export const scalarEnd = (bytes: Uint8Array, at: number) => {
   }
   return at;
 };
+
+// Start in dictionary mode so V8 needn't create a shape for every unique call hash.
+// Keep plain-object state even for direct parse callers and unterminated transcripts.
+export const pendingRecord = <T>(): Record<string, T> =>
+  Object.setPrototypeOf(Object.create(null), Object.prototype);

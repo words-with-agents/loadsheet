@@ -7,7 +7,7 @@ import {
   type SessionDriver,
   type TranscriptFormat,
 } from "../index.ts";
-import { Accumulator, type QueryMode } from "../sum.ts";
+import { takeAccumulator, releaseAccumulator, type QueryMode } from "../sum.ts";
 import { decodeValue, encodeValue } from "./cache.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
@@ -64,6 +64,8 @@ export interface ParentJob {
 export interface TranscriptRead {
   /** The counters of the complete lines read, from `position` when `resumed`, else from the start. */
   readonly fresh: unknown[];
+  /** A null hint rules out a fallback without decoding the resume state. */
+  readonly fallbackHint: { from: string; to: string } | null;
   /** Resume state in the same string table as the tally. */
   readonly encodedState?: unknown;
   /** Uncommitted counters, recomputed on the next read; absent when the reader returned no uncommitted Facts. */
@@ -74,6 +76,8 @@ export interface TranscriptRead {
   /** For a job `asParent`: the names it gives its subagents, its unterminated last line's included. */
   readonly names?: string[];
 }
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /**
  * Reads one transcript file and folds its Facts, from the job's position when its guard matches
@@ -92,25 +96,31 @@ export const readTranscriptTally = async (
     ...(job.asParent ? { asParent: true } : {}),
   };
   const queries = job.queries ?? "all";
-  let folded!: Accumulator;
-  const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed, () => {
-    const accumulator = new Accumulator(undefined, undefined, undefined, queries);
-    folded = accumulator;
-    return (fact) => accumulator.fact(job.harness, fact);
-  });
-  if (read === null) return null;
-  const table = new StringTable();
-  return {
-    fresh: encodeTally(folded.result(), table),
-    ...(read.tail.length > 0
-      ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
-      : {}),
-    ...(job.cache === false ? {} : { encodedState: encodeValue(read.position.state, table) }),
-    strings: table.strings,
-    position: read.position,
-    resumed: read.resumed,
-    ...(read.names ? { names: read.names } : {}),
-  };
+  const folded = takeAccumulator(queries);
+  try {
+    let started = false;
+    const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed, () => {
+      if (started) folded.reset();
+      started = true;
+      return (fact) => folded.fact(job.harness, fact);
+    });
+    if (read === null) return null;
+    const table = new StringTable();
+    return {
+      fallbackHint: format.threadFallback?.(read.position.state, EMPTY_SET) ?? null,
+      fresh: encodeTally(folded.result(), table),
+      ...(read.tail.length > 0
+        ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
+        : {}),
+      ...(job.cache === false ? {} : { encodedState: encodeValue(read.position.state, table) }),
+      strings: table.strings,
+      position: read.position,
+      resumed: read.resumed,
+      ...(read.names ? { names: read.names } : {}),
+    };
+  } finally {
+    releaseAccumulator(folded);
+  }
 };
 
 /** Reads a parent transcript's names, for a job `readParentNames` or a pool's `parent` was given. */
@@ -276,8 +286,8 @@ export interface TranscriptPool {
  */
 const READS_PER_WORKER = 2;
 
-/** A read's objects die young, so a larger young generation only adds memory to every thread. */
-const READER_LIMITS = { maxYoungGenerationSizeMb: 4 };
+/** Most objects die young. Leave room in old space for decoding a full 8 MiB line. */
+const READER_LIMITS = { maxYoungGenerationSizeMb: 4, maxOldGenerationSizeMb: 64 };
 
 /** Transcript parsers read paths, never `env`, so omit `env` from worker IPC. */
 const EMPTY_ENV: Readonly<Record<string, string | undefined>> = {};

@@ -1,3 +1,4 @@
+import { Accumulator } from "../src/sum.ts";
 import { parseScan, type Scan } from "@loadsheet/schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -1296,4 +1297,57 @@ describe("sorted scan counters", () => {
     expect(scan.usage?.skills).toHaveLength(1);
     expect(scan.coverage[0]?.sessions).toBe(N);
   });
+});
+
+it.each(["all", "none", "thread", "rules", "audit"] as const)(
+  "resets %s folds across nested calls and failed iterations",
+  (mode) => {
+    const sum = new Accumulator(undefined, undefined, undefined, mode);
+    sum.order = 17;
+    for (const fact of all) sum.fact("a", fact);
+    const expected = structuredClone(sum.result());
+    sum.reset();
+    expect(sum.order).toBe(0);
+    expect(sum.result()).toStrictEqual({ sessions: [], cells: [], versions: [] });
+    for (const fact of all) sum.fact("a", fact);
+    expect(sum.result()).toStrictEqual(expected);
+    function* nested() {
+      yield* facts;
+      expect(foldFacts("a", all, mode)).toStrictEqual(expected);
+      yield* usage;
+      yield* activity;
+    }
+    const first = foldFacts("a", nested(), mode);
+    function* broken() {
+      yield* all;
+      throw new Error("stop");
+    }
+    expect(() => foldFacts("a", broken(), mode)).toThrow("stop");
+    expect(foldFacts("a", [], mode)).toStrictEqual({ sessions: [], cells: [], versions: [] });
+    expect(foldFacts("a", all, mode)).toStrictEqual(expected);
+    expect(first).toStrictEqual(expected);
+  },
+);
+
+it("merges matching and diverging equal-length tables without sharing harness lists", () => {
+  const scans = Array.from({ length: 5 }, (_, i) => {
+    const scan = scanOf([{ harness: "h", facts: all }]);
+    if (i === 4) scan.sessions.at(-1)!.via = "z";
+    scan.items = [
+      { ...item("a", "h"), harnesses: ["z", "a", "z", String(i)] },
+      item("a", "windsurf"),
+    ];
+    return scan;
+  });
+  const original = structuredClone(scans);
+  const merged = mergeScans(scans[0]!, ...scans.slice(1));
+  const expected = sumTallies(scans.map((scan) => ({ ...scan, versions: [] })));
+  expect(merged.sessions).toStrictEqual(expected.sessions);
+  expect(merged.cells).toStrictEqual(expected.cells);
+  expect(merged.items.map((i) => i.harnesses)).toStrictEqual([
+    ["0", "1", "2", "3", "4", "a", "z"],
+    ["windsurf"],
+  ]);
+  merged.items[0]!.harnesses.push("extra");
+  expect(scans).toStrictEqual(original);
 });

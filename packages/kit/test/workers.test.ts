@@ -417,7 +417,7 @@ describe("worker failures", () => {
 });
 
 describe("worker memory", () => {
-  it("limits a reader's young generation and leaves its old generation as Node sets it", async () => {
+  it("limits both generations of a transcript reader", async () => {
     const source = `import { parentPort, resourceLimits } from "node:worker_threads";
       parentPort.on("message", ({ id }) => parentPort.postMessage({ id, read: resourceLimits }));`;
     const url = new URL(`data:text/javascript,${encodeURIComponent(source)}`);
@@ -432,7 +432,7 @@ describe("worker memory", () => {
       )) as ResourceLimits;
       expect(limits.maxYoungGenerationSizeMb).toBe(4);
       expect(unlimited.maxYoungGenerationSizeMb).toBeGreaterThan(4);
-      expect(limits.maxOldGenerationSizeMb).toBe(unlimited.maxOldGenerationSizeMb);
+      expect(limits.maxOldGenerationSizeMb).toBe(64);
     } finally {
       await Promise.all([plain.terminate(), pool.close()]);
     }
@@ -605,4 +605,44 @@ describe("readTranscriptTally query filtering", () => {
     expect(none.usage).toEqual(all.usage);
     expect(none.sessions).toEqual(all.sessions);
   });
+});
+
+it("parses a single 8 MiB JSON line in a capped worker and reuses the reader", async () => {
+  const size = 8 * 1024 * 1024;
+  const path = NodePath.join(home, "large.jsonl");
+  const prefix = '{"t":"start","day":"2026-11-24","pad":"';
+  await NodeFSP.writeFile(path, prefix + "x".repeat(size - prefix.length - 2) + '"}\n');
+  const pool = openTranscriptPool(worker, 1);
+  try {
+    const job = { harness: "counting", path, size: size + 1 };
+    const read = await pool.read(job, job.size);
+    expect(read?.position.offset).toBe(size + 1);
+    expect(read?.fallbackHint).toBeNull();
+    expect(decodeTally(openTally(read!.fresh), read!.strings).sessions).toMatchObject([
+      { sessions: 1 },
+    ]);
+    const next = { harness: "counting", path: home + "/.counting/sessions/1.jsonl" };
+    expect(await pool.read(next, 100)).toStrictEqual(
+      await readTranscriptTally(countingFormat, next),
+    );
+  } finally {
+    await pool.close();
+  }
+});
+
+it("hints only at possible fallbacks, using the committed state", async () => {
+  const job = { harness: "counting", path: home + "/.counting/sessions/1.jsonl" };
+  const hint = { from: "child", to: "parent" };
+  const format = {
+    ...countingFormat,
+    threadFallback: (state: { day?: string }, listed: ReadonlySet<string>) =>
+      state.day && !listed.has(hint.from) ? hint : undefined,
+  };
+  const read = await readTranscriptTally(format, job);
+  expect(read?.fallbackHint).toStrictEqual(hint);
+  expect(
+    format.threadFallback(read!.position.state as { day?: string }, new Set(["child"])),
+  ).toBeUndefined();
+  await NodeFSP.writeFile(job.path, '{"t":"start","day":"2026-11-24"}');
+  expect((await readTranscriptTally(format, job))?.fallbackHint).toBeNull();
 });

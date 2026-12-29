@@ -344,36 +344,30 @@ export async function statSidecars(
   return infos;
 }
 
-/**
- * Tests raw line bytes for any marker without allocating JS strings. The first is searched from the
- * line's end, where Claude Code writes `"entrypoint"`, so most of its lines pass without scanning
- * the body. Any remaining markers check the first `HEAD_GATE_BYTES` before scanning the rest.
- */
+/** Most long lines have a marker near one end. Include boundary-spanning matches in the middle. */
 const HEAD_GATE_BYTES = 512;
 
 export function lineGate(markers: readonly [string, ...string[]]): (line: Buffer) => boolean {
-  const [first, ...rest] = markers;
-  const tail = Buffer.from(first);
-  if (!rest.length) return (line) => line.lastIndexOf(tail) !== -1;
-  const needles = rest.map((marker) => Buffer.from(marker));
+  const needles: Buffer[] = [];
+  for (const marker of markers) needles.push(Buffer.from(marker));
+  const first = needles[0]!;
+  const overlap = Math.max(...needles.map((needle) => needle.length)) - 1;
+  const matches = (bytes: Buffer) => {
+    for (const needle of needles) if (bytes.includes(needle)) return true;
+    return false;
+  };
   return (line) => {
-    if (line.lastIndexOf(tail) !== -1) return true;
-    if (line.length > HEAD_GATE_BYTES) {
-      const head = line.subarray(0, HEAD_GATE_BYTES);
-      for (let index = 0; index < needles.length; index += 1) {
-        if (head.indexOf(needles[index]!) !== -1) return true;
-      }
-      for (let index = 0; index < needles.length; index += 1) {
-        const needle = needles[index]!;
-        if (line.indexOf(needle, Math.max(0, HEAD_GATE_BYTES - needle.length + 1)) !== -1)
-          return true;
-      }
+    if (line.length <= 2 * HEAD_GATE_BYTES) {
+      if (line.lastIndexOf(first) !== -1) return true;
+      for (let i = 1; i < needles.length; i++) if (line.includes(needles[i]!)) return true;
       return false;
     }
-    for (let index = 0; index < needles.length; index += 1) {
-      if (line.indexOf(needles[index]!) !== -1) return true;
-    }
-    return false;
+    const end = line.length - HEAD_GATE_BYTES;
+    return (
+      matches(line.subarray(end)) ||
+      matches(line.subarray(0, HEAD_GATE_BYTES)) ||
+      matches(line.subarray(Math.max(0, HEAD_GATE_BYTES - overlap), end + overlap))
+    );
   };
 }
 
@@ -415,10 +409,11 @@ const withoutReturn = (line: Buffer): Buffer =>
 /** `includes` needles as bytes, so a search does not encode its string each time. */
 const needles = new Map<string, Buffer>();
 const MAX_NEEDLES = 256;
+const EMPTY_BUFFER = Buffer.alloc(0);
 
 /** The line `skip` sees: one object per read, pointed at each line in turn. */
 class LineView implements LineBytes {
-  bytes: Buffer = Buffer.alloc(0);
+  bytes: Buffer = EMPTY_BUFFER;
   get length(): number {
     return this.bytes.length;
   }
@@ -486,6 +481,7 @@ class LineSplitter<State, Entry> {
   readonly #maxLineBytes: number;
   readonly #view = new LineView();
   #window: Buffer;
+  readonly #ownsWindow: boolean;
   /** Where the window's first byte is in the file. */
   #base: number;
   /** The unfinished line's bytes in the window. */
@@ -503,6 +499,7 @@ class LineSplitter<State, Entry> {
   constructor(
     { format, maxLineBytes, chunkBytes, wipe, asParent, into }: Splitting<State, Entry>,
     from?: ReadPosition,
+    directBuffer?: Buffer,
   ) {
     this.#format = format;
     // The cache holds the state this format wrote at the position.
@@ -517,7 +514,8 @@ class LineSplitter<State, Entry> {
     this.#wipe = wipe;
     this.#record = into?.() ?? ((record) => this.records.push(record));
     this.#collecting = collecting(asParent, from?.names);
-    this.#window = takeWindow(WINDOW_CHUNKS * chunkBytes);
+    this.#ownsWindow = directBuffer === undefined;
+    this.#window = directBuffer ?? takeWindow(WINDOW_CHUNKS * chunkBytes);
     this.offset = this.#base = from?.offset ?? 0;
   }
 
@@ -528,6 +526,7 @@ class LineSplitter<State, Entry> {
 
   /** Gives the window back for the next read on this thread. */
   close(): void {
+    if (!this.#ownsWindow) return;
     this.#wipeWindow();
     giveBack(this.#window);
   }
@@ -896,38 +895,44 @@ function readSmallSync<State, Entry>(
   } catch {
     return null;
   }
-  const buf = (smallReadBuffer ??= Buffer.allocUnsafe(SMALL_BUFFER_BYTES));
+  // A parser may start another blocking read while this buffer is still in use.
+  const buf = smallReadBuffer ?? Buffer.allocUnsafe(SMALL_BUFFER_BYTES);
+  smallReadBuffer = undefined;
   let bytesRead = 0;
   try {
     try {
       bytesRead = NodeFS.readSync(fd, buf, 0, knownSize + 1, 0);
     } catch {
-      if (splitting.wipe) buf.fill(0, 0, knownSize + 1);
+      bytesRead = knownSize + 1;
       return null;
     } finally {
       NodeFS.closeSync(fd);
     }
     if (bytesRead !== knownSize) {
-      if (splitting.wipe && bytesRead > 0) buf.fill(0, 0, bytesRead);
-      bytesRead = 0;
       return readPlainSync(path, splitting, undefined, onRetry);
     }
-    let lines: LineSplitter<State, Entry> | undefined;
-    try {
-      const bytes = buf.subarray(0, bytesRead);
-      lines = new LineSplitter(splitting);
-      lines.push(bytes);
-      const { offset } = lines;
-      const guardLength = Math.min(offset, GUARD_LENGTH);
-      const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
-      return resultOf(lines, false, { offset, guardLength, guardHash });
-    } catch {
-      return null;
-    } finally {
-      lines?.close();
-    }
+    return splitSmall(splitting, buf, bytesRead);
   } finally {
-    if (splitting.wipe && bytesRead > 0) buf.fill(0, 0, bytesRead);
+    if (splitting.wipe) buf.fill(0, 0, bytesRead);
+    smallReadBuffer = buf;
+  }
+}
+
+/** Borrow the complete file until the caller wipes or releases it. */
+function splitSmall<State, Entry>(
+  splitting: Splitting<State, Entry>,
+  bytes: Buffer,
+  bytesRead: number,
+): ReadResult<Entry> | null {
+  try {
+    const lines = new LineSplitter(splitting, undefined, bytes);
+    lines.added(bytesRead);
+    const { offset } = lines;
+    const guardLength = Math.min(offset, GUARD_LENGTH);
+    const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
+    return resultOf(lines, false, { offset, guardLength, guardHash });
+  } catch {
+    return null;
   }
 }
 
@@ -965,15 +970,12 @@ function readCompressedSync<State, Entry>(
   } catch {
     return undefined;
   }
-  let lines: LineSplitter<State, Entry> | undefined;
   try {
-    lines = new LineSplitter(splitting);
-    lines.push(decompressed);
+    const lines = new LineSplitter(splitting, undefined, decompressed);
+    lines.added(decompressed.length);
     return resultOf(lines, false, { offset: 0, guardLength: 0, guardHash: 0 });
   } catch {
     return null;
-  } finally {
-    lines?.close();
   }
 }
 
@@ -984,19 +986,12 @@ async function readSmall<State, Entry>(
   sync = false,
 ): Promise<ReadResult<Entry> | null> {
   let bytes: Buffer | undefined;
-  let lines: LineSplitter<State, Entry> | undefined;
   try {
     bytes = sync ? NodeFS.readFileSync(path) : await NodeFSP.readFile(path);
-    lines = new LineSplitter(splitting);
-    lines.push(bytes);
-    const { offset } = lines;
-    const guardLength = Math.min(offset, GUARD_LENGTH);
-    const guardHash = offset ? fnv1a(bytes.subarray(offset - guardLength, offset)) : 0;
-    return resultOf(lines, false, { offset, guardLength, guardHash });
+    return splitSmall(splitting, bytes, bytes.length);
   } catch {
     return null;
   } finally {
-    lines?.close();
     if (splitting.wipe) bytes?.fill(0);
   }
 }

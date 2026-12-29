@@ -654,3 +654,31 @@ describe("claudeTranscripts.quick", () => {
     }
   });
 });
+
+it("keeps open Agent records plain at EOF and retires thousands of pending calls", () => {
+  const state = after([user(false, "go")]);
+  const ids = Array.from({ length: 3000 }, (_, i) => "call-" + i);
+  const text = assistant(false, [
+    call("agent", "Agent", { subagent_type: "Plan" }),
+    ...ids.map((id) => call(id)),
+  ]);
+  const line = bytes(Buffer.from(text));
+  expect(claudeTranscripts.skip!(line, state)).toBe(false);
+  const full = fork(state);
+  expect(claudeTranscripts.quick!(line, state)).toStrictEqual(claudeTranscripts.parse(text, full));
+  for (const record of [state.calls, state.agents, full.calls, full.agents]) {
+    expect(Object.getPrototypeOf(record!)).toBe(Object.prototype);
+    expect(record).toStrictEqual(structuredClone(record));
+  }
+  expect(Object.keys(state.calls!)).toHaveLength(3001);
+  claudeTranscripts.parse(
+    user(
+      false,
+      ids.map((id) => result(id)),
+    ),
+    state,
+  );
+  expect(Object.keys(state.calls!)).toHaveLength(1);
+  claudeTranscripts.parse(user(false, [result("agent")]), state);
+  expect(state.calls).toBeUndefined();
+});

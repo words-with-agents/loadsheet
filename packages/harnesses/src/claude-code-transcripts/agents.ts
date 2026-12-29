@@ -20,9 +20,10 @@ export const sessionHash = (state: ClaudeState, id: string): string => {
 // A single pending call is usually answered before the next one. Only count a map
 // when a result leaves other calls outstanding, including on a JSON resume.
 const pendingSizes = new WeakMap<object, number>();
+let hasTrackedPending = false;
 
 export const setPending = <V>(record: Record<string, V>, key: string, value: V): void => {
-  const size = pendingSizes.get(record);
+  const size = hasTrackedPending ? pendingSizes.get(record) : undefined;
   if (size !== undefined && !Object.hasOwn(record, key)) pendingSizes.set(record, size + 1);
   record[key] = value;
 };
@@ -30,7 +31,7 @@ export const setPending = <V>(record: Record<string, V>, key: string, value: V):
 // Every caller has just looked up the answer's key in this record.
 const deletePending = (record: Record<string, unknown>, key: string): boolean => {
   delete record[key];
-  const size = pendingSizes.get(record);
+  const size = hasTrackedPending ? pendingSizes.get(record) : undefined;
   if (size !== undefined) {
     if (size === 1) return true;
     pendingSizes.set(record, size - 1);
@@ -38,6 +39,7 @@ const deletePending = (record: Record<string, unknown>, key: string): boolean =>
   }
   for (const id in record) {
     if (Object.hasOwn(record, id)) {
+      hasTrackedPending = true;
       pendingSizes.set(record, Object.keys(record).length);
       return false;
     }
