@@ -1211,7 +1211,7 @@ export const planTranscripts = async (
   };
 
   const recordFallbackDep = (builder: TierBuilder | undefined, state: unknown) => {
-    if (!builder || state === undefined || !format.threadFallback) return;
+    if (!builder || !format.threadFallback) return;
     const emptyFb = format.threadFallback(state, EMPTY_SET);
     if (emptyFb) builder.fallbackDeps.set(emptyFb.from, listed.has(emptyFb.from));
     const listedFb = format.threadFallback(state, listed);
@@ -1888,9 +1888,7 @@ export const readPlans = async (
         tail !== undefined || (!file.path.endsWith(".zst") && result.position.offset < file.size);
       const unterminated =
         hasTail && (file.path.endsWith(".zst") || result.position.offset < file.size);
-      const state = result.fallbackHint === null ? undefined : result.position.state;
-      const fallback =
-        state === undefined ? undefined : plan.format.threadFallback?.(state, plan.listed);
+      const fallback = plan.format.threadFallback?.(result.position.state, plan.listed);
       // The cache keeps the transcript's own via; a driver's is the Scan's alone.
       const { sum, order } = plan.targetFor(read, unterminated);
       sum.order = order;
@@ -1904,7 +1902,11 @@ export const readPlans = async (
         else plan.cache!.add(sum, unchangedTally, old);
       } else add(committed);
       if (tail) add({ tally: tail, strings });
-      plan.noteRead(read, hasSessions, state);
+      plan.noteRead(
+        read,
+        hasSessions,
+        plan.format.threadFallback ? result.position.state : undefined,
+      );
       const { cache } = plan;
       if (key !== undefined && cache) {
         // An unchanged unterminated line only affects this scan's tail.

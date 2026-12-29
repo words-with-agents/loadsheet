@@ -5,7 +5,13 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { Worker, type ResourceLimits } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { defineHarness, foldFacts, type Harness, type SessionDriver } from "../src/index.ts";
+import {
+  defineHarness,
+  foldFacts,
+  threadHash,
+  type Harness,
+  type SessionDriver,
+} from "../src/index.ts";
 import {
   MIN_POOLED_BYTES,
   openStoreReader,
@@ -23,7 +29,7 @@ const worker = new URL("./workers/worker.ts", import.meta.url);
 const transcriptOnly = new URL("./workers/transcript-only.ts", import.meta.url);
 const NOW = new Date("2026-11-24T15:00:00.000Z");
 
-const harness = (id: string): Harness =>
+const harness = (id: string, transcripts = countingFormat): Harness =>
   defineHarness({
     id,
     signals: {
@@ -46,7 +52,8 @@ const harness = (id: string): Harness =>
       sources: () => [],
       roots: (place) => [`${place.home}/.counting/sessions`],
       inventory: async () => [],
-      transcripts: countingFormat,
+      transcripts,
+      sessionId: (path) => NodePath.basename(path),
     },
   }) as Harness;
 
@@ -417,7 +424,7 @@ describe("worker failures", () => {
 });
 
 describe("worker memory", () => {
-  it("limits both generations of a transcript reader", async () => {
+  it("limits only the young generation of a transcript reader", async () => {
     const source = `import { parentPort, resourceLimits } from "node:worker_threads";
       parentPort.on("message", ({ id }) => parentPort.postMessage({ id, read: resourceLimits }));`;
     const url = new URL(`data:text/javascript,${encodeURIComponent(source)}`);
@@ -432,7 +439,7 @@ describe("worker memory", () => {
       )) as ResourceLimits;
       expect(limits.maxYoungGenerationSizeMb).toBe(4);
       expect(unlimited.maxYoungGenerationSizeMb).toBeGreaterThan(4);
-      expect(limits.maxOldGenerationSizeMb).toBe(64);
+      expect(limits.maxOldGenerationSizeMb).toBe(unlimited.maxOldGenerationSizeMb);
     } finally {
       await Promise.all([plain.terminate(), pool.close()]);
     }
@@ -607,7 +614,7 @@ describe("readTranscriptTally query filtering", () => {
   });
 });
 
-it("parses a single 8 MiB JSON line in a capped worker and reuses the reader", async () => {
+it("parses a single 8 MiB JSON line in a worker and reuses the reader", async () => {
   const size = 8 * 1024 * 1024;
   const path = NodePath.join(home, "large.jsonl");
   const prefix = '{"t":"start","day":"2026-11-24","pad":"';
@@ -617,7 +624,6 @@ it("parses a single 8 MiB JSON line in a capped worker and reuses the reader", a
     const job = { harness: "counting", path, size: size + 1 };
     const read = await pool.read(job, job.size);
     expect(read?.position.offset).toBe(size + 1);
-    expect(read?.fallbackHint).toBeNull();
     expect(decodeTally(openTally(read!.fresh), read!.strings).sessions).toMatchObject([
       { sessions: 1 },
     ]);
@@ -630,19 +636,19 @@ it("parses a single 8 MiB JSON line in a capped worker and reuses the reader", a
   }
 });
 
-it("hints only at possible fallbacks, using the committed state", async () => {
-  const job = { harness: "counting", path: home + "/.counting/sessions/1.jsonl" };
-  const hint = { from: "child", to: "parent" };
-  const format = {
-    ...countingFormat,
-    threadFallback: (state: { day?: string }, listed: ReadonlySet<string>) =>
-      state.day && !listed.has(hint.from) ? hint : undefined,
-  };
-  const read = await readTranscriptTally(format, job);
-  expect(read?.fallbackHint).toStrictEqual(hint);
-  expect(
-    format.threadFallback(read!.position.state as { day?: string }, new Set(["child"])),
-  ).toBeUndefined();
-  await NodeFSP.writeFile(job.path, '{"t":"start","day":"2026-11-24"}');
-  expect((await readTranscriptTally(format, job))?.fallbackHint).toBeNull();
+it("checks fresh fallbacks against the listed sessions", async () => {
+  const parent = threadHash("1.jsonl");
+  const threadFallback = vi.fn((state: { day?: string }, listed: ReadonlySet<string>) =>
+    state.day && listed.has(parent) ? { from: "child", to: parent } : undefined,
+  );
+  await scanMachine({
+    harnesses: [harness("counting", { ...countingFormat, threadFallback })],
+    days: 7,
+    tool: "loadsheet@0.0.0-test",
+    machine: "test-machine",
+    now: NOW,
+    place: { home, env: {} },
+    cacheDir: false,
+  });
+  expect(threadFallback.mock.results.some(({ value }) => value?.to === parent)).toBe(true);
 });

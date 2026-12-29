@@ -64,8 +64,6 @@ export interface ParentJob {
 export interface TranscriptRead {
   /** The counters of the complete lines read, from `position` when `resumed`, else from the start. */
   readonly fresh: unknown[];
-  /** A null hint rules out a fallback without decoding the resume state. */
-  readonly fallbackHint: { from: string; to: string } | null;
   /** Resume state in the same string table as the tally. */
   readonly encodedState?: unknown;
   /** Uncommitted counters, recomputed on the next read; absent when the reader returned no uncommitted Facts. */
@@ -76,8 +74,6 @@ export interface TranscriptRead {
   /** For a job `asParent`: the names it gives its subagents, its unterminated last line's included. */
   readonly names?: string[];
 }
-
-const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /**
  * Reads one transcript file and folds its Facts, from the job's position when its guard matches
@@ -107,7 +103,6 @@ export const readTranscriptTally = async (
     if (read === null) return null;
     const table = new StringTable();
     return {
-      fallbackHint: format.threadFallback?.(read.position.state, EMPTY_SET) ?? null,
       fresh: encodeTally(folded.result(), table),
       ...(read.tail.length > 0
         ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
@@ -286,8 +281,8 @@ export interface TranscriptPool {
  */
 const READS_PER_WORKER = 2;
 
-/** Most objects die young. Leave room in old space for decoding a full 8 MiB line. */
-const READER_LIMITS = { maxYoungGenerationSizeMb: 4, maxOldGenerationSizeMb: 64 };
+/** Limit young space but leave old space at Node's default for object-heavy JSON lines. */
+const READER_LIMITS = { maxYoungGenerationSizeMb: 4 };
 
 /** Transcript parsers read paths, never `env`, so omit `env` from worker IPC. */
 const EMPTY_ENV: Readonly<Record<string, string | undefined>> = {};
