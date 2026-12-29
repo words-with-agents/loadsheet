@@ -1,6 +1,6 @@
 // Reading each type of dated line into Facts.
 import { requestHours, threadHash, type Fact, type Place } from "@loadsheet/kit";
-import { activeSince, timelineAt } from "../transcript-usage.ts";
+import { pendingRecord, activeSince, timelineAt } from "../transcript-usage.ts";
 import type { CodexState } from "../codex-transcripts.ts";
 import {
   AGENT_ROLE,
@@ -365,7 +365,7 @@ export const toolCall = (
   const tool = callTool(kind, payload, state);
   const candidate = kind === "function_call" ? callThreadTool(payload, state) : undefined;
   if (candidate !== undefined && typeof payload.call_id === "string" && state.threadId) {
-    (state.mcpCalls ??= {})[threadHash(payload.call_id)] = {
+    (state.mcpCalls ??= pendingRecord())[threadHash(payload.call_id)] = {
       tool,
       day: callDay,
       labelHash: threadHash(candidate),

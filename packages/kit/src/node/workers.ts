@@ -7,7 +7,7 @@ import {
   type SessionDriver,
   type TranscriptFormat,
 } from "../index.ts";
-import { Accumulator, type QueryMode } from "../sum.ts";
+import { takeAccumulator, releaseAccumulator, type QueryMode } from "../sum.ts";
 import { decodeValue, encodeValue } from "./cache.ts";
 import { StringTable } from "./cache-table.ts";
 import { encodeTally } from "./cache-tally.ts";
@@ -92,25 +92,30 @@ export const readTranscriptTally = async (
     ...(job.asParent ? { asParent: true } : {}),
   };
   const queries = job.queries ?? "all";
-  let folded!: Accumulator;
-  const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed, () => {
-    const accumulator = new Accumulator(undefined, undefined, undefined, queries);
-    folded = accumulator;
-    return (fact) => accumulator.fact(job.harness, fact);
-  });
-  if (read === null) return null;
-  const table = new StringTable();
-  return {
-    fresh: encodeTally(folded.result(), table),
-    ...(read.tail.length > 0
-      ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
-      : {}),
-    ...(job.cache === false ? {} : { encodedState: encodeValue(read.position.state, table) }),
-    strings: table.strings,
-    position: read.position,
-    resumed: read.resumed,
-    ...(read.names ? { names: read.names } : {}),
-  };
+  const folded = takeAccumulator(queries);
+  try {
+    let started = false;
+    const read = await readTranscript<unknown, Fact>(job.path, format, job.position, placed, () => {
+      if (started) folded.reset();
+      started = true;
+      return (fact) => folded.fact(job.harness, fact);
+    });
+    if (read === null) return null;
+    const table = new StringTable();
+    return {
+      fresh: encodeTally(folded.result(), table),
+      ...(read.tail.length > 0
+        ? { tail: encodeTally(foldFacts(job.harness, read.tail, queries), table) }
+        : {}),
+      ...(job.cache === false ? {} : { encodedState: encodeValue(read.position.state, table) }),
+      strings: table.strings,
+      position: read.position,
+      resumed: read.resumed,
+      ...(read.names ? { names: read.names } : {}),
+    };
+  } finally {
+    releaseAccumulator(folded);
+  }
 };
 
 /** Reads a parent transcript's names, for a job `readParentNames` or a pool's `parent` was given. */
@@ -276,7 +281,7 @@ export interface TranscriptPool {
  */
 const READS_PER_WORKER = 2;
 
-/** A read's objects die young, so a larger young generation only adds memory to every thread. */
+/** Limit young space but leave old space at Node's default for object-heavy JSON lines. */
 const READER_LIMITS = { maxYoungGenerationSizeMb: 4 };
 
 /** Transcript parsers read paths, never `env`, so omit `env` from worker IPC. */

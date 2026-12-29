@@ -16,6 +16,7 @@ import { withVia } from "../fold.ts";
 import { Accumulator, type QueryMode } from "../sum.ts";
 import {
   openCache,
+  KeptEntries,
   type CachedFile,
   type HarnessCache,
   type PreserveEntries,
@@ -1069,10 +1070,10 @@ export const planTranscripts = async (
     return undefined;
   };
 
-  const kept = new Map<string, CachedFile>();
-  const keptParents = new Map<string, ParentContext>();
+  const kept = new KeptEntries<CachedFile>();
+  const keptParents = new KeptEntries<ParentContext>();
   const keptParentPaths = new Set<string>();
-  const keptSidecars = new Map<string, SidecarEntry>();
+  const keptSidecars = new KeptEntries<SidecarEntry>();
   const sidecarFacts: UsageAgentFact[] = [];
   const incompleteTiers = new Set<TierBuilder>();
 
@@ -1662,6 +1663,9 @@ export const planTranscripts = async (
       };
     }
     const saved = await cache.save(kept, keptParents, keptSidecars, whole, preserve);
+    kept.clear();
+    keptParents.clear();
+    keptSidecars.clear();
     if (useRollup && canPublish && saved && cache.stamp) {
       const nextTier1 = tier1Hit?.header ?? (tier1Builder && buildTier(tier1Builder).input);
       const nextTier2 = tier2Hit?.header ?? (tier2Builder && buildTier(tier2Builder).input);

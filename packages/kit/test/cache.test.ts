@@ -6,7 +6,13 @@ import * as NodePath from "node:path";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { sumTallies } from "../src/index.ts";
-import { encodeValue, openCache, type CachedFile, type HarnessCache } from "../src/node/cache.ts";
+import {
+  encodeValue,
+  KeptEntries,
+  openCache,
+  type CachedFile,
+  type HarnessCache,
+} from "../src/node/cache.ts";
 import { StringTable } from "../src/node/cache-table.ts";
 import { decodeTally, encodeTally, openTally } from "../src/node/cache-tally.ts";
 import { Accumulator } from "../src/sum.ts";
@@ -1660,4 +1666,32 @@ it("writes identical cache lines from worker state and decodes each kept positio
   const saved = await openCache(other, "fake", CODE);
   for (const seed of [2, 5, 3])
     deepStrictEqual(saved.get("f" + seed)?.position, cachedFile(seed).position);
+});
+
+it("keeps earlier worker entries through batched checkpoints and a competing rewrite", async () => {
+  const files = new KeptEntries<CachedFile>();
+  // Keep the fixture's current usage below its recorded peak.
+  const fixture = (i: number) => cachedFile((i % 50) + 1);
+  const cache = await open();
+  const add = (i: number) => {
+    const file = fixture(i);
+    const table = new StringTable();
+    const tally = openTally(encodeTally(file.tally, table));
+    const state = encodeValue(file.position.state, table);
+    files.set("f" + i, cache.keep(file, tally, table.strings, state));
+  };
+  add(1);
+  await cache.checkpoint(files, new Map(), new Map());
+  for (let i = 2; i <= 510; i++) add(i);
+  const writing = cache.checkpoint(files, new Map(), new Map());
+  add(511);
+  await writing;
+  await cache.checkpoint(files, new Map(), new Map());
+  const other = await open();
+  for (const i of [1, 2, 510, 511]) deepStrictEqual(other.get("f" + i), fixture(i));
+  expect(await other.save(new Map())).toBe(true);
+  add(512);
+  expect(await cache.save(files)).toBe(true);
+  const saved = await open();
+  for (const i of [1, 2, 510, 511, 512]) deepStrictEqual(saved.get("f" + i), fixture(i));
 });

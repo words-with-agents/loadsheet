@@ -19,6 +19,8 @@ import type { Fact } from "./index.ts";
 import { byKey, SEP } from "./sum-cells.ts";
 import {
   Accumulator,
+  takeAccumulator,
+  releaseAccumulator,
   type QueryMode,
   addSession,
   addCell,
@@ -212,9 +214,14 @@ export const foldFacts = (
   facts: Iterable<Fact>,
   queries: QueryMode = "all",
 ): Tally => {
-  const accumulator = new Accumulator(undefined, undefined, undefined, queries);
-  for (const fact of facts) accumulator.fact(harness, fact);
-  return accumulator.result();
+  if (Array.isArray(facts) && !facts.length) return { sessions: [], cells: [], versions: [] };
+  const accumulator = takeAccumulator(queries);
+  try {
+    for (const fact of facts) accumulator.fact(harness, fact);
+    return accumulator.result();
+  } finally {
+    releaseAccumulator(accumulator);
+  }
 };
 
 /**
@@ -348,11 +355,9 @@ export const sumBackfill = (backfills: Iterable<Backfill>): Backfill[] => {
 
 /** Windsurf skills have their own trigger and listing rules even for a shared file. */
 const itemKey = (item: Item) =>
-  [
-    item.id,
-    item.path,
-    ...(item.ref.kind === "skill" && item.harnesses.includes("windsurf") ? ["windsurf"] : []),
-  ].join(SEP);
+  item.ref.kind === "skill" && item.harnesses.includes("windsurf")
+    ? `${item.id}${SEP}${item.path}${SEP}windsurf`
+    : `${item.id}${SEP}${item.path}`;
 
 /**
  * Items by id and path; the same item from two harnesses or two Scans lists both harnesses, except
@@ -366,12 +371,20 @@ const unionItems = (lists: Iterable<readonly Item[]>, wins: "first" | "last"): I
     for (const item of list) {
       const key = itemKey(item);
       const known = items.get(key);
-      const harnesses = new Set([...(known?.harnesses ?? []), ...item.harnesses]);
-      const fields = known && wins === "first" ? known : item;
-      items.set(key, { ...fields, harnesses: [...harnesses].sort() });
+      if (!known) {
+        const harnesses =
+          item.harnesses.length < 2 ? item.harnesses.slice() : [...new Set(item.harnesses)].sort();
+        items.set(key, { ...item, harnesses });
+        continue;
+      }
+      const { harnesses } = known;
+      const before = harnesses.length;
+      for (const id of item.harnesses) if (!harnesses.includes(id)) harnesses.push(id);
+      if (before !== harnesses.length) harnesses.sort();
+      if (wins === "last") items.set(key, { ...item, harnesses });
     }
   }
-  return [...items.values()].sort(byKey(itemKey));
+  return [...items.entries()].sort((a, b) => compare(a[0], b[0])).map((pair) => pair[1]);
 };
 
 /** One harness's part of a machine's Scan. */
@@ -393,17 +406,32 @@ export interface HarnessScan {
 }
 
 type Order<T> = (a: T, b: T) => number;
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const byDay: Order<Pick<SessionCell, "day" | "harness">> = (a, b) =>
-  compare(a.day, b.day) || compare(a.harness, b.harness);
-const bySession: Order<Pick<SessionCell, "day" | "harness" | "via">> = (a, b) =>
-  byDay(a, b) || compare(a.via, b.via);
-const byCell: Order<Cell> = (a, b) => bySession(a, b) || compare(a.item, b.item);
-const byProject: Order<Pick<UsageSessionCell, "day" | "harness" | "via" | "project">> = (a, b) =>
-  bySession(a, b) || compare(a.project, b.project);
-const byUsage: Order<Pick<UsageSessionCell, "day" | "harness" | "via" | "project" | "thread">> = (
-  a,
-  b,
+const compare = (a: string, b: string) => (a === b ? 0 : a < b ? -1 : 1);
+const bySession: Order<SessionCell> = (a, b) =>
+  a.day !== b.day
+    ? compare(a.day, b.day)
+    : a.harness !== b.harness
+      ? compare(a.harness, b.harness)
+      : compare(a.via, b.via);
+const byCell: Order<Cell> = (a, b) =>
+  a.day !== b.day
+    ? compare(a.day, b.day)
+    : a.harness !== b.harness
+      ? compare(a.harness, b.harness)
+      : a.via !== b.via
+        ? compare(a.via, b.via)
+        : compare(a.item, b.item);
+const byProject = (a: Pick<UsageSessionCell, "day" | "harness" | "via" | "project">, b: typeof a) =>
+  a.day !== b.day
+    ? compare(a.day, b.day)
+    : a.harness !== b.harness
+      ? compare(a.harness, b.harness)
+      : a.via !== b.via
+        ? compare(a.via, b.via)
+        : compare(a.project, b.project);
+const byUsage = (
+  a: Pick<UsageSessionCell, "day" | "harness" | "via" | "project" | "thread">,
+  b: typeof a,
 ) => byProject(a, b) || compare(a.thread, b.thread);
 
 const sorted = <T>(rows: readonly T[], order: Order<T>): boolean => {
@@ -411,63 +439,197 @@ const sorted = <T>(rows: readonly T[], order: Order<T>): boolean => {
   return true;
 };
 
-const mergePair = <T>(
-  a: readonly T[],
-  aOwned: boolean,
-  b: readonly T[],
+/** Each table has its own comparison, copy and update operations. Only intermediate
+ * rows are owned. Paired inputs with the same keys need no new array after round one. */
+const makeTreeMerger = <T>(
   order: Order<T>,
-  add: (from: T, into?: T) => T,
-): T[] => {
-  const merged: T[] = [];
-  let left = 0;
-  let right = 0;
-  while (left < a.length && right < b.length) {
-    const result = order(a[left]!, b[right]!);
-    if (result < 0) merged.push(aOwned ? a[left++]! : add(a[left++]!));
-    else {
-      const base = result === 0 ? (aOwned ? a[left++]! : add(a[left++]!)) : undefined;
-      merged.push(add(b[right++]!, base));
-    }
-  }
-  while (left < a.length) merged.push(aOwned ? a[left++]! : add(a[left++]!));
-  while (right < b.length) merged.push(add(b[right++]!));
-  return merged;
-};
-
-/** Only the running total owns its cells. A new key gets a fresh cell, a match adds to it. */
-const mergeRows = <T>(
-  lists: (readonly T[] | undefined)[],
-  order: Order<T>,
-  add: (from: T, into?: T) => T,
-): T[] | undefined => {
-  const nonEmpty: (readonly T[])[] = [];
-  for (const rows of lists) {
-    if (!rows?.length) continue;
-    if (!sorted(rows, order)) return;
-    nonEmpty.push(rows);
-  }
-  if (nonEmpty.length === 0) return [];
-  if (nonEmpty.length === 1) return nonEmpty[0]!.map((row) => add(row));
-  let queue: { rows: readonly T[]; owned: boolean }[] = nonEmpty.map((rows) => ({
-    rows,
-    owned: false,
-  }));
-  while (queue.length > 1) {
-    const next: { rows: readonly T[]; owned: boolean }[] = [];
-    for (let i = 0; i < queue.length; i += 2) {
-      if (i + 1 < queue.length) {
-        next.push({
-          rows: mergePair(queue[i]!.rows, queue[i]!.owned, queue[i + 1]!.rows, order, add),
-          owned: true,
-        });
-      } else {
-        next.push(queue[i]!);
+  clone: (row: T) => T,
+  addInto: (from: T, into: T) => void,
+) => {
+  const pair = (a: T[], aOwned: boolean, b: T[]): T[] => {
+    if (aOwned && a.length === b.length) {
+      let i = 0;
+      while (i < a.length && order(a[i]!, b[i]!) === 0) i++;
+      if (i === a.length) {
+        for (let j = 0; j < i; j++) addInto(b[j]!, a[j]!);
+        return a;
       }
     }
-    queue = next;
-  }
-  return queue[0]!.owned ? (queue[0]!.rows as T[]) : queue[0]!.rows.map((row) => add(row));
+    const merged: T[] = [];
+    let left = 0;
+    let right = 0;
+    while (left < a.length && right < b.length) {
+      const result = order(a[left]!, b[right]!);
+      if (result > 0) merged.push(clone(b[right++]!));
+      else {
+        const cell = aOwned ? a[left++]! : clone(a[left++]!);
+        if (result === 0) addInto(b[right++]!, cell);
+        merged.push(cell);
+      }
+    }
+    while (left < a.length) merged.push(aOwned ? a[left++]! : clone(a[left++]!));
+    while (right < b.length) merged.push(clone(b[right++]!));
+    return merged;
+  };
+  return (lists: (T[] | undefined)[]): T[] | undefined => {
+    const queue: { rows: T[]; owned: boolean }[] = [];
+    for (const rows of lists) {
+      if (!rows?.length) continue;
+      if (!sorted(rows, order)) return;
+      queue.push({ rows, owned: false });
+    }
+    if (!queue.length) return [];
+    if (queue.length === 1) return queue[0]!.rows.map(clone);
+    while (queue.length > 1) {
+      let n = 0;
+      for (let i = 0; i < queue.length; i += 2) {
+        const left = queue[i]!;
+        const right = queue[i + 1];
+        if (right) {
+          left.rows = pair(left.rows, left.owned, right.rows);
+          left.owned = true;
+        }
+        queue[n++] = left;
+      }
+      queue.length = n;
+    }
+    return queue[0]!.rows;
+  };
 };
+
+type Row<K extends keyof Usage> = NonNullable<Usage[K]>[number];
+const mergeSessions = makeTreeMerger<SessionCell>(
+  bySession,
+  ({ day, harness, via, sessions, fixedTokens, measured }) => ({
+    day,
+    harness,
+    via,
+    sessions,
+    fixedTokens,
+    measured,
+  }),
+  addSession,
+);
+const mergeCells = makeTreeMerger<Cell>(
+  byCell,
+  ({ day, harness, via, item, sessions, bare, chars, byModel, byUser }) => ({
+    day,
+    harness,
+    via,
+    item,
+    sessions,
+    bare,
+    chars,
+    byModel,
+    byUser,
+  }),
+  addCell,
+);
+const mergeProjects = makeTreeMerger<UsageSessionCell>(
+  byUsage,
+  (row) => addUsageSession(row),
+  addUsageSession,
+);
+const mergeTokens = makeTreeMerger<Row<"tokens">>(
+  (a, b) => byUsage(a, b) || compare(a.model, b.model),
+  (row) => addUsageTokens(row),
+  addUsageTokens,
+);
+const mergeTurns = makeTreeMerger<Row<"turns">>(byUsage, (row) => addUsageTurn(row), addUsageTurn);
+const mergeHours = makeTreeMerger<Row<"hours">>(
+  (a, b) =>
+    a.day !== b.day
+      ? compare(a.day, b.day)
+      : a.harness !== b.harness
+        ? compare(a.harness, b.harness)
+        : a.thread !== b.thread
+          ? compare(a.thread, b.thread)
+          : a.hour - b.hour,
+  (row) => addUsageHour(row),
+  addUsageHour,
+);
+const mergeTools = makeTreeMerger<Row<"tools">>(
+  (a, b) =>
+    a.day !== b.day
+      ? compare(a.day, b.day)
+      : a.harness !== b.harness
+        ? compare(a.harness, b.harness)
+        : a.thread !== b.thread
+          ? compare(a.thread, b.thread)
+          : compare(a.tool, b.tool),
+  ({ day, harness, thread, tool, calls, unattributedMcp }) => ({
+    day,
+    harness,
+    thread,
+    tool,
+    calls,
+    ...(unattributedMcp ? { unattributedMcp } : {}),
+  }),
+  (from, cell) => {
+    cell.calls += from.calls;
+    if (from.unattributedMcp)
+      cell.unattributedMcp = (cell.unattributedMcp ?? 0) + from.unattributedMcp;
+  },
+);
+const mergeSkills = makeTreeMerger<Row<"skills">>(
+  (a, b) => byUsage(a, b) || compare(a.item, b.item),
+  ({ day, harness, via, project, thread, item, calls }) => ({
+    day,
+    harness,
+    via,
+    project,
+    thread,
+    item,
+    calls,
+  }),
+  (from, cell) => {
+    cell.calls += from.calls;
+  },
+);
+const mergeThreads = makeTreeMerger<Row<"threads">>(
+  (a, b) => byProject(a, b) || compare(a.id, b.id),
+  ({ day, harness, via, project, id, requests, tokens }) => ({
+    day,
+    harness,
+    via,
+    project,
+    id,
+    requests,
+    tokens,
+  }),
+  addUsageThread,
+);
+const mergeTitles = makeTreeMerger<Row<"titles">>(
+  (a, b) => (a.harness !== b.harness ? compare(a.harness, b.harness) : compare(a.id, b.id)),
+  ({ harness, id, title }) => ({ harness, id, title }),
+  (from, cell) => {
+    cell.title = from.title;
+  },
+);
+const mergeActivity = makeTreeMerger<Row<"activity">>(
+  (a, b) =>
+    a.harness !== b.harness
+      ? compare(a.harness, b.harness)
+      : a.id !== b.id
+        ? compare(a.id, b.id)
+        : a.via !== b.via
+          ? compare(a.via, b.via)
+          : compare(a.agent ?? "", b.agent ?? "") ||
+            compare(a.project, b.project) ||
+            compare(a.model, b.model),
+  ({ harness, id, via, agent, project, model, runs }) => ({
+    harness,
+    id,
+    via,
+    ...(agent === undefined ? {} : { agent }),
+    project,
+    model,
+    runs: runs.length === 3 ? runs.slice() : joinRuns(runs),
+  }),
+  (from, cell) => {
+    cell.runs = joinRuns(cell.runs, from.runs);
+  },
+);
 
 type ScanCounters = Pick<Tally, "sessions" | "cells" | "usage">;
 
@@ -475,87 +637,18 @@ type ScanCounters = Pick<Tally, "sessions" | "cells" | "usage">;
  * counters and agent metadata, where a reading can replace just one field. */
 const scanCounters = (parts: ScanCounters[]): ScanCounters => {
   const usage = parts.flatMap((part) => (part.usage ? [part.usage] : []));
-  const sessions = mergeRows(
-    parts.map((part) => part.sessions),
-    bySession,
-    addSession,
-  );
-  const cells = mergeRows(
-    parts.map((part) => part.cells),
-    byCell,
-    addCell,
-  );
-  const projects = mergeRows(
-    usage.map((u) => u.sessions),
-    byUsage,
-    addUsageSession,
-  );
-  const tokens = mergeRows(
-    usage.map((u) => u.tokens),
-    (a, b) => byUsage(a, b) || compare(a.model, b.model),
-    addUsageTokens,
-  );
-  const turns = mergeRows(
-    usage.map((u) => u.turns),
-    byUsage,
-    addUsageTurn,
-  );
-  const hours = mergeRows(
-    usage.map((u) => u.hours),
-    (a, b) => byDay(a, b) || compare(a.thread, b.thread) || a.hour - b.hour,
-    addUsageHour,
-  );
-  const tools = mergeRows(
-    usage.map((u) => u.tools),
-    (a, b) => byDay(a, b) || compare(a.thread, b.thread) || compare(a.tool, b.tool),
-    (from, cell) => {
-      const { day, harness, thread, tool, calls, unattributedMcp } = from;
-      cell ??= { day, harness, thread, tool, calls: 0 };
-      cell.calls += calls;
-      if (unattributedMcp) cell.unattributedMcp = (cell.unattributedMcp ?? 0) + unattributedMcp;
-      return cell;
-    },
-  );
-  const skills = mergeRows(
-    usage.map((u) => u.skills),
-    (a, b) => byUsage(a, b) || compare(a.item, b.item),
-    (from, cell) => {
-      const { day, harness, via, project, thread, item, calls } = from;
-      return { day, harness, via, project, thread, item, calls: (cell?.calls ?? 0) + calls };
-    },
-  );
-  const threads = mergeRows(
-    usage.map((u) => u.threads),
-    (a, b) => byProject(a, b) || compare(a.id, b.id),
-    addUsageThread,
-  );
-  const titles = mergeRows(
-    usage.map((u) => u.titles),
-    (a, b) => compare(a.harness, b.harness) || compare(a.id, b.id),
-    ({ harness, id, title }) => ({ harness, id, title }),
-  );
-  const activity = mergeRows(
+  const sessions = mergeSessions(parts.map((part) => part.sessions));
+  const cells = mergeCells(parts.map((part) => part.cells));
+  const projects = mergeProjects(usage.map((u) => u.sessions));
+  const tokens = mergeTokens(usage.map((u) => u.tokens));
+  const turns = mergeTurns(usage.map((u) => u.turns));
+  const hours = mergeHours(usage.map((u) => u.hours));
+  const tools = mergeTools(usage.map((u) => u.tools));
+  const skills = mergeSkills(usage.map((u) => u.skills));
+  const threads = mergeThreads(usage.map((u) => u.threads));
+  const titles = mergeTitles(usage.map((u) => u.titles));
+  const activity = mergeActivity(
     usage.map((u) => u.activity?.filter((cell) => cell.runs.length >= 3)),
-    (a, b) =>
-      compare(a.harness, b.harness) ||
-      compare(a.id, b.id) ||
-      compare(a.via, b.via) ||
-      compare(a.agent ?? "", b.agent ?? "") ||
-      compare(a.project, b.project) ||
-      compare(a.model, b.model),
-    (from, cell) => {
-      const { harness, id, via, agent, project, model, runs } = from;
-      if (cell) return { ...cell, runs: joinRuns(cell.runs, runs) };
-      return {
-        harness,
-        id,
-        via,
-        ...(agent === undefined ? {} : { agent }),
-        project,
-        model,
-        runs: runs.length === 3 ? runs.slice() : joinRuns(runs),
-      };
-    },
   );
   if (
     !sessions ||

@@ -154,6 +154,51 @@ export class Accumulator {
   readonly #threadLinks: ThreadLink[] = [];
   readonly #metadata: Pick<Accumulator, "titleDirect" | "agentDirect"> | undefined;
 
+  /** Release cells without changing the mode or touching previously returned tallies. */
+  reset(): void {
+    this.order = 0;
+    if (this.#sessions.size) this.#sessions.clear();
+    if (this.#groups.size) this.#groups.clear();
+    if (this.#versions.size) this.#versions.clear();
+    if (this.#windows.size) this.#windows.clear();
+    if (this.#usageSessions.size) this.#usageSessions.clear();
+    if (this.#usageTokens.size) this.#usageTokens.clear();
+    if (this.#usageTurns.size) this.#usageTurns.clear();
+    if (this.#usageHours.size) this.#usageHours.clear();
+    if (this.#usageTools.size) this.#usageTools.clear();
+    if (this.#usageSkills.size) this.#usageSkills.clear();
+    if (this.#usageSubagents.size) this.#usageSubagents.clear();
+    if (this.#usageWakes.size) this.#usageWakes.clear();
+    if (this.#usagePullSpend.size) this.#usagePullSpend.clear();
+    if (this.#listedSkills.size) this.#listedSkills.clear();
+    if (this.#usageLimits.size) this.#usageLimits.clear();
+    if (this.#usageThreads.size) this.#usageThreads.clear();
+    if (this.#titles.size) this.#titles.clear();
+    if (this.#usagePulls.size) this.#usagePulls.clear();
+    if (this.#activity.size) this.#activity.clear();
+    if (this.#agents.size) this.#agents.clear();
+    if (this.#spend.size) this.#spend.clear();
+    if (this.#threadTokens.size) this.#threadTokens.clear();
+    if (this.#threadTools.size) this.#threadTools.clear();
+    if (this.#threadCompactions.size) this.#threadCompactions.clear();
+    if (this.#firsts.size) this.#firsts.clear();
+    if (this.#wakes.size) this.#wakes.clear();
+    this.#lastSession = undefined;
+    this.#last = undefined;
+    this.#lastUsageSession = undefined;
+    this.#lastUsageTokens = undefined;
+    this.#lastUsageTurn = undefined;
+    this.#lastUsageDay = undefined;
+    this.#lastUsageTool = undefined;
+    this.#lastUsageThread = undefined;
+    this.#lastActivity = undefined;
+    this.#lastSpend = undefined;
+    this.#lastThreadTokens = undefined;
+    this.#lastThreadTools = undefined;
+    this.#lastThreadToolKey = "";
+    this.#links.length = this.#threadLinks.length = 0;
+  }
+
   constructor(
     window?: Span | false,
     usageWindow?: Span,
@@ -1017,24 +1062,24 @@ export class Accumulator {
       title,
     }));
     const keptTitles = counted ? titles.filter((title) => counted.has(titleKey(title))) : titles;
-    const sizes = [
-      this.#usageSessions.size,
-      this.#usageTokens.size,
-      this.#usageTurns.size,
-      this.#usageHours.size,
-      this.#usageTools.size,
-      this.#usageSkills.size,
-      this.#usageSubagents.size,
-      this.#usageWakes.size,
-      this.#usagePullSpend.size,
-      this.#usageLimits.size,
-      this.#usageThreads.size,
-      this.#usagePulls.size,
-      keptTitles.length,
-      this.#activity.size,
-      this.#agents.size,
-    ];
-    if (sizes.every((size) => size === 0)) return undefined;
+    if (
+      this.#usageSessions.size === 0 &&
+      this.#usageTokens.size === 0 &&
+      this.#usageTurns.size === 0 &&
+      this.#usageHours.size === 0 &&
+      this.#usageTools.size === 0 &&
+      this.#usageSkills.size === 0 &&
+      this.#usageSubagents.size === 0 &&
+      this.#usageWakes.size === 0 &&
+      this.#usagePullSpend.size === 0 &&
+      this.#usageLimits.size === 0 &&
+      this.#usageThreads.size === 0 &&
+      this.#usagePulls.size === 0 &&
+      keptTitles.length === 0 &&
+      this.#activity.size === 0 &&
+      this.#agents.size === 0
+    )
+      return undefined;
     const usage: Usage = {
       sessions: sortedValues(this.#usageSessions),
       tokens: sortedValues(this.#usageTokens),
@@ -1267,11 +1312,13 @@ export const addUsageThread = (
   return cell;
 };
 
+const emptyLengths = TURN_LENGTH_SECONDS.map(() => 0);
+
 /** Adds a turn cell's optional counters into `cell`: its lengths and its tone. */
 const addTurnExtras = (cell: UsageTurnCell, from: UsageTurnCell): void => {
   if (from.longer) {
-    const longer = (cell.longer ??= TURN_LENGTH_SECONDS.map(() => 0));
-    from.longer.forEach((n, index) => (longer[index]! += n));
+    const longer = (cell.longer ??= emptyLengths.slice());
+    for (let i = 0; i < from.longer.length; i++) longer[i]! += from.longer[i]!;
   }
   addTone(cell, from);
 };
@@ -1292,3 +1339,17 @@ export const PULL_COUNTERS = [
   "commitsAfterOpen",
   "oneShot",
 ] as const satisfies readonly (keyof UsagePullCell)[];
+
+// Taking the spare out of its slot lets a nested fold or overlapping read borrow its own.
+const spares: Partial<Record<QueryMode, Accumulator>> = {};
+
+export const takeAccumulator = (mode: QueryMode): Accumulator => {
+  const spare = spares[mode];
+  spares[mode] = undefined;
+  return spare ?? new Accumulator(undefined, undefined, undefined, mode);
+};
+
+export const releaseAccumulator = (sum: Accumulator): void => {
+  sum.reset();
+  spares[sum.queries] = sum;
+};

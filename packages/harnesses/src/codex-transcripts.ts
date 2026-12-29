@@ -9,7 +9,7 @@ import {
   worldState,
 } from "./codex-transcripts/lines.ts";
 import { CODE_TOOL, MODEL, isCall } from "./codex-transcripts/listing.ts";
-import { HEAD_BYTES, readHead, skip } from "./codex-transcripts/skip.ts";
+import { HEAD_BYTES, readHead, quickHead, skip } from "./codex-transcripts/skip.ts";
 import { compaction } from "./codex-transcripts/usage.ts";
 import { jsonRecord, recordOf } from "./json.ts";
 import {
@@ -186,9 +186,9 @@ export const codexTranscripts: TranscriptFormat<CodexState> = {
   skip,
   quick(line, state) {
     if (state.day === undefined || state.via === undefined) return undefined;
-    if (line.length < 2048 && !line.includes('"compacted"')) return undefined;
+    const head = quickHead(line);
+    if (!head) return undefined;
     const { bytes } = line;
-    const head = readHead(bytes.subarray(0, HEAD_BYTES));
     // A compaction's line holds the whole history it replaced, megabytes of it: avoid decoding it.
     if (head.type === "compacted") return compaction(state);
     if (line.length < 2048) return undefined;

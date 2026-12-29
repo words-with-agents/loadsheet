@@ -24,7 +24,7 @@ import {
   unproven,
   valueEnd,
 } from "../json-bytes.ts";
-import { BRACKET, COMMA, OPEN, QUOTE, holdsAt } from "../transcript-usage.ts";
+import { pendingRecord, BRACKET, COMMA, OPEN, QUOTE, holdsAt } from "../transcript-usage.ts";
 import { instantOf } from "../store-facts.ts";
 import {
   sessionHash,
@@ -44,7 +44,7 @@ import {
   knownServer,
   mcpToolLabel,
 } from "./records.ts";
-import { isEmpty, isToken } from "./skip.ts";
+import { isEmpty, isToken, knownAssistant } from "./skip.ts";
 
 /** One result: where its call's id sits, quotes left out, and whether it says the call failed. */
 type Result = [start: number, end: number, error: boolean];
@@ -373,6 +373,7 @@ const quickAssistant = (
   line: LineBytes,
   state: ClaudeState,
   parentNames?: ParentNames,
+  assistant = false,
 ): Fact[] | undefined => {
   if (
     line.length < ASSISTANT_MIN_BYTES ||
@@ -384,11 +385,15 @@ const quickAssistant = (
   }
   const { bytes } = line;
   if (
+    !assistant &&
     !hasAsciiIn(
-      bytes.subarray(Math.max(0, bytes.length - ASSISTANT_TAIL_BYTES)),
+      bytes.length <= ASSISTANT_TAIL_BYTES ? bytes : bytes.subarray(-ASSISTANT_TAIL_BYTES),
       ASSISTANT_TOKEN,
     ) &&
-    !hasAsciiIn(bytes.subarray(0, ASSISTANT_HEAD_BYTES), ASSISTANT_TOKEN)
+    !hasAsciiIn(
+      bytes.length <= ASSISTANT_HEAD_BYTES ? bytes : bytes.subarray(0, ASSISTANT_HEAD_BYTES),
+      ASSISTANT_TOKEN,
+    )
   ) {
     return undefined;
   }
@@ -561,7 +566,7 @@ const quickAssistant = (
     if (tu.idStart !== -1 && threadId !== undefined) {
       const id = bytesHash(bytes, tu.idStart, tu.idEnd);
       const needsReplay = label !== undefined && threadTool === undefined;
-      setPending((state.calls ??= {}), id, {
+      setPending((state.calls ??= pendingRecord()), id, {
         ...call,
         threadId,
         ...(needsReplay ? { needsReplay: true } : {}),
@@ -596,7 +601,7 @@ const quickAssistant = (
       }
       if ((side ? agent !== undefined : NAME.test(subagent)) && tu.idStart !== -1) {
         setPending(
-          (state.agents ??= {}),
+          (state.agents ??= pendingRecord()),
           bytesHash(bytes, tu.idStart, tu.idEnd),
           NAME.test(subagent) ? subagent : "",
         );
@@ -612,4 +617,7 @@ export const quickClaude = (
   line: LineBytes,
   state: ClaudeState,
   parentNames?: ParentNames,
-): Fact[] | undefined => results(line, state) ?? quickAssistant(line, state, parentNames);
+): Fact[] | undefined => {
+  if (knownAssistant(line)) return quickAssistant(line, state, parentNames, true);
+  return results(line, state) ?? quickAssistant(line, state, parentNames);
+};

@@ -692,3 +692,46 @@ it("leaves ordinary Claude prompts and escaped tool results to the parser", () =
   ];
   expect(compare(claudeTranscripts, lines).quick).toBe(0);
 });
+
+it("finds escaped quotes and missing terminators on both sides of the scalar loop", () => {
+  for (const n of [0, 29, 30, 31, 32, 33, 64]) {
+    const bytes = Buffer.from(JSON.stringify("a".repeat(n) + '\\"\\'));
+    expect(stringEnd(bytes, 0)).toBe(bytes.length - 1);
+    expect(stringEnd(bytes.subarray(0, -1), 0)).toBe(-1);
+  }
+});
+
+it("uses the Codex head only for the matching bytes and keeps open MCP calls plain", () => {
+  const row = (type: string, payload: unknown) => JSON.stringify({ timestamp, type, payload });
+  const state = codexTranscripts.initial();
+  codexTranscripts.parse(row("session_meta", { timestamp, id: "s", source: "cli" }), state);
+  state.servers.push("srv");
+  const small = bytesOf(row("turn_context", { model: "gpt-6" }));
+  expect(codexTranscripts.skip!(small, state)).toBe(false);
+  expect(
+    codexTranscripts.quick!(
+      {
+        ...small,
+        includes: () => {
+          throw new Error("redundant scan");
+        },
+      },
+      state,
+    ),
+  ).toBeUndefined();
+  const compact = bytesOf(row("compacted", {}));
+  expect(codexTranscripts.skip!(compact, state)).toBe(false);
+  expect(codexTranscripts.quick!(small, state)).toBeUndefined();
+  codexTranscripts.parse(
+    row("response_item", {
+      type: "function_call",
+      name: "mcp__srv__read",
+      call_id: "c",
+      arguments: "{}",
+    }),
+    state,
+  );
+  expect(Object.keys(state.mcpCalls!)).toHaveLength(1);
+  expect(Object.getPrototypeOf(state.mcpCalls!)).toBe(Object.prototype);
+  expect(state.mcpCalls).toStrictEqual(structuredClone(state.mcpCalls));
+});

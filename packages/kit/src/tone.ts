@@ -267,13 +267,11 @@ export const byAgent = (text: string, driven: boolean): boolean => {
   return false;
 };
 
+const hostKey = (name: string) => name.toLowerCase().replace(/[- ]/gu, "");
+const HOST_NAMES = new Set(hosts.flatMap(({ host }) => [hostKey(host.id), hostKey(host.name)]));
+
 /** Whether a session's `via` (Claude Code's entrypoint, Codex's originator) names a host that drives agents. */
-export const viaHost = (via: string | undefined): boolean => {
-  const name = (via ?? "").toLowerCase().replace(/[- ]/gu, "");
-  return hosts.some(({ host }) =>
-    [host.id, host.name].some((id) => id.toLowerCase().replace(/[- ]/gu, "") === name),
-  );
-};
+export const viaHost = (via: string | undefined): boolean => HOST_NAMES.has(hostKey(via ?? ""));
 
 /**
  * What wrote a turn's first message when the user did not: `pull` a pull request's update that
