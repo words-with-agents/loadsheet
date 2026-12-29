@@ -3,9 +3,11 @@ import { ref, useId, useTemplateRef } from "vue";
 import { useRouter } from "vue-router";
 import CopyButton from "../components/CopyButton.vue";
 import Legend from "../components/Legend.vue";
+import PackForm from "../components/PackForm.vue";
 import SiteTop from "../components/SiteTop.vue";
 import Treemap, { type Block } from "../components/Treemap.vue";
-import { packRoute, packSlug, type Kind } from "../lib/format";
+import { packRoute, type Kind } from "../lib/format";
+import { skillPackRoute } from "../lib/skills";
 
 const PROMPT =
   "Run `npx loadsheet --json` and show me what uses the most context and what goes unused. Wait for my approval before making changes.";
@@ -34,13 +36,8 @@ function onTabKey(e: KeyboardEvent, index: number) {
 }
 
 const router = useRouter();
-const url = ref("");
-function go() {
-  router.push(packRoute(packSlug(url.value) ?? "mattpocock/skills"));
-}
 
-// Precomputed from `examples/report.example.json` (busiest sheet: Claude Code) and the two bundled
-// packs so the landing page never pulls the 150 KB example JSONs or `@loadsheet/schema` on load.
+// Precomputed from `examples/report.example.json` (busiest sheet: Claude Code) so the landing page never pulls the 150 KB example JSONs or `@loadsheet/schema` on load.
 const HARNESS = "Claude Code";
 const sum: {
   kinds: { id: Kind; many: string; count: number; tokens: number }[];
@@ -222,24 +219,6 @@ const blocks: Block[] = [
     group: "agent",
   },
 ];
-
-const examples = [
-  {
-    to: { name: "report" },
-    label: `${HARNESS} report`,
-    title: `A month of ${HARNESS}, an example report`,
-  },
-  {
-    to: packRoute("mattpocock/skills"),
-    label: "mattpocock/skills",
-    title: "Matt Pocock's skills by Matt Pocock, 566 tokens a session",
-  },
-  {
-    to: packRoute("cursor/plugins/pstack"),
-    label: "cursor/plugins/pstack",
-    title: "pstack by Lauren Tan, 209 tokens a session",
-  },
-];
 </script>
 
 <template>
@@ -310,27 +289,14 @@ const examples = [
             <p>Paste it into Claude Code, Codex or OpenCode.</p>
           </div>
         </div>
-        <form class="pack" @submit.prevent="go">
-          <label for="pack-url">Check a skill pack before you install it</label>
-          <span class="pack-row">
-            <input
-              id="pack-url"
-              v-model="url"
-              class="inp"
-              placeholder="github.com/owner/repo"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button type="submit" data-slot="button" data-variant="solid" data-size="lg">
-              Inspect
-            </button>
-          </span>
-        </form>
+        <PackForm />
         <nav class="ex" aria-label="Examples">
           <span>Examples</span>
-          <RouterLink v-for="e in examples" :key="e.label" :to="e.to" :title="e.title">{{
-            e.label
-          }}</RouterLink>
+          <RouterLink :to="{ name: 'report' }">{{ HARNESS }} report</RouterLink>
+          <RouterLink :to="packRoute('mattpocock/skills')">mattpocock/skills</RouterLink>
+          <RouterLink :to="skillPackRoute('cursor/plugins/pstack')"
+            >cursor/plugins/pstack review</RouterLink
+          >
         </nav>
       </div>
       <div class="mp-r">

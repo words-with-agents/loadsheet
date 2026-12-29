@@ -544,14 +544,9 @@ export default defineNuxtConfig({
     linkChecker: {
       excludeLinks: ["/docs/agent.md", "/docs/reference/rules.md", "/docs/reference/schemas.md"],
     },
-    // The app's pages, next to every docs page. The pack pages are the ones the home page links to; the skill pages are
-    // the reviewed packs in app/skills/packs.json.
-    sitemap: [
-      "/",
-      "/pack/mattpocock/skills",
-      "/pack/cursor/plugins/pstack",
-      ...staticPageRoutes.slice(1),
-    ],
+    // The app's pages, next to every docs page. The home page links to one live pack and the reviewed
+    // packs in app/skills/packs.json.
+    sitemap: ["/", "/pack/mattpocock/skills", ...staticPageRoutes.slice(1)],
   },
   // Geist, Geist Mono and Geist Pixel Square, the fonts loadsheet's pages draw in, for every page and the docs'
   // OG images. Left to its provider, @nuxt/fonts would serve static cuts from Google and strip the stylesheet's own.

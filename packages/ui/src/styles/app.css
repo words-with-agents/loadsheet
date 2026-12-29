@@ -704,6 +704,14 @@
   height: 40px;
   font-size: 14px;
 }
+:where(.loadsheet) .pack .inp[aria-invalid] {
+  border-color: var(--s-error);
+}
+:where(.loadsheet) .pack [role="alert"] {
+  margin-top: 8px;
+  color: var(--s-error);
+  font-size: 13.5px;
+}
 :where(.loadsheet) .ex {
   display: flex;
   flex-wrap: wrap;
@@ -736,6 +744,10 @@
 :where(.loadsheet) .pk .pack {
   max-width: 560px;
   margin: 0 0 44px;
+}
+:where(.loadsheet) .pk .ph,
+:where(.loadsheet) .pk .state {
+  overflow-wrap: anywhere;
 }
 :where(.loadsheet) .pk .ph {
   margin-bottom: 20px;

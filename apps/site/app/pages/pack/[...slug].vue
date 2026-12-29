@@ -9,9 +9,17 @@ const route = useRoute();
 /** `owner/repo[/dir]`, one route segment per folder. */
 const source = computed(() => [route.params.slug ?? []].flat().filter(Boolean).join("/"));
 // The server reads the pack while it renders the page, so its skills and descriptions are in the HTML.
-const { data, pending, error, refresh } = await useFetch<Report>("/api/resolve", {
+const {
+  data: response,
+  status,
+  error,
+  refresh,
+} = await useFetch<Report>("/api/resolve", {
   query: { source },
+  // On client navigation, show the next pack’s loading state while its report arrives.
+  lazy: true,
 });
+const data = computed(() => (status.value === "success" ? response.value : undefined));
 const pack = computed(() =>
   data.value ? { report: data.value, title: source.value.split("/").at(-1)! } : undefined,
 );
@@ -48,5 +56,5 @@ if (import.meta.server) {
 </script>
 
 <template>
-  <Pack :pack="pack" :pending="pending" :error="failure" @retry="refresh()" />
+  <Pack :pack :pending="status === 'pending'" :error="failure" @retry="refresh()" />
 </template>

@@ -20,16 +20,6 @@
     },
     {
       "ruleId": "vue/template/prefer-same-name-prop-shorthand",
-      "file": "app/pages/pack/[...slug].vue",
-      "fingerprint": "511848d75077adc3885bbd8d3c2fc5924375717f7c4652a2c86a6490a04cc854"
-    },
-    {
-      "ruleId": "vue/template/prefer-same-name-prop-shorthand",
-      "file": "app/pages/pack/[...slug].vue",
-      "fingerprint": "90ebf006a6153474427b63199ec29aa29f8f2eefaa4326c5a3c4b14e22464db7"
-    },
-    {
-      "ruleId": "vue/template/prefer-same-name-prop-shorthand",
       "file": "app/pages/skills/[...slug].vue",
       "fingerprint": "58181e866aaa0836204f682e7fb1acfc39fa57268cf28a314ad1aa1307cfafdb"
     },

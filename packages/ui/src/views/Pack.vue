@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, provide, reactive, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, provide, reactive, watch } from "vue";
+import { useRoute } from "vue-router";
 import ContextTable from "../components/ContextTable.vue";
 import Legend from "../components/Legend.vue";
+import PackForm from "../components/PackForm.vue";
 import SiteTop from "../components/SiteTop.vue";
 import StateBox from "../components/StateBox.vue";
 import Treemap, { type Block } from "../components/Treemap.vue";
 import { VIEW, contextOf, freshView } from "../lib/context";
-import { fmt, packRoute, packSlug, routeSlug } from "../lib/format";
+import { fmt, packRoute, routeSlug } from "../lib/format";
 import {
   type Pack,
   type PackError,
@@ -29,7 +30,6 @@ const props = defineProps<{ pack?: Pack; pending?: boolean; error?: PackError }>
 const emit = defineEmits<{ retry: [] }>();
 
 const route = useRoute();
-const router = useRouter();
 const { packs } = useLoadsheet();
 /** `owner/repo[/dir]`: the route's `slug` segments, one per folder. */
 const slug = computed(() => routeSlug(route.params.slug));
@@ -76,37 +76,31 @@ provide(VIEW, {
   reveal: () => {},
 });
 
-const url = ref("");
-watch(
-  slug,
-  (s) => {
-    const parts = s.split("/");
-    url.value = githubUrl({ repo: parts.slice(0, 2).join("/"), dir: parts.slice(2).join("/") });
-  },
-  { immediate: true },
-);
-function go() {
-  const s = packSlug(url.value);
-  if (s) router.push(packRoute(s));
-}
+const url = computed(() => {
+  const parts = slug.value.split("/");
+  return githubUrl({ repo: parts.slice(0, 2).join("/"), dir: parts.slice(2).join("/") });
+});
 
 const failed = computed(() => {
   const s = slug.value;
   switch (props.error?.code) {
     case "not-found":
       return {
-        title: `GitHub has no ${s}`,
-        text: "The repository or folder is missing, or it is private. To weigh a private pack, run",
+        title: `Can’t find ${s} on GitHub`,
+        text: "Check the repository and folder names. For a private pack, clone it and run",
+        local: true,
       };
     case "no-skills":
       return {
         title: `${s} has no skills`,
-        text: "It holds no SKILL.md that npx skills add would install. To weigh it another way, run",
+        text: "Choose a folder with a SKILL.md file, or check a local copy with",
+        local: true,
       };
     case "too-large":
       return {
         title: `${s} is too big to read here`,
-        text: "To weigh it, run",
+        text: "Clone the repository and run",
+        local: true,
       };
     case "timeout":
       return { title: `Reading ${s} took too long`, text: "Try again, or run" };
@@ -115,7 +109,8 @@ const failed = computed(() => {
     case "unsupported-source":
       return {
         title: `This page can’t read ${s}`,
-        text: "It reads skill packs on GitHub. To weigh one from anywhere else, run",
+        text: "Enter a public GitHub repository or check a local copy with",
+        local: true,
       };
     default:
       return {
@@ -133,23 +128,16 @@ const again = computed(() => ["timeout", "rate-limited"].includes(props.error?.c
   <div class="land">
     <SiteTop />
     <main class="w pk">
-      <form class="pack" @submit.prevent="go">
-        <span class="pack-row">
-          <input
-            v-model="url"
-            class="inp"
-            aria-label="Skill pack on GitHub"
-            spellcheck="false"
-            autocomplete="off"
-          />
-          <button type="submit" data-slot="button" data-variant="solid" data-size="lg">
-            Inspect
-          </button>
-        </span>
-      </form>
-      <template v-if="pack && sheet && sum && ctx">
+      <PackForm :key="slug" :initial-url="url" />
+      <StateBox v-if="pending" :title="`Reading ${slug}`">
+        Fetching it from GitHub and weighing each skill.
+      </StateBox>
+      <template v-else-if="!error && pack && sheet && sum && ctx">
         <div class="ph">
-          <h1 class="px">Adds {{ fmt(packTokens(pack.report)) }} tokens to every session</h1>
+          <div>
+            <h1 class="px">Adds {{ fmt(packTokens(pack.report)) }} tokens to every session</h1>
+            <p class="sub mono">{{ slug }}</p>
+          </div>
         </div>
         <Legend v-if="sum.kinds.length > 1" class="pk-key" :kinds="sum.kinds" />
         <Treemap
@@ -185,20 +173,14 @@ const again = computed(() => ["timeout", "rate-limited"].includes(props.error?.c
           </ul>
         </section>
       </template>
-      <StateBox v-else-if="pending" :title="`Reading ${slug}`">
-        Fetching it from GitHub and weighing each skill.
-      </StateBox>
       <StateBox v-else :title="failed.title">
         {{ failed.text }}
-        <code>npx loadsheet &lt;GitHub URL&gt;</code> in a terminal.
+        <template v-if="failed.local"
+          ><code>npx loadsheet ./</code> in the skill pack folder.</template
+        >
+        <template v-else><code>npx loadsheet &lt;GitHub URL&gt;</code> in a terminal.</template>
         <template #actions>
-          <button
-            v-if="again"
-            type="button"
-            data-slot="button"
-            data-variant="solid"
-            @click="emit('retry')"
-          >
+          <button v-if="again" type="button" data-slot="button" @click="emit('retry')">
             Try again
           </button>
           <RouterLink v-for="(p, s) in packs" :key="s" data-slot="button" :to="packRoute(s)">{{
