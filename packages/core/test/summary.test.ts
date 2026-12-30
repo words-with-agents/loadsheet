@@ -557,6 +557,9 @@ describe("renderSummary for one harness", () => {
 
   it("says when the harness had no chats", () => {
     expect(renderSummary(local(), { harness: "codex" })).toContain(
+      "npx loadsheet --days 365 --harness=codex",
+    );
+    expect(renderSummary(local(), { harness: "codex" })).toContain(
       "Codex had no chats in the last 30 days, so there is nothing to break down.",
     );
   });
@@ -583,6 +586,9 @@ describe("renderSummary for one harness", () => {
       ],
       sheet: [...local().sheet, { harness: "pi", sessions: 0, lines: [line("notes", 50, 0)] }],
     });
+    const inventory = { ...at(true), sheet: [], config: resolveConfig({ harnesses: ["pi"] }) };
+    expect(renderSummary(inventory)).toContain("cannot measure their chats");
+    expect(renderSummary(inventory)).not.toContain("--days 365");
     expect(renderSummary(at(true), { harness: "pi" })).toBe(
       "loadsheet 1.2.3\n\nloadsheet doesn't read Pi chats, only what's installed: run it again with --full to list it.\n",
     );

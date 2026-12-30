@@ -137,9 +137,20 @@ export const reportCommand = (report: Report, args: string, fleetFlag?: string) 
 
 export type FollowUp = (args: string) => string;
 
+/** Whether loadsheet reads no sessions of the harness anywhere, as for Pi or Cursor. */
+export const sessionsUnread = (report: Report, harness: string) => {
+  const rows = report.coverage.filter((row) => row.harness === harness);
+  return (
+    rows.length > 0 && rows.every((row) => row.sessions === 0 && row.signals.listing === "none")
+  );
+};
+
 /** What to run after a report that read no chat. A year back is far enough to stop asking. */
-export const readMore = (report: Report, command: FollowUp) => {
-  const { window, harnesses, via } = report.config;
+export const readMore = (report: Report, command: FollowUp, breakdown?: string) => {
+  const { window, via } = report.config;
+  const harnesses = breakdown ? [breakdown] : report.config.harnesses;
+  if (harnesses?.length && harnesses.every((id) => sessionsUnread(report, id)))
+    return "This report lists installed items for the selected harnesses and cannot measure their chats.";
   if (window >= 365) return "Come back after your next one.";
   const filters = [
     ...(harnesses ?? []).map((id) => `--harness=${id}`),

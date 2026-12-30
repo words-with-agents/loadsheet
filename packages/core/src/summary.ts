@@ -10,6 +10,7 @@ import {
   plural,
   readMore,
   reportCommand,
+  sessionsUnread,
   visible,
   type FollowUp,
   type Format,
@@ -540,14 +541,6 @@ const breakdown = (report: Report, sheet: Sheet, style: Style, all: boolean, com
   return out;
 };
 
-/** Whether loadsheet reads no sessions of the harness anywhere, as for Pi or Cursor. */
-const sessionsUnread = (report: Report, harness: string) => {
-  const rows = report.coverage.filter((row) => row.harness === harness);
-  return (
-    rows.length > 0 && rows.every((row) => row.sessions === 0 && row.signals.listing === "none")
-  );
-};
-
 /** Why `loadsheet <harness>` has nothing to break down. */
 const nothingToBreakDown = (report: Report, harness: string) => {
   const name = harnessName(harness);
@@ -602,6 +595,8 @@ export const renderSummary = (report: Report, options: SummaryOptions = {}): str
     const sheet = report.sheet.find((candidate) => candidate.harness === options.harness);
     if (!sheet || !sheet.sessions) {
       out.push("", nothingToBreakDown(report, options.harness));
+      if (!sessionsUnread(report, options.harness))
+        out.push(readMore(report, command, options.harness));
       out.push(...memorySummary(report, style, command, options.harness));
     } else {
       out.push(...breakdown(report, sheet, style, options.all ?? false, command));
