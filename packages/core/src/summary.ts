@@ -8,7 +8,11 @@ import {
   num,
   plain,
   plural,
+  readMore,
+  reportCommand,
+  sessionsUnread,
   visible,
+  type FollowUp,
   type Format,
   type Style,
 } from "./common.ts";
@@ -33,6 +37,7 @@ export interface SummaryOptions {
   style?: Style;
   /** Shell-ready fleet selector for follow-up commands, if explicitly chosen. */
   fleetFlag?: string;
+  customConfig?: boolean;
   /** Breaks this harness's context down item by item, instead of the overview of every harness. */
   harness?: string;
   /** In the breakdown, lists every skill instead of the heaviest. */
@@ -50,12 +55,6 @@ export interface SummaryOptions {
  */
 const shortId = (harness: string) =>
   harness === "copilot-chat" ? harness : harness.split("-")[0]!;
-
-/** `npx loadsheet` with arguments, as a command to copy. */
-export const reportCommand = (report: Report, args: string, fleetFlag?: string) =>
-  `npx loadsheet ${args}${report.mode === "fleet" ? ` ${fleetFlag ?? "--fleet"}` : ""}`;
-
-type FollowUp = (args: string) => string;
 
 /** Names as a person lists them: `A`, `A and B`, `A, B and C`. */
 const listOf = (names: string[]) =>
@@ -543,14 +542,6 @@ const breakdown = (report: Report, sheet: Sheet, style: Style, all: boolean, com
   return out;
 };
 
-/** Whether loadsheet reads no sessions of the harness anywhere, as for Pi or Cursor. */
-const sessionsUnread = (report: Report, harness: string) => {
-  const rows = report.coverage.filter((row) => row.harness === harness);
-  return (
-    rows.length > 0 && rows.every((row) => row.sessions === 0 && row.signals.listing === "none")
-  );
-};
-
 /** Why `loadsheet <harness>` has nothing to break down. */
 const nothingToBreakDown = (report: Report, harness: string) => {
   const name = harnessName(harness);
@@ -561,12 +552,13 @@ const nothingToBreakDown = (report: Report, harness: string) => {
     : `loadsheet doesn't read ${name} chats, and finds no ${name} install to list.`;
 };
 
-/** Said when no harness had a chat, on two lines that fit a terminal. */
-const nothingYet = (report: Report, hasMemory: boolean) => {
+/** Said when no harness had a chat, on lines that fit a terminal. */
+const nothingYet = (report: Report, hasMemory: boolean, next: string) => {
   const where = report.machines.length > 1 ? "on these machines" : "on this machine";
   return [
     `No Claude Code or Codex chats were found ${where} in the last ${plural(report.config.window, "day")}${hasMemory ? "." : ","}`,
     ...(hasMemory ? [] : ["so there is nothing to measure yet."]),
+    next,
   ];
 };
 
@@ -604,6 +596,7 @@ export const renderSummary = (report: Report, options: SummaryOptions = {}): str
     const sheet = report.sheet.find((candidate) => candidate.harness === options.harness);
     if (!sheet || !sheet.sessions) {
       out.push("", nothingToBreakDown(report, options.harness));
+      if (!sessionsUnread(report, options.harness)) out.push(readMore(report, command, options));
       out.push(...memorySummary(report, style, command, options.harness));
     } else {
       out.push(...breakdown(report, sheet, style, options.all ?? false, command));
@@ -617,7 +610,11 @@ export const renderSummary = (report: Report, options: SummaryOptions = {}): str
   );
   if (!sheets.length) {
     const memory = memorySummary(report, style, command);
-    out.push("", ...nothingYet(report, memory.length > 0), ...memory);
+    out.push(
+      "",
+      ...nothingYet(report, memory.length > 0, readMore(report, command, options)),
+      ...memory,
+    );
   } else if (options.pagePath !== undefined)
     out.push(...brief(report, sheets, style, options.pagePath, command));
   else out.push(...overview(report, sheets, style, command));

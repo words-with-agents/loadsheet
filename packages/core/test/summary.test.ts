@@ -428,8 +428,25 @@ describe("renderSummary", () => {
         "",
         "No Claude Code or Codex chats were found on this machine in the last 30 days,",
         "so there is nothing to measure yet.",
+        "Run `npx loadsheet --days 365` for older chats, or come back after your next one.",
         "",
       ].join("\n"),
+    );
+    const filtered = {
+      ...empty,
+      config: resolveConfig({
+        harnesses: ["codex"],
+        via: { include: ["cli"], exclude: ["editor"] },
+      }),
+    };
+    expect(renderSummary(filtered)).toContain(
+      "npx loadsheet --days 365 --harness=codex --via=cli --exclude-via=editor",
+    );
+    filtered.config.via.include = ["cli;echo"];
+    expect(renderSummary(filtered)).toContain("Run the same command with `--days 365`");
+    const year = { ...empty, config: { ...empty.config, window: 365 } };
+    expect(renderSummary(year)).toContain(
+      "nothing to measure yet.\nCome back after your next one.\n",
     );
   });
 
@@ -540,6 +557,9 @@ describe("renderSummary for one harness", () => {
 
   it("says when the harness had no chats", () => {
     expect(renderSummary(local(), { harness: "codex" })).toContain(
+      "npx loadsheet --days 365 --harness=codex",
+    );
+    expect(renderSummary(local(), { harness: "codex" })).toContain(
       "Codex had no chats in the last 30 days, so there is nothing to break down.",
     );
   });
@@ -566,6 +586,9 @@ describe("renderSummary for one harness", () => {
       ],
       sheet: [...local().sheet, { harness: "pi", sessions: 0, lines: [line("notes", 50, 0)] }],
     });
+    const inventory = { ...at(true), sheet: [], config: resolveConfig({ harnesses: ["pi"] }) };
+    expect(renderSummary(inventory)).toContain("cannot measure their chats");
+    expect(renderSummary(inventory)).not.toContain("--days 365");
     expect(renderSummary(at(true), { harness: "pi" })).toBe(
       "loadsheet 1.2.3\n\nloadsheet doesn't read Pi chats, only what's installed: run it again with --full to list it.\n",
     );

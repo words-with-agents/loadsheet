@@ -9,6 +9,8 @@ import {
   hasDirtyChar,
   num,
   plural,
+  readMore,
+  reportCommand,
   tokens as short,
   visible,
 } from "./common.ts";
@@ -780,23 +782,36 @@ const findingRows = (findings: Finding[]) =>
     { 1: ITEM_WIDTH },
   );
 
+interface TextOptions {
+  fleetFlag?: string;
+  customConfig?: boolean;
+}
+
 /**
  * The findings in full, rule by rule, and their summary. The summary is printed last: a terminal
  * shows the end of a long report, and it is what a person reads first.
  */
-const findingsBlocks = (report: Report): { details: string[]; summary: string[] } => {
-  const sessions = report.coverage.reduce((sum, row) => sum + row.sessions, 0);
+const findingsBlocks = (
+  report: Report,
+  options: TextOptions,
+): { details: string[]; summary: string[] } => {
+  const noChats = report.mode !== "pack" && report.coverage.every((row) => row.sessions === 0);
+  const next = noChats
+    ? readMore(
+        report,
+        (args) => reportCommand(report, `--full ${args}`, options.fleetFlag),
+        options,
+      )
+    : "";
   if (!report.findings.length) {
-    if (report.mode !== "pack" && sessions === 0) {
-      const where = report.machines.length > 1 ? "on these machines" : "on this machine";
-      return {
-        details: [],
-        summary: [
-          `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet.`,
-        ],
-      };
-    }
-    return { details: [], summary: ["No findings."] };
+    if (!noChats) return { details: [], summary: ["No findings."] };
+    const where = report.machines.length > 1 ? "on these machines" : "on this machine";
+    return {
+      details: [],
+      summary: [
+        `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet. ${next}`,
+      ],
+    };
   }
   const showMachine = report.machines.length > 1;
   const label = (finding: Finding) => finding.item ?? finding.pack ?? finding.id;
@@ -1006,6 +1021,7 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
       }
     }
   }
+  if (noChats) summary.push("", next);
   return { details: out, summary };
 };
 
@@ -1043,11 +1059,11 @@ const skippedBlock = (report: Report): string[] => {
  * The Report for a person at a terminal: a header, the heaviest lines per harness, what each harness
  * lets loadsheet see, the findings by rule with every fix in full, and the rules that did not run.
  */
-export const renderText = (exact: Report): string => {
+export const renderText = (exact: Report, options: TextOptions = {}): string => {
   // Fast zero-copy check over the printed fields; only clone and sanitize non-usage fields when
   // control or bidi characters are actually present, preserving `fix.set.value` untouched.
   const report = hasDirtyTextFields(exact) ? sanitizeTextReport(exact) : exact;
-  const findings = findingsBlocks(report);
+  const findings = findingsBlocks(report, options);
   const blocks = [
     header(report),
     ...report.sheet.map((sheet) => sheetBlock(report, sheet)),

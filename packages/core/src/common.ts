@@ -1,6 +1,6 @@
 // Helpers the text views, the Report and Wrapped share: numbers and names as the terminal writes
 // them, columns, and days.
-import type { Day, Line } from "@loadsheet/schema";
+import type { Day, Line, Report } from "@loadsheet/schema";
 
 /** Colours and weights the summary asks for; the caller maps them to its terminal, or ignores them. */
 export type Format =
@@ -130,3 +130,38 @@ export const visible = (text: string) =>
   hasDirtyChar(text)
     ? text.replace(VISIBLE_RE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
     : text;
+
+/** `npx loadsheet` with arguments, as a command to copy. */
+export const reportCommand = (report: Report, args: string, fleetFlag?: string) =>
+  `npx loadsheet ${args}${report.mode === "fleet" ? ` ${fleetFlag ?? "--fleet"}` : ""}`;
+
+export type FollowUp = (args: string) => string;
+
+/** Whether loadsheet reads no sessions of the harness anywhere, as for Pi or Cursor. */
+export const sessionsUnread = (report: Report, harness: string) => {
+  const rows = report.coverage.filter((row) => row.harness === harness);
+  return (
+    rows.length > 0 && rows.every((row) => row.sessions === 0 && row.signals.listing === "none")
+  );
+};
+
+/** What to run after a report that read no chat. A year back is far enough to stop asking. */
+export const readMore = (
+  report: Report,
+  command: FollowUp,
+  options: { harness?: string; customConfig?: boolean },
+) => {
+  const { window, via } = report.config;
+  const harnesses = options.harness ? [options.harness] : report.config.harnesses;
+  if (harnesses?.length && harnesses.every((id) => sessionsUnread(report, id)))
+    return "This report lists installed items for the selected harnesses and cannot measure their chats.";
+  if (window >= 365) return "Come back after your next one.";
+  const filters = [
+    ...(harnesses ?? []).map((id) => `--harness=${id}`),
+    ...via.include.map((id) => `--via=${id}`),
+    ...via.exclude.map((id) => `--exclude-via=${id}`),
+  ];
+  if (options.customConfig || filters.some((flag) => !/^--[a-z-]+=[a-zA-Z0-9._-]+$/u.test(flag)))
+    return "Run the same command with `--days 365` for older chats, or come back after your next one.";
+  return `Run \`${command(["--days 365", ...filters].join(" "))}\` for older chats, or come back after your next one.`;
+};

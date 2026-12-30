@@ -3,7 +3,7 @@ import { orgOf } from "@loadsheet/schema/helpers";
 import type { Backfill, Coverage, Day, Finding, Report, Settings, Usage } from "@loadsheet/schema";
 import { promptCacheDays } from "./prompt-cache.ts";
 import { pullTotals, sumPullRows, type PullRow } from "./pulls.ts";
-import { harnessName, reportCommand } from "./summary.ts";
+import { harnessName } from "./summary.ts";
 import { REPORT_THREADS, threadTotals, type ThreadTotal } from "./usage.ts";
 import {
   at,
@@ -12,6 +12,7 @@ import {
   num,
   plain,
   plural,
+  reportCommand,
   tokens,
   visible,
   type Format,

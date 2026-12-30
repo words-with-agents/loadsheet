@@ -3742,6 +3742,18 @@ describe("what a session starts with", () => {
     expect(built.sheet[0]!.lines[0]!.description).toBe("Use when deploying.");
   });
 
+  it("offers older chats alongside findings from disk", () => {
+    const built = report([
+      scan("laptop", {
+        coverage: [coverage("laptop", "claude-code", { sessions: 0 })],
+        sessions: [],
+        items: [memoryIndex("~-app", 45, 5000)],
+      }),
+    ]);
+    expect(built.findings.some((finding) => finding.rule === "heavy-memory")).toBe(true);
+    expect(renderText(built)).toContain("Run `npx loadsheet --full --days 365` for older chats");
+  });
+
   it("says when no session was found, instead of no findings", () => {
     const empty = report([
       scan("laptop", {
@@ -3751,6 +3763,14 @@ describe("what a session starts with", () => {
     ]);
     const text = renderText(empty);
     expect(text).toContain("No Claude Code or Codex sessions were found on this machine");
+    for (const render of [renderSummary, renderText])
+      expect(render(empty, { customConfig: true })).toContain(
+        "Run the same command with `--days 365`",
+      );
+    expect(text).toContain("Run `npx loadsheet --full --days 365` for older chats");
+    expect(renderText({ ...empty, mode: "fleet" }, { fleetFlag: "--fleet=laptop" })).toContain(
+      "Run `npx loadsheet --full --days 365 --fleet=laptop` for older chats",
+    );
     expect(text).not.toContain("No findings");
   });
 });
