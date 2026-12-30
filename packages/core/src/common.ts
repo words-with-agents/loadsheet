@@ -138,7 +138,15 @@ export const reportCommand = (report: Report, args: string, fleetFlag?: string) 
 export type FollowUp = (args: string) => string;
 
 /** What to run after a report that read no chat. A year back is far enough to stop asking. */
-export const readMore = (report: Report, command: FollowUp) =>
-  report.config.window < 365
-    ? `Run \`${command("--days 365")}\` for older chats, or come back after your next one.`
-    : "Come back after your next one.";
+export const readMore = (report: Report, command: FollowUp) => {
+  const { window, harnesses, via } = report.config;
+  if (window >= 365) return "Come back after your next one.";
+  const filters = [
+    ...(harnesses ?? []).map((id) => `--harness=${id}`),
+    ...via.include.map((id) => `--via=${id}`),
+    ...via.exclude.map((id) => `--exclude-via=${id}`),
+  ];
+  if (filters.some((flag) => !/^--[a-z-]+=[a-zA-Z0-9._-]+$/u.test(flag)))
+    return "Run the same command with `--days 365` for older chats, or come back after your next one.";
+  return `Run \`${command(["--days 365", ...filters].join(" "))}\` for older chats, or come back after your next one.`;
+};

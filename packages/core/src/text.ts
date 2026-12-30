@@ -790,18 +790,19 @@ const findingsBlocks = (
   report: Report,
   fleetFlag?: string,
 ): { details: string[]; summary: string[] } => {
-  const sessions = report.coverage.reduce((sum, row) => sum + row.sessions, 0);
+  const noChats = report.mode !== "pack" && report.coverage.every((row) => row.sessions === 0);
+  const next = noChats
+    ? readMore(report, (args) => reportCommand(report, `--full ${args}`, fleetFlag))
+    : "";
   if (!report.findings.length) {
-    if (report.mode !== "pack" && sessions === 0) {
-      const where = report.machines.length > 1 ? "on these machines" : "on this machine";
-      return {
-        details: [],
-        summary: [
-          `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet. ${readMore(report, (args) => reportCommand(report, `--full ${args}`, fleetFlag))}`,
-        ],
-      };
-    }
-    return { details: [], summary: ["No findings."] };
+    if (!noChats) return { details: [], summary: ["No findings."] };
+    const where = report.machines.length > 1 ? "on these machines" : "on this machine";
+    return {
+      details: [],
+      summary: [
+        `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet. ${next}`,
+      ],
+    };
   }
   const showMachine = report.machines.length > 1;
   const label = (finding: Finding) => finding.item ?? finding.pack ?? finding.id;
@@ -1011,6 +1012,7 @@ const findingsBlocks = (
       }
     }
   }
+  if (noChats) summary.push("", next);
   return { details: out, summary };
 };
 

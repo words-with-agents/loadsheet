@@ -432,6 +432,18 @@ describe("renderSummary", () => {
         "",
       ].join("\n"),
     );
+    const filtered = {
+      ...empty,
+      config: resolveConfig({
+        harnesses: ["codex"],
+        via: { include: ["cli"], exclude: ["editor"] },
+      }),
+    };
+    expect(renderSummary(filtered)).toContain(
+      "npx loadsheet --days 365 --harness=codex --via=cli --exclude-via=editor",
+    );
+    filtered.config.via.include = ["cli;echo"];
+    expect(renderSummary(filtered)).toContain("Run the same command with `--days 365`");
     const year = { ...empty, config: { ...empty.config, window: 365 } };
     expect(renderSummary(year)).toContain(
       "nothing to measure yet.\nCome back after your next one.\n",
