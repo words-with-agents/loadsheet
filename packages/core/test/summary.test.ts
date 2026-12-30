@@ -428,8 +428,13 @@ describe("renderSummary", () => {
         "",
         "No Claude Code or Codex chats were found on this machine in the last 30 days,",
         "so there is nothing to measure yet.",
+        "Run `npx loadsheet --days 365` for older chats, or come back after your next one.",
         "",
       ].join("\n"),
+    );
+    const year = { ...empty, config: { ...empty.config, window: 365 } };
+    expect(renderSummary(year)).toContain(
+      "nothing to measure yet.\nCome back after your next one.\n",
     );
   });
 

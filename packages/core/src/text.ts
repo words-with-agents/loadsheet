@@ -9,6 +9,8 @@ import {
   hasDirtyChar,
   num,
   plural,
+  readMore,
+  reportCommand,
   tokens as short,
   visible,
 } from "./common.ts";
@@ -784,7 +786,10 @@ const findingRows = (findings: Finding[]) =>
  * The findings in full, rule by rule, and their summary. The summary is printed last: a terminal
  * shows the end of a long report, and it is what a person reads first.
  */
-const findingsBlocks = (report: Report): { details: string[]; summary: string[] } => {
+const findingsBlocks = (
+  report: Report,
+  fleetFlag?: string,
+): { details: string[]; summary: string[] } => {
   const sessions = report.coverage.reduce((sum, row) => sum + row.sessions, 0);
   if (!report.findings.length) {
     if (report.mode !== "pack" && sessions === 0) {
@@ -792,7 +797,7 @@ const findingsBlocks = (report: Report): { details: string[]; summary: string[] 
       return {
         details: [],
         summary: [
-          `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet.`,
+          `No Claude Code or Codex sessions were found ${where} in the last ${plural(report.config.window, "day")}, so there is nothing to judge yet. ${readMore(report, (args) => reportCommand(report, `--full ${args}`, fleetFlag))}`,
         ],
       };
     }
@@ -1043,11 +1048,11 @@ const skippedBlock = (report: Report): string[] => {
  * The Report for a person at a terminal: a header, the heaviest lines per harness, what each harness
  * lets loadsheet see, the findings by rule with every fix in full, and the rules that did not run.
  */
-export const renderText = (exact: Report): string => {
+export const renderText = (exact: Report, options: { fleetFlag?: string } = {}): string => {
   // Fast zero-copy check over the printed fields; only clone and sanitize non-usage fields when
   // control or bidi characters are actually present, preserving `fix.set.value` untouched.
   const report = hasDirtyTextFields(exact) ? sanitizeTextReport(exact) : exact;
-  const findings = findingsBlocks(report);
+  const findings = findingsBlocks(report, options.fleetFlag);
   const blocks = [
     header(report),
     ...report.sheet.map((sheet) => sheetBlock(report, sheet)),

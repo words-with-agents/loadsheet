@@ -349,7 +349,7 @@ const print = async (
   const renderers = await renderPromise;
   const text =
     "renderText" in renderers
-      ? renderers.renderText(report)
+      ? renderers.renderText(report, { fleetFlag })
       : usageView
         ? renderers.renderUsage(report, { style, fleetFlag })
         : renderers.renderSummary(report, {

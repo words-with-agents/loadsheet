@@ -736,6 +736,28 @@ describe("no canary leaves the machine", { timeout: 20_000 }, () => {
     expect(result.notes.join(" ")).toContain("Line counts were not measured");
   });
 
+  it("names a command that works when a home has no chats", () => {
+    const empty = mkdtempSync(join(root, "no-chats-"));
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [cli, ...args], {
+        encoding: "utf8",
+        cwd: empty,
+        env: {
+          ...env,
+          HOME: empty,
+          USERPROFILE: empty,
+          XDG_CACHE_HOME: join(empty, ".cache"),
+          XDG_CONFIG_HOME: join(empty, ".config"),
+        },
+      });
+    for (const flags of [[], ["--full"]]) {
+      const command = /`npx loadsheet ([^`]+)`/u.exec(run(...flags).stdout)![1]!;
+      const followed = run(...command.split(" "));
+      expect(followed.status).toBe(0);
+      expect(followed.stdout).toContain("Come back after your next one.");
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "uses launch-local settings in a home Git repository",
     () => {

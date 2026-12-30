@@ -3751,6 +3751,10 @@ describe("what a session starts with", () => {
     ]);
     const text = renderText(empty);
     expect(text).toContain("No Claude Code or Codex sessions were found on this machine");
+    expect(text).toContain("Run `npx loadsheet --full --days 365` for older chats");
+    expect(renderText({ ...empty, mode: "fleet" }, { fleetFlag: "--fleet=laptop" })).toContain(
+      "Run `npx loadsheet --full --days 365 --fleet=laptop` for older chats",
+    );
     expect(text).not.toContain("No findings");
   });
 });

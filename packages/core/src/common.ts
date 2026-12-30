@@ -1,6 +1,6 @@
 // Helpers the text views, the Report and Wrapped share: numbers and names as the terminal writes
 // them, columns, and days.
-import type { Day, Line } from "@loadsheet/schema";
+import type { Day, Line, Report } from "@loadsheet/schema";
 
 /** Colours and weights the summary asks for; the caller maps them to its terminal, or ignores them. */
 export type Format =
@@ -130,3 +130,15 @@ export const visible = (text: string) =>
   hasDirtyChar(text)
     ? text.replace(VISIBLE_RE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
     : text;
+
+/** `npx loadsheet` with arguments, as a command to copy. */
+export const reportCommand = (report: Report, args: string, fleetFlag?: string) =>
+  `npx loadsheet ${args}${report.mode === "fleet" ? ` ${fleetFlag ?? "--fleet"}` : ""}`;
+
+export type FollowUp = (args: string) => string;
+
+/** What to run after a report that read no chat. A year back is far enough to stop asking. */
+export const readMore = (report: Report, command: FollowUp) =>
+  report.config.window < 365
+    ? `Run \`${command("--days 365")}\` for older chats, or come back after your next one.`
+    : "Come back after your next one.";
