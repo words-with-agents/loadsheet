@@ -293,6 +293,11 @@ export type WakeKind = (typeof WAKE_KINDS)[number];
 const WAKE_PREFIXES: readonly (readonly [RegExp, WakeKind])[] = [
   ...hosts.flatMap(({ sessions }) => sessions.wakes),
   [/^Delegated task node:/u, "delegate"],
+  // With the task's title, or with neither title nor id, then its status and the id's last characters.
+  [/^Delegated task (?:"[^\n]*" )?\[[a-z_]+\](?: in child thread \S+)? \(…/u, "delegate"],
+  // With no result inline, for one task or for several.
+  [/^Delegated task finished\. Read the result with task_status \{/u, "delegate"],
+  [/^Delegated tasks finished\. Call task_status once per taskId in \[/u, "delegate"],
   [/^<task-notification>/u, "task"],
 ];
 

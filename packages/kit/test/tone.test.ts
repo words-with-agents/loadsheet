@@ -172,6 +172,23 @@ describe("writtenBy", () => {
       ["[T3 Code: the agent in another thread sent this]", "agent"],
       ["[T3 Code: this message came through T3 Code's tools]", "relay"],
       ["Delegated task node: finished the build", "delegate"],
+      [
+        'Delegated task "Fix the build" [completed] in child thread thread:project:1:2 (…9f3a):\nDone',
+        "delegate",
+      ],
+      ['Delegated task "Fix the build" [failed] (…9f3a). Use task_status', "delegate"],
+      [
+        "Delegated task [cancelled] in child thread thread:project:1:2 (…9f3a):\nStopped",
+        "delegate",
+      ],
+      [
+        'Delegated task finished. Read the result with task_status {"taskId":"node:delegated-task:1"}',
+        "delegate",
+      ],
+      [
+        'Delegated tasks finished. Call task_status once per taskId in ["node:1","node:2"]',
+        "delegate",
+      ],
       ["<task-notification>the tests finished</task-notification>", "task"],
       ["Note: the T3 server restarted, and this background work was cancelled", "cancelled"],
     ] as const;
@@ -181,6 +198,13 @@ describe("writtenBy", () => {
       expect(writtenBy(`\n  ${text}`, { driven: false }), text).toEqual({ by: "wake", kind });
     }
     expect(new Set(wakes.map(([, kind]) => kind))).toEqual(new Set(WAKE_KINDS));
+    for (const typed of [
+      'Delegated task "Fix the build" to a subagent',
+      "Delegated task [x] is done",
+      "Delegated task finished. Read the result and merge it",
+      "Delegated tasks finished. Call it a day",
+    ])
+      expect(wakeKind(typed), typed).toBeUndefined();
   });
 
   it("gives neither form of a delegated task's result to the user", () => {
