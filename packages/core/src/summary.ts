@@ -37,6 +37,7 @@ export interface SummaryOptions {
   style?: Style;
   /** Shell-ready fleet selector for follow-up commands, if explicitly chosen. */
   fleetFlag?: string;
+  customConfig?: boolean;
   /** Breaks this harness's context down item by item, instead of the overview of every harness. */
   harness?: string;
   /** In the breakdown, lists every skill instead of the heaviest. */
@@ -552,12 +553,12 @@ const nothingToBreakDown = (report: Report, harness: string) => {
 };
 
 /** Said when no harness had a chat, on lines that fit a terminal. */
-const nothingYet = (report: Report, hasMemory: boolean, command: FollowUp) => {
+const nothingYet = (report: Report, hasMemory: boolean, next: string) => {
   const where = report.machines.length > 1 ? "on these machines" : "on this machine";
   return [
     `No Claude Code or Codex chats were found ${where} in the last ${plural(report.config.window, "day")}${hasMemory ? "." : ","}`,
     ...(hasMemory ? [] : ["so there is nothing to measure yet."]),
-    readMore(report, command),
+    next,
   ];
 };
 
@@ -595,8 +596,7 @@ export const renderSummary = (report: Report, options: SummaryOptions = {}): str
     const sheet = report.sheet.find((candidate) => candidate.harness === options.harness);
     if (!sheet || !sheet.sessions) {
       out.push("", nothingToBreakDown(report, options.harness));
-      if (!sessionsUnread(report, options.harness))
-        out.push(readMore(report, command, options.harness));
+      if (!sessionsUnread(report, options.harness)) out.push(readMore(report, command, options));
       out.push(...memorySummary(report, style, command, options.harness));
     } else {
       out.push(...breakdown(report, sheet, style, options.all ?? false, command));
@@ -610,7 +610,11 @@ export const renderSummary = (report: Report, options: SummaryOptions = {}): str
   );
   if (!sheets.length) {
     const memory = memorySummary(report, style, command);
-    out.push("", ...nothingYet(report, memory.length > 0, command), ...memory);
+    out.push(
+      "",
+      ...nothingYet(report, memory.length > 0, readMore(report, command, options)),
+      ...memory,
+    );
   } else if (options.pagePath !== undefined)
     out.push(...brief(report, sheets, style, options.pagePath, command));
   else out.push(...overview(report, sheets, style, command));

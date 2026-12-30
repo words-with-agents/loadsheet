@@ -347,14 +347,16 @@ const print = async (
     }
   }
   const renderers = await renderPromise;
+  const customConfig = values.config !== undefined;
   const text =
     "renderText" in renderers
-      ? renderers.renderText(report, { fleetFlag })
+      ? renderers.renderText(report, { fleetFlag, customConfig })
       : usageView
         ? renderers.renderUsage(report, { style, fleetFlag })
         : renderers.renderSummary(report, {
             style,
             fleetFlag,
+            customConfig,
             harness: breakdown,
             all: values.all,
             pagePath: page === undefined ? undefined : pageModule!.tildify(page.file),

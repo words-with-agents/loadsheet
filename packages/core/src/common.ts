@@ -146,9 +146,13 @@ export const sessionsUnread = (report: Report, harness: string) => {
 };
 
 /** What to run after a report that read no chat. A year back is far enough to stop asking. */
-export const readMore = (report: Report, command: FollowUp, breakdown?: string) => {
+export const readMore = (
+  report: Report,
+  command: FollowUp,
+  options: { harness?: string; customConfig?: boolean },
+) => {
   const { window, via } = report.config;
-  const harnesses = breakdown ? [breakdown] : report.config.harnesses;
+  const harnesses = options.harness ? [options.harness] : report.config.harnesses;
   if (harnesses?.length && harnesses.every((id) => sessionsUnread(report, id)))
     return "This report lists installed items for the selected harnesses and cannot measure their chats.";
   if (window >= 365) return "Come back after your next one.";
@@ -157,7 +161,7 @@ export const readMore = (report: Report, command: FollowUp, breakdown?: string) 
     ...via.include.map((id) => `--via=${id}`),
     ...via.exclude.map((id) => `--exclude-via=${id}`),
   ];
-  if (filters.some((flag) => !/^--[a-z-]+=[a-zA-Z0-9._-]+$/u.test(flag)))
+  if (options.customConfig || filters.some((flag) => !/^--[a-z-]+=[a-zA-Z0-9._-]+$/u.test(flag)))
     return "Run the same command with `--days 365` for older chats, or come back after your next one.";
   return `Run \`${command(["--days 365", ...filters].join(" "))}\` for older chats, or come back after your next one.`;
 };
