@@ -2,6 +2,10 @@ name: Preview Package
 
 on:
   pull_request:
+    # These contributor guides stay outside the published packages. CI still checks every PR.
+    paths-ignore:
+      - docs/STRUCTURE.md
+      - docs/agent-prompt.md
   push:
     branches:
       - main
