@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { constants, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   ArchiveFolderNotFoundError,
@@ -230,8 +230,8 @@ describe("githubFiles", () => {
     const names = ["z", exact, ".github/a", "a/node_modules-x/b", "é", "a", "a"];
     const body = gzipSync(
       tar([
-        ...names.map((name) => ({ name: root + name })),
         { name: "repo-sha/skills-other/wrong" },
+        ...names.map((name) => ({ name: root + name })),
         { name: root + "a/.git/x" },
         { name: root + "node_modules/x" },
         { name: "file", prefix: "repo-sha/skills/dir" },
@@ -257,6 +257,32 @@ describe("githubFiles", () => {
     const files = await githubFiles("https://github.com/o/r/tree/v1/skills/a", { fetch: get });
     expect(requests).toEqual(["https://codeload.github.com/o/r/tar.gz/v1"]);
     expect(files.paths).toEqual(["SKILL.md"]);
+  });
+
+  it("stops downloading once the requested folder has ended", async () => {
+    const early = tar([
+      { name: "repo-sha/.agents/a.md", text: "before" },
+      { name: "repo-sha/skills/a/SKILL.md", text: "a" },
+      { name: "repo-sha/skills/node_modules/x.md", text: "skip" },
+      { name: "repo-sha/skills/z/SKILL.md", text: "z" },
+      { name: "repo-sha/skills-old/SKILL.md", text: "after" },
+    ]);
+    // A flushed gzip without its end: the connection never delivers the rest.
+    const gzipped = gzipSync(early.subarray(0, -1024), { finishFlush: constants.Z_SYNC_FLUSH });
+    let cancelled = false;
+    const get = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(gzipped),
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    const files = await githubFiles("https://github.com/o/r/tree/v1/skills", { fetch: get });
+    expect(files.paths).toEqual(["a/SKILL.md", "z/SKILL.md"]);
+    expect(await files.text("z/SKILL.md")).toBe("z");
+    expect(cancelled).toBe(true);
   });
 
   it("says when the folder is not there", async () => {
