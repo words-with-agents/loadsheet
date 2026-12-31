@@ -3,6 +3,7 @@ import type { Usage } from "@loadsheet/schema";
 import { createApp, h, nextTick } from "vue";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import SkillSunburst from "../src/components/SkillSunburst.vue";
+import * as report from "../src/lib/report";
 
 const call = (project: string, item: string) => ({
   day: "2026-11-20",
@@ -219,5 +220,93 @@ it("renders only visible arcs when zoomed in, keeps hover mask working, and pres
     app.unmount();
     host.remove();
     window.matchMedia = origMatchMedia;
+  }
+});
+
+it("renders no table row again on hover, and follows every control that changes the rows", async () => {
+  const names = vi.spyOn(report, "itemName");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const sheet = (harness: string) => ({
+    harness,
+    sessions: 10,
+    lines: Array.from({ length: 9 }, (_, i) => ({
+      item: `skill:${harness}-unused${i}`,
+      ref: { kind: "skill" as const, name: `${harness}-unused${i}` },
+      scope: "user" as const,
+      machines: ["m"],
+      chars: { listed: 100, body: 0 },
+      tokens: { value: 50 + i, basis: "estimated" as const },
+      exposure: { sessions: 10, share: 1, bare: 0 },
+      use: { byModel: 0, byUser: 0 },
+    })),
+  });
+  const skills = Array.from({ length: 9 }, (_, s) =>
+    Array.from({ length: s + 1 }, (_, p) => ({
+      ...call(`org/repo${p}`, `skill:s${s}`),
+      harness: s % 2 ? "codex" : "grok",
+      calls: 10 - s,
+    })),
+  ).flat();
+  const app = createApp({
+    render: () =>
+      h(SkillSunburst, {
+        usage: { sessions: [], tokens: [], skills },
+        sheets: [sheet("codex"), sheet("grok")],
+      }),
+  });
+  app.mount(host);
+  const click = async (el: Element) => {
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+  };
+  const button = (text: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent!.includes(text))!;
+  const called = () =>
+    [...host.querySelectorAll(".sbt tbody tr:not(.sb-dead, .sb-dh, .more-row) .mono")].map(
+      (cell) => cell.textContent,
+    );
+  const dead = () => host.querySelectorAll(".sb-dead").length;
+  try {
+    expect([called().length, dead()]).toEqual([5, 5]);
+    await click(button("Show 4 more"));
+    expect([called().length, dead()]).toEqual([9, 5]);
+    await click(button("Show 13 more"));
+    expect([called().length, dead()]).toEqual([9, 18]);
+
+    names.mockClear();
+    const path = host.querySelector('.sb-arcs path[role="button"]')!;
+    const row = host.querySelector(".sbt tbody tr")!;
+    for (const el of [path, row]) {
+      el.dispatchEvent(new MouseEvent("mouseenter"));
+      await nextTick();
+      expect(host.querySelector(".sb-lit rect")!.classList.contains("on")).toBe(false);
+      el.dispatchEvent(new MouseEvent("mouseleave"));
+      await nextTick();
+      expect(host.querySelector(".sb-lit rect")!.classList.contains("on")).toBe(true);
+    }
+    expect(names).not.toHaveBeenCalled();
+
+    const byCalls = called();
+    await click(button("Projects"));
+    expect(called()[0]).toBe("s8");
+    expect(called()).not.toEqual(byCalls);
+
+    // One harness: its 4 called skills, and its own never-called ones, folded again.
+    await click(host.querySelectorAll(".fchip")[1]!);
+    expect([called().length, dead()]).toEqual([4, 5]);
+    expect(host.querySelector(".sb-dh")!.textContent).toContain("Never called in Codex");
+    await click(host.querySelectorAll(".fchip")[1]!);
+    expect([called().length, dead()]).toEqual([5, 5]);
+
+    // Skill first has no never-called rows.
+    await click(button("Skill first"));
+    expect([called().length, dead()]).toEqual([5, 0]);
+    await click(button("Harness first"));
+    expect([called().length, dead()]).toEqual([5, 5]);
+  } finally {
+    app.unmount();
+    host.remove();
+    names.mockRestore();
   }
 });

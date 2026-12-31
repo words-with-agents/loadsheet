@@ -518,6 +518,7 @@ const maxProjects = computed(() =>
   rows.value.reduce((m, row) => Math.max(m, row.projects.size), 0),
 );
 const fold = (n: number) => folds(n, TOP);
+// The table body renders again only for `flip` and the two lists of rows it shows: a hover lights arcs, never a row.
 const rowsShown = computed(() => foldList(rows.value, TOP, moreSkills.value));
 
 const deadHarness = computed(
@@ -704,7 +705,7 @@ const deadTokens = computed(() =>
             <th>Harness</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody v-memo="[flip, rowsShown, deadShown]">
           <tr
             v-for="row in rowsShown"
             :key="row.s"
