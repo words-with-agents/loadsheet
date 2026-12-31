@@ -85,6 +85,19 @@ const indexMode = (db: DatabaseSync, sql: string): IndexMode => {
   return hasAuto ? "auto" : "none";
 };
 
+/** Whether a subquery still reads a whole table again for each outer row. */
+const rescans = (db: DatabaseSync, sql: string): boolean => {
+  const correlated = new Set<unknown>();
+  for (const { id, parent, detail } of db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all()) {
+    const text = String(detail);
+    if (!correlated.has(parent) && !text.startsWith("CORRELATED ")) continue;
+    // `max()` with no index to answer it says SEARCH, with no index named.
+    if (/^SCAN |^SEARCH (?!.* USING )|\bAUTOMATIC\b/u.test(text)) return true;
+    correlated.add(id);
+  }
+  return false;
+};
+
 export type LoadTables = (only: ReadonlySet<keyof QueryTables>) => Promise<QueryTables>;
 
 /** Runs one read-only SELECT over the tables. Throws SqlError when it is anything else. */
@@ -105,10 +118,14 @@ export const runSql = async (sql: string, load: LoadTables): Promise<SqlResult> 
       constants.SQLITE_RECURSIVE,
     ]);
     const referenced = new Set<string>();
+    const readsProject = new Set<string>();
     const prepare = () => {
       db.exec("PRAGMA query_only = ON");
-      db.setAuthorizer((action, name) => {
-        if (action === constants.SQLITE_READ && name) referenced.add(name.toLowerCase());
+      db.setAuthorizer((action, name, column) => {
+        if (action === constants.SQLITE_READ && name) {
+          referenced.add(name.toLowerCase());
+          if (column === "project") readsProject.add(name.toLowerCase());
+        }
         return allowed.has(action) ? constants.SQLITE_OK : constants.SQLITE_DENY;
       });
       try {
@@ -144,6 +161,22 @@ export const runSql = async (sql: string, load: LoadTables): Promise<SqlResult> 
           if (!keys) continue;
           for (const [i, fields] of keys.entries())
             db.exec(`CREATE INDEX ${name}_join_${i} ON ${name} (${fields})`);
+        }
+      }
+      // SQLite prefers a project index to a thread's when a subquery compares both, so add one
+      // only where the others leave a scan, with the statistics to choose between them.
+      if (mode === "full" && readsProject.size && rescans(db, statement.sourceSQL)) {
+        const large = selected.filter(
+          ({ name, key }) => readsProject.has(name) && tables[key].length >= 256,
+        );
+        for (const { name } of large) db.exec(`CREATE INDEX ${name}_project ON ${name} (project)`);
+        if (large.length) db.exec("ANALYZE");
+        // One no lookup uses would only change the order an unsorted SELECT reads its rows in.
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`).all();
+        for (const { name } of large) {
+          const lookup = new RegExp(`^SEARCH .* INDEX ${name}_project `, "u");
+          if (!plan.some(({ detail }) => lookup.test(String(detail))))
+            db.exec(`DROP INDEX ${name}_project`);
         }
       }
       statement = prepare();
