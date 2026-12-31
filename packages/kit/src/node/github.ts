@@ -336,6 +336,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
   let headerPos = 0;
   let mode: TarMode = "header";
   let longPath: string | undefined;
+  let folderEnded = false;
 
   let bodyKind: BodyKind = "file";
   let bodyBuf: Uint8Array | undefined;
@@ -355,6 +356,15 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     } else {
       mode = "header";
     }
+  };
+
+  // `git archive` writes a folder's files together, so the first entry outside a folder that has
+  // started means nothing else in the archive belongs to it.
+  const skipOutside = (path: string, bytes: number) => {
+    if (present.size > 0 && !path.slice(path.indexOf("/") + 1).startsWith(prefix)) {
+      folderEnded = true;
+      mode = "done";
+    } else afterBody(bytes);
   };
 
   const applyMeta = (kind: "pax" | "gnu", data: Uint8Array) => {
@@ -407,7 +417,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     const extended = longPath;
     longPath = undefined;
     if (type !== 0x30 && type !== 0x00 && type !== 0x37) {
-      afterBody(size + padding);
+      skipOutside(extended ?? headerPath(header), size + padding);
       return pos;
     }
 
@@ -417,7 +427,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     if (end !== -1) {
       const start = relativeStart(header, end, prefix);
       if (start === -1) {
-        afterBody(size + padding);
+        skipOutside(decoder.decode(header.subarray(0, end)), size + padding);
         return pos;
       }
       present.addBytes(header, start, end);
@@ -426,7 +436,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
       const path = extended ?? headerPath(header);
       const inRepo = path.slice(path.indexOf("/") + 1);
       if (!inRepo.startsWith(prefix) || hasSkippedSegment(inRepo)) {
-        afterBody(size + padding);
+        skipOutside(path, size + padding);
         return pos;
       }
       relative = inRepo.slice(prefix.length);
@@ -461,7 +471,8 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     return pos;
   };
 
-  const push = (chunk: Uint8Array) => {
+  /** Returns true once the requested folder is complete and the rest of the archive is not needed. */
+  const push = (chunk: Uint8Array): boolean => {
     let pos = 0;
     const len = chunk.byteLength;
     while (pos < len && mode !== "done") {
@@ -509,6 +520,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
         }
       }
     }
+    return folderEnded;
   };
 
   const finish = () => {
@@ -526,7 +538,7 @@ export interface GithubFilesOptions {
   fetch?: typeof fetch;
   /** The largest file kept; a larger one is left out. */
   maxBytes?: number;
-  /** The most bytes the tarball may hold, gzipped or unpacked; no limit when absent. */
+  /** Limits the announced size and the compressed and unpacked bytes read until the folder ends. Unlimited by default. */
   maxArchiveBytes?: number;
   /** Aborts the download and decompression. */
   signal?: AbortSignal;
@@ -561,13 +573,13 @@ export class ArchiveFolderNotFoundError extends Error {
 }
 
 // Streams compressed chunks through gunzip into `onChunk`, stopping as soon as either compressed
-// or uncompressed bytes pass `limit` or `signal` aborts.
+// or uncompressed bytes pass `limit`, `signal` aborts or `onChunk` returns true.
 const streamGunzip = async (
   response: Response,
   limit: number,
   source: string,
   signal: AbortSignal | undefined,
-  onChunk: (chunk: Uint8Array) => void,
+  onChunk: (chunk: Uint8Array) => boolean,
 ): Promise<void> => {
   signal?.throwIfAborted();
   if (Number(response.headers.get("content-length")) > limit) {
@@ -580,7 +592,9 @@ const streamGunzip = async (
   const gunzip = createGunzip({ chunkSize: 65_536 });
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let failed: unknown;
+  let stopped = false;
   const hasFailed = () => failed !== undefined;
+  const isOver = () => stopped || hasFailed();
 
   const fail = (error: unknown) => {
     if (failed !== undefined) return;
@@ -594,14 +608,18 @@ const streamGunzip = async (
 
   const done = new Promise<void>((resolve, reject) => {
     gunzip.on("data", (chunk: Uint8Array) => {
-      if (hasFailed()) return;
+      if (isOver()) return;
       uncompressed += chunk.byteLength;
       if (uncompressed > limit) {
         fail(new ArchiveTooLargeError(source, limit));
         return;
       }
       try {
-        onChunk(chunk);
+        if (!onChunk(chunk)) return;
+        stopped = true;
+        resolve();
+        gunzip.destroy();
+        if (reader) void reader.cancel().catch(() => {});
       } catch (error) {
         fail(error);
       }
@@ -631,29 +649,27 @@ const streamGunzip = async (
     } else {
       reader = response.body.getReader();
       for (;;) {
-        if (hasFailed()) break;
+        if (isOver()) break;
         const { done: eof, value } = await reader.read();
-        if (eof || hasFailed()) break;
+        if (eof || isOver()) break;
         compressed += value.byteLength;
         if (compressed > limit) {
           fail(new ArchiveTooLargeError(source, limit));
           break;
         }
-        if (!gunzip.write(value) && !hasFailed() && !gunzip.destroyed) {
-          await new Promise<void>((resolve) => {
-            const finish = () => {
-              gunzip.off("drain", finish);
-              gunzip.off("close", finish);
-              gunzip.off("error", finish);
-              resolve();
-            };
-            gunzip.once("drain", finish);
-            gunzip.once("close", finish);
-            gunzip.once("error", finish);
-          });
-        }
+        // A later read can fail before zlib emits the folder boundary in this chunk.
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            gunzip.off("close", finish);
+            gunzip.off("error", finish);
+            resolve();
+          };
+          gunzip.once("close", finish);
+          gunzip.once("error", finish);
+          gunzip.write(value, finish);
+        });
       }
-      if (!hasFailed()) gunzip.end();
+      if (!isOver()) gunzip.end();
     }
     await done;
   } catch (error) {
@@ -671,7 +687,7 @@ const streamGunzip = async (
 /**
  * A GitHub repository (or one folder of it) as Files named `owner/repo`, from codeload's tarball.
  * Throws on a URL that is not a GitHub repository, on a repository or ref GitHub does not serve,
- * and with ArchiveTooLargeError on a tarball past `maxArchiveBytes`.
+ * and with ArchiveTooLargeError when the announced size or bytes read exceed `maxArchiveBytes`.
  */
 export const githubFiles = async (
   url: string,

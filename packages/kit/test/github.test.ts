@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { constants, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   ArchiveFolderNotFoundError,
@@ -230,8 +230,8 @@ describe("githubFiles", () => {
     const names = ["z", exact, ".github/a", "a/node_modules-x/b", "é", "a", "a"];
     const body = gzipSync(
       tar([
-        ...names.map((name) => ({ name: root + name })),
         { name: "repo-sha/skills-other/wrong" },
+        ...names.map((name) => ({ name: root + name })),
         { name: root + "a/.git/x" },
         { name: root + "node_modules/x" },
         { name: "file", prefix: "repo-sha/skills/dir" },
@@ -257,6 +257,68 @@ describe("githubFiles", () => {
     const files = await githubFiles("https://github.com/o/r/tree/v1/skills/a", { fetch: get });
     expect(requests).toEqual(["https://codeload.github.com/o/r/tar.gz/v1"]);
     expect(files.paths).toEqual(["SKILL.md"]);
+  });
+
+  it.each([
+    { name: "repo-sha/skills-old/SKILL.md", type: "0" },
+    { name: "repo-sha/z/", type: "5" },
+    { name: "repo-sha/z", type: "2" },
+  ])("stops downloading at the first outside entry of type $type", async (outside) => {
+    const early = tar([
+      { name: "repo-sha/.agents/a.md", text: "before" },
+      { name: "repo-sha/skills/a/SKILL.md", text: "a" },
+      { name: "repo-sha/skills/node_modules/x.md", text: "skip" },
+      { name: "repo-sha/skills/z/SKILL.md", text: "z" },
+      outside,
+    ]);
+    // A flushed gzip without its end: the connection never delivers the rest.
+    const gzipped = gzipSync(early.subarray(0, -1024), { finishFlush: constants.Z_SYNC_FLUSH });
+    let cancelled = false;
+    const get = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(gzipped),
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+      )) as typeof fetch;
+    const files = await githubFiles("https://github.com/o/r/tree/v1/skills", { fetch: get });
+    expect(files.paths).toEqual(["a/SKILL.md", "z/SKILL.md"]);
+    expect(await files.text("z/SKILL.md")).toBe("z");
+    expect(cancelled).toBe(true);
+  });
+
+  it.each([true, false])(
+    "handles a dropped connection with folder complete = %s",
+    async (complete) => {
+      const bytes = tar([{ name: "repo/skills/a" }, { name: "repo/z" }]);
+      const chunk = gzipSync(bytes.subarray(0, complete ? 1024 : 512), {
+        finishFlush: constants.Z_SYNC_FLUSH,
+      });
+      const get = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => controller.enqueue(chunk),
+            pull: (controller) => controller.error(new Error("dropped")),
+          }),
+        )) as typeof fetch;
+      const result = githubFiles("https://github.com/o/r/tree/v1/skills", { fetch: get });
+      if (complete) expect((await result).paths).toEqual(["a"]);
+      else await expect(result).rejects.toThrow("dropped");
+    },
+  );
+
+  it("does not count unread trailing data against the archive limit", async () => {
+    const body = gzipSync(
+      tar([{ name: "repo/skills/a" }, { name: "repo/z", text: "z".repeat(131072) }]),
+    );
+    const options = { fetch: serve(200, body).get, maxArchiveBytes: 65536 };
+    const files = await githubFiles("https://github.com/o/r/tree/v1/skills", options);
+    expect(files.paths).toEqual(["a"]);
+    await expect(githubFiles("https://github.com/o/r", options)).rejects.toBeInstanceOf(
+      ArchiveTooLargeError,
+    );
   });
 
   it("says when the folder is not there", async () => {
