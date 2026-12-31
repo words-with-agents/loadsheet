@@ -358,7 +358,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     }
   };
 
-  // `git archive` writes a folder's files together, so the first file outside a folder that has
+  // `git archive` writes a folder's files together, so the first entry outside a folder that has
   // started means nothing else in the archive belongs to it.
   const skipOutside = (path: string, bytes: number) => {
     if (present.size > 0 && !path.slice(path.indexOf("/") + 1).startsWith(prefix)) {
@@ -417,7 +417,7 @@ const createTarSink = ({ prefix, maxBytes, maxArchiveBytes, keep }: TarFilterOpt
     const extended = longPath;
     longPath = undefined;
     if (type !== 0x30 && type !== 0x00 && type !== 0x37) {
-      afterBody(size + padding);
+      skipOutside(extended ?? headerPath(header), size + padding);
       return pos;
     }
 
@@ -538,7 +538,7 @@ export interface GithubFilesOptions {
   fetch?: typeof fetch;
   /** The largest file kept; a larger one is left out. */
   maxBytes?: number;
-  /** The most bytes the tarball may hold, gzipped or unpacked; no limit when absent. */
+  /** Limits the announced size and the compressed and unpacked bytes read until the folder ends. Unlimited by default. */
   maxArchiveBytes?: number;
   /** Aborts the download and decompression. */
   signal?: AbortSignal;
@@ -657,19 +657,17 @@ const streamGunzip = async (
           fail(new ArchiveTooLargeError(source, limit));
           break;
         }
-        if (!gunzip.write(value) && !isOver() && !gunzip.destroyed) {
-          await new Promise<void>((resolve) => {
-            const finish = () => {
-              gunzip.off("drain", finish);
-              gunzip.off("close", finish);
-              gunzip.off("error", finish);
-              resolve();
-            };
-            gunzip.once("drain", finish);
-            gunzip.once("close", finish);
-            gunzip.once("error", finish);
-          });
-        }
+        // A later read can fail before zlib emits the folder boundary in this chunk.
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            gunzip.off("close", finish);
+            gunzip.off("error", finish);
+            resolve();
+          };
+          gunzip.once("close", finish);
+          gunzip.once("error", finish);
+          gunzip.write(value, finish);
+        });
       }
       if (!isOver()) gunzip.end();
     }
@@ -689,7 +687,7 @@ const streamGunzip = async (
 /**
  * A GitHub repository (or one folder of it) as Files named `owner/repo`, from codeload's tarball.
  * Throws on a URL that is not a GitHub repository, on a repository or ref GitHub does not serve,
- * and with ArchiveTooLargeError on a tarball past `maxArchiveBytes`.
+ * and with ArchiveTooLargeError when the announced size or bytes read exceed `maxArchiveBytes`.
  */
 export const githubFiles = async (
   url: string,

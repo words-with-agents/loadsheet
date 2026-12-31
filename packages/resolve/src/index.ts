@@ -167,7 +167,7 @@ export interface ResolvePackOptions {
   fetch?: typeof fetch;
   /** Aborting it stops the work with a `timeout` error. */
   signal?: AbortSignal;
-  /** The most bytes the repository's tarball may hold, gzipped or unpacked. @default 64 MiB */
+  /** Limits the announced size and the compressed and unpacked bytes read until the folder ends. @default 64 MiB */
   maxBytes?: number;
   /** The harness the pack is weighed for. @default claudeCode */
   harness?: Harness;
