@@ -241,6 +241,73 @@ describe.runIf(typeof DatabaseSync.prototype.setAuthorizer === "function")("read
     expect(autoSkillJoin.indexes).toStrictEqual([]);
   });
 
+  it("indexes projects only where a subquery would scan a table for each row", async () => {
+    const at = Date.parse(day) / 1000;
+    // 16 threads in each of 32 projects, so both keys repeat and a thread is the narrower one.
+    const rows = Array.from({ length: 1024 }, (_, i) => ({
+      day,
+      harness: "codex",
+      via: "cli",
+      project: `org/p-${i % 32}`,
+      id: `t-${i % 512}`,
+      model: "test",
+      runs: [at + i, at + i, 1, i, 2, 0],
+    }));
+    const tables = queryTables(
+      [{ harness: "codex", items: [], tally: { sessions: [], cells: [], spend: rows } }],
+      { since: day, until: day },
+      { pulls: rows.slice(0, 40).map((row) => ({ ...row, state: "open" })) },
+    );
+    const run = async (sql: string) => {
+      const exec = vi.spyOn(DatabaseSync.prototype, "exec");
+      try {
+        const result = await runSql(sql, async () => tables);
+        const created = exec.mock.calls.filter(([command]) => command.includes("(project)"));
+        return { rows: result.rows, created: created.map(([command]) => command.split(" ON ")[1]) };
+      } finally {
+        exec.mockRestore();
+      }
+    };
+
+    const latest = await run(
+      "SELECT project, first FROM runs r WHERE first = (SELECT max(first) FROM runs x WHERE x.project = r.project)",
+    );
+    expect(latest.created).toStrictEqual(["runs (project)"]);
+    expect(latest.rows).toStrictEqual(
+      rows.slice(-32).map(({ project, runs }) => [project, runs[0]]),
+    );
+
+    // The small table keeps no index.
+    const spend = await run(
+      "SELECT p.project, (SELECT sum(tokens) FROM runs r WHERE r.project = p.project) FROM pulls p",
+    );
+    expect(spend.created).toStrictEqual(["runs (project)"]);
+    expect(spend.rows).toStrictEqual(
+      rows
+        .slice(0, 40)
+        .map(({ project }) => [
+          project,
+          rows.reduce((sum, row) => sum + (row.project === project ? row.runs[3]! : 0), 0),
+        ]),
+    );
+
+    // Reading the outer table through its own project index would sort these by project.
+    const unsorted = await run(
+      "SELECT DISTINCT project FROM runs r WHERE EXISTS (SELECT 1 FROM pulls x WHERE x.project = r.project)",
+    );
+    expect(unsorted.rows).toStrictEqual(rows.slice(0, 32).map(({ project }) => [project]));
+
+    const byThread =
+      "(SELECT count(*) FROM runs x WHERE x.id = r.id AND x.project = r.project AND x.tokens >= 0)";
+    expect((await run(`SELECT sum(${byThread}) FROM runs r`)).created).toStrictEqual([]);
+
+    const both = await run(
+      `SELECT ${byThread}, (SELECT max(first) FROM runs y WHERE y.project = r.project) FROM runs r ORDER BY r.rowid`,
+    );
+    expect(both.created).toStrictEqual(["runs (project)"]);
+    expect(both.rows).toStrictEqual(rows.map((_, i) => [2, at + 992 + (i % 32)]));
+  });
+
   it("accepts a user-supplied plan and leading empty statements", async () => {
     expect(
       (await runSql("/* plan */ EXPLAIN QUERY PLAN SELECT * FROM titles", load)).rows.length,
