@@ -1,12 +1,11 @@
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { CANARY, findCanary, findCanaryInDir } from "@loadsheet/fixtures";
 import { parseScan, type Cell, type Item, type Scan, type SessionCell } from "@loadsheet/schema";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   defineHarness,
   mergeScans,
@@ -1308,38 +1307,35 @@ describe("a parent transcript's names", () => {
       const padding = `${"x".repeat(1024 * 1024)}\n`.repeat(megabytes);
       await write(transcriptPath(home, `sid-${megabytes}`), json([start, list, use]) + padding);
     }
-    const file = NodePath.join(cacheDir(), "fake.cache");
-    // The cache folder as a kill at each moment of the run would leave it.
-    const snapshots: string[] = [];
-    const whole = await scanMachine({
-      harnesses: [nested],
-      days: DAYS,
-      tool: "loadsheet@0.0.0-test",
-      machine: "test-machine",
-      now: NOW,
-      place: { home, env: {} },
-      cacheDir: cacheDir(),
-      concurrency: 1,
-      onProgress: ({ done, total }) => {
-        if (done === total || !NodeFS.existsSync(file)) return;
-        const snapshot = NodePath.join(tmp, `killed-${done}`);
-        NodeFS.mkdirSync(snapshot);
-        NodeFS.copyFileSync(file, NodePath.join(snapshot, "fake.cache"));
-        snapshots.push(snapshot);
-      },
-    });
-    expect(whole).toEqual(await scanNested(home, false));
     parsed = 0;
-    await scanNested(home, false);
+    const whole = await scanNested(home, false);
     const inFull = parsed;
-    expect(snapshots.length).toBeGreaterThan(0);
-    for (const snapshot of snapshots) {
+    expect(await scanNested(home, cacheDir())).toEqual(whole);
+    // Three padded transcripts, a parent and two subagents: a run stopped after each but the last.
+    for (const stop of [1, 2, 3, 4, 5]) {
+      const killed = NodePath.join(tmp, `killed-${stop}`);
+      const run = scanMachine({
+        harnesses: [nested],
+        days: DAYS,
+        tool: "loadsheet@0.0.0-test",
+        machine: "test-machine",
+        now: NOW,
+        place: { home, env: {} },
+        cacheDir: killed,
+        concurrency: 1,
+        onProgress: ({ done }) => {
+          if (done === stop) throw new Error("killed");
+        },
+      });
+      await expect(run).rejects.toThrow("killed");
+      // The checkpoint is written beside the reads, so it can land after the run has stopped.
+      await vi.waitFor(() => NodeFSP.access(NodePath.join(killed, "fake.cache")), 10_000);
       parsed = 0;
-      expect(await scanNested(home, snapshot)).toEqual(whole);
+      expect(await scanNested(home, killed)).toEqual(whole);
       // At least the largest transcript's three lines are not read again.
       expect(parsed).toBeLessThanOrEqual(inFull - 3);
     }
-  });
+  }, 30_000);
 
   it("resumes a grown parent and keeps its subagents when its names did not change", async () => {
     const home = await makeNested();
