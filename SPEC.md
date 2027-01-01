@@ -49,7 +49,11 @@ Local usage queries and `usage thread` use the recorded repository rather than t
 
 `unsplit` counts tokens a source keeps as one total, with no input, output or cache split. It is in no other counter and counts no request; totals add it, and the prompt-cache rules and figures leave it out.
 
-The cache is valid for the code that fills it (`codeKey` in `cache-key.ts`: the runtime files of kit's package, the adapters' packages and every package they depend on at any depth — skipping optional peer dependencies, non-runtime declarations, source maps and Markdown files, and top-level test or docs folders — the bytes of the worker modules that run the readers, and the Node version; no version string and no path), so a change to any of it starts every cache cold and a release that changes none keeps it warm. A package it cannot read in full, or a dependency it cannot find, gives a key no cache matches, so that run reads everything. Code the CLI runs outside the key (the command, the Report and its output) shapes no entry, which a test of the modules a run loads checks. It is the append-only file `cache.ts` describes below: it keeps the sidecar stamps and Facts, unsplit token totals and pull request counters, and a parent transcript's names in its own entry (`P` lines hold only the parents no scan reads for their own counters).
+The scan cache key (`codeKey` in `cache-key.ts`) covers the runtime files of the packages containing kit and the adapters, their transitive runtime dependencies, the worker modules and the Node version. It skips optional peers, type declarations, source maps, Markdown and top-level test and docs folders. It excludes installation paths and package version fields. If a package cannot be read in full or a required dependency is missing, the scan reads everything.
+
+The published CLI bundles kit and the adapters, so the key covers the whole CLI package and its runtime dependencies. Even a change to the version printed by the command or the bundled web page can start a cold scan. When running from source, kit and the adapters have separate packages, so changes confined to the command or report leave the cache warm. Tests trace the modules loaded by both the command and its worker in each layout.
+
+The cache is the append-only file `cache.ts` describes below: it keeps the sidecar stamps and Facts, unsplit token totals and pull request counters, and a parent transcript's names in its own entry (`P` lines hold only the parents no scan reads for their own counters).
 
 #### Backfill
 
