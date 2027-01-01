@@ -427,31 +427,40 @@ importers:
 
   packages/loadsheet:
     dependencies:
-      '@loadsheet/core':
-        specifier: workspace:*
-        version: link:../core
-      '@loadsheet/harnesses':
-        specifier: workspace:*
-        version: link:../harnesses
-      '@loadsheet/kit':
-        specifier: workspace:*
-        version: link:../kit
-      '@loadsheet/schema':
-        specifier: workspace:*
-        version: link:../schema
       fleethosts:
         specifier: ^0.4.1
         version: 0.4.1
       readerly:
         specifier: ^0.3.0
         version: 0.3.0
+      whohosts:
+        specifier: 'catalog:'
+        version: 0.1.2
     devDependencies:
+      '@loadsheet/core':
+        specifier: workspace:*
+        version: link:../core
       '@loadsheet/fixtures':
         specifier: workspace:*
         version: link:../fixtures
+      '@loadsheet/harnesses':
+        specifier: workspace:*
+        version: link:../harnesses
+      '@loadsheet/kit':
+        specifier: workspace:*
+        version: link:../kit
       '@loadsheet/page':
         specifier: workspace:*
         version: link:../../apps/page
+      '@loadsheet/schema':
+        specifier: workspace:*
+        version: link:../schema
+      tinyaml:
+        specifier: 'catalog:'
+        version: 0.1.2(eslint@10.16.0(jiti@2.7.0)(supports-color@10.2.2))(vite-doctor@0.3.3(8d9ed0f79ff0ef62bfc03105e9fb6d4f))(yaml-eslint-parser@2.1.0)
+      valibot:
+        specifier: 'catalog:'
+        version: 1.5.0(typescript@7.0.2)
 
   packages/resolve:
     dependencies:

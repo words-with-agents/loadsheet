@@ -97,6 +97,7 @@ export default definePackage({
   entry: { cli: "src/cli.ts", "scan-worker": "src/scan-worker.ts" },
   platform: "node",
   dts: false,
+  deps: { alwaysBundle: [/^@loadsheet\//, "tinyaml", "valibot"] },
   define: {
     __LOADSHEET_HELP__: JSON.stringify(helpText),
     __LOADSHEET_BUILD_HELP__: JSON.stringify(buildHelpText),
@@ -108,6 +109,8 @@ export default definePackage({
     // where `loadsheet build` and `loadsheet --ui` read it. Without apps/page/dist this build of
     // loadsheet has no web UI.
     "build:done"() {
+      cpSync(new URL("../LICENSE", import.meta.resolve("tinyaml")), "dist/tinyaml-LICENSE.md");
+      cpSync(new URL("../LICENSE.md", import.meta.resolve("valibot")), "dist/valibot-LICENSE.md");
       const indexPath = `${from}index.html`;
       if (!existsSync(indexPath)) return;
       mkdirSync(to, { recursive: true });

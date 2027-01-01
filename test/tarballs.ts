@@ -148,7 +148,7 @@ try {
     JSON.stringify({
       name: "tarball-check",
       private: true,
-      dependencies: { loadsheet: spec("loadsheet") },
+      dependencies: Object.fromEntries([...tarballs.keys()].map((name) => [name, spec(name)])),
       overrides: Object.fromEntries(scoped.map((name) => [name, spec(name)])),
     }),
   );

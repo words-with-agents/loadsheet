@@ -332,7 +332,11 @@ describe("subcommand --help fast paths, narrow text subpath, and async --ui gzip
   const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
   const fixtures = fileURLToPath(new URL("fixtures/", import.meta.url));
 
-  const traceModules = (args: string[], dir: string, extraEnv: Record<string, string> = {}) => {
+  // Rolldown marks each bundled module with its original path.
+  const chunks = (urls: string[]) =>
+    urls.map((url) => readFileSync(new URL(url), "utf8")).join("\n");
+
+  const traceModules = (args: string[], dir: string, entry = cli) => {
     const traceFile = join(dir, `trace-${Math.random().toString(16).slice(2)}.log`);
     const loader = `
       import { appendFileSync } from "node:fs";
@@ -344,11 +348,11 @@ describe("subcommand --help fast paths, narrow text subpath, and async --ui gzip
         },
       });
     `;
-    const env = { ...process.env, ...extraEnv };
-    if (!("LOADSHEET_FORMAT" in extraEnv)) delete env.LOADSHEET_FORMAT;
+    const env = { ...process.env };
+    delete env.LOADSHEET_FORMAT;
     const result = spawnSync(
       process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(loader)}`, cli, ...args],
+      ["--import", `data:text/javascript,${encodeURIComponent(loader)}`, entry, ...args],
       { encoding: "utf8", cwd: fixtures, env },
     );
     const loaded = existsSync(traceFile)
@@ -380,6 +384,7 @@ describe("subcommand --help fast paths, narrow text subpath, and async --ui gzip
       expect(fast.result.status, fast.result.stderr).toBe(0);
       expect(full.status, full.stderr).toBe(0);
       expect(fast.result.stderr).toBe("");
+      expect(chunks(fast.loaded)).not.toMatch(/\/\/ \.\.\/(core|harnesses)\/dist\//u);
       expect(fast.result.stdout).toBe(full.stdout);
       expect(fast.loaded.some((u) => u.includes("/packages/core/"))).toBe(false);
       expect(fast.loaded.some((u) => u.includes("/packages/harnesses/"))).toBe(false);
@@ -392,10 +397,17 @@ describe("subcommand --help fast paths, narrow text subpath, and async --ui gzip
   it("loads @loadsheet/core/text instead of the full @loadsheet/core barrel on local pack runs", () => {
     const dir = mkdtempSync(join(tmpdir(), "loadsheet-pack-subpath-"));
     try {
-      const { result, loaded } = traceModules(["./pack", "--no-cache"], dir);
+      const args = ["./pack", "--no-cache"];
+      const source = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+      const { result, loaded } = traceModules(args, dir, source);
       expect(result.status, result.stderr).toBe(0);
       expect(loaded.some((u) => u.endsWith("/packages/core/dist/text.mjs"))).toBe(true);
       expect(loaded.some((u) => u.endsWith("/packages/core/dist/index.mjs"))).toBe(false);
+      const built = traceModules(args, dir);
+      expect(built.result.status, built.result.stderr).toBe(0);
+      const code = chunks(built.loaded);
+      expect(code).toContain("// ../core/dist/text.mjs");
+      expect(code).not.toContain("// ../core/dist/index.mjs");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

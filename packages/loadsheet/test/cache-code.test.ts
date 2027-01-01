@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { codePackages } from "../../kit/src/node/cache-key.ts";
 import { ADAPTER_MODULES, SCAN_WORKER } from "../src/common.ts";
 
-// Runs the built CLI, so `pnpm build` comes first.
+// Traces the source and built CLI, so `pnpm build` comes first.
 const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const transcripts = fileURLToPath(new URL("../../harnesses/test/fixtures/", import.meta.url));
 
@@ -119,13 +119,42 @@ describe("the scan cache's key covers the code that reads transcripts", () => {
     );
     mkdirSync(join(root, "config", "loadsheet"), { recursive: true });
     writeFileSync(join(root, "config", "loadsheet", "config.json"), '{"window":3650}');
-    traced = run([cli, "--json"], join(root, "run.trace"), {});
+    const source = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+    traced = run([source, "--json"], join(root, "run.trace"), {});
     // The pool starts workers only for a large read, so one is started on its own.
     worker = run([join(root, "start-worker.mjs")], join(root, "worker.trace"), {
       LOADSHEET_WORKER: SCAN_WORKER.href,
     }).filter((entry) => entry.thread !== "0");
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("covers every package loaded by the bundled CLI and its worker", () => {
+    const main = run([cli, "--json"], join(root, "bundled.trace"), {});
+    const bundledWorker = run(
+      [join(root, "start-worker.mjs")],
+      join(root, "bundled-worker.trace"),
+      {
+        LOADSHEET_WORKER: new URL("../dist/scan-worker.mjs", import.meta.url).href,
+      },
+    ).filter((entry) => entry.thread !== "0");
+    const dir = packageDir(cli);
+    const adapters = installedFor(dir, "whohosts");
+    const packages = (entries: typeof main) => new Set(entries.map(({ file }) => packageDir(file)));
+    expect(packages(main)).toEqual(new Set([dir, adapters, installedFor(dir, "readerly")]));
+    expect(packages(bundledWorker)).toEqual(new Set([dir, adapters]));
+  });
+
+  it("ships the bundled readers and validators with their licenses", () => {
+    const { dependencies } = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    expect(Object.keys(dependencies).filter((name) => name.startsWith("@loadsheet/"))).toEqual([]);
+    for (const name of ["tinyaml", "valibot"]) {
+      expect(dependencies).not.toHaveProperty(name);
+      const license = readFileSync(new URL(`../dist/${name}-LICENSE.md`, import.meta.url), "utf8");
+      expect(license).toContain("MIT License");
+    }
+  });
 
   it("holds the package of every module the worker thread loads", () => {
     // Not a vacuous trace: the worker loaded the adapters, kit and what they parse with.
