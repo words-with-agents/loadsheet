@@ -29,16 +29,19 @@
     "prepack": "pnpm --filter loadsheet... build"
   },
   "dependencies": {
-    "@loadsheet/core": "workspace:*",
-    "@loadsheet/harnesses": "workspace:*",
-    "@loadsheet/kit": "workspace:*",
-    "@loadsheet/schema": "workspace:*",
     "fleethosts": "^0.4.1",
-    "readerly": "^0.3.0"
+    "readerly": "^0.3.0",
+    "whohosts": "catalog:"
   },
   "devDependencies": {
+    "@loadsheet/core": "workspace:*",
     "@loadsheet/fixtures": "workspace:*",
-    "@loadsheet/page": "workspace:*"
+    "@loadsheet/harnesses": "workspace:*",
+    "@loadsheet/kit": "workspace:*",
+    "@loadsheet/page": "workspace:*",
+    "@loadsheet/schema": "workspace:*",
+    "tinyaml": "catalog:",
+    "valibot": "catalog:"
   },
   "engines": {
     "node": ">=22.20.0"

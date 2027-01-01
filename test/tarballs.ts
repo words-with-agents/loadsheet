@@ -148,7 +148,11 @@ try {
     JSON.stringify({
       name: "tarball-check",
       private: true,
-      dependencies: { loadsheet: spec("loadsheet") },
+      // Validate the CLI's output with the published schema, which the test itself imports.
+      dependencies: {
+        loadsheet: spec("loadsheet"),
+        "@loadsheet/schema": spec("@loadsheet/schema"),
+      },
       overrides: Object.fromEntries(scoped.map((name) => [name, spec(name)])),
     }),
   );

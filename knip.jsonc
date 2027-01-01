@@ -14,7 +14,11 @@
     },
     "packages/harnesses": { "project": ["src/**/*.ts!"] },
     "packages/history": { "project": ["src/**/*.ts!"] },
-    "packages/loadsheet": { "project": ["src/**/*.ts!"] },
+    "packages/loadsheet": {
+      // The bundled readers import whohosts in the CLI and worker.
+      "entry": ["dist/*.mjs!"],
+      "project": ["src/**/*.ts!"],
+    },
     "packages/resolve": { "project": ["src/**/*.ts!"] },
     "packages/fixtures": { "entry": ["src/index.ts!", "src/cli.ts!"], "project": ["src/**/*.ts!"] },
     "packages/ui": { "entry": ["src/index.ts!"], "project": ["src/**/*.{ts,vue}!"] },
