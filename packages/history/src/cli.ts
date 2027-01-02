@@ -7,13 +7,15 @@ import type { HistoryRow } from "./index.ts";
 
 const USAGE = `Usage: loadsheet-history [--since 7d] [--until <date>] [--out <file>]
 
-Writes your prompts and each session's last agent reply from Claude Code, Codex and Pi as JSONL,
-one row per line, oldest first. Piped, it writes to stdout; in a terminal, to history.jsonl.
+Writes your prompts and each session's last agent reply from Claude Code,
+Codex and Pi as JSONL, one row per line, oldest first. Piped, it writes to
+stdout; in a terminal, to history.jsonl.
 
-  --since      How far back: 7d, 12h, or a date such as 2026-11-01. Default 7d: it reads every
-               transcript written since, so a long span can take minutes.
-  --until      Where to stop, the same way. Default now.
-  --out        A new file to write (existing paths are refused); - for stdout.
+  --since        How far back: 7d, 12h, or a date such as 2026-11-01. Default
+                 7d: it reads every transcript written since, so a long span
+                 can take minutes.
+  --until        Where to stop, the same way. Default now.
+  --out          A new file to write (existing paths are refused); - for stdout.
   -v, --version  Print the version.
   -h, --help     Print this help.`;
 

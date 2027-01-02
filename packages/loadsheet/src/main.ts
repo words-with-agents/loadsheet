@@ -148,7 +148,7 @@ const parseMainArgs = async (rawArgv: readonly string[]) => {
       },
     });
   } catch (error) {
-    fail(messageOf(error));
+    fail(messageOf(error).replace(/\. To specify a positional argument[\s\S]*$/u, ""));
   }
   const { values, positionals } = args;
   const argv = fleetList.words;

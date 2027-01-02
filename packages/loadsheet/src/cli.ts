@@ -10,6 +10,11 @@ declare const __LOADSHEET_BUILD_HELP__: string | undefined;
 declare const __LOADSHEET_QUERY_HELP__: string | undefined;
 declare const __LOADSHEET_THREAD_HELP__: string | undefined;
 
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE") process.exit(141);
+  throw error;
+});
+
 const argv = process.argv.slice(2);
 const [first, ...rest] = argv;
 const isHelp = (arg: string | undefined) => arg === "--help" || arg === "-h";

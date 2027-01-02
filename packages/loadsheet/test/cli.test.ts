@@ -77,6 +77,9 @@ describe("loadsheet CLI", () => {
       expect(result.status).toBe(0);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(expected);
+      expect(Math.max(...result.stdout.split("\n").map((line) => line.length))).toBeLessThanOrEqual(
+        80,
+      );
       // Non-fast-path invocations through readerly/main.ts print the exact same bytes.
       const withEnv = await invoke([cli, flag], {
         encoding: "utf8",
@@ -113,6 +116,7 @@ describe("loadsheet CLI", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(args.at(-1));
       expect(result.stderr).toContain("fix: Run `loadsheet --help`");
+      expect(result.stderr).not.toContain("To specify a positional argument");
     },
   );
 
