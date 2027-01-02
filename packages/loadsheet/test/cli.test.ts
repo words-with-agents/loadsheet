@@ -1,4 +1,4 @@
-import { execFile, spawnSync, type ExecFileOptions } from "node:child_process";
+import { execFile, spawn, spawnSync, type ExecFileOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -93,6 +93,31 @@ describe("loadsheet CLI", () => {
       expect(withJson.status).toBe(0);
       expect(withJson.stderr).toBe("");
       expect(withJson.stdout).toBe(expected);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("exits quietly when the help pipe closes", async () => {
+    const child = spawn(process.execPath, [cli, "--help"]);
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const status = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    });
+    expect(status).toBe(141);
+    expect(stderr).toBe("");
+  });
+
+  it.concurrent.each(["query", "audit", "thread"])(
+    "keeps usage %s option errors concise",
+    async (command) => {
+      const result = await run("usage", command, "--nope");
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("Unknown option '--nope'");
+      expect(result.stderr).not.toContain("To specify a positional argument");
     },
   );
 

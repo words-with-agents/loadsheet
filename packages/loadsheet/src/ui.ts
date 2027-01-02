@@ -1,5 +1,6 @@
 // `loadsheet build`, `loadsheet --ui` and `loadsheet wrapped`: the Report the default command prints, put
 // into the web UI's page, written to a folder or served from memory on 127.0.0.1.
+import { printAndExit } from "./stdout.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -438,12 +439,10 @@ export async function run(argv: string[]): Promise<void> {
   const { build, wrapped, ui, out, port, help, version, scan, forward } = parse(argv);
   // The version before the help, as the default command answers both.
   if (version) {
-    process.stdout.write(`${pkg.version}\n`);
-    process.exit(0);
+    return printAndExit(`${pkg.version}\n`);
   }
   if (help) {
-    process.stdout.write(usage);
-    process.exit(0);
+    return printAndExit(usage);
   }
   if (build && ui) fail(`build writes the page and --ui serves it; pick one`);
   if (!build && out !== undefined) fail(`--out is for loadsheet build`);

@@ -143,6 +143,9 @@ export const messageOf = (error: unknown): string =>
 export const codeOf = (error: unknown): unknown =>
   error instanceof Error && "code" in error ? error.code : undefined;
 
+export const argumentError = (error: unknown): string =>
+  messageOf(error).replace(/\. To specify a positional argument[\s\S]*$/u, "");
+
 /** `value`'s fields when it is an object other than an array, as parsed JSON's objects are. */
 export const fieldsOf = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)

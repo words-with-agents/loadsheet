@@ -20,6 +20,7 @@ import {
   ADAPTER_MODULES,
   answer as print,
   exit,
+  argumentError,
   messageOf,
   PROGRESS,
   READER_OPTIONS,
@@ -133,7 +134,7 @@ const parse = (argv: string[]) => {
   try {
     return parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   } catch (error) {
-    return fail(messageOf(error));
+    return fail(argumentError(error));
   }
 };
 
@@ -508,7 +509,7 @@ export async function runThread(argv: string[]): Promise<void> {
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: THREAD_OPTIONS });
   } catch (error) {
-    return failThread(messageOf(error));
+    return failThread(argumentError(error));
   }
   const { values, positionals } = parsed;
   if (values.help) {
