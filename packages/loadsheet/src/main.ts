@@ -1,3 +1,4 @@
+import { printAndExit } from "./stdout.ts";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -16,6 +17,7 @@ import {
   answer,
   codeOf,
   exit,
+  argumentError,
   messageOf,
   PROGRESS,
   READER_OPTIONS,
@@ -148,7 +150,7 @@ const parseMainArgs = async (rawArgv: readonly string[]) => {
       },
     });
   } catch (error) {
-    fail(messageOf(error));
+    fail(argumentError(error));
   }
   const { values, positionals } = args;
   const argv = fleetList.words;
@@ -546,12 +548,10 @@ const execute = async (
   const { values, positionals, usageView, fleetList, fleetFlag } = await parseMainArgs(rawArgv);
 
   if (values.version) {
-    process.stdout.write(`${pkg.version}\n`);
-    process.exit(0);
+    return printAndExit(`${pkg.version}\n`);
   }
   if (values.help) {
-    process.stdout.write(await usageText());
-    process.exit(0);
+    return printAndExit(await usageText());
   }
   if (positionals.length > 1) fail(`Expected at most one pack, got ${positionals.length}`);
 

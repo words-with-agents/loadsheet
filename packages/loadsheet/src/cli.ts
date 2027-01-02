@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // `loadsheet usage query ...` answers a question from the scan cache, `loadsheet usage audit`
 // every one and `loadsheet usage thread ...` one thread's cost; anything else is loadsheet's.
+import { printAndExit } from "./stdout.ts";
 import { availableParallelism } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import pkg from "../package.json" with { type: "json" };
@@ -9,6 +10,11 @@ declare const __LOADSHEET_HELP__: string | undefined;
 declare const __LOADSHEET_BUILD_HELP__: string | undefined;
 declare const __LOADSHEET_QUERY_HELP__: string | undefined;
 declare const __LOADSHEET_THREAD_HELP__: string | undefined;
+
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE") process.exit(141);
+  throw error;
+});
 
 const argv = process.argv.slice(2);
 const [first, ...rest] = argv;
@@ -19,36 +25,30 @@ const isHelp = (arg: string | undefined) => arg === "--help" || arg === "-h";
 if (process.env.LOADSHEET_FORMAT === undefined) {
   if (argv.length === 1) {
     if (first === "--version" || first === "-v") {
-      process.stdout.write(`${pkg.version}\n`);
-      process.exit(0);
+      await printAndExit(`${pkg.version}\n`);
     }
     if (isHelp(first) && typeof __LOADSHEET_HELP__ === "string") {
-      process.stdout.write(__LOADSHEET_HELP__);
-      process.exit(0);
+      await printAndExit(__LOADSHEET_HELP__);
     }
   } else if (argv.length === 2 && isHelp(rest[0])) {
     if (first === "usage" && typeof __LOADSHEET_HELP__ === "string") {
-      process.stdout.write(__LOADSHEET_HELP__);
-      process.exit(0);
+      await printAndExit(__LOADSHEET_HELP__);
     }
     if (
       (first === "build" || first === "wrapped" || first === "--ui") &&
       typeof __LOADSHEET_BUILD_HELP__ === "string"
     ) {
-      process.stdout.write(__LOADSHEET_BUILD_HELP__);
-      process.exit(0);
+      await printAndExit(__LOADSHEET_BUILD_HELP__);
     }
   } else if (argv.length === 3 && first === "usage" && isHelp(rest[1])) {
     if (
       (rest[0] === "query" || rest[0] === "audit") &&
       typeof __LOADSHEET_QUERY_HELP__ === "string"
     ) {
-      process.stdout.write(__LOADSHEET_QUERY_HELP__);
-      process.exit(0);
+      await printAndExit(__LOADSHEET_QUERY_HELP__);
     }
     if (rest[0] === "thread" && typeof __LOADSHEET_THREAD_HELP__ === "string") {
-      process.stdout.write(__LOADSHEET_THREAD_HELP__);
-      process.exit(0);
+      await printAndExit(__LOADSHEET_THREAD_HELP__);
     }
   }
 }
